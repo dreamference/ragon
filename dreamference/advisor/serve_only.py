@@ -91,6 +91,18 @@ class AdvisorServeOnly:
         """
         if AdvisorState.damaged(self.root):
             raise SystemExit(self._refused(UNREADABLE))
+        if sys.platform == WINDOWS:
+            from dreamference.advisor.windows_service_manager import WindowsServiceManager
+
+            try:
+                registered = WindowsServiceManager().exists()
+            except OSError as error:
+                raise SystemExit(
+                    self._refused(f"Could not check the Advisor service: {error}")
+                ) from error
+            if registered or self.on(self.root):
+                raise SystemExit(self._refused(NO_SERVER))
+            return
         if self.on(self.root) and self.turn_off():
             raise SystemExit(self._refused(NO_SERVER))
 
