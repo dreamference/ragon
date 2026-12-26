@@ -900,7 +900,7 @@ def test_the_builds_of_one_model_are_entries_of_the_matrix():
 
 
 def test_the_speed_self_test_goes_on_when_the_engine_key_file_is_not_text(tmp_path, monkeypatch):
-    """bug #4325: a key file that is not UTF-8 ended the measurement with a decode error."""
+    """Bug #4325: a key file that is not UTF-8 ended the measurement with a decode error."""
     from dreamference.night_shift.night_shift_queue import NightShiftQueue
     from dreamference.vllm_server.adapter_serving import KEY_FILE, AdapterServing
     from dreamference.vllm_server.model_gate import ModelGate
@@ -908,8 +908,12 @@ def test_the_speed_self_test_goes_on_when_the_engine_key_file_is_not_text(tmp_pa
     (tmp_path / KEY_FILE).write_bytes(b"\xff\xfe\x80 not text")
     monkeypatch.setattr(AdapterServing, "gate_dir", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(NightShiftHost, "served_model", classmethod(lambda cls, *_, **__: ("m", 1)))
-    monkeypatch.setattr(NightShiftHost, "metrics", classmethod(lambda cls, *_, **__: {"running": 0}))
-    monkeypatch.setattr(ModelGate, "state", classmethod(lambda cls: {"state": node_pool_check.OPEN}))
+    monkeypatch.setattr(
+        NightShiftHost, "metrics", classmethod(lambda cls, *_, **__: {"running": 0})
+    )
+    monkeypatch.setattr(
+        ModelGate, "state", classmethod(lambda cls: {"state": node_pool_check.OPEN})
+    )
     monkeypatch.setattr(NightShiftQueue, "runner_holder", classmethod(lambda cls: None))
     seen = []
 
@@ -920,3 +924,4 @@ def test_the_speed_self_test_goes_on_when_the_engine_key_file_is_not_text(tmp_pa
     monkeypatch.setattr(NodeSelfTest, "generation", generation)
     assert NodePoolCheck._measure_own() == 12.5
     assert len(seen) == 1
+    assert seen[0].engine_key == ""
