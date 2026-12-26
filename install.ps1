@@ -725,10 +725,13 @@ function Get-NodeBusyProcesses {
 # Whether a registered service is the one that runs the jobs of the node whose program is $Program:
 # (-Work night: the one that works its Night Shift tasks)
 # the supervisor's own command line, with that program or one of its name below the same install
-# folder (never the root of a drive or share), and the virtual account. The rule of job_service.rs
+# folder (never the root of a drive or share), and the virtual account. Where update rollback is set
+# up, its guard ($Rescue) stands before that command line (start_guard.rs). The rule of job_service.rs
 # (is_ours); ragon-rs/supervisor/tests/job-service-cases.json holds the cases of both.
-function Test-NodeJobService([string]$Service, [string]$Program, [string]$Line, [string]$Account, [string]$Work = "jobs") {
+function Test-NodeJobService([string]$Service, [string]$Program, [string]$Line, [string]$Account, [string]$Work = "jobs", [string]$Rescue = "") {
     if ($Account -ne "NT SERVICE\$Service-$Work") { return $false }
+    $Guard = "`"$Rescue`" --start=$Service-$Work -- "
+    if ($Rescue -and $Line.StartsWith($Guard, [StringComparison]::OrdinalIgnoreCase)) { $Line = $Line.Substring($Guard.Length) }
     $Command = if ($Work -eq "night") { @("night", "node") } else { @("server", "job", "runner") }
     $Fixed = @($Command) + @("--service", "$Service-$Work", "--jobs-dir") | ForEach-Object { '\s+(?:"{0}"|{0})' -f [regex]::Escape($_) }
     $Words = '^\s*(?:"([^"]+)"|([^\s"]+))' + (-join $Fixed) + '\s+(?:"[^"]*"|[^\s"]+)\s*$'
@@ -1162,7 +1165,11 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             if (-not (Test-Path $Command[0])) { continue }
             Invoke-NodeTool $Tools.Icacls $Command | Out-Null
         }
-        $NightAccount = if (& $Hooks.JobService "$NodeServiceName-night") { "$NodeServiceAccount-night" } else { $NodeServiceAccount }
+        # Only the node's own service gets the tasks' folders. Another program's service of that name
+        # has the same account, and an older version makes none.
+        $Night = & $Hooks.JobService "$NodeServiceName-night"
+        $NightIsOurs = $Night -and (Test-NodeJobService $NodeServiceName (Join-Path $Paths.Bin "ragon.exe") $Night.Line $Night.Account "night" $Paths.Rescue)
+        $NightAccount = if ($NightIsOurs) { "$NodeServiceAccount-night" } else { $NodeServiceAccount }
         foreach ($Command in (Get-NodeNightCommands $Paths $NightAccount)) {
             New-Item -ItemType Directory -Force -Path $Command[0] | Out-Null
             Invoke-NodeTool $Tools.Icacls $Command | Out-Null
@@ -1365,7 +1372,7 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
     # not know them.
     foreach ($Work in @("jobs", "night")) {
         $JobService = & $Hooks.JobService "$NodeServiceName-$Work"
-        if ($JobService -and (Test-NodeJobService $NodeServiceName $Ragon $JobService.Line $JobService.Account $Work)) {
+        if ($JobService -and (Test-NodeJobService $NodeServiceName $Ragon $JobService.Line $JobService.Account $Work $Paths.Rescue)) {
             Invoke-NodeNative $Tools.Sc @("stop", "$NodeServiceName-$Work") | Out-Null
             Invoke-NodeNative $Tools.Sc @("delete", "$NodeServiceName-$Work") | Out-Null
         }
