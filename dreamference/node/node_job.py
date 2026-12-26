@@ -806,7 +806,7 @@ class NodeJob:
             BashNotFoundError: One of them needs `bash`, and Windows has none that can run it.
         """
         test = record.get("test")
-        return GitBash.command(record["command"]), (
+        return GitBash.command(record.get("command", [])), (
             GitBash.command(["bash", "-c", test]) if test else None
         )
 
