@@ -501,6 +501,7 @@ function worktreeFixture(f: Fixture, ...replies: GitReply[]) {
   const commands = stubGit(f, [
     [["worktree", "list", "--porcelain", "-z"], `worktree ${checkout}\0HEAD ${sha}\0detached\0\0`],
     [["rev-parse", "--git-path", "codex-thread.json"], "codex-thread.json"],
+    [["rev-parse", "--git-path", "ragon-permanent.json"], "ragon-permanent.json"],
     ...replies,
   ]);
   return { root, checkout, base: { sourceCwd: f.home, root }, ...commands };

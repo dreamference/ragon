@@ -46,6 +46,8 @@ describe("worktree threads", () => {
     expect(cleanupVictims(entries, 3, new Set(), [], null)).toEqual(["/w/1", "/w/2"]);
     expect(cleanupVictims(entries, 3, new Set(["t1"]), ["/w/2"], null)).toEqual(["/w/3", "/w/4"]);
     expect(cleanupVictims(entries, 5, new Set(), [], null)).toEqual([]);
+    // Marked permanent on disk, with no preference that says so (#4000).
+    expect(cleanupVictims([{ ...entries[0], permanent: true }, ...entries.slice(1)], 3, new Set(), [], null)).toEqual(["/w/2", "/w/3"]);
     expect(cleanupVictims(entries, 4, new Set(), [], "/w/1")).toEqual(["/w/2"]);
     // A pinned thread's worktree is kept like a running or shown one's (§9.3).
     expect([...protectedOwners(["t1"], "t2", ["t3"])].sort()).toEqual(["t1", "t2", "t3"]);

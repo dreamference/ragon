@@ -128,14 +128,40 @@ async function open({ chats, target = null, desktop = {}, main = () => undefined
   await act(async () => root.render(<App />));
   await until(() => requests.some((request) => request.method === (target ? "thread/resume" : "thread/list")), "the window is connected");
 }
+/** The app quit and started again: only what was stored is left. */
+async function quit() {
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  requests = [];
+}
 const until = (check: () => unknown, what: string) => vi.waitFor(() => expect(check(), `${what}: ${host.textContent?.slice(0, 600)}`).toBeTruthy(), { timeout: 20_000 });
 const click = async (element: Element | null | undefined, what: string) => {
   expect(element, `${what} is on screen: ${host.textContent?.slice(0, 600)}`).toBeTruthy();
   await act(async () => { (element as HTMLElement).click(); });
 };
 const buttonNamed = (text: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((entry) => entry.textContent === text);
+const titled = (selector: string, title: string) => [...host.querySelectorAll(selector)].find((element) => element.getAttribute("title") === title) ?? null;
 /** The folders of the sidebar's groups. */
 const groups = () => [...host.querySelectorAll(".project h2[title]")].map((element) => element.getAttribute("title")!).filter((title) => /[\\/]/.test(title));
+
+/** A new chat of `project` in `place` that sends `text`; the folder the server was told to work in. */
+async function chat(place: "Local" | "Worktree", text: string, project: string): Promise<string> {
+  const before = started.length;
+  await click(host.querySelector(".new-thread-button"), "New chat");
+  await click(titled(".project h2", project), "the project");
+  await click(host.querySelector(".location-chip"), "the location chip");
+  const row = () => [...host.querySelectorAll('[role="menuitemradio"]')].find((candidate) => candidate.textContent?.trim() === place);
+  await until(row, `${place} can be chosen`);
+  await click(row(), place);
+  const area = host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click(host.querySelector('.composer button[aria-label="Send"]'), "Send");
+  await until(() => requests.filter((request) => request.method === "turn/start").some((request) => request.params.threadId === `new-${before + 1}`), `${text} is sent`);
+  return started[before];
+}
 
 describe("Revert the turn, in the repository the chat's folder is in (#2804)", { timeout: 60_000 }, () => {
   /** The review pane's Revert the turn pressed for a turn with this diff. */
@@ -202,6 +228,34 @@ describe("a chat started from a Windows link with forward slashes (#2944)", { ti
     await until(() => requests.some((request) => request.method === "turn/start"), "the message is sent");
     expect(started).toEqual([checkout]);
     expect(groups()).toEqual([spelled]);
+  });
+});
+
+describe("a permanent worktree whose preference was never saved (#4000)", { timeout: 120_000 }, () => {
+  it("is still permanent after a restart: the clean-up leaves it alone", async () => {
+    const repo = repository(path.join(dir, "project"));
+    const checkouts = path.join(dir, "checkouts");
+    const window_ = { chats: [thread("thread-0", repo)], desktop: { "git-worktree-root": checkouts, "worktree-keep-count": 1, "worktree-auto-cleanup-enabled": true } };
+    const grown = () => (fs.existsSync(checkouts) ? fs.readdirSync(checkouts) : []).map((name) => path.join(checkouts, name, "project")).filter((entry) => fs.existsSync(path.join(entry, "a.txt")));
+    await open(window_);
+    await until(() => groups().includes(repo), "the project");
+    refuseWrites = true;
+    await click(host.querySelector('button[aria-label="New permanent worktree"]'), "New permanent worktree");
+    await until(() => host.textContent?.includes("the preferences cannot be written"), "the failure is said");
+    const [permanent] = grown();
+    expect(permanent).toBeTruthy();
+
+    await quit();
+    refuseWrites = false;
+    expect(stored.permanentWorktrees ?? []).toEqual([]);
+    await open(window_);
+    await until(() => groups().includes(repo), "the project");
+    // The oldest on disk, so the first the clean-up would take.
+    fs.utimesSync(permanent, new Date(Date.UTC(2019, 0, 1)), new Date(Date.UTC(2019, 0, 1)));
+    const first = await chat("Worktree", "first", repo);
+    await chat("Worktree", "second", repo);
+    await until(() => !fs.existsSync(path.join(first, "a.txt")), "the older managed worktree is cleaned up");
+    expect(fs.existsSync(path.join(permanent, "a.txt"))).toBe(true);
   });
 });
 

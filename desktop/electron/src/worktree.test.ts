@@ -116,6 +116,19 @@ describe("managed worktrees", () => {
     await expect(worktree.remove(source, path.join(root, "abcd", "app"), root, null)).rejects.toThrow("is not a worktree of");
   }, 45_000);
 
+  it("made to stay are marked on disk: listed as permanent, and refused by every removal (#4000)", async () => {
+    const { source, root } = repo();
+    const permanent = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root, permanent: true });
+    const managed = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    expect(new Map((await worktree.list(source, root)).map((entry) => [entry.root, entry.permanent]))).toEqual(new Map([[permanent.root, true], [managed.root, false]]));
+    // The mark is git's own data of the checkout, not a change in it.
+    expect(run(permanent.root, "status", "--porcelain")).toBe("");
+    await expect(worktree.remove(source, permanent.root, root, "thread-1")).rejects.toThrow("is a permanent worktree");
+    expect(fs.existsSync(path.join(permanent.root, "src", "main.py"))).toBe(true);
+    await worktree.remove(source, managed.root, root, null);
+    expect(fs.existsSync(managed.root)).toBe(false);
+  }, 45_000);
+
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("are not left behind when a file .worktreeinclude names cannot be copied", async () => {
     const { source, root } = repo();
     fs.chmodSync(path.join(source, ".env"), 0o000);

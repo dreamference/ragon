@@ -1485,7 +1485,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }))));
       const running = Object.values(state.threads).filter((entry) => entry.activeTurnId).map((entry) => entry.thread.id);
       const kept = protectedOwners(running, state.selected, prefsRef.current.pinnedThreads);
-      const victims = cleanupVictims(listed.map((entry) => ({ root: entry.root, owner: entry.owner ?? null, modified: entry.modified ?? 0 })), wtSettings.keep, kept, prefsRef.current.permanentWorktrees, spare);
+      const victims = cleanupVictims(listed.map((entry) => ({ root: entry.root, owner: entry.owner ?? null, modified: entry.modified ?? 0, permanent: entry.permanent })), wtSettings.keep, kept, prefsRef.current.permanentWorktrees, spare);
       for (const checkout of victims) {
         const owner = listed.find((entry) => entry.root === checkout)?.owner ?? null;
         const source = listed.find((entry) => entry.root === checkout)?.sourceRoot ?? sourceCwd;
@@ -2869,7 +2869,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** A permanent worktree of the project: a project of its own, never cleaned up. */
   const permanentWorktree = async (project: string) => {
     try {
-      const created = await bridge.worktrees.create(project, null, false, wtSettings.root);
+      const created = await bridge.worktrees.create(project, null, false, wtSettings.root, true);
       updatePrefs({ permanentWorktrees: [...prefsRef.current.permanentWorktrees, created.root] });
       setNewCwd(created.cwd);
     } catch (error) {

@@ -96,7 +96,7 @@ export type FromView =
   | { type: "git/push"; root: string; force: boolean; thread: string | null }
   | { type: "git/pull-request"; root: string; thread: string | null }
   /** Managed worktrees and hand-off (worktree.ts); `root` is the worktree root from the agent's config. */
-  | { type: "worktree/create"; sourceCwd: string; base: string | null; withChanges: boolean; root: string | null }
+  | { type: "worktree/create"; sourceCwd: string; base: string | null; withChanges: boolean; root: string | null; permanent?: boolean }
   | { type: "worktree/bind"; checkout: string; thread: string }
   | { type: "worktree/list"; sourceCwd: string; root: string | null }
   | { type: "worktree/remove"; sourceCwd: string; checkout: string; root: string | null; snapshot: string | null }
