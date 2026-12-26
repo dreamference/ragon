@@ -1055,3 +1055,35 @@ def test_a_direct_kill_keeps_down_the_guarded_container_only(
     if moved:
         for record in _records(tmp_path, capsys):
             assert f"'model' now stands for another container ({REPLACEMENT})" in record
+
+
+@pytest.mark.parametrize(
+    ("answer", "state"),
+    [("true", "is still running"), (None, "is not known"), ("", "is not known")],
+    ids=["runs", "no answer", "nothing in it"],
+)
+def test_the_outcome_says_only_what_docker_said_about_the_container(
+    monkeypatch, capsys, no_docker_cli, answer, state
+):
+    """Bug #3999: a request without an answer may have stopped the container, or not."""
+    monkeypatch.setattr(MemoryPressureWatchdog, "_docker_api", lambda self, action, body=b"": None)
+    monkeypatch.setattr(MemoryPressureWatchdog, "_ask_docker", staticmethod(lambda *argv: answer))
+    monkeypatch.setattr(MemoryPressureWatchdog, "_look_up", lambda self, container: None)
+    guard = MemoryPressureWatchdog("model")
+    guard._container_id = FULL_ID
+    guard._trip("avg60", 27.0, 60.0)
+    assert guard.killed is False
+    outcome = capsys.readouterr().out.partition("🛑")[2]
+    assert state in outcome and f"docker kill {FULL_ID}" in outcome
+    assert ("is still running" in outcome) is (answer == "true")
+
+
+def test_the_outcome_of_a_refused_kill_leaves_the_containers_state_open(
+    monkeypatch, capsys, no_docker_cli
+):
+    monkeypatch.setattr(MemoryPressureWatchdog, "_docker_api", lambda self, action, body=b"": False)
+    monkeypatch.setattr(MemoryPressureWatchdog, "_look_up", lambda self, container: None)
+    guard = MemoryPressureWatchdog("model")
+    guard._container_id = FULL_ID
+    guard._trip("avg60", 27.0, 60.0)
+    assert "is not known" in capsys.readouterr().out.partition("🛑")[2]
