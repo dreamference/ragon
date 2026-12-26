@@ -859,7 +859,8 @@ def test_what_docker_says_about_the_name_is_no_target(
         assert record.count("\n") == 1  # One line, however many readings.
         assert stalled in record and "nothing was stopped" in record
         assert "no usable record of the container that the server start made as 'model'" in record
-        assert "`ragon-admin server start`" in record
+        assert "`docker ps -a --no-trunc`" in record
+        assert "ragon-admin server start" not in record
 
 
 def test_a_name_that_never_comes_back_does_not_make_its_new_holder_the_target(
@@ -964,7 +965,8 @@ def test_a_server_of_an_older_version_is_not_guarded_and_the_logs_say_so(
         for record in (_log(tmp_path), out):
             assert record.count("\n") == 1
             assert f"{GUARDED} is not guarded" in record and "older version" in record
-            assert "`ragon-admin server start`" in record
+            assert "`docker ps -a --no-trunc`" in record
+            assert "ragon-admin server start" not in record
         pressure.now = (0.0, 27.0)
         pressure.go_on()
         assert _said(tmp_path, 1)
