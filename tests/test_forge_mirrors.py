@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from dreamference.config.file_lock import FileLock
+from dreamference.forge import forge_mirrors
 from dreamference.forge.forge_accounts import ForgeAccounts
 from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_mirrors import ForgeMirrors
@@ -215,10 +217,11 @@ def test_a_refused_first_copy_is_not_left_and_the_next_apply_makes_the_mirror(fo
 
 def test_a_half_made_copy_left_by_an_earlier_apply_is_made_again(forgejo, capsys):
     forgejo.repos["o/r"] = dict(HALF_MADE)
+    assert ForgeMirrors.serve_apply(json.dumps(PLAN)) == 1, "a half-made copy is no mirror"
+    assert "o/r" not in forgejo.repos and ("DELETE", "/repos/o/r") in forgejo.calls
+    assert "o/r: not mirrored: its half-made copy was removed" in capsys.readouterr().out
     assert ForgeMirrors.serve_apply(json.dumps(PLAN)) == 0
     assert forgejo.repos["o/r"]["mirror_interval"] == "10m0s"
-    assert ("DELETE", "/repos/o/r") in forgejo.calls
-    assert "o/r: mirror created" in capsys.readouterr().out
 
 
 def test_a_mirror_of_an_empty_repository_stays_as_it_is(forgejo):
@@ -253,9 +256,31 @@ def test_what_is_not_proven_ours_and_empty_is_named_and_left(forgejo, capsys, fo
 def test_a_migration_that_gave_no_answer_keeps_what_it_left(forgejo, capsys):
     forgejo.failing, forgejo.answer = 1, 0
     assert ForgeMirrors.serve_apply(json.dumps(PLAN)) == 1
-    assert (
-        forgejo.repos["o/r"]["mirror_interval"] == ""
-        and ("DELETE", "/repos/o/r") not in forgejo.calls
-    )
     assert "o/r: not mirrored" in capsys.readouterr().out
-    assert ForgeMirrors.serve_apply(json.dumps(PLAN)) == 0, "the next apply makes it again"
+    # Its pull may still be running: the next apply cannot tell it from a refused one.
+    assert ForgeMirrors.serve_apply(json.dumps(PLAN)) == 1
+    assert "o/r: refused: its first pull gave no answer" in capsys.readouterr().out
+    assert forgejo.changed() == [("POST", "/repos/migrate")], "the copy is left as it is"
+    forgejo.repos["o/r"] = dict(WORKING)
+    assert ForgeMirrors.serve_apply(json.dumps(PLAN)) == 0, "the pull finished after all"
+    forgejo.repos["o/r"] = dict(HALF_MADE)
+    assert ForgeMirrors.serve_apply(json.dumps(PLAN)) == 1
+    assert "o/r" not in forgejo.repos, "a later half-made copy is removed again"
+
+
+def test_a_second_apply_on_the_node_waits_a_bounded_time_then_is_refused(
+    forgejo, monkeypatch, capsys
+):
+    monkeypatch.setattr(forge_mirrors, "APPLY_WAIT_S", 0)
+    forgejo.repos["o/r"] = dict(WORKING)
+    folder = ForgeSettings.secrets_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / "mirrors.lock").open("a") as held:
+        FileLock.lock(held)
+        try:
+            assert ForgeMirrors.serve_apply(json.dumps(PLAN)) == 1
+        finally:
+            FileLock.unlock(held)
+    assert "refused: another apply of the mirror plan is running" in capsys.readouterr().out
+    assert forgejo.changed() == []
+    assert ForgeMirrors.serve_apply(json.dumps(PLAN)) == 0

@@ -631,8 +631,10 @@ def test_a_half_made_copy_on_a_running_mirror_is_no_finished_forge(lan):
     lan.repositories = [{"full_name": "owner/app", "private": False}]
     # What an older Ragon's refused first copy left on the machine.
     lan.half_made = ["owner/app"]
+    assert provision(lan) == 1, "a half-made copy is no finished forge"
+    assert lan.half_made == [] and lan.mirrored == []
     assert provision(lan) == 0
-    assert lan.mirrored == ["owner/app"] and lan.half_made == []
+    assert lan.mirrored == ["owner/app"]
 
 
 def test_a_running_mirror_is_not_done_while_the_record_gives_no_plan(lan, monkeypatch, capsys):
