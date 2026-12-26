@@ -95,6 +95,10 @@ class Pair:
 
     def fetch(self, name: str) -> bool:
         """Copies the records of a block again and says whether they are whole. A copy that fails replaces nothing."""
+        lines = [line for line in records.ledger(HERE) if line["block"] == name]
+        if not lines:
+            say(f"{name}: nothing was started")
+            return False
         target, fresh = RECORDS / name, RECORDS / ".copy"
         target.mkdir(parents=True, exist_ok=True)
         for stage, box in enumerate(self.boxes["boxes"]):
@@ -105,11 +109,7 @@ class Pair:
                 shutil.rmtree(target / str(stage), ignore_errors=True)
                 (fresh / str(stage)).rename(target / str(stage))
         shutil.rmtree(fresh, ignore_errors=True)
-        ends = [
-            line
-            for line in records.ledger(HERE)
-            if line["what"] in ("end", "pack") and line["block"] == name
-        ]
+        ends = [line for line in lines if line["what"] in ("end", "pack")]
         missing = records.missing(HERE, ends[-1]) if ends else ["its end is not in the ledger"]
         for text in missing:
             say(f"{name}: did not arrive whole: {text}")
@@ -250,9 +250,9 @@ def last_line(text: str) -> str | None:
 def pack(pair: Pair, tag: str) -> int:
     """Hashes both halves; reading a half takes minutes, so both boxes read at once."""
     name = f"pack-{tag}"
-    new_name(name)
-    pair.write("pack-attempt", block=name)
     with Hold(pair, name) as hold:
+        new_name(name)
+        pair.write("pack-attempt", block=name)
         both = [hold.start(i, "pack", tag) for i in (0, 1)]
         lists = [last_line(said) for said in outputs(pair, both)]
     if None in lists:
