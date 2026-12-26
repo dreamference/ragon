@@ -86,12 +86,24 @@ impl Node {
 
     /// Sends a job that connects to `port`, asks for `level`, and is started after `before`.
     fn job(&self, id: &str, commit: &str, port: u16, before: impl FnOnce()) -> serde_json::Value {
+        let loopback = std::net::Ipv4Addr::LOCALHOST;
+        let connect = format!("exec 3<>/dev/tcp/{loopback}/{port} && echo reached");
+        self.run_job(id, commit, "seatbelt", &["/bin/bash", "-c", &connect], before)
+    }
+
+    fn run_job(
+        &self,
+        id: &str,
+        commit: &str,
+        sandbox: &str,
+        command: &[&str],
+        before: impl FnOnce(),
+    ) -> serde_json::Value {
         let jobs = self.0.join("jobs");
         let jobs = jobs.to_str().unwrap();
-        let connect = format!("exec 3<>/dev/tcp/127.0.0.1/{port} && echo reached");
         let request = serde_json::json!({
             "id": id, "repo": "demo", "commit": commit, "memory": "256M", "time": "60", "airgapped": "off",
-            "command": ["/bin/bash", "-c", connect],
+            "command": command,
         });
         let sent = self.ragon(
             &["server", "job", "submit", "--jobs-dir", jobs],
@@ -108,7 +120,7 @@ impl Node {
                 "--jobs-dir",
                 jobs,
                 "--sandbox",
-                "seatbelt",
+                sandbox,
                 id,
             ],
             "",
@@ -188,4 +200,14 @@ fn a_waiting_job_starts_at_the_level_admin_set_meanwhile() {
     let record = node.job("20261226-0100-004", &commit, port, || {});
     assert_eq!(record["status"], "done", "{record}");
     assert!(arrived());
+
+    // Exercise mode selection through the same launcher and Admin policy with an inert command.
+    let ordinary = node.run_job("20261226-0100-005", &commit, "none", &["/usr/bin/true"], || {});
+    assert_eq!(ordinary["status"], "done", "{ordinary}");
+    assert_eq!(ordinary["sandbox"], "none", "{ordinary}");
+    let restricted = node.run_job("20261226-0100-006", &commit, "none", &["/usr/bin/true"], || {
+        node.admin_sets("on");
+    });
+    assert_eq!(restricted["status"], "refused", "{restricted}");
+    assert_eq!(restricted["airgapped"], "on", "{restricted}");
 }
