@@ -374,12 +374,23 @@ class WindowsServiceManager:
             if (above / name).is_dir():
                 shutil.rmtree(above / name)
 
-    def healthy(self) -> bool:
-        """Report whether SCM currently sees the local stage running."""
+    def process(self) -> int:
+        """The process id of the running service, which every start changes; 0 while it does not run.
+
+        Raises:
+            OSError: The service manager did not say.
+        """
         result = self._powershell(
-            "check health of", _SERVICE + "[Console]::WriteLine($service.Status.ToString())"
+            "check health of",
+            "$ErrorActionPreference = 'Stop'; $service = Get-CimInstance -ClassName Win32_Service "
+            f"-Filter 'Name=''{SERVICE_NAME}'''; "
+            f"if ($service.State -eq '{_RUNNING}') {{ [Console]::WriteLine($service.ProcessId) }} "
+            "else { [Console]::WriteLine(0) }",
         )
-        return result.stdout.strip() == _RUNNING
+        said = result.stdout.strip()
+        if not said.isdecimal():
+            raise OSError(f"Could not read the process of Windows service {SERVICE_NAME}.")
+        return int(said)
 
     def _transition(self, operation: str, verb: str, target: str) -> None:
         pending = f"{verb}Pending"

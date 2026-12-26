@@ -756,11 +756,12 @@ class AdvisorService:
                 if not stage.ours():
                     self.say(f"{self._not_ours(stage)} {WITHOUT_ADVICE}")
                     return 1
-                running = manager.healthy()
+                process = manager.process()
                 whole = InstalledStage(self.env.root, stage.state.program).record()
                 if OwnStage(self.env.root, manager).registered == stage.registered:
-                    said = WindowsPairFiles(manager).health() if running else ("", "")
-                    return self._say_windows(stage.state, running, said, whole is not None)
+                    pair = WindowsPairFiles(manager)
+                    said = pair.health(stage.state, process) if process else ("", "")
+                    return self._say_windows(stage.state, process != 0, said, whole is not None)
         except OSError as error:
             self.say(f"❌ {error} {WITHOUT_ADVICE}")
             return 1
