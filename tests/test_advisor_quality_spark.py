@@ -470,7 +470,7 @@ def test_a_lost_network(pair: Spark) -> None:
     assert len(links) == 2
     for pid in links:
         os.kill(pid, signal.SIGSTOP)
-    pair.back(40)
+    pair.back(20)  # long before the hold's own end
     before = set(pair.kept())
     made = {row["prompt_id"] for row in records.rows(pair.root / "spark0/quality/answers.jsonl")}
     assert before <= made

@@ -65,7 +65,7 @@ python3 verdict.py night
 | What is seen | What to do |
 |---|---|
 | `did not arrive whole`, or OPEN with `is not taken` | `run.py fetch BLOCK` copies the records again |
-| the controlling host stopped during a block | nothing at once: the boxes end the block and give their locks back by themselves. Then `run.py mend` and `run.py fetch BLOCK`; the block's answers do not count and are asked again |
+| the controlling host stopped during a block | nothing at once: the boxes end the block and give their locks back by themselves. Then `run.py fetch BLOCK`. The block counts like any other when both boxes ended it whole; the answers of a program that was killed do not count and are asked again |
 | OPEN with `ledger.jsonl` and a cut last line | `run.py mend` moves the cut line to `records/ledger.torn`. A damaged line in the middle is a FAIL and is not mended |
 | `the last reading of the pack` was bad | repair the pack, then `run.py pack TAG` again |
 | `stage 0 refused` | the box has too little memory free; nothing is lost |
