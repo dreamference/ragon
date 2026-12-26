@@ -145,6 +145,8 @@ def session(ragon, model) -> Iterator[Session]:
                 lambda: ">_ Ragon" in started.text() and "\u203a" in started.text(), "composer", 120
             )
             started.pause(3)
+            # The trust question shows both marks too, and would take what a test types.
+            assert "Trust this folder?" not in started.text(), started.text()
             yield started
         finally:
             started.child.terminate(force=True)
@@ -177,8 +179,12 @@ def test_airgapped_on_cuts_the_network_of_the_next_command_and_off_gives_it_back
 def test_airgapped_alone_shows_the_level_in_force(session):
     session.submit("/airgapped")
     session.shows("Airgapped: off (default)")
-    session.shows("Change: /airgapped on (this session) or /airgapped default on (new sessions).")
-    if sys.platform != "darwin":
+    if sys.platform == "darwin":
+        session.shows("Change: ragon airgapped default <level>, then restart ragon (on macOS")
+    else:
+        session.shows(
+            "Change: /airgapped on (this session) or /airgapped default on (new sessions)."
+        )
         session.submit("/airgapped on")
         session.shows("Airgapped: on for this session")
         session.submit("/airgapped")
