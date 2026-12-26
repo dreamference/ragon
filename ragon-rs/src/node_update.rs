@@ -342,9 +342,11 @@ enum AdvisorDown {
 /// How often and how long apart its state is read: 60 s in all.
 const ADVISOR_LOOKS: usize = 240;
 const ADVISOR_PAUSE: Duration = Duration::from_millis(250);
-/// In so many looks in a row it runs, before it counts as started: one that fails at its start is
-/// `running` for a moment.
-const ADVISOR_HOLDS: usize = 4;
+/// So long it runs without a break before it counts as started: the service manager calls a service
+/// that fails at its start `running` until it has ended.
+const ADVISOR_STAYS: Duration = Duration::from_secs(5);
+/// The looks at which that time has passed; the first one starts it.
+const ADVISOR_HOLDS: usize = (ADVISOR_STAYS.as_millis() / ADVISOR_PAUSE.as_millis()) as usize + 1;
 
 /// Starts the Advisor's service unless it runs, and waits until it does.
 fn advisor_back(host: &dyn NodeHost) -> Result<(), AdvisorDown> {
@@ -1494,7 +1496,10 @@ mod tests {
 
     #[test]
     fn an_advisor_that_ends_after_its_start_was_accepted_is_said_to_be_stopped() {
+        let ended_at = |looks: usize| [vec![Some("running"); looks], vec![Some("stopped")]].concat();
         for (name, states) in [
+            // At the last look of the time it has to stay up.
+            ("advisor-ends-at-the-end", ended_at(ADVISOR_HOLDS - 1)),
             ("advisor-ends", vec![Some("start_pending"), Some("stopped")]),
             ("advisor-ends-late", vec![Some("running"), Some("running"), Some("stopped")]),
             // A second after it said it runs, as the service of tests/windows/web-page-native.ps1 does.
@@ -1507,6 +1512,16 @@ mod tests {
             assert_eq!(end.advisor, Some("stopped"));
             assert!(end.message.ends_with(&format!("the Advisor is stopped (it was started and ended again): start it with {LOCAL}")), "{}", end.message);
         }
+    }
+
+    #[test]
+    fn an_advisor_that_ran_for_the_whole_time_is_started() {
+        assert_eq!(ADVISOR_PAUSE * (ADVISOR_HOLDS as u32 - 1), ADVISOR_STAYS);
+        let end = ending("advisor-stays", Some("running"), |host| {
+            host.failing_starts = vec![1];
+            host.advisor_start = Some([vec![Some("running"); ADVISOR_HOLDS], vec![Some("stopped")]].concat());
+        });
+        assert_eq!(end.message, "not healthy; the Advisor was started again");
     }
 
     #[test]
