@@ -43,9 +43,11 @@ from dreamference.remote.remote_box import (
     SSHD_DROP_IN,
     RemoteBox,
 )
+from dreamference.remote.remote_hooks_record import RemoteHooksRecord
 from dreamference.remote.remote_proxy_header import ProxyHeader
 from dreamference.remote.remote_public_box_log import LOG_DAYS, LOG_SOCKET, PublicBoxLog
 from dreamference.remote.remote_public_route_error import PublicRouteError
+from dreamference.remote.remote_record_error import RemoteRecordError
 from dreamference.remote.remote_settings import (
     BOX_HOOKS_TUNNEL_PORT,
     BOX_PUBLIC_KEYS,
@@ -630,7 +632,7 @@ echo {PUBLIC_REMOVED_MARK}
         """
         try:
             secret = cls.new_route_secret()
-            hooks_name = (RemoteSettings.read() or {}).get("hooks_name") or None
+            hooks_name = RemoteHooksRecord.box_name(RemoteSettings.read())
             if hooks_name and cls.server_name(public_name) == cls.server_name(hooks_name):
                 raise PublicRouteError(
                     "the public name must differ from the hooks name: the public name would take over the hooks route"
@@ -642,7 +644,7 @@ echo {PUBLIC_REMOVED_MARK}
                     "the installed tunnel does not forward the hooks port "
                     f"{BOX_HOOKS_TUNNEL_PORT}. Run `ragon-admin remote hooks on` again to migrate it, then retry."
                 )
-        except PublicRouteError as error:
+        except (PublicRouteError, RemoteRecordError) as error:
             LOG.error(f"❌ Not setting up the public route: {error}")
             return False
         from dreamference.remote.remote_access import RemoteAccess

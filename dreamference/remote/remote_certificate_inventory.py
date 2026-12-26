@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives import hashes
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
+from dreamference.remote.remote_record_error import RemoteRecordError
 from dreamference.remote.remote_relay_certificate import DNS_LABEL, MAX_NAME, RemoteRelayCertificate
 from dreamference.remote.remote_settings import RemoteSettings
 from dreamference.vllm_server.model_gate_tls import CA_CERT, SERVER_CERT, ModelGateTls
@@ -82,9 +83,12 @@ class RemoteCertificateInventory:
 
     @classmethod
     def _remote_rows(cls, node_id: str, rows: dict[str, CertificateRow]) -> None:
-        record = RemoteSettings.read()
+        state, reason, record = "not_configured", "remote_access_not_configured", None
+        try:
+            record = RemoteSettings.read()
+        except RemoteRecordError:
+            state, reason = "unavailable", "remote_settings_unavailable"
         if record is None:
-            state, reason = cls._missing_remote_settings()
             for service in REMOTE_SERVICES:
                 rows[service].update(state=state, reason=reason)
             return
@@ -145,16 +149,6 @@ class RemoteCertificateInventory:
             and len(name) <= MAX_NAME
             and all(DNS_LABEL.fullmatch(label) for label in name.split("."))
         )
-
-    @classmethod
-    def _missing_remote_settings(cls) -> tuple[str, str]:
-        try:
-            RemoteSettings.path("remote.json").lstat()
-        except FileNotFoundError:
-            return "not_configured", "remote_access_not_configured"
-        except OSError:
-            return "unavailable", "remote_settings_unavailable"
-        return "unavailable", "remote_settings_unavailable"
 
     @classmethod
     def _overlay_issuer(cls, dns_name: str) -> x509.Certificate | None:

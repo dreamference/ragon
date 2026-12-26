@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.node.service_key import set_windows_acl
+from dreamference.remote.remote_record_error import RemoteRecordError
 
 NETBIRD_VERSION: Final[str] = "0.80.0"
 
@@ -168,13 +169,57 @@ class RemoteSettings:
         """Reads `remote.json`.
 
         Returns:
-            Optional[Dict[str, Any]]: `remote.json`, or None when remote access is not set up.
+            Optional[Dict[str, Any]]: `remote.json`, or None when there is none: remote access is
+            not set up.
+
+        Raises:
+            RemoteRecordError: It is there and is unreadable, broken or without the box's name.
+        """
+        value = cls.read_object("remote.json")
+        if value is not None and not (isinstance(value.get("dns_name"), str) and value["dns_name"]):
+            raise RemoteRecordError("remote.json cannot be read: it names no box")
+        return value
+
+    @classmethod
+    def read_if_usable(cls) -> dict[str, Any] | None:
+        """`remote.json` for a reader that does the same without one and changes nothing by it.
+
+        Returns:
+            Optional[Dict[str, Any]]: `remote.json`, or None when it is absent or cannot be used.
         """
         try:
-            value = json.loads(cls.path("remote.json").read_text())
-        except (OSError, ValueError):
+            return cls.read()
+        except RemoteRecordError:
             return None
-        return value if isinstance(value, dict) and value.get("dns_name") else None
+
+    @classmethod
+    def read_object(cls, name: str) -> dict[str, Any] | None:
+        """The one reader of a JSON record under the folder: it tells an absent file from a bad one.
+
+        Args:
+            name: The path under the folder.
+
+        Returns:
+            Optional[Dict[str, Any]]: The object, or None when there is no such file.
+
+        Raises:
+            RemoteRecordError: The file is there and cannot be read, or holds no JSON object.
+        """
+        path = cls.path(name)
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError as error:
+            if path.is_symlink():
+                raise RemoteRecordError(f"{name} cannot be read: it is a broken link") from error
+            return None
+        except OSError as error:
+            reason = error.strerror or type(error).__name__
+            raise RemoteRecordError(f"{name} cannot be read: {reason}") from error
+        except (ValueError, RecursionError) as error:
+            raise RemoteRecordError(f"{name} cannot be read: it is not JSON") from error
+        if not isinstance(value, dict):
+            raise RemoteRecordError(f"{name} cannot be read: it is not a record")
+        return value
 
     @classmethod
     def write(cls, record: dict[str, Any]) -> None:

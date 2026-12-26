@@ -239,7 +239,7 @@ class SecondaryPairing:
         """The name under which a primary on another network reaches this node, if it has one."""
         from dreamference.remote.remote_settings import RemoteSettings
 
-        return RemoteSettings.held_overlay_name(node_id, RemoteSettings.read()) or ""
+        return RemoteSettings.held_overlay_name(node_id, RemoteSettings.read_if_usable()) or ""
 
     @classmethod
     def _choose(cls, primaries: list[dict[str, str]]) -> Choice | None:

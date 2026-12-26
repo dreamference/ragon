@@ -249,7 +249,7 @@ class RemoteRelayCertificate:
             return False
         if cls._point_management(record["dns_name"]):
             return True
-        cls.off(RemoteSettings.read() or record)
+        cls.off(RemoteSettings.read_if_usable() or record)
         return False
 
     @classmethod

@@ -9,6 +9,7 @@ from dreamference.node.node_settings import NodeSettings
 from dreamference.remote.remote_access import RemoteAccess
 from dreamference.remote.remote_box import RemoteBox
 from dreamference.remote.remote_hooks import RemoteHooks
+from dreamference.remote.remote_hooks_record import RemoteHooksRecord
 from dreamference.remote.remote_public_record import RemotePublicRecord
 from dreamference.remote.remote_public_route import RemotePublicRoute
 from dreamference.remote.remote_public_route_error import PublicRouteError
@@ -16,6 +17,7 @@ from dreamference.remote.remote_public_route_record import PublicRouteRecord
 from dreamference.remote.remote_public_web_settings import PublicWebSettings
 from dreamference.remote.remote_public_web_switch import PublicWebSwitch
 from dreamference.remote.remote_public_web_tunnel import PublicWebTunnel
+from dreamference.remote.remote_record_error import RemoteRecordError
 from dreamference.remote.remote_settings import RemoteSettings
 from dreamference.remote.remote_tunnel import RemoteTunnel
 
@@ -58,6 +60,7 @@ class RemotePublicSetup:
         return RemoteAccess.ssh_destination_problem(destination) if destination else None
 
     @classmethod
+    @RemoteRecordError.said
     def setup(
         cls,
         public_name: str,
@@ -85,6 +88,7 @@ class RemotePublicSetup:
         if target is None:
             return 1
         control, destination = target
+        RemoteHooksRecord.box_name(RemoteSettings.read())  # before the box is asked anything
         problem, host_key = cls._refusal(public_name, control, destination), None
         if problem is None and RemoteSettings.read() is None:
             # `remote setup` checked its own box and pinned its key; this box is new to the node.
@@ -114,6 +118,7 @@ class RemotePublicSetup:
         return None
 
     @classmethod
+    @RemoteRecordError.said
     def remove(cls, yes: bool = False, box_gone: bool = False) -> int:
         """Takes the route off the box and forgets it.
 
@@ -128,6 +133,8 @@ class RemotePublicSetup:
         if route is None:
             print("No public route is set up.")
             return 0
+        if not box_gone:  # what the box is given back below: said before anything is taken away
+            RemoteHooksRecord.box_name(RemoteSettings.read())
         if not yes and not RemoteAccess._confirm(f"Take the public route off {route.box}?"):
             print("Nothing changed.")
             return 1
@@ -143,14 +150,13 @@ class RemotePublicSetup:
             return 1
         RemotePublicRecord.forget()
         RemotePublicRoute.route_secret_path().unlink(missing_ok=True)
-        remote = RemoteSettings.read()
+        remote = None if box_gone else RemoteSettings.read()
         # The box went back to its files from before the route: give it today's, so a hooks name or a
         # relay that came after the route stays.
         if (
-            not box_gone
-            and remote is not None
+            remote is not None
             and remote["dns_name"] == route.box
-            and not RemoteHooks.update_box(remote, remote.get("hooks_name") or None)
+            and not RemoteHooks.update_box(remote, RemoteHooksRecord.box_name(remote))
         ):
             print(
                 f"❌ The public route is off {route.box}, but remote access was not restored "

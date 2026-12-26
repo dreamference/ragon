@@ -2028,6 +2028,8 @@ class DreamferenceCLIController:
         facts = RemoteAccess.summary()
         if not facts.get("set_up"):
             return ""
+        if facts.get("problem"):
+            return f"❌ {facts['problem']}"
         if facts.get("box_only"):
             return f"{facts['dns_name']} (box only: ragon-admin remote status)"
         return f"{facts['dns_name']}, {facts.get('overlay_name')}, tunnel {facts['tunnel']}"

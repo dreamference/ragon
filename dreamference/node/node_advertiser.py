@@ -581,7 +581,7 @@ class NodeAdvertiser:
         """
         from dreamference.remote.remote_settings import RemoteSettings
 
-        record = RemoteSettings.read()
+        record = RemoteSettings.read_if_usable()
         return record.get("overlay_name") if record else None
 
     @classmethod

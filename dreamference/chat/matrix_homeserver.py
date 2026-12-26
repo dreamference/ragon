@@ -236,7 +236,7 @@ class MatrixHomeserver:
         from dreamference.remote.remote_settings import RemoteSettings
 
         node_id = NodeIdentity.read()
-        if not node_id or not RemoteSettings.read():
+        if not node_id or not RemoteSettings.read_if_usable():
             return None
         return RemoteSettings.overlay_name(node_id)
 

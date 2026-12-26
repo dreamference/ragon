@@ -80,7 +80,9 @@ class ModelGateTls:
         from dreamference.node.node_identity import NodeIdentity
         from dreamference.remote.remote_settings import RemoteSettings
 
-        return RemoteSettings.held_overlay_name(NodeIdentity.read(), RemoteSettings.read())
+        return RemoteSettings.held_overlay_name(
+            NodeIdentity.read(), RemoteSettings.read_if_usable()
+        )
 
     @classmethod
     def ensure(cls, directory: Path | None = None, names: list[str] | None = None) -> Path:

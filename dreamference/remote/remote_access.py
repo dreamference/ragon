@@ -34,9 +34,11 @@ from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_enrolment import OLDER_CLIENT, RemoteEnrolment
 from dreamference.remote.remote_hooks import RECORD_KEY as HOOKS_RECORD_KEY
 from dreamference.remote.remote_hooks import RemoteHooks
+from dreamference.remote.remote_hooks_record import RemoteHooksRecord
 from dreamference.remote.remote_join_script import RemoteJoinScript
 from dreamference.remote.remote_node_peer import RemoteNodePeer
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
+from dreamference.remote.remote_record_error import RemoteRecordError
 from dreamference.remote.remote_relay_certificate import (
     DNS_LABEL,
     RECORD_KEYS,
@@ -176,6 +178,7 @@ class RemoteAccess:
         ]
 
     @classmethod
+    @RemoteRecordError.said
     def setup(
         cls,
         dns_name: str,
@@ -242,11 +245,20 @@ class RemoteAccess:
             if not RemoteHooks.close_before_switch(existing, run["dns_name"]):
                 return 1
             run["existing"] = RemoteSettings.read()
-        elif existing and existing.get(HOOKS_RECORD_KEY) and RemoteHooks.stays_closed(existing):
-            print(
-                f"⚠️  The hooks name {existing[HOOKS_RECORD_KEY]} was closed and stays closed: "
-                f"{RemoteHooks.reopen_hint(existing)}."
-            )
+        elif existing:
+            held = RemoteHooksRecord.of(existing)
+            if held.fault:
+                print(
+                    f"❌ {held.fault}, so nothing was set up: run `ragon-admin remote hooks off`, "
+                    "then the setup again."
+                )
+                return 1
+            if held.name and RemoteHooks.stays_closed(existing):
+                print(
+                    f"⚠️  The hooks name {held.name} was closed and stays closed: "
+                    f"{RemoteHooks.reopen_hint(existing)}."
+                )
+        run[HOOKS_RECORD_KEY] = cls._hooks_name(run)  # judged once, before the box changes
         if not cls._stage_certificates(run):
             return 1
         if box_only:
@@ -472,12 +484,13 @@ class RemoteAccess:
     @staticmethod
     def _hooks_name(run: dict[str, Any]) -> str | None:
         """The hooks name that is open on this same box, which a rerun must keep open."""
+        if HOOKS_RECORD_KEY in run:
+            return run[HOOKS_RECORD_KEY]
         existing = run.get("existing") or {}
-        name = existing.get(HOOKS_RECORD_KEY)
+        name = RemoteHooksRecord.of(existing).name
         if (
-            existing.get("dns_name") != run["dns_name"]
-            or not isinstance(name, str)
-            or not name
+            name is None
+            or existing.get("dns_name") != run["dns_name"]
             or RemoteHooks.stays_closed(existing)
         ):
             return None
@@ -501,7 +514,7 @@ class RemoteAccess:
         old = existing or {}
         carried = {key: old[key] for key in ("public_certificate", *RECORD_KEYS) if old.get(key)}
         if old.get("dns_name") == dns_name:
-            carried |= {key: old[key] for key in (HOOKS_RECORD_KEY, HOOKS_JOURNAL) if old.get(key)}
+            carried |= {key: old[key] for key in (HOOKS_RECORD_KEY, HOOKS_JOURNAL) if key in old}
         return carried
 
     @classmethod
@@ -845,6 +858,7 @@ class RemoteAccess:
     # -- status, peers, revoke --------------------------------------------------------------------
 
     @classmethod
+    @RemoteRecordError.said
     def status(cls) -> int:
         """Prints the tunnel's state, the box's units, the CA's expiry and the peers.
 
@@ -970,6 +984,7 @@ class RemoteAccess:
     # -- the public certificate (spec §15) ---------------------------------------------------------
 
     @classmethod
+    @RemoteRecordError.said
     def certificate_issue(cls, staging: bool = False) -> int:
         """Gets the public certificate for the box's name and puts it in front of the control plane.
 
@@ -1022,6 +1037,7 @@ class RemoteAccess:
         return 0
 
     @classmethod
+    @RemoteRecordError.said
     def certificate_renew(cls) -> int:
         """Renews the public certificates when due; each restarts only what it must.
 
@@ -1036,9 +1052,6 @@ class RemoteAccess:
         failed = False
         with RemoteHooks.lock():
             record = RemoteSettings.read()
-            if record is None and RemoteSettings.path("remote.json").exists():
-                print("❌ remote.json cannot be read, so the renewal is not confirmed.")
-                return 1
             if record is not None and RemoteHooks.open_without_name(record):
                 print(
                     "❌ remote.json has a hooks cleanup record but no hooks name, or one of them is "
@@ -1094,6 +1107,7 @@ class RemoteAccess:
         return True
 
     @classmethod
+    @RemoteRecordError.said
     def certificate_relay(cls, staging: bool = False, name: str | None = None) -> int:
         """Gives the relay a public certificate under a name of its own (spec §15.5).
 
@@ -1171,6 +1185,7 @@ class RemoteAccess:
         return 0
 
     @classmethod
+    @RemoteRecordError.said
     def certificate_relay_off(cls) -> int:
         """Puts the node CA's certificate and the box's name back on the relay.
 
@@ -1193,6 +1208,7 @@ class RemoteAccess:
         return 0
 
     @classmethod
+    @RemoteRecordError.said
     def certificate_off(cls) -> int:
         """Puts the node CA's certificate back in front of the control plane, and stops renewing.
 
@@ -1317,6 +1333,7 @@ class RemoteAccess:
         ]
 
     @classmethod
+    @RemoteRecordError.said
     def peers(cls) -> int:
         """Lists the enrolled peers.
 
@@ -1339,6 +1356,7 @@ class RemoteAccess:
         return 0
 
     @classmethod
+    @RemoteRecordError.said
     def revoke(cls, name: str) -> int:
         """Deletes a peer.
 
@@ -1492,6 +1510,7 @@ class RemoteAccess:
         return None
 
     @classmethod
+    @RemoteRecordError.said
     def bundle_file(
         cls,
         path: str,
@@ -1573,6 +1592,7 @@ class RemoteAccess:
         return 0
 
     @classmethod
+    @RemoteRecordError.said
     def code(cls) -> int:
         """Prints a code and waits, on the LAN, for one client to enrol with it.
 
@@ -1642,6 +1662,7 @@ class RemoteAccess:
         return True
 
     @classmethod
+    @RemoteRecordError.said
     def remove(cls, purge: bool = False, yes: bool = False) -> int:
         """Removes the box's units and files and the tunnel.
 
@@ -1654,7 +1675,18 @@ class RemoteAccess:
         Returns:
             int: The exit status.
         """
-        record = RemoteSettings.read()
+        record, left = None, []
+        try:
+            record = RemoteSettings.read()
+        except RemoteRecordError as error:
+            print(f"❌ {error}.")
+            if not purge:
+                print(
+                    "Nothing changed: repair or restore it. `--purge` goes on without it and leaves "
+                    "the box as it is."
+                )
+                return 1
+            left = ["what remote.json names: the box, the hooks name, the node's own peer"]
         if record is None and not RemoteSettings.folder().exists():
             print("Remote access is not set up.")
             return 0
@@ -1671,7 +1703,8 @@ class RemoteAccess:
             status = 1
         RemoteTunnel.remove()
         if purge:
-            left = [] if RemoteControlPlane.stop() else ["the control plane's container"]
+            if not RemoteControlPlane.stop():
+                left.append("the control plane's container")
             RemoteControlPlane.remove_proxy()
             RemotePublicCertificate.remove_timer()
             enrolled = bool(
@@ -1705,7 +1738,10 @@ class RemoteAccess:
             Dict[str, Any]: For `ragon-admin status` and the audit: whether it is set up, the box,
             the overlay name and the tunnel's state.
         """
-        record = RemoteSettings.read()
+        try:
+            record = RemoteSettings.read()
+        except RemoteRecordError as error:
+            return {"set_up": True, "problem": str(error)}
         if record is None:
             return {"set_up": False}
         return {

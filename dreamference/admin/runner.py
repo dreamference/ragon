@@ -4427,9 +4427,13 @@ class AdminRunner:
     def remote_status_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`remote.status`: structured remote box, overlay, certificate, and peer health."""
         del inputs
+        from dreamference.remote.remote_record_error import RemoteRecordError
         from dreamference.remote.remote_settings import RemoteSettings
 
-        record = RemoteSettings.read()
+        try:
+            record = RemoteSettings.read()
+        except RemoteRecordError as error:
+            return {"ok": False, "summary": f"{error}.", "fields": {}}
         if record is None:
             return {
                 "summary": "Remote access is not set up.",
@@ -4447,9 +4451,13 @@ class AdminRunner:
         del inputs
         from dreamference.remote.remote_access import RemoteAccess
         from dreamference.remote.remote_control_plane import RemoteControlPlane
+        from dreamference.remote.remote_record_error import RemoteRecordError
         from dreamference.remote.remote_settings import RemoteSettings
 
-        record = RemoteSettings.read()
+        try:
+            record = RemoteSettings.read()
+        except RemoteRecordError as error:
+            return {"ok": False, "summary": f"{error}.", "fields": {}}
         token = RemoteSettings.read_private("admin-token")
         if record is None or not token:
             return {

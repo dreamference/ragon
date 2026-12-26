@@ -20,6 +20,7 @@ from typing import Any, Final, TypeGuard
 from dreamference.accounts.accounts_store import PASSWORD_OK, AccountsStore
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_store import PublicWebStore
+from dreamference.remote.remote_record_error import RemoteRecordError
 
 MIN_PASSWORD_CHARS: Final[int] = 12  # ragon-rs/web/src/public_signin.rs MIN_PASSWORD_CHARS
 NOBODY: Final[str] = (
@@ -82,7 +83,11 @@ class PublicWebAccounts:
 
     @classmethod
     def _json(cls, path: Path) -> object:
-        """The file's JSON; `NO_JSON` where `ragon web` finds none either; None when that is unsure."""
+        """The file's JSON; `NO_JSON` where `ragon web` finds none either; None when that is unsure.
+
+        Raises:
+            RemoteRecordError: The file is there and could not be read now: `ragon web` may read it.
+        """
 
         def refuse(constant: str) -> None:
             raise ValueError(constant)  # NaN and Infinity, which are no JSON for `ragon web`
@@ -103,7 +108,12 @@ class PublicWebAccounts:
                 parse_int=whole,
                 object_pairs_hook=members,
             )
-        except (OSError, ValueError):
+        except FileNotFoundError:
+            return NO_JSON
+        except OSError as error:
+            reason = error.strerror or type(error).__name__
+            raise RemoteRecordError(f"{path.name} cannot be read: {reason}") from error
+        except ValueError:
             return NO_JSON
         except RecursionError:
             return None
@@ -118,6 +128,9 @@ class PublicWebAccounts:
         it puts into a JSON pointer. An id with a character that means something there, or a file the
         two JSON readers may not agree on, is refused here instead of read by the same rules. Both
         are held to ragon-rs/web/vectors/served-account.json.
+
+        Raises:
+            RemoteRecordError: One of the two files is there and could not be read.
         """
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".ragon")
         served = cls._json(home / "web" / "served-account.json")
@@ -149,6 +162,8 @@ class PublicWebAccounts:
                 accounts.db.close()
         except (OSError, sqlite3.Error, PublicRouteError):
             return UNREADABLE
+        except RemoteRecordError as error:
+            return f"{error}, so the account this node's web page serves is not known."
 
     def _refusal(
         self, able: dict[str, dict[str, Any]], barred: set[str], served: str | None

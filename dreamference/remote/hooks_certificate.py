@@ -3,10 +3,11 @@
 from http import HTTPMethod
 from typing import Any, Final
 
+from dreamference.remote.remote_hooks_record import CLEANUP_KEY, RECORD_KINDS, RemoteHooksRecord
 from dreamference.remote.remote_public_certificate import HTTP_OK, RemotePublicCertificate
 from dreamference.remote.remote_settings import RemoteSettings
 
-JOURNAL: Final[str] = "hooks_cleanup"
+JOURNAL: Final[str] = CLEANUP_KEY
 MAX_RECORDS: Final[int] = 100
 RECORD_LIST: Final[str] = "/dns_records?"
 DATA: Final[str] = "data"
@@ -23,8 +24,8 @@ class HooksCertificate(RemotePublicCertificate):
         cls, method: str, path: str, body: dict[str, Any] | None = None
     ) -> tuple[int, dict[str, Any]]:
         if method == HTTPMethod.POST:
-            journal = (RemoteSettings.read() or {}).get(JOURNAL)
-            if not journal or not body or body.get("name") != journal.get("name"):
+            journal = RemoteHooksRecord.of(RemoteSettings.read()).cleanup
+            if journal is None or not body or body.get("name") != journal["name"]:
                 return 0, {}
             body = {**body, "comment": journal["marker"]}
         status, response = super()._cloudflare(method, path, body)
@@ -44,14 +45,17 @@ class HooksCertificate(RemotePublicCertificate):
     @classmethod
     def _delete_record(cls, zone: str, record: dict[str, Any]) -> int:
         settings = RemoteSettings.read() or {}
-        journal = settings.get(JOURNAL)
-        if not journal or record.get("name") != journal["name"]:
+        journal = RemoteHooksRecord.of(settings).cleanup
+        if journal is None or record.get("name") != journal["name"]:
             return 0
         if record.get("comment") != journal["marker"]:
             removed = journal["removed"]
             if record["id"] not in removed and len(removed) >= MAX_RECORDS:
                 return 0
-            removed[record["id"]] = cls._payload(record)
+            payload = cls._payload(record)
+            if not RemoteHooksRecord.restorable(payload, journal["name"]):
+                return 0  # deleted, it could not be put back
+            removed[record["id"]] = payload
             RemoteSettings.write(settings)
         return super()._delete_record(zone, record)
 
@@ -70,7 +74,7 @@ class HooksCertificate(RemotePublicCertificate):
         zone = cls.zone_id(name)
         if zone is None or journal.get("name") != name:
             return False
-        for kind in ("A", "AAAA", "CAA"):
+        for kind in RECORD_KINDS:
             records = RemoteRelayCertificate._records(zone, name, kind, cls)
             if records is None:
                 return False

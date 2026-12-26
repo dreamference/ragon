@@ -505,15 +505,19 @@ class RemotePublicCertificate:
             dns_name: A DNS name.
 
         Returns:
-            Optional[str]: The zone's id, or None.
+            Optional[str]: The zone's id, or None; also None when a zone on the way could not be
+            read, since the name's records may be in that one and not in its parent's.
         """
         labels = dns_name.strip(".").lower().split(".")
         for start in range(len(labels) - 1):
             name = ".".join(labels[start:])
             status, body = cls._cloudflare("GET", f"/zones?name={urllib.parse.quote(name)}")
             zones = body.get("result") if status == HTTP_OK else None
-            if isinstance(zones, list) and zones:
-                return str(zones[0].get("id")) if isinstance(zones[0], dict) else None
+            if not isinstance(zones, list):
+                return None
+            if zones:
+                found = zones[0].get("id") if isinstance(zones[0], dict) else None
+                return found if isinstance(found, str) and found else None
         return None
 
     @classmethod
