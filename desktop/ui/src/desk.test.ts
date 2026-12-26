@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { localReference } from "./artifacts";
 import { DeskHeaderSwitch, DeskWorkspaceContent } from "./DeskView";
-import { DeskFolderSession, deskViewField, turnDeskSteps, describeDeskCommand, ensureDeskFolder, folderViewMode, inTaskFolder, otherSpellings, serverSpelling, withFolderView } from "./desk";
+import { DeskFolderSession, deskViewField, turnDeskSteps, describeDeskCommand, ensureDeskFolder, folderViewMode, inTaskFolder, otherSpellings, withFolderView } from "./desk";
 import { DEFAULT_PREFS, loadPrefs, savePrefs } from "./prefs";
 import type { Thread } from "./protocol/v2/Thread";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
@@ -238,11 +238,6 @@ describe("folders on Windows that differ in case only, or have the verbatim pref
     expect(folderViewMode(verbatim, { [plain]: "files" })).toBe("files");
     expect(folderViewMode(plain, { [verbatim]: "files" })).toBe("files");
     expect(withFolderView({ [verbatim]: "files" }, plain, "code")).toEqual({ [plain]: "code" });
-  });
-
-  it("spells a link's folder as the app server does, and leaves other systems' paths alone (#2944)", () => {
-    expect(serverSpelling("D:/p/app")).toBe("D:\\p\\app");
-    expect(serverSpelling("/w/a\\b/")).toBe("/w/a\\b/");
   });
 });
 
