@@ -17,7 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
-import { MessagePrompts, askRoot, browserStatusIn, browserSwitchableIn, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
+import { MessagePrompts, askRoot, browserStatusIn, browserSwitchableIn, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type ServerInstance, type Upload } from "./ask";
 import { deskShellPath, openerFolder } from "./desk-path";
 import { ApprovalPolicies } from "./approval-policies";
 import { BusyTracker, HeartbeatTurns, approvalReviewConfig, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
@@ -442,7 +442,7 @@ export class AppServer {
     const opener = openerFolder(message, POLICY.threadOpeners);
     const desk = opener ? await deskShellPath(launch.ragon, opener.cwd, opener.view, launch.env) : null;
     const deskPaths = new Map<string, string>(opener && desk ? [[opener.cwd, desk]] : []);
-    const prompts = new MessagePrompts(root, prompt, on, deskPaths, home ? browserSwitchableIn(home, this.child?.pid) : false);
+    const prompts = new MessagePrompts(root, prompt, on, deskPaths, home ? browserSwitchableIn(home, this.instance()) : false);
     const vetted = vetOutgoing(message, this.pending, prompts);
     const child = this.child;
     if (!child || !child.running) throw new Error("the agent's server is not running");
@@ -485,10 +485,16 @@ export class AppServer {
     if (method === "initialized" && !("id" in vetted)) this.initialized = true;
   }
 
+  /** The server that runs now, as its records name it. */
+  private instance(): ServerInstance | null {
+    const pid = this.child?.pid;
+    return pid === undefined ? null : { pid, instance: "" };
+  }
+
   /** Browser use as this server has it: its own record, and the chats it was switched on for. */
   browserStatus(): BrowserStatus {
     const home = codexHome();
-    return { ...browserStatusIn(home ?? "", home ? this.child?.pid : undefined), chats: [...this.browserChats] };
+    return { ...browserStatusIn(home ?? "", home ? this.instance() : null), chats: [...this.browserChats] };
   }
 
   /** Writes an attachment into an Ask thread's folder; answers where it landed. */

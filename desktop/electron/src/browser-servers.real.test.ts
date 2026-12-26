@@ -3,6 +3,7 @@
 // for that chat, whichever other servers start or end beside it. What counts is what the model is
 // offered: the tools in the request the stand-in model server gets.
 // Skipped where there is no `ragon` (RAGON_REAL_BIN or PATH), unless RAGON_REQUIRE_REAL=1.
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -10,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { startStub, type Stub } from "../e2e/real-stub";
 import { ChildProcess } from "../../shared/server";
+import { browserStatusIn } from "./ask";
 import { realRagon, withCleanHome } from "./real-ragon";
 import { AppServer } from "./server";
 
@@ -17,6 +19,10 @@ const ragon = realRagon();
 // Where no browser can be driven nothing is offered (#2857).
 const DRIVES = process.platform !== "win32";
 const CLIENT = { clientInfo: { name: "browser-servers-test", title: null, version: "0" }, capabilities: { experimentalApi: true, requestAttestation: false } };
+
+/** Runs a command as process 1 of a new process namespace; not every Linux lets a user make one. */
+const NAMESPACE = ["--user", "--map-root-user", "--pid", "--fork", "--mount-proc", "--kill-child"];
+const NAMESPACES = process.platform === "linux" && spawnSync("unshare", [...NAMESPACE, "true"]).status === 0;
 
 type Answer = { id?: unknown; result?: { thread?: { id?: string } }; error?: unknown };
 
@@ -162,6 +168,39 @@ describe.skipIf(!ragon)("the browser mention with several app-servers in one hom
     fs.rmSync(path.join(process.env.CODEX_HOME!, "browser"), { recursive: true, force: true });
     expect(await offered(window, work, "@Browser without it")).toBe(false);
     expect(window.server.browserStatus()).toMatchObject({ switchable: null, firstRun: null });
+  }), 180_000);
+
+  it.skipIf(!NAMESPACES)("is decided for each of two servers with the same process id", () => inHome(true, async () => {
+    // Each server is process 1 of its own namespace, as in two containers that share a home (#4384).
+    const home = process.env.CODEX_HOME!;
+    const start = (instance: string, ...flags: string[]): Promise<() => Promise<void>> => new Promise((resolve, reject) => {
+      let ended = () => {};
+      const end = new Promise<void>((done) => { ended = done; });
+      const child = new ChildProcess(
+        { file: "unshare", args: [...NAMESPACE, ragon!, ...flags, "app-server"], env: { ...process.env, RAGON_APP_SERVER_INSTANCE: instance } },
+        {
+          line: (line) => {
+            if (line.startsWith("{") && (JSON.parse(line) as Answer).id === 1) resolve(async () => { child.stop(); await end; });
+          },
+          stderr: () => {},
+          exit: (code) => { ended(); reject(new Error(`the server in a namespace ended (${code})`)); },
+        },
+      );
+      closing.push(() => child.stop());
+      child.start();
+      child.write({ id: 1, method: "initialize", params: CLIENT });
+    });
+    const [one, other, third] = ["1", "2", "3"].map((digit) => digit.repeat(32));
+    const says = (instance: string) => browserStatusIn(home, { pid: 1, instance }).switchable;
+    const endOne = await start(one);
+    expect(says(one)).toBe(true);
+    const endOther = await start(other, "--disable", "browser_use");
+    expect([says(one), says(other)], "after the second start").toEqual([true, false]);
+    await endOther();
+    await start(third, "--disable", "browser_use");
+    expect([says(one), says(other), says(third)], "after the second ended and a third started").toEqual([true, null, false]);
+    await endOne();
+    expect(says(third), "after the first ended").toBe(false);
   }), 180_000);
 
   it("is in no window while its switch is off", () => inHome(false, async (work) => {
