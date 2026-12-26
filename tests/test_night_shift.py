@@ -24,6 +24,7 @@ from typing import ClassVar
 
 import pytest
 
+from dreamference.bash_not_found_error import BashNotFoundError
 from dreamference.git_bash import GitBash
 from dreamference.night_shift import (
     NightShiftHost,
@@ -1250,7 +1251,26 @@ def test_the_task_tests_run_in_git_bash_not_the_wsl_launcher_in_system32(tmp_pat
     assert GitBash.executable() == str(git_bash)
     del found["git"]
     found["bash"] = "C:\\Windows\\System32\\bash.exe"  # nothing else: the launcher is all there is
-    assert GitBash.executable() == "bash"
+    monkeypatch.setattr("dreamference.git_bash.WINDOWS_OS", os.name)
+    with pytest.raises(BashNotFoundError):  # a bare `bash` would start that launcher (#3873)
+        GitBash.executable()
+
+
+@pytest.mark.parametrize("sandboxed", [True, False])
+def test_with_only_the_wsl_launcher_a_night_tasks_tests_do_not_start(setup, monkeypatch, sandboxed):
+    """#3873: the runner starts no launcher for them; in the sandbox `ragon` finds the shell."""
+    monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
+    monkeypatch.setenv("FAKE_RAGON_MODE", "change")
+    found = {"bash": "C:\\Windows\\System32\\bash.exe"}
+    monkeypatch.setattr("dreamference.git_bash.shutil", SimpleNamespace(which=found.get))
+    monkeypatch.setattr("dreamference.git_bash.WINDOWS_OS", os.name)
+    record = queue(setup["night"], setup["repo"], test="touch ran.txt")
+    settings = NightShiftSettings({"test_sandbox": sandboxed})
+    run = NightShiftTaskRun(setup["night"], record, settings, setup["ragon"], time.time() + 60)
+    assert run.run() == "done"
+    result = NightShiftQueue.read(setup["night"], record["id"])["result"]
+    assert result["test_result"] == ("passed" if sandboxed else "untested")
+    assert ("Git for Windows" in result["test_source"]) is not sandboxed
 
 
 def test_the_stand_in_sandbox_takes_gits_bash_not_the_wsl_launcher(tmp_path, monkeypatch):
