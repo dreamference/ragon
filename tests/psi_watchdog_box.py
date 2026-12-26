@@ -3,8 +3,11 @@
 Run `python3 tests/psi_watchdog_box.py direct`, then repeat with `socket`. With
 `--restart unless-stopped` the target gets the model server's restart policy, and the proof then
 watches for 60 s that it stays down and that a second container beside it is untouched. With
-`--name late` a socket trip begins without the container's ID, and with `--name moved` the second
-container has taken the target's name before the trip.
+`--name moved` the second container has taken the target's name before the trip.
+
+`socket --name reassigned` takes about three minutes: Docker's first answer is held back, the name goes
+to the second container, and neither may be touched while the guard cannot know which one it guards;
+once it knows, a second trip kills the target.
 
 Requires cgroup v2 with PSI, local Docker access as an unprivileged user, and the
 python:3.12-slim image already present. Run this proof outside the normal pytest suite.
@@ -19,8 +22,10 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
+from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
@@ -32,29 +37,31 @@ MEMORY_LIMIT = 64 * 1024**2
 STARTUP_TIMEOUT = 15
 KILL_BUDGET = 12
 STAY_DOWN_S = 60
+RECOVERY_LIMIT = 150  # The cgroup's averages take over a minute to fall to a healthy reading.
 WORKLOAD = """
 import os
-import sys
+import select
 import time
 
 # Keep a second process in the cgroup so the proof checks more than the entrypoint.
 if os.fork() == 0:
-    time.sleep(45)
+    time.sleep(300)
     os._exit(0)
 
 mib = 1024**2
 resident = bytearray(b"x") * (24 * mib)
 chunk = bytearray(mib)
-# Begin reclaim after the host-side watchdog has resolved the live cgroup.
+# Reclaim begins with a "+", once the host-side watchdog is ready for it, and ends with a "-".
 print("ready", flush=True)
-if sys.stdin.buffer.read(1) != b"+":
-    raise SystemExit(2)
 with open("/pressure.bin", "rb", buffering=0) as backing:
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        backing.seek(0)
-        while backing.readinto(chunk):
-            pass
+    while os.read(0, 1) == b"+":
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not select.select([0], [], [], 0)[0]:
+            backing.seek(0)
+            while backing.readinto(chunk):
+                pass
+        if os.read(0, 1) != b"-":
+            break
 """
 
 
@@ -75,12 +82,16 @@ def _docker(*args: str) -> str:
     return subprocess.check_output(["docker", *args], text=True, timeout=STARTUP_TIMEOUT).strip()
 
 
-def _verify_kill(
-    module, name: str, container_id: str, container: subprocess.Popen, direct: bool, naming: str
-) -> None:
+def _await_ready(container: subprocess.Popen) -> None:
     assert container.stdin is not None and container.stdout is not None
     ready, _, _ = select.select([container.stdout], [], [], STARTUP_TIMEOUT)
     assert ready and container.stdout.readline() == "ready\n", "memory hog did not start"
+
+
+def _verify_kill(
+    module, name: str, container_id: str, container: subprocess.Popen, direct: bool, naming: str
+) -> None:
+    _await_ready(container)
     host_pressure = module.read_memory_pressure_full()
     assert host_pressure is not None and host_pressure[1] < 10, host_pressure
 
@@ -92,7 +103,13 @@ def _verify_kill(
         sample_interval_s=0.1,
         on_trip=lambda *trip: trips.append(trip),
     )
-    watchdog._ensure_cgroup_resolved()
+    for _ in range(
+        2 * STARTUP_TIMEOUT
+    ):  # Healthy samples: one asks for the ID, a later one takes it.
+        watchdog._sample(None)
+        if watchdog._cgroup_procs is not None:
+            break
+        time.sleep(0.5)
     assert watchdog._cgroup_procs is not None, "watchdog could not resolve the container cgroup"
     assert watchdog._direct_kill_ok is direct, "unexpected signal permissions"
     assert watchdog._container_id == container_id
@@ -100,10 +117,7 @@ def _verify_kill(
     pids = {int(pid) for pid in (cgroup / "cgroup.procs").read_text().split()}
     assert len(pids) == 2, pids
     assert watchdog._look_up(name) == (container_id, name)
-    if naming == "late":
-        watchdog._container_id = watchdog._cgroup_procs = watchdog._direct_kill_ok = None
-        watchdog._resolve_attempts = module.MAX_CGROUP_RESOLVE_ATTEMPTS
-    elif naming == "moved":
+    if naming == "moved":
         _docker("rename", container_id, f"{name}-old")
         _docker("rename", f"{name}-bystander", name)
     assert (cgroup / "memory.max").read_text().strip() == str(MEMORY_LIMIT)
@@ -130,7 +144,7 @@ def _verify_kill(
     )
     assert signals == (pids if direct else set()), signals
     # After direct SIGKILLs, the watchdog may use the CLI to clear the restart policy, more than once.
-    assert watchdog._bound == container_id
+    assert watchdog._container_id == container_id
     update = ["docker", "update", "--restart=no", container_id]
     allowed_update = (update, frozenset(pids))
     assert all(direct and spawn == allowed_update for spawn in spawns), spawns
@@ -146,6 +160,97 @@ def _verify_kill(
         f"OOMKilled={state['OOMKilled']}, restart-policy CLI updates={len(spawns)}, "
         f"host PSI full avg10/avg60={host_pressure} -> {after}"
     )
+
+
+def _unharmed(*containers: str) -> Callable[[str], None]:
+    """Returns a check that the containers still run as they do now, by ID."""
+
+    def states() -> dict[str, tuple | str]:
+        found: dict[str, tuple | str] = dict.fromkeys(containers, "gone")
+        for container in containers:
+            with contextlib.suppress(subprocess.CalledProcessError):  # Docker no longer has it.
+                found[container] = _state(container)
+        return found
+
+    before = states()
+
+    def check(when: str) -> None:
+        now = states()
+        assert now == before, f"{when}: {before} -> {now}"
+
+    return check
+
+
+def _verify_reassigned(
+    module, name: str, container_id: str, container: subprocess.Popen, bystander: str
+) -> None:
+    """The name moves while Docker's answer is out. Judged by what happens to the two containers.
+
+    Nothing here looks into the watchdog, so an older one can be judged by the same proof.
+    """
+    _await_ready(container)
+    bystander_before = _state(bystander)
+    asked, answer, answered = threading.Event(), threading.Event(), []
+    run = subprocess.run
+
+    def held_back(argv, **kwargs):
+        result = run(argv, **kwargs)  # Docker's own answer, from before the name moves.
+        if "{{.Id}}" in argv:
+            asked.set()
+            answer.wait(RECOVERY_LIMIT)
+            answered.append(result.stdout.strip())
+        return result
+
+    unharmed = _unharmed(container_id, bystander)
+
+    def press(sign):
+        container.stdin.write(sign)
+        container.stdin.flush()
+
+    cgroup = next(
+        path
+        for template in module.CGROUP_PROCS_CANDIDATES
+        if (path := Path(template.format(id=container_id)).parent).exists()
+    )
+    watchdog = module.MemoryPressureWatchdog(
+        name, limit_pct=0.1, trip_duration_s=0.5, sample_interval_s=0.1
+    )
+    with (
+        patch.object(module, "PSI_MEMORY_PATH", str(cgroup / "memory.pressure")),
+        patch.object(module.subprocess, "run", held_back),
+    ):
+        try:
+            assert watchdog.start(), "cgroup does not expose memory PSI"
+            assert asked.wait(STARTUP_TIMEOUT), "the watchdog did not look for its container"
+            _docker("rename", container_id, f"{name}-old")
+            _docker("rename", bystander, name)
+            press("+")
+            time.sleep(KILL_BUDGET)
+            unharmed("while no answer was there")
+            assert (module.read_memory_pressure_full() or (0.0,))[0] >= 0.1, "no pressure"
+            answer.set()
+            time.sleep(KILL_BUDGET / 2)
+            unharmed("after an answer that came under pressure")
+
+            _docker("rename", bystander, f"{name}-bystander")
+            _docker("rename", container_id, name)
+            del answered[:]
+            press("-")
+            deadline = time.monotonic() + RECOVERY_LIMIT
+            while not answered and time.monotonic() < deadline:
+                time.sleep(0.1)
+            assert answered == [container_id], answered
+            time.sleep(1)  # The watchdog takes the answer over with its next healthy reading.
+            unharmed("in health")
+            press("+")
+            container.wait(timeout=KILL_BUDGET)
+        finally:
+            answer.set()
+            watchdog.stop()
+    state = json.loads(_docker("inspect", "--format", "{{json .State}}", container_id))
+    assert state["ExitCode"] == 128 + signal.SIGKILL and not state["OOMKilled"], state
+    assert _state(bystander) == bystander_before, _state(bystander)
+    print("reassigned: nothing stopped while uncertain; then the target killed; bystander up")
 
 
 def _wait_for_kill(module, cgroup: Path, watchdog, container: subprocess.Popen) -> float:
@@ -217,7 +322,7 @@ def _run(module, direct: bool, restart: str, naming: str = "known") -> None:
         "--memory=64m",
         "python:3.12-slim",
         "sleep",
-        "300",
+        "600",
     )
     # Whatever fails from here on, our containers are removed, the last one first.
     with contextlib.ExitStack() as cleanup:
@@ -257,7 +362,10 @@ def _run(module, direct: bool, restart: str, naming: str = "known") -> None:
             )
         )
         cleanup.callback(container.kill)  # The client; Popen waits for it on the way out.
-        _verify_kill(module, name, container_id, container, direct, naming)
+        if naming == "reassigned":
+            _verify_reassigned(module, name, container_id, container, bystander)
+        else:
+            _verify_kill(module, name, container_id, container, direct, naming)
         assert _state(bystander) == before, (before, _state(bystander))
         if naming == "moved":
             log = Path(os.environ["HOME"]) / ".local/state/ragon/psi-trips.log"
@@ -275,10 +383,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kill_path", choices=("direct", "socket"))
     parser.add_argument("--restart", choices=("no", "unless-stopped"), default="no")
-    parser.add_argument("--name", choices=("known", "late", "moved"), default="known")
+    parser.add_argument("--name", choices=("known", "moved", "reassigned"), default="known")
     args = parser.parse_args()
-    if args.name == "late" and args.kill_path == "direct":
-        parser.error("a direct kill needs the ID beforehand")
+    if args.name == "reassigned" and args.kill_path == "direct":
+        parser.error("reassigned is about the socket's path")
     with (
         tempfile.TemporaryDirectory() as home,
         patch.dict(
