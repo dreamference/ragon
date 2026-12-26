@@ -218,7 +218,7 @@ if "ragon-admin node upgrade" in words:  # It looks for other machines on the re
 if "ragon-admin model download" in words:
     from dreamference.cli import dreamference_cli_controller as cli
 
-    cli.download_model_with_drafter = lambda *args, **kwargs: None
+    cli.download_model_with_drafter = lambda *args, **kwargs: True
 if "ragon-admin server start" in words:
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as Cli
     from dreamference.hardware import model_disk_check
