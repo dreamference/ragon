@@ -692,7 +692,8 @@ def installed_while_files_change(tmp_path, release_server, monkeypatch, *pattern
         OTHER_BYTES="other bytes",
         **(serve_model(tmp_path) if model else {}),
     )
-    assert logged(tmp_path, "changed.log"), "the stand-in changed no file"
+    # The model's list is in no file; every other file of these tests is there to be changed.
+    assert model or logged(tmp_path, "changed.log"), "the stand-in changed no file"
     return result
 
 
@@ -750,7 +751,9 @@ def test_a_mac_node_install_finds_its_tools_in_the_systems_folders():
     """Sudo on a Mac keeps the caller's PATH, where a folder of the user's may come first."""
     text = INSTALL_SH.read_text(encoding="utf-8")
     pinned = text.index('PATH="${RAGON_MAC_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}"')
-    assert text.index("MAC_NODE=1\n") < pinned < text.index("sudo -v")
+    # Before the first line that runs a root command: the undo of Remote Login, then the node's own.
+    undo = text.index('if [ "$UNDO_REMOTE_LOGIN" = 1 ]; then')
+    assert text.index("&& MAC_NODE=1\n") < pinned < undo < text.index("if sudo -n true")
 
 
 def run_with_dscl(tmp_path, release_server, answers):

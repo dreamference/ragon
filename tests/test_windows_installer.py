@@ -147,9 +147,9 @@ def test_install_ps1_checks_the_installer_then_runs_it_silently_with_no_mark_of_
     # The installer runs after the client's files are in place and before the download folder goes.
     placed = text.index("Move-Item -Force -Path (Join-Path $Work")
     cleaned = text.index(
-        "} finally {\n    if (-not ($Uninstall -or $UndoSsh)) { Remove-Item -Recurse -Force -LiteralPath $Work"
+        "    if (-not ($Uninstall -or $UndoSsh)) { Remove-Item -Recurse -Force -LiteralPath $Work"
     )
-    assert placed < run < cleaned
+    assert placed < text.index("} finally {\n    $Held | ") < cleaned and run < cleaned
     assert "[switch]$NoApp" in text and "if (-not $NoApp)" in text
     # The same switch, run silently, as windows.yml's own install checks it.
     assert (

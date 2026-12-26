@@ -22,7 +22,7 @@ HARNESS = r"""
 param([string]$Script, [string]$Release, [string]$Out)
 $ErrorActionPreference = "Stop"
 $Ast = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
-foreach ($Wanted_ in @("Say", "Fail", "Read-Sums", "Get-Asset", "Expand-Gzip")) {
+foreach ($Wanted_ in @("Say", "Fail", "Read-Sums", "Get-Asset", "Expand-Checked")) {
     $Found = @($Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
             $n.Name -eq $Wanted_ }, $true))
     if ($Found.Count -ne 1) { throw "install.ps1 should define $Wanted_ once, found $($Found.Count)" }

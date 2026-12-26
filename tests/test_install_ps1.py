@@ -166,7 +166,7 @@ def test_the_raised_step_takes_its_text_from_the_call_and_no_file():
     """#4136: what an administrator agreed to is what runs."""
     code = "\n".join(code_lines())
     assert "elevated.ps1" not in code and "ragon-elevated-" not in code
-    assert "-File" not in code[code.index("function Get-RaisedStep") :]
+    assert not re.search(r"-File\b", code[code.index("$RaisedStep = @'") :])
     raised = [line for line in code_lines() if "Start-Process" in line and "$Arguments" in line]
     raised = [line for line in raised if "$Keygen" not in line]
     assert len(raised) == 2
@@ -327,6 +327,15 @@ def test_ragon_uninstall_removes_rules_by_program_as_install_ps1_does():
     assert 'pub const RULE_PREFIX: &str = "Ragon-mDNS-";' in source
 
 
+def test_ragon_uninstall_removes_the_folders_that_the_raised_step_makes():
+    source = (ROOT / "ragon-rs" / "src" / "uninstall.rs").read_text(encoding="utf-8")
+    text = step_code()
+    for quote, held in (('"', text), ("'", source)):
+        place = "Join-Path ([Environment]::GetFolderPath(@ProgramFiles@)) @Ragon Setup@"
+        assert place.replace("@", quote) in held
+        assert "$_.Name -match @^[0-9a-f]{32}$@".replace("@", quote) in held
+
+
 # -- the release's signature (specs/DREAMFERENCE_RELEASE_SIGNING.md) --------------------------------
 
 RELEASE_KEYS_PS1 = re.compile(r"^\$ReleaseKeys = @\((.*)\)$", re.MULTILINE)
@@ -411,7 +420,7 @@ def test_nothing_is_unpacked_or_run_before_the_signature_is_checked():
     text = script()
     checked = text.index('if ($Assets.ContainsKey("SHA256SUMS.sig"))')
     for step in (
-        "Expand-Gzip $Archive",
+        "Expand-Checked $Archive",
         "Unblock-File -Path $AppSetup",
         "Start-Process -FilePath $AppSetup",
     ):
@@ -463,12 +472,16 @@ def test_signing_is_required_from_the_cut_over_on_and_for_a_tag_that_is_not_a_ve
 def test_each_binary_is_unpacked_only_after_its_own_checksum_matches():
     text = script()
     loop = text[text.index("foreach ($Name in $Wanted) {") :]
-    unpacked = loop.index("Expand-Gzip $Archive")
-    for guard in (
-        'if (-not $Sums.ContainsKey($Asset)) { Fail "$SumsName has no checksum for $Asset',
-        'if ($Actual -ne $Sums[$Asset]) { Fail "$Asset does not match its checksum',
-    ):
-        assert loop.index(guard) < unpacked, guard
+    unpacked = loop.index("Expand-Checked $Archive $Sums[$Asset] $Binary")
+    listed = 'if (-not $Sums.ContainsKey($Asset)) { Fail "$SumsName has no checksum for $Asset'
+    assert loop.index(listed) < unpacked
+    # Expand-Checked compares before it unpacks, and gives nothing back for another checksum.
+    refused = (
+        'if (-not $NodeExpect.Binaries["$Name.exe"]) { Fail "$Asset does not match its checksum'
+    )
+    assert unpacked < loop.index(refused) < loop.index("$Ready += ")
+    function = ps_function("Expand-Checked")
+    assert function.index("-ne $Wanted) { return }") < function.index("[IO.File]::Create($To)")
 
 
 def test_the_signed_sha256sums_must_list_the_per_target_sums():
