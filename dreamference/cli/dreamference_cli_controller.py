@@ -224,6 +224,7 @@ _ADVISOR_SETUP: Final[str] = "setup"
 _ADVISOR_REMOVE: Final[str] = "remove"
 _ADVISOR_TEXT_ONLY: Final[str] = "text-only"
 _ARG_SERVER: Final[str] = "server"
+_ARG_GUARD: Final[str] = "guard"
 _ARG_SERVE_JOB: Final[str] = "serve-job"
 _ARG_CERTIFICATES: Final[str] = "certificates"
 _ARG_DOOR: Final[str] = "door"
@@ -2611,6 +2612,12 @@ class DreamferenceCLIController:
             help=diffusion_help("Port of the diffusion sidecar to remove"),
         )
 
+        # Command: ragon-admin server guard
+        server_subparsers.add_parser(
+            _ARG_GUARD,
+            help="Say if the running model server lost its memory guard, and how to guard it again",
+        )
+
         # Command: ragon-admin server logs
         server_logs_parser = server_subparsers.add_parser(
             "logs", help="Tail the model server Docker container logs"
@@ -3385,11 +3392,6 @@ class DreamferenceCLIController:
             "--notice",
             action="store_true",
             help="Only say what the update changed and what is left",
-        )
-        node_upgrade.add_argument(
-            "--guard",
-            action="store_true",
-            help="Only say whether the running model server lost its memory guard",
         )
         node_check = node_subparsers.add_parser(
             _ARG_CHECK,
@@ -6337,6 +6339,8 @@ class DreamferenceCLIController:
                     ).remove_server(port=args.diffusion_port)
                 else:
                     DiffusionServerManager.remove_leftover(args.diffusion_port)
+            elif args.server_command == _ARG_GUARD:
+                PsiGuardUnit.tell()
             elif args.server_command == _ARG_LOGS:
                 cls.display_header()
                 vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
@@ -6450,7 +6454,7 @@ class DreamferenceCLIController:
             if args.node_command == _ARG_UPGRADE:
                 from dreamference.node.cluster_upgrade import ClusterUpgrade
 
-                sys.exit(ClusterUpgrade.run(notice=args.notice, name=args.name, guard=args.guard))
+                sys.exit(ClusterUpgrade.run(notice=args.notice, name=args.name))
             if args.node_command == _ARG_CHECK:
                 from dreamference.node.node_pool_check import NodePoolCheck
 
