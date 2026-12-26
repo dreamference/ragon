@@ -233,6 +233,9 @@ function Test-NodeProcesses {
                 $Aside = @(Get-ChildItem -LiteralPath $State -File | Where-Object { $_.Name -like "server.json.*" -and $_.Name -ne "server.json" })
                 Check "${Entry}: a record that cannot be put back over $($Case[0]) is kept" (@($Aside | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join "|") $Second
                 Check "${Entry}: and named, over $($Case[0])" "$("$Why" -match $Case[2]) $($Aside.Count -and "$Why".Contains($Aside[0].FullName))" "True True"
+                if ($Case[0] -eq "nothing") {
+                    Check "${Entry}: the directory stays and the instruction names the saved copy" "$(Test-Path -LiteralPath $File -PathType Container) $($Aside.Count -eq 1 -and "$Why".Contains("It is kept as $($Aside[0].FullName): rename it to server.json"))" "True True"
+                }
                 if ($Case[0] -eq "a third record") { Check "${Entry}: the third record stays" ([IO.File]::ReadAllText($File)) $Third }
                 if ($Entry -like "Uninstall-*") { Check "${Entry}: over $($Case[0]), what the page started has ended and the folder stays" "$(Events)|$(Test-Path -LiteralPath $Paths.Root)|$("$Why" -match 'was removed .*nothing else was')" "removetask Ragon web (PC u)|end 10|end 11|True|True" }
                 $Aside | Remove-Item -Force
@@ -1108,6 +1111,7 @@ try {
     Check "advertised and sharing its web UI" ((Get-Content -Raw $PC.Choice).Trim()) '{"advertise": true, "web": true}'
     Check "the record names it" (@(Get-Content $PC.Record | Where-Object { $_ -eq "choice=$($PC.Choice)" }).Count) 1
     Uninstall-RagonNode $PC $Tools $Hooks "" $true | Out-Null
+    Check "choice uninstall removes the distribution and data" "$(Test-Path -LiteralPath $PC.Root) $(Test-Path -LiteralPath $PC.State)" "False False"
     Check "uninstall removes the file it wrote" (Test-Path $PC.Choice) $false
     [IO.File]::WriteAllText($PC.Choice, '{"advertise": true, "web": false}')
     Install-RagonNode $PC "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
