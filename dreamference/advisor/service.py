@@ -40,6 +40,14 @@ PURGE_LEFT: Final = (
     "❌ Advisor removed, but not all of the model could be deleted: {folder}. Close the programs that "
     f"use it, then run: {REMOVE_HINT} --purge"
 )
+PURGE_REFUSED: Final = (
+    "❌ Nothing was removed: a setup that may be running cannot be told that its model goes: "
+    "{error}. Without --purge the Advisor is removed and the model is kept."
+)
+PURGE_NOT_BEGUN: Final = (
+    "❌ Advisor removed, but the model was kept: a setup that may be running cannot be told that it "
+    "goes: {error}."
+)
 REMOVE_FIRST: Final = (
     "Remove the current Advisor stage before changing its half, peer, or model directory."
 )
@@ -484,6 +492,12 @@ class AdvisorService:
     def remove(self, purge: bool = False) -> int:
         """Unloads the engine, undoes the switch it made, keeps the model unless `purge`."""
         with LinkAuthorization.lock(self.env.root) as box_held:
+            if purge:
+                try:
+                    self.store.announce_purge()
+                except OSError as error:
+                    self.say(PURGE_REFUSED.format(error=error))
+                    return 1
             return self._remove(purge, box_held=box_held)
 
     def _remove(self, purge: bool, *, box_held: bool) -> int:
@@ -505,17 +519,27 @@ class AdvisorService:
             (self.env.root / name).unlink(missing_ok=True)
         state.forget_setup()
         state.write(self.env.root)
-        gone = not purge or self.store.purge()
-        if not gone:
-            self.say(PURGE_LEFT.format(folder=self.store.dir))
-        elif purge:
-            self.say("✅ Advisor removed; the model was deleted.")
-        else:
+        gone = self._purge() if purge else True
+        if not purge:
             self.say("✅ Advisor removed; the model is kept (delete it with --purge).")
         AdvisorServeOnly(self.env.root, self.say).turn_on_again()
         return 0 if gone else 1
 
-    def _windows_setup(self, half: int, peer: str) -> int:
+    def _purge(self) -> bool:
+        """Deletes the model and says how that ended; False when some of it is left."""
+        try:
+            gone = self.store.purge(self.say)
+        except OSError as error:
+            self.say(PURGE_NOT_BEGUN.format(error=error))
+            return False
+        self.say(
+            "✅ Advisor removed; the model was deleted."
+            if gone
+            else PURGE_LEFT.format(folder=self.store.dir)
+        )
+        return gone
+
+    def _windows_setup(self, half: int, peer: str, executable: Path | None) -> int:
         """Setup of a Windows stage: the service manager runs it, not this program's engine.
 
         What may refuse is asked first, without the lock, because opening the lock of the box makes
@@ -632,13 +656,16 @@ class AdvisorService:
             OSError: A step failed.
             ModelChangedError: The model is not the verified one any more.
         """
-        root, model, half = self.env.root, self.store.dir, state.half or 0
-        host, engine = manager.programs()
-        own = self.env.keys.private_key().read_bytes()
-        if not registered:
-            state.setup_id = uuid.uuid4().hex
-        whole = InstalledStage(root, str(engine)).record() is not None
-        state.program, state.split = str(engine), WINDOWS_SPLIT
+        root = self.env.root
+        if install is not None:
+            state.program, state.setup_id = str(install), uuid.uuid4().hex
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        SetupSnapshot.write_private(root / PEERS_NAME, f"{peer_key}\n".encode())
+        state.write(root)
+        with self.store.held() as model:  # else the account could get another folder
+            if install is not None:
+                manager.install(install, model, state.half or 0, state.peer, state.setup_id)
+            manager.grant_model_access(model)
         state.build = InstalledStage(root, state.program).build()
         if not state.build:
             raise OSError(f"The Advisor stage program {state.program} is missing.")

@@ -1,8 +1,8 @@
 """The model store: hash-verified fetch from an injected source (rulings 41, 42, 93, 94)."""
 
+import contextlib
 import hashlib
 import os
-import secrets
 import shutil
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -10,16 +10,17 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Final
 
+from dreamference.advisor import known_folder, windows_entry
 from dreamference.advisor.known_folder import KEPT, KnownFolder, Mark, mark
 from dreamference.advisor.manifest_entry import ManifestEntry
 from dreamference.advisor.model_changed_error import CHANGED, ModelChangedError
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.model_source import ModelSource
+from dreamference.advisor.not_the_record_error import NotTheRecordError
+from dreamference.advisor.purge_record import PurgeRecord
 
 GB: Final[float] = 1e9
 WEIGHTS: Final[str] = "*.safetensors"
-PURGES: Final[str] = "model-purges"  # a file of the Advisor's folder that grows with each purge
-TOKEN: Final[int] = 16
 __all__ = ["CHANGED", "ModelStore"]
 
 
@@ -38,6 +39,7 @@ class ModelStore:
         self._verified: dict[str, Mark] = {}  # each file, by its manifest name, as it was hashed
         self._damaged: dict[str, Mark] = {}  # the same of each file whose hash was wrong
         self._watching = False
+        self._record = PurgeRecord(root)
         self._seen: bytes | None = None  # the record of the purges as this setup began
         self._folder: KnownFolder | None = None  # `dir` as this setup found or made it
         self._within: list[KnownFolder] = []  # from the folder of the current download up to `dir`
@@ -122,6 +124,30 @@ class ModelStore:
             raise ModelChangedError
 
     @contextmanager
+    def held(self) -> Iterator[Path]:
+        """The path of the verified folder itself, for steps that give it to an account.
+
+        It has no link in it. Windows lets nobody put another folder there before the body ends.
+
+        Raises:
+            ModelChangedError: The model is not the verified one any more.
+            OSError: The system refuses.
+        """
+        try:
+            path = self.dir.resolve(strict=True)
+            with (
+                contextlib.nullcontext() if known_folder.PINS else windows_entry.held(path) as here
+            ):
+                status = here or path.stat()
+                numbers = status.st_dev, status.st_ino
+                if self._folder is None or numbers != self._folder.numbers:
+                    raise ModelChangedError
+                self.require_intact()
+                yield path
+        except FileNotFoundError as error:
+            raise ModelChangedError from error
+
+    @contextmanager
     def _watched(self) -> Iterator[None]:
         """Ends its body when a purge, by any program, runs beside it, and then leaves no file of it.
 
@@ -135,7 +161,11 @@ class ModelStore:
             ModelChangedError: The model was purged meanwhile.
         """
         self._root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self._seen, self._watching = self._purges(), True
+        try:
+            self._seen = self._record.read()  # a file that is not the record ends the setup here
+        except FileNotFoundError:  # no purge ran yet
+            self._seen = None
+        self._watching = True
         self._folder, self._within = None, []
         try:
             self._folder = KnownFolder(self.dir) if self.dir.is_dir() else None
@@ -157,31 +187,24 @@ class ModelStore:
                     self._close(folder)
 
     def _purges(self) -> bytes | None:
-        """The record of the purges; None before the first one.
+        """The record of the purges; None when it is gone or another file has its name.
 
         Raises:
             OSError: It cannot be read, so nobody knows whether a purge ran.
         """
         try:
-            return (self._root / PURGES).read_bytes()
-        except FileNotFoundError:
+            return self._record.read()
+        except (FileNotFoundError, NotTheRecordError):
             return None
 
-    def _record_purge(self) -> bool:
-        """Tells every setup that is fetching that a purge begins; False when that is impossible."""
-        if not self._root.is_dir():
-            return True  # no setup fetches: it makes the folder first
-        try:
-            flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-            flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-            fd = os.open(self._root / PURGES, flags, 0o600)
-            try:
-                os.write(fd, secrets.token_bytes(TOKEN))
-            finally:
-                os.close(fd)
-        except OSError:
-            return False
-        return True
+    def announce_purge(self) -> None:
+        """Tells every setup that is fetching that a purge begins. Nothing is deleted before that.
+
+        Raises:
+            OSError: That is impossible, so a setup could go on and use what the purge leaves.
+        """
+        if self._root.is_dir():  # else no setup fetches: it makes the folder first
+            self._record.add()
 
     def _go_on(self) -> None:
         if self._watching and (
@@ -191,9 +214,12 @@ class ModelStore:
 
     def _close(self, folder: KnownFolder) -> None:
         folder.close()
-        for problem in dict.fromkeys(folder.problems):
+        self._tell(folder.problems)
+
+    def _tell(self, problems: list[str]) -> None:
+        for problem in dict.fromkeys(problems):
             self._say(problem)
-        folder.problems.clear()
+        problems.clear()
 
     def _purged(self) -> bool:
         """Whether a purge ran; it then deletes the folders of the last download while they are empty.
@@ -282,7 +308,6 @@ class ModelStore:
             raise ModelChangedError from error
         finally:
             folder.discard(own)
-            folder.tidy()
 
     def fetch(
         self, source: ModelSource, half: int, say: Callable[[str], None] = lambda line: None
@@ -361,15 +386,28 @@ class ModelStore:
         """Bytes stored."""
         return sum(p.stat().st_size for p in self.dir.rglob("*") if p.is_file())
 
-    def purge(self) -> bool:
+    def purge(self, say: Callable[[str], None] = lambda line: None) -> bool:
         """Deletes the stored model, as far as the system lets it.
 
         Windows deletes no file that a program has open. One refusal does not stop the rest. A setup
         that is fetching stops, and deletes the file that it had open itself.
 
+        Args:
+            say: Gets what the user has to know of what stays.
+
         Returns:
             bool: True once nothing of it is left.
+
+        Raises:
+            OSError: A setup that is fetching cannot be told. Nothing was deleted.
         """
-        told = self._record_purge()  # first: see `_watched`
-        shutil.rmtree(self.dir, ignore_errors=True)
-        return told and not os.path.lexists(self.dir)
+        self._say = say
+        self.announce_purge()  # first: see `_watched`
+        self._tell(self._record.notes)
+        with suppress(FileNotFoundError):
+            root = KnownFolder(self._root)
+            try:
+                root.purge_folder(self.dir.name)
+            finally:
+                self._close(root)
+        return not os.path.lexists(self.dir)
