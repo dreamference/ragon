@@ -450,6 +450,22 @@ fn doctor(config: &Config, now: i64) -> i32 {
     0
 }
 
+/// The files a start of `command` looks for, in order. Windows completes a name without an extension
+/// with `.exe`; for a path it tries the name with `.exe` after it and then the name as it stands.
+/// An extension that is given is never replaced.
+fn file_names(command: &str, windows: bool) -> Vec<PathBuf> {
+    let given = PathBuf::from(command);
+    let with_exe = PathBuf::from(format!("{command}.exe"));
+    let is_path = given.components().count() > 1;
+    if !windows || command.to_ascii_lowercase().ends_with(".exe") {
+        vec![given]
+    } else if is_path {
+        vec![with_exe, given]
+    } else {
+        vec![if command.contains('.') { given } else { with_exe }]
+    }
+}
+
 /// Whether `command` names a program that starts: a file that may be run, at the path it names or,
 /// for a bare name, in a folder of `path`.
 fn can_run(command: &str, path: Option<&std::ffi::OsStr>) -> bool {
@@ -463,11 +479,11 @@ fn can_run(command: &str, path: Option<&std::ffi::OsStr>) -> bool {
         let may_run = true;
         found.is_file() && may_run
     };
-    let either = |file: PathBuf| runnable(&file) || (cfg!(windows) && runnable(&file.with_extension("exe")));
+    let names = file_names(command, cfg!(windows));
     if Path::new(command).components().count() > 1 {
-        return either(PathBuf::from(command));
+        return names.iter().any(|name| runnable(name));
     }
-    path.is_some_and(|path| std::env::split_paths(path).any(|folder| either(folder.join(command))))
+    path.is_some_and(|path| std::env::split_paths(path).any(|folder| names.iter().any(|name| runnable(&folder.join(name)))))
 }
 
 /// What a replay over history found: the gate's evidence for M0 (§10).
@@ -629,6 +645,17 @@ mod tests {
         assert!(!can_run("sh", None));
         assert!(!can_run("/etc/hosts", Some(path)));
         assert!(!can_run("/bin", Some(path)));
+    }
+
+    #[test]
+    fn windows_looks_for_the_names_it_starts_and_no_other() {
+        let names = |command| file_names(command, true).iter().map(|name| name.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(names("notify"), ["notify.exe"]);
+        assert_eq!(names("notify.xyz"), ["notify.xyz"]);
+        assert_eq!(names("C:/tools/notify.EXE"), ["C:/tools/notify.EXE"]);
+        assert_eq!(names("C:/tools/notify"), ["C:/tools/notify.exe", "C:/tools/notify"]);
+        assert_eq!(names("C:/tools/notify.xyz"), ["C:/tools/notify.xyz.exe", "C:/tools/notify.xyz"]);
+        assert_eq!(file_names("notify.xyz", false), [PathBuf::from("notify.xyz")]);
     }
 
     #[test]
