@@ -511,3 +511,35 @@ fn escape(text: &str) -> String {
             text.replace(sign, code)
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_with_another_name_is_given_to_no_definition() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = Layout {
+            generations: root.path().join("generations"),
+            state: root.path().join("state"),
+            install_lock: root.path().join("install.lock"),
+            reserve_bytes: 0,
+            old: vec![crate::Old::new(root.path().join("old"), "client")],
+        };
+        let folder = root.path().join("LaunchDaemons");
+        fs::create_dir_all(&folder).unwrap();
+        let text = format!(
+            "<plist version=\"1.0\">\n<dict>\n<key>Label</key>\n<string>x</string>\n{ARRAY}\n\
+             <array>\n<string>{}</string>\n</array>\n</dict>\n</plist>\n",
+            root.path().join("old/ragon").display()
+        );
+        fs::write(folder.join("x.plist"), text).unwrap();
+        let entries = Entries {
+            layout: &layout,
+            rescue: &root.path().join("ragon-rescue"),
+            folders: &[folder],
+        };
+        let lock = lock_file(&layout.state, "x");
+        files::only_one_name_is_given(&lock, || entries.guard());
+    }
+}
