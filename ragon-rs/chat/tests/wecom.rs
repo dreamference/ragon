@@ -1522,19 +1522,41 @@ async fn bug_3729_every_answer_is_named_in_the_text_with_what_it_does() {
 
 #[tokio::test]
 async fn bug_3730_a_yes_written_under_a_question_that_is_gone_needs_the_code_of_the_next_one() {
-    let rig = default_rig("late-yes").await;
-    let first = open_approval(&rig, None, OWNER, 71).await;
-    rig.events.send(event("serverRequest/resolved", json!({ "threadId": "th1", "requestId": 71 }))).unwrap();
-    rig.events.send(json!({ "id": 72, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "rm x", "reason": "clean", "cwd": "/w" } })).unwrap();
-    let codes = |rig: &Rig| rig.stand.texts().iter().filter_map(|t| t.split("Reply YES or NO (code ").nth(1).map(|rest| rest[..4].to_string())).collect::<Vec<_>>();
-    until("the next question", || codes(&rig).len() == 2).await;
-    let next = codes(&rig).remove(1);
-    assert_ne!(first, next);
-    rig.deliver(callback("req-b", "mb", OWNER, None, "YES"));
-    settle().await;
-    assert!(rig.responses.lock().unwrap().is_empty(), "a delayed yes answered the next question");
-    rig.deliver(callback("req-c", "mc", OWNER, None, &format!("YES {next}")));
-    until("the answer", || !rig.responses.lock().unwrap().is_empty()).await;
-    let (id, result) = rig.responses.lock().unwrap()[0].clone();
-    assert_eq!((id, result["decision"].as_str()), (json!(72), Some("accept")));
+    // The question is named by the code under it, or by the one in the line that asks again.
+    for by_the_question in [true, false] {
+        let rig = default_rig("late-yes").await;
+        let first = open_approval(&rig, None, OWNER, 71).await;
+        rig.events.send(event("serverRequest/resolved", json!({ "threadId": "th1", "requestId": 71 }))).unwrap();
+        rig.events.send(json!({ "id": 72, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "rm x", "reason": "clean", "cwd": "/w" } })).unwrap();
+        let codes = |rig: &Rig| rig.stand.texts().iter().filter_map(|t| t.split("Reply YES or NO (code ").nth(1).map(|rest| rest[..4].to_string())).collect::<Vec<_>>();
+        until("the next question", || codes(&rig).len() == 2).await;
+        let next = codes(&rig).remove(1);
+        assert_ne!(first, next);
+        rig.deliver(callback("req-b", "mb", OWNER, None, "YES"));
+        settle().await;
+        assert!(rig.responses.lock().unwrap().is_empty(), "a delayed yes answered the next question");
+        let asked_again = || rig.stand.texts().into_iter().find(|t| t.contains("nothing was answered") && t.contains("rm x"));
+        until("the question again", || asked_again().is_some()).await;
+        let again = asked_again().unwrap();
+        let name = again.split("Reply YES ").nth(1).unwrap()[..8].to_string();
+        assert!(again.contains(&format!("or NO {name}.\nYES: Approve once\nNO: Decline")), "{again}");
+        rig.deliver(callback("req-c", "mc", OWNER, None, &format!("YES {}", if by_the_question { &next } else { &name })));
+        until("the answer", || !rig.responses.lock().unwrap().is_empty()).await;
+        let (id, result) = rig.responses.lock().unwrap()[0].clone();
+        assert_eq!((id, result["decision"].as_str()), (json!(72), Some("accept")));
+    }
+}
+
+#[tokio::test]
+async fn bug_3729_an_approval_that_wecom_does_not_take_is_reported_to_the_hub() {
+    let dir = scratch("not-shown");
+    let timing = fast();
+    let (tx, mut frames) = mpsc::channel(8);
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    // The user has not written since the bridge started, so nothing can be sent to them.
+    let mut renderer = wecom::Renderer::new(dir.path().into(), Arc::default(), wecom::Replier::new(tx, &timing), &timing).with_hub(&hub);
+    let chat = format!("wecom:{OWNER}");
+    renderer.render(Outbound::Approval { chat: chat.clone(), id: "ab".into(), text: "Run?".into(), options: vec!["Approve once".into(), "Decline".into()] }).await;
+    assert!(frames.try_recv().is_err(), "nothing is sent");
+    assert_eq!(inbound.try_recv().ok(), Some(ragon_chat::hub::Inbound::NotShown { chat, approval: "ab".into() }));
 }
