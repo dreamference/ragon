@@ -7,6 +7,7 @@ import subprocess
 import pytest
 
 from dreamference import git_bash
+from dreamference.bash_not_found_error import BashNotFoundError
 from dreamference.git_bash import GitBash
 from dreamference.hardware import model_disk_check
 from dreamference.night_shift import NightShiftTaskRun, night_shift_task_run
@@ -35,14 +36,26 @@ def test_bash_is_found_beside_git_for_windows(monkeypatch, tmp_path):
     assert GitBash.executable() == str(bash.resolve())
 
 
-def test_bash_falls_back_to_the_bare_name_when_git_has_no_bash(monkeypatch, tmp_path):
+def _bare_or_refused(windows: bool) -> bool:
+    """Whether the finder gives the bare name, or on Windows refuses."""
+    if not windows:
+        return GitBash.executable() == "bash"
+    with pytest.raises(BashNotFoundError, match="Git for Windows"):
+        GitBash.executable()
+    return True
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_bash_falls_back_to_the_bare_name_when_git_has_no_bash(monkeypatch, tmp_path, windows):
+    # Not on Windows: a bare `bash` can start the WSL launcher there (#3873).
+    monkeypatch.setattr(git_bash, "WINDOWS_OS", os.name if windows else "not this system")
     git = tmp_path / "Git" / "cmd" / "git.exe"
     git.parent.mkdir(parents=True)
     git.write_text("")
     monkeypatch.setattr(git_bash.shutil, "which", lambda name: str(git) if name == "git" else None)
-    assert GitBash.executable() == "bash"
+    assert _bare_or_refused(windows)
     monkeypatch.setattr(git_bash.shutil, "which", lambda name: None)
-    assert GitBash.executable() == "bash"
+    assert _bare_or_refused(windows)
 
 
 def test_terminate_without_killpg_uses_taskkill_then_kills(monkeypatch):
