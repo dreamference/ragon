@@ -532,6 +532,46 @@ def test_the_daily_renewal_reaches_the_hooks_certificate(world, monkeypatch):
     assert RemoteAccess.certificate_renew() == 1
 
 
+@pytest.mark.parametrize(
+    ("latest", "code"),
+    [
+        ({"dns_name": BOX}, 0),
+        ({"dns_name": BOX, "hooks_name": HOOKS}, 1),
+        ("{", 1),
+        ("null", 1),
+        (None, 1),
+    ],
+    ids=["closed", "still-on", "broken", "not-a-record", "missing"],
+)
+def test_a_failed_hooks_renewal_is_excused_only_by_a_record_that_says_the_name_is_closed(
+    world, monkeypatch, latest, code
+):
+    """#3904: a `remote.json` that cannot be read does not show that the name was closed."""
+    assert RemoteHooks.on() == 0
+    file = RemoteSettings.path("remote.json")
+    renew = RemoteHooks.renew
+
+    def meanwhile(cls, record):
+        if latest is None:
+            file.unlink()
+        else:
+            file.write_text(latest if isinstance(latest, str) else json.dumps(latest))
+        return renew(record)
+
+    monkeypatch.setattr(RemoteHooks, "renew", classmethod(meanwhile))
+    assert RemoteAccess.certificate_renew() == code
+
+
+def test_the_daily_renewal_fails_on_a_record_it_cannot_read(world, capsys):
+    """#3904: nothing was renewed, so the timer has to tell the owner; no record at all is no fault."""
+    file = RemoteSettings.path("remote.json")
+    file.write_text("{", encoding="utf-8")
+    assert RemoteAccess.certificate_renew() == 1
+    assert "cannot be read" in capsys.readouterr().out
+    file.unlink()
+    assert RemoteAccess.certificate_renew() == 0
+
+
 # -- the command --------------------------------------------------------------------------------------
 
 
