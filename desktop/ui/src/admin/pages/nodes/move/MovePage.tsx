@@ -56,8 +56,10 @@ export function MoveBody({ state, primary, accounts = true, name = id => id, onP
 }
 
 /** The move-primary wizard on the primary: choose, confirm (with the password), then follow the job to its end. */
-export function MovePage({ nodes, primary, transport, accounts = true }: { nodes: NodeInfo[]; primary: string; accounts?: boolean; transport: MoveTransport }) {
-  const [state, setState] = useState<MoveState>(() => choose(nodes, primary));
+export function MovePage({ nodes, primary: current, transport, accounts = true }: { nodes: NodeInfo[]; primary: string; accounts?: boolean; transport: MoveTransport }) {
+  const [state, setState] = useState<MoveState>(() => choose(nodes, current));
+  // The primary this move was chosen for. When it changes meanwhile, nothing goes to the new one: Back chooses again.
+  const [primary, setPrimary] = useState(current);
   const [tick, setTick] = useState(0);
   const name = (id: string) => nodes.find(n => n.id === id)?.name ?? id;
   // While the job runs the job is read again every few seconds; while the primary is out of reach
@@ -73,7 +75,7 @@ export function MovePage({ nodes, primary, transport, accounts = true }: { nodes
   const target = "target" in state ? state.target : "";
   return <MoveBody state={state} primary={name(primary)} name={name} accounts={accounts}
     onPick={id => setState(confirm(nodes, primary, id))}
-    onBack={() => setState(choose(nodes, primary))}
+    onBack={() => { setPrimary(current); setState(choose(nodes, current)); }}
     onStart={() => setState({ phase: "step-up", target })}
     onProof={password => {
       void transport.stepUp(moveRequest(primary, target), password)

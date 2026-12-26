@@ -74,13 +74,13 @@ IDs refer to the 71 captured screen sets. Screens 01–13 cover access and node 
 | 15,16,54,57,65 | Dashboard | P | metrics.history | R(metrics.history; node, period, kinds) · per-node cards/history and problems composed in browser | A |
 | 15,16,54,57,65 | Dashboard | P | alerts.list | R(alerts.list; ∅) · per-node cards/history and problems composed in browser | A |
 | 15,16,57,65 | Dashboard | N | Cards/table, phone menu, search, state/tag filters, selection, select all, tile/problem drilldown | Filters, view and selection in controller. Time-range changes fetch metrics.history. | UI / local prerequisite |
-| 15,16 | Dashboard | N | Tag add/remove, fleet submit, suggested repair | Catalogue-gated: dashboard controller stages fleet.tag.set/remove, fleet.run or a fixed storage.clean/server.stop/backup.now/update.run repair only when presented. Production registers backup.now among these; other missing entries have no submission. | UI / local prerequisite |
+| 15,16 | Dashboard | N | Tag add/remove, fleet submit, suggested repair | Catalogue-gated: dashboard controller stages fleet.tag.set/remove, fleet.run or a fixed storage.clean/server.stop/backup.now/update.run repair only when presented. Production registers fleet.tag.set/remove, fleet.run, storage.clean, server.stop and backup.now among these; other missing entries have no submission; fleet actions are presented only when the node names which node is the primary. | UI / local prerequisite |
 | 15,16 | Dashboard | H | backup.now | R(backup.now; nodes) · only when registered and the alert offers this repair | A |
 | 17–19,58,66 | Jobs | N | List or open drawer, see state/log and close | Production reads session Map populated by run responses, with empty initial log. The server already offers jobs, job and log tickets. Opening the normal drawer does not call them. | UI / local prerequisite |
 | 19 | Jobs | H | Cancel running job | POST /api/admin/cancel {job,nonce} | A, job ownership/lock |
 | 20,59,67 | Server | H | status | R(status; ∅) | A |
 | 20,59,67 | Server | H | server.logs | R(server.logs; port, lines) | A |
-| 20,59,67 | Server | N | Start, stop, restart, copy/show command | Capability/port-gated forms. Production lacks server.start and server.stop entries; disabled controls send nothing. | UI / local prerequisite |
+| 20,59,67 | Server | N | Start, stop, restart, copy/show command | Capability/port-gated forms: production registers server.start and server.stop. The retry of a failed start needs no status port; disabled controls send nothing. | UI / local prerequisite |
 | 21 | Models | N | Open area / unavailable | No mounted production actions on capture baseline. Shell navigation and shared source probe only. See contract register for policy functions. | UI / local prerequisite |
 | 22 | Nodes | N | Open area / unavailable | No mounted production actions on capture baseline. Shell navigation and shared source probe only. See contract register for policy functions. | UI / local prerequisite |
 | 27 | Remote access | N | Open area / unavailable | No mounted production actions on capture baseline. Shell navigation and shared source probe only. See contract register for policy functions. | UI / local prerequisite |
@@ -128,7 +128,7 @@ IDs refer to the 71 captured screen sets. Screens 01–13 cover access and node 
 | 39,40 | Backups | H | backup.set | R(backup.set; every, at) | A |
 | 39,40 | Backups | H | backup.now | R(backup.now; nodes) | A |
 | 39,40 | Backups | H | backup.restore | R(backup.restore; backup, passphrase) | A |
-| 39,40 | Backups | N | Choose backup, verify passphrase, this node/all nodes, dismiss restore dialog | Client validation, chosen node list passed to backup.now; no arbitrary filename. | UI / local prerequisite |
+| 39,40 | Backups | N | Choose backup, verify passphrase, this node/all nodes, dismiss restore dialog | Client validation, chosen node list passed to backup.now; no arbitrary filename. All nodes is offered only when the node names which node is the primary. | UI / local prerequisite |
 | 41,42,61,69 | Sidecars | P | airgap.status | R(airgap.status; ∅) · aggregate card states and most recent egress audit | A |
 | 41,42,61,69 | Sidecars | H | searxng.status | R(searxng.status; ∅) | A |
 | 41,42,61,69 | Sidecars | H | airgap.set | R(airgap.set; level) | A |
