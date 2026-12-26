@@ -12,20 +12,27 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.advisor import windows_entry
+from dreamference.advisor.named_error import naming
 from dreamference.advisor.own_file import OwnFile
 from dreamference.advisor.private_place import PrivatePlace
 from dreamference.advisor.rename_new import rename_new
-from dreamference.link_or_copy import JUNCTION_TAG, is_link
+from dreamference.link_or_copy import JUNCTION_TAG
 
 PINS: Final[bool] = hasattr(os, "O_DIRECTORY")  # every system but Windows
 KEPT: Final[str] = (
     "{folder} is not the folder any more that this setup used, so the setup deleted nothing in it."
+)
+NO_FOLDER: Final[str] = (
+    "{path} is not a folder of its own but a link or a file, so nothing of it was deleted."
 )
 NOT_DELETED: Final[str] = "{path} could not be deleted: {error}."
 MOVED: Final[str] = (
     "{path} was exchanged while the setup cleaned up. What had that name is not the setup's; it is "
     "now at {aside}, as the name was taken again."
 )
+
+# What the system answers when a folder is asked for and a link or a file is there.
+NOT_ENTERED: Final[tuple[int, ...]] = (errno.ENOTDIR, errno.ELOOP)
 
 Mark = tuple[int, int, int, int]
 Ours = Callable[[os.stat_result], bool]
@@ -34,6 +41,16 @@ Ours = Callable[[os.stat_result], bool]
 def mark(status: os.stat_result) -> Mark:
     """The drive, the number, the size and the time: what changes when a file is replaced or rewritten."""
     return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns
+
+
+def real_folder(status: os.stat_result) -> bool:
+    """Whether an entry that is open is a folder itself: no file, no link, no junction.
+
+    Windows gives every kind of link the attribute that is asked for here, also a kind that Python
+    does not know as a link.
+    """
+    attributes = getattr(status, "st_file_attributes", 0)
+    return stat.S_ISDIR(status.st_mode) and not attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
 
 
 class KnownFolder:
@@ -79,6 +96,8 @@ class KnownFolder:
                 self._handle = os.open(path.name, flags | os.O_NOFOLLOW, dir_fd=inside._handle)
         try:
             status = path.stat() if self._handle is None else os.fstat(self._handle)
+            if not stat.S_ISDIR(status.st_mode):  # Windows only: nothing is held open there
+                raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path))
             self.numbers = status.st_dev, status.st_ino
             self.linked = self._is_link()
         except OSError:
@@ -123,7 +142,8 @@ class KnownFolder:
                 path.mkdir()
             else:
                 os.mkdir(name, dir_fd=self._handle)
-        return KnownFolder(path, self)
+        with naming(path):
+            return KnownFolder(path, self)
 
     def status(self, name: str) -> os.stat_result:
         """What the system says of the entry `name` in this folder, not of what a link leads to.
@@ -266,14 +286,16 @@ class KnownFolder:
     def purge_folder(self, name: str) -> None:
         """Deletes the folder `name` in this one with all that is in it, as far as the system lets it.
 
-        A link is left alone, and so is what it leads to. The folder that is there now is held, so
-        one that takes its name meanwhile loses nothing.
+        Anything else of that name is left alone and named to the user: a file, or a link and what it
+        leads to. The entry that was opened itself has to be a folder, not its name. The folder that
+        is there now is held, so one that takes its name meanwhile loses nothing.
         """
         path = self.path / name
         if self._handle is None:
             with self._reported(path):
-                fd = windows_entry.take(path, lambda status: not is_link(path))
+                fd = windows_entry.take(path, real_folder)
                 if fd is None:
+                    self.problems.append(NO_FOLDER.format(path=path))
                     return
                 try:
                     KnownFolder(path).empty()
@@ -281,8 +303,14 @@ class KnownFolder:
                 finally:
                     os.close(fd)
             return
-        with suppress(OSError):  # a link, or nothing there
-            folder = KnownFolder(path, self)
+        with self._reported(path):
+            try:
+                folder = KnownFolder(path, self)
+            except OSError as error:
+                if error.errno not in NOT_ENTERED:
+                    raise
+                self.problems.append(NO_FOLDER.format(path=path))
+                return
             try:
                 folder.empty()
                 self.delete_folder(folder)
@@ -295,7 +323,8 @@ class KnownFolder:
             return
         with self._reported(folder.path):
             if self._handle is None:
-                windows_entry.delete(folder.path, self._is(folder.numbers))
+                same = self._is(folder.numbers)
+                windows_entry.delete(folder.path, lambda now: real_folder(now) and same(now))
                 return
             if place := folder._place:  # nobody can exchange it in the private folder of this one
                 self._remove(folder, place.name, place.numbers)
