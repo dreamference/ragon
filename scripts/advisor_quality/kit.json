@@ -34,6 +34,7 @@
     "silent_s": 90,
     "available_mb": 102400,
     "disk_mb": 1024,
-    "idle_s": 240
+    "idle_s": 240,
+    "memory_s": 120
   }
 }
