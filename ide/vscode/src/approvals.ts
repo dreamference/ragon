@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as vscode from "vscode";
 import { shownChanges, type ShownChange } from "../../../desktop/shared/shown-changes";
-import { Asked } from "../../../desktop/ui/src/approval-scope";
+import { Asked, refuses } from "../../../desktop/ui/src/approval-scope";
 import { FILE_CHANGE, fileNamed, offeredFileAnswers, REFUSING, wholeFileRequest } from "./answers";
 import { diffPathKey, diffSystem, type DiffDocuments, type DiffSystem, type ShownProposal } from "./diff";
 import { fillText, stringsFor } from "./strings";
@@ -232,14 +232,14 @@ export class ApprovalSession {
 
   /**
    * Every answer, from the panel or the title bar of a diff, passes the one check of `refusal` immediately before it is
-   * written to the child, with native diffs on or off; the diff takes none once the child has it.
+   * written to the child, with native diffs on or off; the diff takes none once the child has it. An answer to any other
+   * request passes `closed`, the same check of whether its item is in progress.
    */
   async sendChecked(message: unknown): Promise<void> {
     const request = this.answered(message);
-    if (request) {
-      const blocked = this.refusal(request, record((message as Record<string, unknown>).result)?.decision);
-      if (blocked) throw new Error(blocked);
-    }
+    const result = record((message as Record<string, unknown> | null)?.result);
+    const blocked = request ? this.refusal(request, result?.decision) : this.closed(message, result);
+    if (blocked) throw new Error(blocked);
     await this.send(message);
     if (request && this.answered(message) === request) this.settle(JSON.stringify(request.id));
   }
@@ -357,6 +357,20 @@ export class ApprovalSession {
       own: [...dirty].filter(([file]) => files.has(file)).map(([, uri]) => uri),
       unknown: changes && near.length === named.length ? [] : [...dirty.values()],
     };
+  }
+
+  /**
+   * Why an answer to a request that is no file change may not go now (#4227): it approves something although the item
+   * the request is about is over, not said to be in progress, or of another kind than the request asks about. The rule
+   * is the cards' own (`Asked`), which keeps that an item is over also once it is forgotten. A refusal always goes.
+   */
+  private closed(message: unknown, result: Record<string, unknown> | null): string | null {
+    const frame = record(message);
+    if (!frame || typeof frame.method === "string" || !("id" in frame) || !("result" in frame)) return null;
+    const seen = this.asked.seen(frame.id);
+    if (!seen?.state || (result && refuses(seen.method, result))) return null;
+    const strings = stringsFor(this.locale());
+    return seen.state === "over" ? strings.approvalOver : strings.approvalNotRunning;
   }
 
   /** Why the change of this request takes no approval now (#4227): it is over, or nobody said that it is in progress. */
