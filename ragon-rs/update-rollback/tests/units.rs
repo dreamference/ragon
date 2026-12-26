@@ -2396,7 +2396,7 @@ fn a_version_that_comes_back_gets_its_own_containers() {
     );
     assert_eq!(
         config["Labels"],
-        serde_json::json!({"x": "y", "ragon.restart": "unless-stopped"})
+        serde_json::json!({"x": "y", "ragon.restart": "unless-stopped", "ragon.generation": "old"})
     );
     assert_eq!(config["Cmd"][2], "/hub/models--a--main/snapshots/r1");
     let side = serde_json::json!({"side": {"IPAMConfig": {"IPv4Address": "10.1.1.2"}, "Aliases": ["web"],
@@ -2564,6 +2564,9 @@ fn a_container_that_cannot_be_put_back_says_why_and_keeps_no_other_down() {
         config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "always"});
     });
     let both = ["dreamference-matrix", "dreamference-vllm-8000"];
+    let (started, said) = linux.started();
+    assert_eq!(started, both);
+    assert!(said.unwrap_err().contains("left as it is"));
     assert_eq!(linux.started(), (both.map(String::from).to_vec(), Ok(())));
     assert_eq!(linux.names(), ["b2", "e1"]);
     assert!(!wanted.exists());
@@ -2613,6 +2616,31 @@ fn replaced_server(linux: &Linux, change_first: impl FnOnce(&Path)) -> PathBuf {
     });
     linux.goes_to(&old, "0.9.13");
     folder
+}
+
+/// #2020: what a person has made under the name stays, also if it was never started.
+#[test]
+fn a_container_that_a_person_made_and_never_started_is_left_alone() {
+    let linux = Linux::new();
+    let folder = replaced_server(&linux, |_| {});
+    MAKES_NONE.set(true);
+    linux.started().1.unwrap_err();
+    let own = linux.container("e1", "dreamference-vllm-8000", "no");
+    change(&own, "config.v2.json", |config| {
+        config["HasBeenStartedBefore"] = false.into();
+        config["State"]["StartedAt"] = "0001-01-01T00:00:00Z".into();
+    });
+    let (started, said) = linux.started();
+    assert_eq!((started, linux.names()), (vec![], vec!["e1".to_string()]));
+    let why = said.unwrap_err();
+    assert!(
+        why.contains("dreamference-vllm-8000") && why.contains("left as it is"),
+        "{why}"
+    );
+    // It was said once, and the name belongs to the person now.
+    assert!(!linux.layout().state.join("containers.wanted").exists());
+    assert_eq!(linux.started(), (vec![], Ok(())));
+    assert!(folder.join("e1").exists());
 }
 
 /// #2021: a volume without a name of its own comes back by the one that Docker gave it.

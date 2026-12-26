@@ -396,10 +396,13 @@ pub(crate) fn start(
     docker: Tool,
     may: impl Fn() -> Result<()>,
 ) -> Result<()> {
-    let (mut faults, missing) = launch::put_back(data, state, docker, &may)?;
+    let launch::Left {
+        mut faults,
+        missing,
+    } = launch::put_back(data, state, docker, &may)?;
     let mut notes = Notes::read(state)?;
     for found in all(data)? {
-        if missing.contains(&found.name) {
+        if missing.contains_key(&found.name) {
             continue;
         }
         let Some(restart) = found.restart(&notes) else {
@@ -411,6 +414,7 @@ pub(crate) fn start(
         may()?;
         faults.extend(found.start(data, state, docker, &restart, &mut notes).err());
     }
+    faults.extend(missing.into_values());
     said(&faults)
 }
 
