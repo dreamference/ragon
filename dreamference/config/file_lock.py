@@ -21,6 +21,8 @@ except ImportError:  # POSIX
 
 # The lock files each thread holds through `FileLock.holding`.
 _HELD: Final[threading.local] = threading.local()
+# What Windows answers for a region another handle has locked; `LK_LOCK` gives up with the second.
+HELD: Final[tuple[int | None, ...]] = (errno.EACCES, errno.EDEADLK, None)
 
 
 class FileLock:
@@ -40,7 +42,9 @@ class FileLock:
             wait: Block until the lock is free; when False raise `BlockingIOError` if it is held.
 
         Raises:
-            BlockingIOError: `wait` is False and another process holds the lock.
+            BlockingIOError: `wait` is False and another process holds the lock. Windows has one
+                answer for that and for a file it denies, so a caller that asks again needs an end.
+            OSError: The file cannot be locked at all.
             RuntimeError: The platform has neither `fcntl` nor `msvcrt`.
         """
         if fcntl is not None:
@@ -55,10 +59,10 @@ class FileLock:
                 msvcrt.locking(handle.fileno(), mode, 1)
                 return
             except OSError as error:
-                if not wait:
+                if not wait and error.errno in HELD:
                     raise BlockingIOError(errno.EWOULDBLOCK, str(error)) from error
                 # LK_LOCK waits in the CRT, but gives up after ten attempts.
-                if error.errno != errno.EDEADLK:
+                if not wait or error.errno != errno.EDEADLK:
                     raise
 
     @classmethod
