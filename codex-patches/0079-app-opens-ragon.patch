@@ -15,21 +15,24 @@ diff --git a/codex-rs/tui/src/app/history_ui.rs b/codex-rs/tui/src/app/history_u
              self.chat_widget
                  .add_error_message(desktop_thread_open_error_message(&err));
              return;
-@@ -302,6 +305,13 @@
+@@ -302,6 +305,16 @@
          );
      }
  
 +    /// The session's root and folder go along: its air-gap level decides whether the app may be fetched.
++    /// A folder on another machine does not: the one of its name here would answer for it.
 +    fn open_ragon_thread(&self, ragon: &std::path::Path, thread_id: ThreadId) -> Result<(), String> {
 +        let shown = self.chat_widget.thread_id() == Some(thread_id);
 +        let root = self.primary_thread_id.filter(|_| shown).map(|id| id.to_string());
-+        ragon_launcher::app::open_from_session(ragon, &thread_id.to_string(), root.as_deref(), &self.chat_widget.config_ref().cwd)
++        let remote = crate::uses_remote_workspace_or_environment(&self.app_server_target, &self.environment_manager);
++        let folder = (!remote).then(|| self.chat_widget.config_ref().cwd.as_path());
++        ragon_launcher::app::open_from_session(ragon, &thread_id.to_string(), root.as_deref(), folder)
 +    }
 +
      pub(super) fn clear_ui_header_lines_with_version(
          &self,
          width: u16,
-@@ -425,101 +435,6 @@
+@@ -425,101 +438,6 @@
      )
  }
  
