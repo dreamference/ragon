@@ -34,7 +34,11 @@ fn env() -> &'static Env {
         );
         std::env::set_var("RAGON_CODE_TOOLS_DIR", ragon_code::paths::install_bin_dir());
         std::env::set_var("RAGON_CODE_INDEXERS_DIR", ragon_code::paths::indexers_dir());
-        std::env::set_var("RAGON_CODE_SELF", env!("CARGO_BIN_EXE_ragon-code"));
+        // The real path, as the program finds itself: bwrap cannot bind one that goes through a link.
+        std::env::set_var(
+            "RAGON_CODE_SELF",
+            std::fs::canonicalize(env!("CARGO_BIN_EXE_ragon-code")).unwrap(),
+        );
         let runtime = std::env::var_os("XDG_RUNTIME_DIR");
         // Nothing of the account's own index settings, stores or caches reaches a test.
         for (name, _) in std::env::vars_os() {
