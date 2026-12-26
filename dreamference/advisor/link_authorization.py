@@ -87,7 +87,8 @@ class LinkAuthorization:
         Args:
             root: The advisor directory.
             installing: Whether the caller registers a stage.
-            wait_s: How long to wait for the profile's lock; None: as long as the system lets it.
+            wait_s: How long to wait for each lock; None: BOX_WAIT_S for those of a Windows box, and for
+                the profile's as long as the system lets it.
 
         Yields:
             Whether a stage was registered when this asked, or is being registered. The lock of the
@@ -169,14 +170,15 @@ class LinkAuthorization:
             yield cls._held.registered
             return
         windows, asked = WindowsServiceManager.here(), True
+        box_wait_s = BOX_WAIT_S if wait_s is None else wait_s
         while True:
             with ExitStack() as locks:
                 registered = windows and (installing or cls._registered())
                 box = cls._box(needed=registered) if windows else None
                 if box is not None:
-                    locks.enter_context(cls._hold(box, BOX_WAIT_S))
+                    locks.enter_context(cls._hold(box, box_wait_s))
                 if windows:
-                    locks.enter_context(cls._hold(cls._gate(), BOX_WAIT_S))
+                    locks.enter_context(cls._hold(cls._gate(), box_wait_s))
                 root.mkdir(parents=True, exist_ok=True, mode=0o700)
                 handle = path.open("a+b")
                 profile.enter_context(cls._hold(handle, wait_s))
