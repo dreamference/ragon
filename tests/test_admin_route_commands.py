@@ -584,6 +584,15 @@ def test_a_model_the_list_offers_can_be_picked(reached, action, field):
     assert len(reached) == 1 and "org/big" in vars(reached[0]).values()
 
 
+def test_the_matrix_remove_route_reaches_its_command(reached):
+    """Not greyed, not refused, and it is the removal that is started; its yes is checked below."""
+    assert _routes("matrix.remove") == [("POST", "/nodes/{nodeId}/messengers/matrix:remove")]
+    out = _ask("matrix.remove", {})
+    assert out["ok"] is True and not out.get("greyed") and not out.get("refused"), out
+    expected = DreamferenceCLIController.build_parser().parse_args(["matrix", "remove"])
+    assert [vars(call) | {"yes": None} for call in reached] == [vars(expected) | {"yes": None}]
+
+
 @pytest.mark.xfail(
     strict=True,
     raises=AssertionError,
@@ -591,12 +600,10 @@ def test_a_model_the_list_offers_can_be_picked(reached, action, field):
 )
 def test_remove_matrix_is_already_confirmed_when_it_reaches_the_command(reached):
     """The page asked; the command refuses to delete anything without its yes switch."""
-    assert _routes("matrix.remove") == [("POST", "/nodes/{nodeId}/messengers/matrix:remove")]
-    out = _ask("matrix.remove", {})
-    assert out["ok"] is True, out["summary"]
-    assert [(call.command, call.matrix_command, call.yes) for call in reached] == [
-        ("matrix", "remove", True)
-    ]
+    _ask("matrix.remove", {})
+    if len(reached) != 1:  # not the known bug: the test above says what is wrong
+        pytest.fail(f"{len(reached)} commands were started", pytrace=False)
+    assert reached[0].yes is True
 
 
 @pytest.mark.xfail(
