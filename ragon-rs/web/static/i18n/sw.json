@@ -197,6 +197,7 @@
   "access.invite.repeat": "Rudia nenosiri",
   "access.invite.save": "Weka nenosiri",
   "access.invite.next": "Endelea",
+  "access.invite.notEncrypted": "Anwani hii haijasimbwa kwa njia fiche, kwa hivyo nenosiri haliwezi kuwekwa hapa. Mwombe msimamizi kiungo kipya.",
   "access.js.inviteInvalid": "Kiungo au msimbo huu si sahihi, umeshatumika au muda wake umeisha. Omba mpya.",
   "access.js.inviteLimited": "Umejaribu mara nyingi mno. Subiri dakika chache kisha ujaribu tena.",
   "access.js.inviteName": "Jina lina herufi, tarakimu, nukta, mistari ya chini au vistari 1 hadi 32.",

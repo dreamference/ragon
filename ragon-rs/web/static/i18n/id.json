@@ -197,6 +197,7 @@
   "access.invite.repeat": "Ulangi kata sandi",
   "access.invite.save": "Tetapkan kata sandi",
   "access.invite.next": "Lanjutkan",
+  "access.invite.notEncrypted": "Alamat ini tidak terenkripsi, jadi kata sandi tidak dapat dibuat di sini. Minta tautan baru kepada administrator.",
   "access.js.inviteInvalid": "Tautan atau kode ini tidak valid, sudah dipakai, atau kedaluwarsa. Minta yang baru.",
   "access.js.inviteLimited": "Terlalu banyak percobaan. Tunggu beberapa menit lalu coba lagi.",
   "access.js.inviteName": "Nama terdiri dari 1 sampai 32 huruf, angka, titik, garis bawah, atau tanda hubung.",

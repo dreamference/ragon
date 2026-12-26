@@ -197,6 +197,7 @@
   "access.invite.repeat": "Repita a senha",
   "access.invite.save": "Definir senha",
   "access.invite.next": "Continuar",
+  "access.invite.notEncrypted": "Este endereço não é criptografado, por isso não é possível definir uma senha aqui. Peça um novo link a um administrador.",
   "access.js.inviteInvalid": "Este link ou código não é válido, já foi usado ou expirou. Peça um novo.",
   "access.js.inviteLimited": "Tentativas demais. Aguarde alguns minutos e tente novamente.",
   "access.js.inviteName": "Um nome tem de 1 a 32 letras, dígitos, pontos, sublinhados ou hifens.",

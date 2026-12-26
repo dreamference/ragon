@@ -197,6 +197,7 @@
   "access.invite.repeat": "Parolayı tekrarlayın",
   "access.invite.save": "Parolayı ayarla",
   "access.invite.next": "Devam et",
+  "access.invite.notEncrypted": "Bu adres şifreli değil, bu yüzden burada parola belirlenemez. Bir yöneticiden yeni bir bağlantı isteyin.",
   "access.js.inviteInvalid": "Bu bağlantı veya kod geçersiz, kullanılmış ya da süresi dolmuş. Yenisini isteyin.",
   "access.js.inviteLimited": "Çok fazla deneme yapıldı. Birkaç dakika bekleyip tekrar deneyin.",
   "access.js.inviteName": "Bir ad 1 ile 32 arasında harf, rakam, nokta, alt çizgi veya tire içerir.",

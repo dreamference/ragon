@@ -197,6 +197,7 @@
   "access.invite.repeat": "Nhập lại mật khẩu",
   "access.invite.save": "Đặt mật khẩu",
   "access.invite.next": "Tiếp tục",
+  "access.invite.notEncrypted": "Địa chỉ này không được mã hóa nên không thể đặt mật khẩu tại đây. Hãy yêu cầu quản trị viên cấp liên kết mới.",
   "access.js.inviteInvalid": "Liên kết hoặc mã này không hợp lệ, đã được dùng hoặc đã hết hạn. Hãy xin cái mới.",
   "access.js.inviteLimited": "Quá nhiều lần thử. Hãy đợi vài phút rồi thử lại.",
   "access.js.inviteName": "Tên gồm 1 đến 32 chữ cái, chữ số, dấu chấm, gạch dưới hoặc gạch nối.",

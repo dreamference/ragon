@@ -197,6 +197,7 @@
   "access.invite.repeat": "Repeat the password",
   "access.invite.save": "Set password",
   "access.invite.next": "Continue",
+  "access.invite.notEncrypted": "This address is not encrypted, so no password can be set here. Ask an administrator for a new link.",
   "access.js.inviteInvalid": "This link or code is not valid, was used or has expired. Ask for a new one.",
   "access.js.inviteLimited": "Too many attempts. Wait a few minutes and try again.",
   "access.js.inviteName": "A name has 1 to 32 letters, digits, dots, underscores or hyphens.",

@@ -197,6 +197,7 @@
   "access.invite.repeat": "Passwort wiederholen",
   "access.invite.save": "Passwort festlegen",
   "access.invite.next": "Weiter",
+  "access.invite.notEncrypted": "Diese Adresse ist nicht verschlüsselt, daher kann hier kein Passwort festgelegt werden. Bitten Sie einen Administrator um einen neuen Link.",
   "access.js.inviteInvalid": "Dieser Link oder Code ist ungültig, wurde schon benutzt oder ist abgelaufen. Bitten Sie um einen neuen.",
   "access.js.inviteLimited": "Zu viele Versuche. Warten Sie einige Minuten und versuchen Sie es erneut.",
   "access.js.inviteName": "Ein Name hat 1 bis 32 Buchstaben, Ziffern, Punkte, Unterstriche oder Bindestriche.",

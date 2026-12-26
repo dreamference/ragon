@@ -197,6 +197,7 @@
   "access.invite.repeat": "再次输入密码",
   "access.invite.save": "设置密码",
   "access.invite.next": "继续",
+  "access.invite.notEncrypted": "此地址未加密，因此无法在这里设置密码。请向管理员索取新链接。",
   "access.js.inviteInvalid": "此链接或代码无效、已被使用或已过期。请索取新的。",
   "access.js.inviteLimited": "尝试次数过多。请等几分钟后重试。",
   "access.js.inviteName": "名称由 1 到 32 个字母、数字、点、下划线或连字符组成。",

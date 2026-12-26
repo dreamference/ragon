@@ -236,6 +236,11 @@ fn page_base(url: &str) -> Option<String> {
     clean.then(|| url.to_string())
 }
 
+/// Whether nobody on the network can read what a browser sends to this origin: HTTPS, or this machine.
+fn private_origin(url: &str) -> bool {
+    url.starts_with("https://") || url.strip_prefix("http://").is_some_and(crate::admin::loopback_host)
+}
+
 /// The short display form of a node id, `node-<8 hex>` (as `NodeSettings.short_id`): never a host
 /// name or an address.
 pub fn short_id(node_id: &str) -> String {
@@ -419,7 +424,7 @@ pub(crate) async fn before_routes(State(server): State<Arc<crate::server::Server
     if kept(path) && (!closed || server.from_this_machine(peer, request.headers())) {
         return next.run(request).await;
     }
-    if closed && !asks_for_a_page(&request) { refuse(primary, &id).await } else { answer(primary, &id, path).await }
+    if closed && !asks_for_a_page(&request) { refuse(primary, &id).await } else { answer(primary, &id, path, request.uri().query()).await }
 }
 
 /// The same in front of the whole public page, its sign-in included. That page ends with the restart;
@@ -432,10 +437,15 @@ pub(crate) async fn before_public(State(server): State<Arc<crate::server::Server
     }
 }
 
-async fn answer(primary: &Primary, id: &str, path: &str) -> Response {
+async fn answer(primary: &Primary, id: &str, path: &str, query: Option<&str>) -> Response {
     let Some(page) = primary.page(id).await else {
         return plain(StatusCode::SERVICE_UNAVAILABLE, &not_found_line(id));
     };
+    // The page of an invite or reset link: a one-time secret and a new password. Not over the network in
+    // the clear; and the secret of an old link is in its query, which is not handed on.
+    if path == "/invite" && (query.is_some() || !private_origin(&page.url)) {
+        return plain(StatusCode::FORBIDDEN, "This link cannot be used here. Ask an administrator for a new link.");
+    }
     let target = location(&page, path);
     let Ok(value) = HeaderValue::from_str(&target) else {
         return plain(StatusCode::SERVICE_UNAVAILABLE, &not_found_line(id));
