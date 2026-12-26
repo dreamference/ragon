@@ -733,8 +733,8 @@ pub fn read_requirements_file(path: &Path) -> Result<Option<toml::Table>, String
             return Err(format!("`{name}` is not a table"));
         }
     }
-    if table.get("allowed_approval_policies").is_some_and(|value| !value.is_array()) {
-        return Err("`allowed_approval_policies` is not a list".into());
+    if table.get("allowed_approval_policies").is_some_and(|value| value.as_array().is_none_or(|list| !list.iter().all(toml::Value::is_str))) {
+        return Err("`allowed_approval_policies` is not a list of names".into());
     }
     Ok(Some(table))
 }
