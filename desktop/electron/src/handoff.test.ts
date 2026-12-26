@@ -430,7 +430,7 @@ describe("cross-computer chat handoff", () => {
     let reads = 0;
     const request = async (method: string, params: unknown) => {
       const reply = await source.request(method, params);
-      if (method === "thread/read" && ++reads === 2) (reply.result as { thread: { ephemeral: boolean } }).thread.ephemeral = true;
+      if (method === "thread/read" && ++reads === 2) (reply as { result: { thread: { ephemeral: boolean } } }).result.thread.ephemeral = true;
       return reply;
     };
     await expect(send(source.home, request, source.id(), subA, file)).rejects.toThrow("This chat has no saved history to hand off.");

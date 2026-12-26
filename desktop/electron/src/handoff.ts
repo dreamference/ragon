@@ -63,12 +63,24 @@ async function commit(root: string, ref: string): Promise<string | null> {
   return (await git(root, ["rev-parse", "--verify", "--quiet", ref + "^{commit}"]).catch(() => "")).trim() || null;
 }
 
-/** The Git operation the checkout is in the middle of: `stash push` drops its state, and no bundle carries it. */
+/** What `lstat` says of a file, null when it is certain that there is none; any other failure to look is thrown. */
+const present = (file: string) => fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+  if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+  throw error;
+});
+
+/**
+ * The Git operation the checkout is in the middle of: `stash push` drops its state, and no bundle carries it.
+ * Throws when it cannot be told whether there is one.
+ */
 async function unfinished(root: string): Promise<string | null> {
   for (const [marker, operation] of [["MERGE_HEAD", "merge"], ["rebase-merge", "rebase"], ["rebase-apply", "rebase"],
     ["CHERRY_PICK_HEAD", "cherry-pick"], ["REVERT_HEAD", "revert"], ["sequencer", "cherry-pick or revert"], ["BISECT_LOG", "bisect"]]) {
     const file = path.resolve(root, (await git(root, ["rev-parse", "--git-path", marker])).trim());
-    if (await fs.stat(file).then(() => true, () => false)) return operation;
+    const found = await present(file).catch((error: Error) => {
+      throw new Error(`Ragon could not check whether a ${operation} is unfinished in ${root}: ${error.message}`);
+    });
+    if (found) return operation;
   }
   return null;
 }
@@ -182,7 +194,8 @@ async function stopAndRead(request: Request, threadId: string, source: Project):
   if (thread.status.type === "active" || thread.turns.some((turn) => turn.status === "inProgress")) {
     throw new Error("The turn is still stopping. Try handing off again once it has stopped.");
   }
-  if (!thread.path) throw new Error("This chat has no saved history to hand off.");
+  // Of this answer too: its history file is the one that is handed off.
+  if (thread.ephemeral || !thread.path) throw new Error("This chat has no saved history to hand off.");
   return thread;
 }
 
@@ -411,7 +424,7 @@ async function takeBack(root: string, temp: string, head: string, stash: string 
       { GIT_INDEX_FILE: path.join(temp, "checkout"), GIT_LITERAL_PATHSPECS: "1" });
   }
   // Two states Git passes over without a word: it makes a deleted file again, and it writes over an ignored one.
-  const lstat = (name: string) => fs.lstat(path.join(root, name)).catch(() => null);
+  const lstat = (name: string) => present(path.join(root, name));
   for (const name of kept) {
     for (let at = name; at !== "."; at = path.posix.dirname(at)) {
       const found = await lstat(at);
