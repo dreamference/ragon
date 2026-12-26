@@ -68,7 +68,7 @@
   "admin.shell.en.failed": "The action no fit finish.",
   "admin.shell.en.noLinkAddress": "We no make any link. Na inside am person go set password, so e must open with HTTPS from another machine, and dis node no get dat kind address. Open Admin for di node HTTPS address, abi on di web page for di network, den try again.",
   "admin.shell.en.noLinkCertificate": "We no make any link. Na inside am person go set password, so e must open with HTTPS from another machine, and dis node no get certificate for dat. Open Admin for HTTPS address wey dey front of di node, den try again.",
-  "admin.shell.en.noLinkName": "We no make any link. Na inside am person go set password, so e must open with HTTPS from another machine, and dis node certificate no be for any name wey di network sabi. Give di machine host name wey get letters, numbers and hyphens, restart di node, den try again.",
+  "admin.shell.en.noLinkName": "We no make any link. To set password from another machine, you need HTTPS. Dis node no get network name wey e fit use wey match im certificate. Check di node host name and di names wey dey im certificate, then try again.",
   "admin.shell.en.noLinkProxy": "We no make any link. Di proxy wey dey front of dis node no talk say e dey use HTTPS. Set am make e send X-Forwarded-Proto: https, den try again.",
   "admin.shell.en.noJobs": "No job for this node.",
   "admin.shell.en.running": "E dey run",
