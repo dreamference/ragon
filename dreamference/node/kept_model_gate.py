@@ -28,7 +28,8 @@ class KeptModelGate:
         Args:
             port: The model server's public port.
             image: The image the gate ran in.
-            adapters: What its replacement is told about adapters; False when it read no list.
+            adapters: What its replacement is told about adapters: False when it read no list, True
+                when it read its own, None when it is from before the lists had ports.
         """
         self.port = port
         self.image = image
@@ -59,7 +60,8 @@ class KeptModelGate:
         if not found:
             return None
         image, _, arguments = found.partition(" ")
-        kept = cls(port, image, False if model_gate.BASE_ONLY_FLAG in arguments else None)
+        reads_own = True if model_gate.ADAPTER_LIST_FLAG in arguments else None
+        kept = cls(port, image, False if model_gate.BASE_ONLY_FLAG in arguments else reads_own)
         cls.docker("rm", "-f", kept.aside)
         # Stopped before it is renamed: cut off in between, `server start` still finds it.
         if (

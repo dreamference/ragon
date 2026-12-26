@@ -6,26 +6,31 @@ Where the hub cannot be ragon-serve's library, every start fills a folder of its
 - **The start that made a generation owns it** until its engine's container exists: it holds the
   generation's lease, a lock the system frees when the process ends, however it ends. From then on
   the container owns it, by a label that names the token, until the container is removed.
-- **Only `sweep` removes a finished generation**, and only one that no lease, no container and not
-  the gate's list names. Leases are asked before containers, so a start that hands over in between
+- **Only `sweep` removes a finished generation**, and only one that no lease, no container and no
+  gate's list names. Leases are asked before containers, so a start that hands over in between
   is seen by one of the two. When Docker does not answer, nothing is removed.
-- **The gate's list belongs to the start that wrote it last.** A start may withdraw only the list
-  it found when it came; that check and the removal are one step under the list's lock.
+- **Every gate has a list of its own** (`adapter_lists.py`), which belongs to the start on its port
+  that wrote it last. A start may withdraw only that list, and only as it found it when it came;
+  that check and the removal are one step under the list's lock.
+- **What cannot be read is not absent.** While one list, or which lists there are, is not known,
+  nothing is removed. Nor is anything written, mounted or removed through a library folder that
+  leads out of the gate's own.
 
 Three locks, taken in this order and never the other way round:
 
-1. `adapter-library.lock` (one gate): the library's folder. Filling and sweeping.
+1. `adapter-library.lock` (all gates of this folder): the library's folder. Filling and sweeping.
 2. `.locks/ragon-adapters.lock` in the hub (every gate of that hub): the names `lora.*` there. A
    name that leads to an existing snapshot is never changed or removed, so what one gate serves
    stays under another gate's start; a start that needs the name for something else takes a
    generation of its own.
-3. `adapters.json.lock` (one gate): the list. Held for one read and one write, never for a copy.
+3. `adapters-<port>.json.lock` (one gate): its list. Held for one read and one write, never for a copy.
 
 Every wait for a lock ends. A start that does not get one serves the base model alone.
 """
 
-import re
+import os
 import shutil
+import stat
 import subprocess
 import time
 from collections.abc import Callable, Collection, Iterator
@@ -35,13 +40,13 @@ from typing import IO, ClassVar, Final
 
 from dreamference.config.file_lock import FileLock
 from dreamference.link_or_copy import is_link
+from dreamference.vllm_server.adapter_lists import TOKEN
 
 LIBRARY_DIR: Final[str] = "adapter-library"
 LEASES_DIR: Final[str] = "adapter-library.starts"
 LIBRARY_LOCK: Final[str] = "adapter-library.lock"
 HUB_LOCK: Final[tuple[str, str]] = (".locks", "ragon-adapters.lock")
 CONTAINER_LABEL: Final[str] = "ragon.adapter-library"
-TOKEN: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{16}")
 LOCK_POLL_S: Final[float] = 0.1
 DOCKER_WAIT_S: Final[float] = 10.0
 
@@ -95,6 +100,36 @@ class AdapterGenerations:
             return False
         return True
 
+    @staticmethod
+    def own_folder(gate_dir: Path, name: str) -> Path:
+        """A folder of the gates' own, which must not lead anywhere else.
+
+        Args:
+            gate_dir: The gates' state folder, which is trusted, also when it is a link itself.
+            name: The folder's name in it.
+
+        Returns:
+            Path: The folder; it need not exist yet.
+
+        Raises:
+            OSError: It is a link or a junction, or leads out of the state folder.
+        """
+        folder = gate_dir / name
+        if is_link(folder) or folder.resolve() != gate_dir.resolve() / name:
+            raise OSError(f"{folder} leads out of this gate's folder")
+        return folder
+
+    @staticmethod
+    def missing(path: Path) -> bool:
+        """Whether nothing is there; False also when that cannot be told."""
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return False
+
     @classmethod
     def lease(cls, gate_dir: Path, token: str) -> None:
         """Marks a generation as this start's, until `release` or the end of the process.
@@ -104,9 +139,9 @@ class AdapterGenerations:
             token: The generation's name.
 
         Raises:
-            OSError: The lease cannot be written.
+            OSError: The lease cannot be written, or another start has it.
         """
-        path = gate_dir / LEASES_DIR / token
+        path = cls.own_folder(gate_dir, LEASES_DIR) / token
         path.parent.mkdir(parents=True, exist_ok=True)
         handle = path.open("a+", encoding="utf-8")
         try:
@@ -134,8 +169,8 @@ class AdapterGenerations:
     @classmethod
     def leased(cls, gate_dir: Path, token: str) -> bool:
         """Whether a start that still runs owns a generation; also when that cannot be told."""
-        path = gate_dir / LEASES_DIR / token
         try:
+            path = cls.own_folder(gate_dir, LEASES_DIR) / token
             with path.open("r+", encoding="utf-8") as handle:
                 FileLock.lock(handle, wait=False)
                 FileLock.unlock(handle)
@@ -190,9 +225,10 @@ class AdapterGenerations:
             generation: The folder.
 
         Raises:
-            OSError: Its name is no token, it is a link, or it is not directly in the library.
+            OSError: Its name is no token, it is a link, it is not directly in the library, or it
+                is not there.
         """
-        root = gate_dir / LIBRARY_DIR
+        root = cls.own_folder(gate_dir, LIBRARY_DIR)
         if (
             TOKEN.fullmatch(generation.name) is None
             or generation.parent != root
@@ -200,6 +236,8 @@ class AdapterGenerations:
             or generation.resolve().parent != root.resolve()
         ):
             raise OSError(f"{generation} is not a library of this gate")
+        if not stat.S_ISDIR(os.lstat(generation).st_mode):
+            raise OSError(f"{generation} is not a folder")
 
     @classmethod
     def sweep(cls, gate_dir: Path, kept: Collection[object]) -> None:
@@ -208,8 +246,11 @@ class AdapterGenerations:
         Args:
             gate_dir: The gate's state folder.
             kept: Generations that stay whatever else is known.
+
+        Raises:
+            OSError: The library's folder cannot be listed or leads elsewhere; nothing is removed.
         """
-        root = gate_dir / LIBRARY_DIR
+        root = cls.own_folder(gate_dir, LIBRARY_DIR)
         # In this order (the rule above): the folders, their leases, then the containers.
         unused = [
             folder
@@ -228,8 +269,8 @@ class AdapterGenerations:
     def _drop_dead_leases(cls, gate_dir: Path) -> None:
         """Removes the lease files that killed starts left for generations that are gone."""
         with suppress(OSError):
-            for path in (gate_dir / LEASES_DIR).iterdir():
-                gone = not (gate_dir / LIBRARY_DIR / path.name).exists()
+            for path in cls.own_folder(gate_dir, LEASES_DIR).iterdir():
+                gone = cls.missing(gate_dir / LIBRARY_DIR / path.name)
                 if gone and not cls.leased(gate_dir, path.name):
                     path.unlink()
 

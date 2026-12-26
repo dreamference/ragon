@@ -61,6 +61,11 @@ MINIMA = "qwen3.8-27b-minima-nvfp4-dflash2"
 COMMIT = "2" * 40
 
 
+def gate_list(port=8000):
+    """The list of the gate on a port."""
+    return AdapterServing.list_path(port)
+
+
 @pytest.fixture(autouse=True)
 def _docker_is_present(monkeypatch):
     """The launch line is asserted, never run: a build host without docker gives the same answer."""
@@ -430,7 +435,10 @@ def test_prepare_mounts_the_recipes_patch_together_with_the_adapters(verified, m
         classmethod(lambda cls, image, patches: given.append(patches)),
     )
     install()
-    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine=SGLANG) is True
+    assert (
+        AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine=SGLANG)
+        is True
+    )
     recipe = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, SGLANG)
     assert given == [SGLangRuntimePatcher.for_launch(recipe, lora=True)]
     assert given != [SGLangRuntimePatcher.for_launch(recipe, lora=False)]
@@ -440,36 +448,45 @@ def test_prepare_writes_the_gates_list_or_removes_it(verified, monkeypatch):
     monkeypatch.setattr(
         SGLangRuntimePatcher, "prepare", classmethod(lambda cls, image, patches: None)
     )
-    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine=SGLANG) is True
-    assert not (AdapterServing.gate_dir() / LIST_FILE).exists()
+    assert (
+        AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine=SGLANG)
+        is True
+    )
+    assert not gate_list().exists()
     assert AdapterServing.gate_mounts() == []
     install()
-    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine=SGLANG) is True
+    assert (
+        AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine=SGLANG)
+        is True
+    )
     if os.name != "nt":
-        assert (AdapterServing.gate_dir() / LIST_FILE).stat().st_mode & 0o777 == 0o600
-    listing = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text())
+        assert gate_list().stat().st_mode & 0o777 == 0o600
+    listing = json.loads(gate_list().read_text())
     assert listing["base"] == BASE and listing["max_loaded"] == 8
     assert listing["adapters"]["rust"]["path"].startswith(
         "/root/.cache/huggingface/hub/models--dreamference"
     )
     assert any(
         part.endswith(":/root/.cache/huggingface/hub:ro")
-        for part in ModelGate.run_command(8000, "image")
+        for part in ModelGate.run_command(8000, "image", True)
     )
     AdapterServing.withdraw("rust")
-    assert (
-        json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))["adapters"]
-        == {}
-    )
+    assert json.loads(gate_list().read_text(encoding="utf-8"))["adapters"] == {}
     # Behind no gate the list a former start wrote is removed, and the gate mounts nothing.
-    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=False, engine=SGLANG) is True
-    assert not (AdapterServing.gate_dir() / LIST_FILE).exists()
+    assert (
+        AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=False, port=8000, engine=SGLANG)
+        is True
+    )
+    assert not gate_list().exists()
     assert AdapterServing.gate_mounts() == []
     monkeypatch.setattr(
         SGLangRuntimePatcher, "prepare", classmethod(lambda cls, image, patches: "no file")
     )
-    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine=SGLANG) is False
-    assert not (AdapterServing.gate_dir() / LIST_FILE).exists()
+    assert (
+        AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine=SGLANG)
+        is False
+    )
+    assert not gate_list().exists()
 
 
 # -- the gate's rules ----------------------------------------------------------------------------
@@ -649,7 +666,13 @@ def gate(tmp_path, monkeypatch):
     port = loop.run_until_complete(service.start())
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     thread.start()
-    yield {"port": port, "folders": folders, "tmp": tmp_path, "state": state}
+    yield {
+        "port": port,
+        "folders": folders,
+        "tmp": tmp_path,
+        "state": state,
+        "adapters": service.adapters,
+    }
     stop_gate(loop, thread, service)
     engine.shutdown()
 
@@ -771,7 +794,29 @@ def test_only_a_posts_body_is_read_for_an_adapter(gate):
 )
 def test_a_list_that_names_no_adapters_serves_none(tmp_path, record):
     (tmp_path / LIST_FILE).write_text(json.dumps(record), encoding="utf-8")
-    assert ModelGateAdapters(str(tmp_path), ("127.0.0.1", 1)).listing() is None
+    assert ModelGateAdapters(str(tmp_path), ("127.0.0.1", 1)).listing() == {"adapters": {}}
+
+
+@pytest.mark.parametrize("how", ["denied", "cut off", "no list", "not text"])
+def test_a_gate_that_cannot_read_its_list_serves_the_base_and_keeps_every_refusal(
+    gate, monkeypatch, how
+):
+    spoil(monkeypatch, gate["state"] / LIST_FILE, how)
+    call(gate["port"], "/v1/responses", {"model": BASE, "input": "hi"})
+    sent = [entry for entry in Engine.seen if entry[1] == "/v1/responses"]
+    assert [entry[2] for entry in sent] == ["Bearer engine-secret"]
+    for body, status in (
+        ({"model": f"{BASE}+rust"}, 503),
+        ({"model": f"{BASE}:rust"}, 400),
+        ({"model": BASE, "lora_path": "/etc"}, 400),
+    ):
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            call(gate["port"], "/v1/responses", body)
+        assert refused.value.code == status
+    with pytest.raises(urllib.error.HTTPError) as settings:
+        call(gate["port"], "/server_info", method="GET")
+    assert settings.value.code == 403
+    assert len([entry for entry in Engine.seen if entry[0] == "POST"]) == 1
 
 
 @pytest.mark.parametrize("entry", [{"path": "/x"}, {"path": "/x", "files": ["a"]}, "rust"])
@@ -929,25 +974,28 @@ def test_prepare_for_ragon_serve_links_the_adapters_into_the_library(verified):
     entry = install()
     hub = ModelDownloader.get_hf_cache_dir()
     (hub / "lora.removed").symlink_to("models--removed")
-    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon") is True
+    assert (
+        AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine="ragon")
+        is True
+    )
     # Relative, so it resolves in the container's mount of the hub as it does here.
     assert (hub / "lora.rust").readlink() == pathlib.Path(entry["snapshot"])
     assert (hub / "lora.rust" / "adapter_model.safetensors").is_file()
     assert not (hub / "lora.removed").is_symlink()
-    listed = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))[
-        "adapters"
-    ]["rust"]
+    listed = json.loads(gate_list().read_text(encoding="utf-8"))["adapters"]["rust"]
     assert listed["library_name"] == "lora.rust"
     assert listed["path"] == AdapterServing.container_path(entry)
 
 
-def prepare():
-    return AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon")
+def prepare(port=8000):
+    return AdapterServing.prepare(
+        DEFAULT_MODEL_ALIAS, "image", gated=True, port=port, engine="ragon"
+    )
 
 
-def start() -> bool:
+def start(port=8000) -> bool:
     """A start that got as far as the launch and then ended."""
-    answer = prepare()
+    answer = prepare(port)
     AdapterServing.release(answer)
     return bool(answer)
 
@@ -973,9 +1021,9 @@ def engines(monkeypatch):
     return there
 
 
-def published(name="rust"):
+def published(name="rust", port=8000):
     """The weights under the library name the gate's list gives out now."""
-    record = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))
+    record = json.loads(gate_list(port).read_text(encoding="utf-8"))
     library = own_folder() / record.get("library", "")
     return library / f"lora.{name}" / "adapter_model.safetensors"
 
@@ -1003,13 +1051,23 @@ def ordinary_account(monkeypatch, request):
     request.getfixturevalue("no_symlinks")
 
 
+def lead(name, target):
+    """Has a name lead to a folder without the right to make symbolic links."""
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(name))
+    else:
+        subprocess.run(["ln", "-s", str(target), str(name)], check=True)
+
+
 def own_folder():
     return AdapterServing.gate_dir() / "adapter-library"
 
 
-def launch_line():
+def launch_line(port=8000):
     return VLLMServerManager().build_launch_command(
-        model=DEFAULT_MODEL_ALIAS, engine="ragon", gate=True, serve_adapters=True
+        model=DEFAULT_MODEL_ALIAS, engine="ragon", gate=True, serve_adapters=True, port=port
     )
 
 
@@ -1044,7 +1102,7 @@ def test_an_account_without_the_symlink_privilege_gets_its_adapters(
     mount = cmd.index(f"{published().parent.parent}:/ragon-adapters:ro")
     assert cmd[mount - 1] == "-v" and mount < cmd.index("--lora-library")
     # The gate still hashes the hub's file and names the adapter as before.
-    listing = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))
+    listing = json.loads(gate_list().read_text(encoding="utf-8"))
     assert listing["adapters"]["rust"]["library_name"] == "lora.rust"
     assert listing["adapters"]["rust"]["path"] == AdapterServing.container_path(entry)
     unserved = VLLMServerManager().build_launch_command(
@@ -1249,7 +1307,7 @@ def test_two_starts_take_turns_where_links_work_too(verified, monkeypatch):
         first.join(10)
         second.join(10)
     assert results == {"first": True, "second": True}
-    assert (AdapterServing.gate_dir() / LIST_FILE).is_file()
+    assert gate_list().is_file()
 
 
 def test_a_start_that_fails_before_the_lock_leaves_the_other_starts_list(
@@ -1301,7 +1359,7 @@ def test_a_start_that_cannot_open_the_lock_stops_advertising_the_adapters(
     with monkeypatch.context() as patch:
         patch.setattr(pathlib.Path, "open", denied)
         assert start() is False
-    assert not (AdapterServing.gate_dir() / LIST_FILE).exists()
+    assert not gate_list().exists()
     assert AdapterServing.gate_mounts() == []
     assert start() is True and published().is_file()
 
@@ -1389,7 +1447,7 @@ def test_a_list_published_while_an_old_one_is_withdrawn_stays(
         return real_open(path, *args, **kwargs)
 
     def unlink(path, *args, **kwargs):
-        if path.name == LIST_FILE and is_first():
+        if path == gate_list() and is_first():
             removing.set()
             assert go_on.wait(10)
         return real_unlink(path, *args, **kwargs)
@@ -1397,7 +1455,7 @@ def test_a_list_published_while_an_old_one_is_withdrawn_stays(
     monkeypatch.setattr(pathlib.Path, "open", opening)
     monkeypatch.setattr(pathlib.Path, "unlink", unlink)
     assert in_threads(start, start, removing, go_on) == {"first": False, "second": True}
-    assert (AdapterServing.gate_dir() / LIST_FILE).is_file(), "the second start's list is gone"
+    assert gate_list().is_file(), "the second start's list is gone"
     assert published().is_file() and published() != old
 
 
@@ -1430,7 +1488,7 @@ def test_two_gates_take_turns_at_the_names_in_their_hub(verified, monkeypatch, t
     monkeypatch.setattr(os, "symlink", symlink)
     assert in_threads(start, start, linking, go_on) == {"first": True, "second": True}
     for two_gates["gate"] in ("one", "two"):
-        assert (AdapterServing.gate_dir() / LIST_FILE).is_file()
+        assert gate_list().is_file()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="it needs the right to make symbolic links")
@@ -1482,13 +1540,13 @@ def quiet_server(monkeypatch, engines, meanwhile=lambda: None):
 def test_an_engines_library_stays_whole_from_its_preparation_to_its_removal(
     verified, ordinary_account, monkeypatch, engines
 ):
-    """#2211: a start on another port publishes and sweeps before the first one's engine runs."""
+    """#2211: another start takes over its list and sweeps before the first one's engine runs."""
     source = AdapterInstaller.folder_of(install()) / "adapter_model.safetensors"
     chosen = []
 
     def another_start():
-        chosen.append(published())
-        answer = prepare()
+        chosen.append(published(port=8001))
+        answer = prepare(8001)
         AdapterServing.sweep_libraries(answer)
         AdapterServing.release(answer)
         assert chosen[0].is_file(), "the other start removed the library this engine is given"
@@ -1501,7 +1559,7 @@ def test_an_engines_library_stays_whole_from_its_preparation_to_its_removal(
     assert chosen[0].read_bytes() == source.read_bytes(), "its engine still runs"
     del engines[name]
     AdapterServing.sweep_libraries()
-    assert not chosen[0].exists() and published().is_file()
+    assert not chosen[0].exists() and published(port=8001).is_file()
 
 
 def test_a_killed_start_and_a_silent_docker_decide_what_a_sweep_removes(
@@ -1567,7 +1625,7 @@ def test_the_gate_of_a_base_only_engine_reads_no_list_an_earlier_start_left(
         return real_open(path, *args, **kwargs)
 
     def unlink(path, *args, **kwargs):
-        if path.name == LIST_FILE:
+        if path == gate_list():
             refused(errno.EACCES)
         return real_unlink(path, *args, **kwargs)
 
@@ -1578,7 +1636,7 @@ def test_the_gate_of_a_base_only_engine_reads_no_list_an_earlier_start_left(
         mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=False)
     (engine,) = engines.values()
     assert "--lora-paths" not in engine
-    assert (AdapterServing.gate_dir() / LIST_FILE).is_file(), "the case needs the old list"
+    assert gate_list().is_file(), "the case needs the old list"
     hub = f"{ModelDownloader.get_hf_cache_dir()}:{ModelDownloader.CONTAINER_HF_HUB_DIR}:ro"
     assert hub not in gates[0], "the gate mounts the hub for adapters its engine lacks"
     # The gate itself, given that command line, on that folder.
@@ -1590,9 +1648,10 @@ def test_the_gate_of_a_base_only_engine_reads_no_list_an_earlier_start_left(
     monkeypatch.setattr(ModelGateService, "serve", serve)
     line = ["--listen", "127.0.0.1:0", "--upstream", "127.0.0.1:9"]
     line += ["--state", str(AdapterServing.gate_dir())]
-    model_gate_service.main(line)
+    own = ["--adapter-list", gate_list().name]
+    model_gate_service.main([*line, *own])
     assert seen.pop() is not None, "without the flag the old list would be served"
-    model_gate_service.main([*line, *(part for part in gates[0] if part == "--base-only")])
+    model_gate_service.main([*line, *own, *(part for part in gates[0] if part == "--base-only")])
     assert seen == [None], "the gate advertises adapters its engine lacks"
 
 
@@ -1658,11 +1717,9 @@ def test_a_library_the_list_names_is_mounted_only_when_it_is_the_gates_own(
     for folder in (outside, own_folder() / "earlier"):
         folder.mkdir()
     if named == "a link":
-        if sys.platform == "win32":
-            pytest.skip("the test itself needs a symbolic link")
         named = "b" * 16
-        subprocess.run(["ln", "-s", str(outside), str(own_folder() / named)], check=True)
-    path = AdapterServing.gate_dir() / LIST_FILE
+        lead(own_folder() / named, outside)
+    path = gate_list()
     record = json.loads(path.read_text(encoding="utf-8"))
     record["library"] = str(outside) if named == "absolute" else named
     path.write_text(json.dumps(record), encoding="utf-8")
@@ -1674,24 +1731,24 @@ def test_a_removal_does_not_bring_back_the_list_of_before(verified, monkeypatch)
     """#2016: `adapter remove` changes the list a start may be writing at the same moment."""
     entries = [install(), install("cpp", commit="4" * 40)]
     recipe = {"max_loaded_loras": 2}
-    AdapterServing.publish(BASE, entries[:1], recipe)
+    AdapterServing.publish(BASE, entries[:1], recipe, port=8000)
     writing, go_on = threading.Event(), threading.Event()
     real = AdapterServing._write
 
-    def write(record):
+    def write(*args):
         if threading.current_thread().name == "first":
             writing.set()
             assert go_on.wait(10)
-        real(record)
+        real(*args)
 
     monkeypatch.setattr(AdapterServing, "_write", write)
     in_threads(
         lambda: AdapterServing.withdraw("rust"),
-        lambda: AdapterServing.publish(BASE, entries[1:], recipe),
+        lambda: AdapterServing.publish(BASE, entries[1:], recipe, port=8000),
         writing,
         go_on,
     )
-    record = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))
+    record = json.loads(gate_list().read_text(encoding="utf-8"))
     assert list(record["adapters"]) == ["cpp"]
 
 
@@ -1700,12 +1757,12 @@ def test_where_links_work_the_hub_is_the_library_as_before(verified, monkeypatch
     install()
     hub = ModelDownloader.get_hf_cache_dir()
     assert start() is True
-    listing, line = (AdapterServing.gate_dir() / LIST_FILE).read_bytes(), launch_line()
+    listing, line = gate_list().read_bytes(), launch_line()
     assert {path.name for path in AdapterServing.gate_dir().iterdir()} == {
-        LIST_FILE,
+        gate_list().name,
         KEY_FILE,
         "adapter-library.lock",
-        "adapters.json.lock",
+        f"{gate_list().name}.lock",
     }
     # The same on Windows once the right is there; a library of an earlier start goes.
     monkeypatch.setattr(adapter_serving, "WINDOWS_OS", os.name)
@@ -1713,7 +1770,7 @@ def test_where_links_work_the_hub_is_the_library_as_before(verified, monkeypatch
     assert start() is True
     AdapterServing.sweep_libraries(True)
     assert (hub / "lora.rust").is_symlink() and not list(own_folder().iterdir())
-    assert (AdapterServing.gate_dir() / LIST_FILE).read_bytes() == listing
+    assert gate_list().read_bytes() == listing
     assert launch_line() == line and "/ragon-adapters" not in " ".join(line)
 
 
@@ -1728,9 +1785,12 @@ def test_a_snapshot_outside_the_hub_is_not_served_by_ragon_serve(
         "launch_adapters",
         classmethod(lambda cls, key: [{"name": "far", "snapshot": "/elsewhere/far"}]),
     )
-    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon") is False
+    assert (
+        AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine="ragon")
+        is False
+    )
     assert "far is outside the hub" in capsys.readouterr().out
-    assert not (AdapterServing.gate_dir() / LIST_FILE).exists()
+    assert not gate_list().exists()
 
 
 def test_prepare_for_ragon_serve_names_the_engine_and_patches_nothing(
@@ -1745,32 +1805,35 @@ def test_prepare_for_ragon_serve_names_the_engine_and_patches_nothing(
         SGLangRuntimePatcher, "prepare", classmethod(lambda cls, image, patches: "never called")
     )
     install()
-    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon") is True
-    listing = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))
+    assert (
+        AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine="ragon")
+        is True
+    )
+    listing = json.loads(gate_list().read_text(encoding="utf-8"))
     assert listing["engine"] == "ragon" and "rust" in listing["adapters"]
     # The same adapters on SGLang carry no engine name: the gate rewrites the id as before.
     monkeypatch.setattr(
         SGLangRuntimePatcher, "prepare", classmethod(lambda cls, image, patches: None)
     )
-    AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine=SGLANG)
-    assert "engine" not in json.loads(
-        (AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8")
-    )
+    AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine=SGLANG)
+    assert "engine" not in json.loads(gate_list().read_text(encoding="utf-8"))
 
 
 def test_adapter_serving_withdraw_removes_only_the_named_adapter(monkeypatch, tmp_path):
-    # A withdraw reads the list from disk and pops only the named adapter. A missing or
-    # unreadable list, and one whose adapters are not a dict, leave it untouched.
+    # A withdraw reads the list from disk and pops only the named adapter. A missing list is no
+    # list; one that cannot be read, or whose adapters are not a dict, is refused and untouched.
     state = tmp_path / "gate"
     state.mkdir()
     monkeypatch.setattr(AdapterServing, "gate_dir", classmethod(lambda cls: state))
     AdapterServing.withdraw("rust")
     assert not (state / LIST_FILE).exists()
     (state / LIST_FILE).write_text("not json", encoding="utf-8")
-    AdapterServing.withdraw("rust")
+    with pytest.raises(OSError, match=LIST_FILE):
+        AdapterServing.withdraw("rust")
     assert (state / LIST_FILE).read_text(encoding="utf-8") == "not json"
     (state / LIST_FILE).write_text(json.dumps({"base": BASE, "adapters": []}), encoding="utf-8")
-    AdapterServing.withdraw("rust")
+    with pytest.raises(OSError, match=LIST_FILE):
+        AdapterServing.withdraw("rust")
     assert json.loads((state / LIST_FILE).read_text(encoding="utf-8"))["adapters"] == []
     listing = {"base": BASE, "adapters": {"rust": {"path": "/x"}, "cpp": {"path": "/y"}}}
     (state / LIST_FILE).write_text(json.dumps(listing), encoding="utf-8")
@@ -1779,3 +1842,293 @@ def test_adapter_serving_withdraw_removes_only_the_named_adapter(monkeypatch, tm
         "base": BASE,
         "adapters": {"cpp": {"path": "/y"}},
     }
+
+
+# -- one list per gate, and what cannot be read is not absent -------------------------------------
+
+
+@pytest.fixture
+def gate_of(monkeypatch):
+    """Runs the gate service on a gate's own command line; answers with its `listing`."""
+    services = []
+
+    async def serve(service):
+        services.append(service)
+
+    monkeypatch.setattr(ModelGateService, "serve", serve)
+
+    def run(command):
+        line = command[command.index("--listen") :]
+        line[line.index("--state") + 1] = str(AdapterServing.gate_dir())
+        model_gate_service.main(line)
+        return services.pop().adapters.listing
+
+    return run
+
+
+@pytest.mark.usefixtures("airgap_off", "verified")
+@pytest.mark.parametrize("why", ["nothing to serve", "preparation fails"])
+@pytest.mark.parametrize("library", ["the hub", "the gate's own"])
+def test_a_start_on_another_port_ends_nothing_a_gate_serves(
+    request, monkeypatch, engines, gate_of, why, library
+):
+    """#2016, #2212: all gates share a folder; each has a list of its own in it."""
+    if library == "the gate's own":
+        request.getfixturevalue("ordinary_account")
+    elif sys.platform == "win32":
+        pytest.skip("it needs the right to make symbolic links")
+    install()
+    mgr, gates = quiet_server(monkeypatch, engines)
+    mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8000, background=False)
+    first = gate_of(gates[0])
+    assert list(first()["adapters"]) == ["rust"]
+    with monkeypatch.context() as patch:
+        if why == "nothing to serve":
+            patch.setattr(AdapterServing, "launch_adapters", classmethod(lambda _cls, _model: []))
+        else:
+            patch.setattr(AdapterServing, "_place_and_publish", lambda *_a: refused(errno.ENOSPC))
+        mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8010, background=False)
+    served = first()
+    assert served is not None, "the other port's start took this gate's list"
+    assert list(served["adapters"]) == ["rust"]
+    assert gate_of(gates[1])() is None, "a base-only gate lists adapters"
+    if library == "the gate's own":
+        assert published().is_file()
+
+
+@pytest.mark.usefixtures("airgap_off")
+def test_two_gates_serve_the_adapters_each_was_started_with(
+    verified, ordinary_account, monkeypatch, engines, gate_of
+):
+    """#2016: a later start on another port does not change what the first gate lists."""
+    install()
+    mgr, gates = quiet_server(monkeypatch, engines)
+    mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8000, background=False)
+    AdapterStore.drop("rust")
+    install("cpp", commit="4" * 40)
+    mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8010, background=False)
+    listed = [list(gate_of(command)()["adapters"]) for command in gates]
+    assert listed == [["rust"], ["cpp"]]
+    engines.clear()  # Both libraries stay by their lists alone.
+    AdapterServing.sweep_libraries()
+    assert published().is_file() and published("cpp", 8010).is_file()
+
+
+@pytest.mark.usefixtures("airgap_off")
+def test_a_gate_from_before_the_lists_had_ports_goes_on_serving(
+    verified, ordinary_account, monkeypatch, engines, gate_of
+):
+    """#2016: its command line names no list, also when it starts again on this code."""
+    install()
+    assert start() is True
+    old = AdapterServing.gate_dir() / LIST_FILE
+    gate_list().rename(old)
+    before = ["--listen", "0.0.0.0:8000", "--upstream", "127.0.0.1:18000", "--state", "/ragon-gate"]
+    listing = gate_of(before)
+    weights = own_folder() / json.loads(old.read_text())["library"] / "lora.rust"
+    assert f"{weights.parent}:/ragon-adapters:ro" in launch_line()  # the drift check's rebuild
+    mgr, _gates = quiet_server(monkeypatch, engines)
+    for adapters in (True, False):
+        if not adapters:
+            AdapterStore.drop("rust")
+        for port in (8010, 8000):
+            mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=port, background=False)
+    assert list(listing()["adapters"]) == ["rust"] and list(gate_of(before)()["adapters"])
+    assert (weights / "adapter_model.safetensors").is_file(), "its library was removed"
+    AdapterServing.withdraw("rust")
+    assert listing()["adapters"] == {}
+
+
+def spoil(monkeypatch, path, how):
+    """Makes a list one that may be there but is not known."""
+    if how == "cut off":
+        path.write_bytes(path.read_bytes()[:40])
+    elif how == "no list":
+        path.write_text(json.dumps({"adapters": []}), encoding="utf-8")
+    elif how == "not text":
+        path.write_bytes(b"\xff\xfe\x00")
+    else:
+        real_text, real_open = pathlib.Path.read_text, pathlib.Path.open
+
+        def text(this, *args, **kwargs):
+            return refused(errno.EACCES) if this == path else real_text(this, *args, **kwargs)
+
+        def opening(this, *args, **kwargs):
+            return refused(errno.EACCES) if this == path else real_open(this, *args, **kwargs)
+
+        monkeypatch.setattr(pathlib.Path, "read_text", text)
+        monkeypatch.setattr(pathlib.Path, "open", opening)
+
+
+UNKNOWN = ["denied", "cut off", "no list", "not text"]
+
+
+@pytest.mark.parametrize("which", ["this gate's", "another gate's", "the old one"])
+@pytest.mark.parametrize("how", UNKNOWN)
+def test_a_list_that_cannot_be_read_keeps_every_library(
+    verified, ordinary_account, monkeypatch, capsys, how, which
+):
+    """#2211: neither a lease nor a container holds this library; only the list names it."""
+    install()
+    assert start() is True
+    weights, held = published(), published().read_bytes()
+    path = gate_list()
+    if which != "this gate's":
+        path = gate_list(8010) if which == "another gate's" else path.with_name(LIST_FILE)
+        gate_list().rename(path)
+    spoil(monkeypatch, path, how)
+    AdapterServing.sweep_libraries()
+    assert weights.is_file(), "a library was removed although its list is not known"
+    assert weights.read_bytes() == held
+    assert path.name in capsys.readouterr().out
+
+
+def test_lists_that_cannot_be_looked_for_keep_every_library(
+    verified, ordinary_account, monkeypatch
+):
+    """#2211: a folder that cannot be listed is not one without lists."""
+    install()
+    assert start() is True
+    weights = published()
+    real = os.listdir
+
+    def denied(path=".", *args):
+        if pathlib.Path(path) == AdapterServing.gate_dir():
+            refused(errno.EACCES)
+        return real(path, *args)
+
+    monkeypatch.setattr(os, "listdir", denied)
+    AdapterServing.sweep_libraries()
+    assert weights.is_file()
+
+
+@pytest.mark.parametrize("how", UNKNOWN)
+def test_a_base_only_start_keeps_a_list_it_cannot_read(
+    verified, ordinary_account, monkeypatch, how
+):
+    """#2211: the list goes with nothing known about the library it names; so neither goes."""
+    install()
+    assert start() is True
+    weights = published()
+    spoil(monkeypatch, gate_list(), how)
+    AdapterStore.drop("rust")
+    assert start() is True
+    AdapterServing.sweep_libraries(True)
+    assert gate_list().exists() and weights.is_file()
+
+
+@pytest.mark.parametrize("how", [*UNKNOWN, "its library is gone", "its library is a file"])
+def test_a_launch_line_is_refused_when_what_it_mounts_is_not_known(
+    verified, ordinary_account, monkeypatch, how
+):
+    """#4059: the hub is the library only where the list says so."""
+    install()
+    assert start() is True
+    library = published().parent.parent
+    if how.startswith("its library"):
+        shutil.rmtree(library)
+        if how.endswith("a file"):
+            library.write_bytes(b"")
+    else:
+        spoil(monkeypatch, gate_list(), how)
+    with pytest.raises(OSError, match=r"adapters-8000\.json|adapter-library"):
+        launch_line()
+
+
+def test_a_list_that_names_no_library_still_means_the_hub(verified, ordinary_account):
+    """#4059: what every list said before there were libraries of a gate's own."""
+    install()
+    assert start() is True
+    for path in (gate_list(), gate_list().with_name(LIST_FILE)):
+        record = json.loads(gate_list().read_text(encoding="utf-8"))
+        record.pop("library", None)
+        path.write_text(json.dumps(record), encoding="utf-8")
+        line = launch_line()
+        assert flag(line, "--lora-library") == ModelDownloader.CONTAINER_HF_HUB_DIR
+        assert "/ragon-adapters" not in " ".join(line)
+
+
+@pytest.mark.parametrize("folder", ["adapter-library", "adapter-library.starts"])
+def test_a_library_folder_that_leads_elsewhere_is_not_used(
+    verified, ordinary_account, tmp_path, folder
+):
+    """#4059: not mounted, not filled, not swept; what it leads to stays as it is."""
+    install()
+    assert start() is True
+    elsewhere = tmp_path / "elsewhere"
+    root = AdapterServing.gate_dir() / folder
+    shutil.copytree(root, elsewhere)
+    (elsewhere / ("c" * 16)).mkdir()
+    (elsewhere / "theirs").write_bytes(b"theirs")
+    shutil.rmtree(root)
+    lead(root, elsewhere)
+    before = tree(elsewhere)
+    if folder == "adapter-library":
+        with pytest.raises(OSError, match="leads out"):
+            launch_line()
+    AdapterServing.sweep_libraries()
+    assert tree(elsewhere) == before, "the sweep removed what is not the gate's"
+    assert start() is False
+    assert tree(elsewhere) == before, "the start wrote where the folder leads"
+
+
+@pytest.mark.parametrize("taken", ["its lease", "its list's staging file"])
+def test_a_start_whose_random_name_is_taken_leaves_the_other_start_whole(
+    verified, ordinary_account, monkeypatch, taken
+):
+    """#4060: only what a start made itself is removed when it fails."""
+    install()
+    monkeypatch.setattr(adapter_serving.secrets, "token_hex", lambda size: "d" * 2 * size)
+    answer = prepare()
+    weights = published()
+    staging = gate_list().with_name(f".{gate_list().name}.{'d' * 16}.tmp")
+    if taken != "its lease":
+        AdapterServing.release(answer)
+        shutil.rmtree(own_folder())
+        staging.write_bytes(b"another writer's")
+    assert start() is False
+    if taken == "its lease":
+        assert weights.is_file(), "the failed start removed the other one's library"
+        gate_list().unlink(missing_ok=True)
+        AdapterServing.sweep_libraries()
+        assert weights.is_file(), "the failed start ended the other one's lease"
+    else:
+        assert staging.read_bytes() == b"another writer's"
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("engine", ["ragon", SGLANG])
+def test_a_launch_line_names_only_what_its_start_prepared(verified, monkeypatch, engines, engine):
+    """#4128: an adapter installed between the preparation and the launch line waits a start."""
+    if sys.platform == "win32":
+        pytest.skip("it needs the right to make symbolic links")
+    monkeypatch.setattr(
+        SGLangRuntimePatcher, "prepare", classmethod(lambda _cls, _image, _patches: None)
+    )
+    monkeypatch.setattr(SGLangRuntimePatcher, "mount_args", classmethod(lambda _cls, _patches: []))
+    entry = install()
+    real = AdapterServing.launch_answer
+
+    def installed_meanwhile(_cls, prepared):
+        install("cpp", commit="4" * 40)
+        install(commit="3" * 40)  # and another version of the one it has
+        return real(prepared)
+
+    monkeypatch.setattr(AdapterServing, "launch_answer", classmethod(installed_meanwhile))
+    mgr, _gates = quiet_server(monkeypatch, engines)
+    mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=False, engine=engine)
+    (command,) = engines.values()
+    path = "lora.rust" if engine == "ragon" else AdapterServing.container_path(entry)
+    assert [part for part in command if part.startswith("rust=")] == [f"rust={path}"]
+    assert not [part for part in command if "cpp" in part]
+
+
+def test_a_key_that_cannot_be_read_is_not_replaced(verified, ordinary_account, monkeypatch):
+    """The engines that run were started with it; another gate's would refuse this machine."""
+    install()
+    key = AdapterServing.engine_key()
+    path = AdapterServing.gate_dir() / KEY_FILE
+    with monkeypatch.context() as patch:
+        spoil(patch, path, "denied")
+        assert start() is False
+    assert path.read_text(encoding="utf-8").strip() == key == AdapterServing.engine_key()

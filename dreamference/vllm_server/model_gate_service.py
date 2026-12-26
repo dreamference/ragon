@@ -4322,6 +4322,10 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="The engine has no adapters; an adapter list in --state is not read",
     )
+    parser.add_argument(
+        "--adapter-list",
+        help="This gate's adapter list in --state (default: the one all gates shared before)",
+    )
     parser.add_argument("--link", help="The address of the port that only the primary may ask")
     parser.add_argument("--cluster-tls", help="The directory of this node's cluster certificate")
     args = parser.parse_args(argv)
@@ -4332,6 +4336,8 @@ def main(argv: list[str] | None = None) -> int:
         tls_dir=args.tls or str(Path(args.state) / gate_tls.STAGED_DIR),
     )
     service.local_only = args.local_only
+    if args.adapter_list:
+        service.adapters.list_file = args.adapter_list
     if args.base_only:
         service.adapters.base_only = True
     service.cluster_dir = Path(args.cluster_tls) if args.cluster_tls else None

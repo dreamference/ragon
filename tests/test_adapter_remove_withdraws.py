@@ -19,7 +19,7 @@ import urllib.error
 from pathlib import Path
 
 import pytest
-from test_adapter_serving import BASE, Engine, call, gate, install  # noqa: F401 - fixture
+from test_adapter_serving import BASE, Engine, call, gate, install, spoil  # noqa: F401 - fixture
 
 from dreamference.cli.adapter_command import AdapterCommand
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
@@ -37,12 +37,13 @@ from dreamference.vllm_server.adapter_serving import AdapterServing
 def port(gate, monkeypatch):  # noqa: F811 - the imported fixture
     """The live gate's port, serving the installed adapters rust and cpp from its published list."""
     monkeypatch.setattr(model_gate, "GATE_DIR", gate["state"])
+    gate["adapters"].list_file = AdapterServing.list_path(8000).name
     # The gate runs in this process, not in its container: the hub is where it is on the host.
     hub = ModelDownloader.get_hf_cache_dir()
     monkeypatch.setattr(ModelDownloader, "CONTAINER_HF_HUB_DIR", str(hub))
     # The hub's cache deletes a snapshot by its commit alone, so each adapter has its own.
     adapters = [install("rust", commit="3" * 40), install("cpp", commit="4" * 40)]
-    AdapterServing.publish(BASE, adapters, {"max_loaded_loras": 2})
+    AdapterServing.publish(BASE, adapters, {"max_loaded_loras": 2}, port=8000)
     return gate["port"]
 
 
@@ -163,7 +164,7 @@ def remove_killed_at(monkeypatch, step, when):
 def left_behind(repo, kept):
     """What a finished removal must not leave, and what of the others it took."""
     found = sorted(path for path in repo.rglob("*") if path.is_symlink() or path.is_file())
-    listed = json.loads((AdapterServing.gate_dir() / "adapters.json").read_text(encoding="utf-8"))
+    listed = json.loads(AdapterServing.list_path(8000).read_text(encoding="utf-8"))
     cpp = AdapterStore.get("cpp")
     same = repo.with_name("models--dreamference--ragon-cpp") / "snapshots" / RUST / "same-commit"
     checks = {
@@ -203,7 +204,7 @@ def test_a_removal_killed_at_any_step_is_finished_by_running_it_again(
         step += 1
         shutil.rmtree(hub, ignore_errors=True)
         adapters = [install("rust", commit=RUST), install("cpp", commit="4" * 40)]
-        AdapterServing.publish(BASE, adapters, {"max_loaded_loras": 2})
+        AdapterServing.publish(BASE, adapters, {"max_loaded_loras": 2}, port=8000)
         repo, kept = lay_out(layout)
         died = remove_killed_at(monkeypatch, step, when)
         installed = AdapterStore.get("rust") is not None
@@ -227,7 +228,7 @@ def typed(monkeypatch, tmp_path):
     monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: object()))
     monkeypatch.setattr(AdapterVerifier, "served_base", classmethod(lambda cls, host, model: None))
     adapters = [install("rust", commit=RUST), install("cpp", commit="4" * 40)]
-    AdapterServing.publish(BASE, adapters, {"max_loaded_loras": 2})
+    AdapterServing.publish(BASE, adapters, {"max_loaded_loras": 2}, port=8000)
     args = DreamferenceCLIController.build_parser().parse_args(["adapter", "remove", "rust"])
     return lambda: AdapterCommand.run(args, DreamferenceConfig())
 
@@ -443,11 +444,11 @@ def test_a_list_that_cannot_be_changed_keeps_the_adapter_installed(monkeypatch, 
     """The gate would go on serving it, so the command does not call it removed."""
     entry = install("rust")
     folder = AdapterInstaller.folder_of(entry)
-    AdapterServing.publish(BASE, [entry], {"max_loaded_loras": 2})
+    AdapterServing.publish(BASE, [entry], {"max_loaded_loras": 2}, port=8000)
     real = Path.open
 
     def denied(path, *args, **kwargs):
-        if path.name == "adapters.json.lock":
+        if path.name == f"{AdapterServing.list_path(8000).name}.lock":
             raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
         return real(path, *args, **kwargs)
 
@@ -455,5 +456,33 @@ def test_a_list_that_cannot_be_changed_keeps_the_adapter_installed(monkeypatch, 
     assert remove("rust") == 1
     assert "rust is not removed" in capsys.readouterr().out
     assert AdapterStore.get("rust") is not None and folder.is_dir()
-    record = json.loads((AdapterServing.gate_dir() / "adapters.json").read_text(encoding="utf-8"))
+    record = json.loads(AdapterServing.list_path(8000).read_text(encoding="utf-8"))
     assert list(record["adapters"]) == ["rust"]
+
+
+@pytest.mark.parametrize("which", ["adapters-8000.json", "adapters-8010.json", "adapters.json"])
+@pytest.mark.parametrize("how", ["denied", "cut off"])
+def test_a_list_that_cannot_be_read_keeps_the_adapter_installed(monkeypatch, capsys, how, which):
+    """It may name the adapter, so its gate may go on serving it."""
+    entry = install("rust")
+    AdapterServing.publish(BASE, [entry], {"max_loaded_loras": 2}, port=8000)
+    path = AdapterServing.gate_dir() / which
+    AdapterServing.list_path(8000).rename(path)
+    with monkeypatch.context() as patch:
+        spoil(patch, path, how)
+        assert remove("rust") == 1
+    out = capsys.readouterr().out
+    assert "rust is not removed" in out and which in out
+    assert AdapterStore.get("rust") is not None and AdapterInstaller.folder_of(entry).is_dir()
+
+
+def test_a_removed_adapter_leaves_the_list_of_every_gate():
+    entry = install("rust")
+    for port in (8000, 8010):
+        AdapterServing.publish(BASE, [entry], {"max_loaded_loras": 2}, port=port)
+    old = AdapterServing.gate_dir() / "adapters.json"
+    old.write_bytes(AdapterServing.list_path(8000).read_bytes())
+    assert remove("rust") == 0
+    lists = sorted(AdapterServing.gate_dir().glob("adapters*.json"))
+    assert len(lists) == 3
+    assert [json.loads(path.read_text(encoding="utf-8"))["adapters"] for path in lists] == [{}] * 3

@@ -2,15 +2,16 @@
 
 Copied beside `model_gate_service.py` into the gate's container and imported by it, so it uses
 the standard library only. The gate is where an adapter is selected and loaded: a request names
-`<base>+<name>`; the gate looks the name up in the list `server start` verified (`adapters.json` in
-its state folder, read on every request like the run's record), refuses one that is not there (404,
-never the base in its place), loads it into the engine on first use from the path recorded there
-(hashing its files first), unloads the least recently used one past the engine's limit, and
-rewrites the id to SGLang's `<base>:<name>` on the way in and back on the way out (ragon-serve
-takes `<base>+<name>` as it is, so nothing is rewritten for it; the list names the engine). Nothing a request
-says ever becomes a path, a client may not name an engine-side adapter itself, and the engine's
-load and unload endpoints are refused on the public port. The engine is started with an API key
-that only the gate holds, which it adds to every request it forwards.
+`<base>+<name>`; the gate looks the name up in the list `server start` verified
+(`adapters-<port>.json` in its state folder, read on every request like the run's record), refuses
+one that is not there (404, or 503 while the list cannot be read; never the base in its place),
+loads it into the engine on first use from the path recorded there (hashing its files first),
+unloads the least recently used one past the engine's limit, and rewrites the id to SGLang's
+`<base>:<name>` on the way in and back on the way out (ragon-serve takes `<base>+<name>` as it is,
+so nothing is rewritten for it; the list names the engine). Nothing a request says ever becomes a
+path, a client may not name an engine-side adapter itself, and the engine's load and unload
+endpoints are refused on the public port. The engine is started with an API key that only the gate
+holds, which it adds to every request it forwards.
 """
 
 import asyncio
@@ -21,6 +22,8 @@ from pathlib import Path
 from typing import Final
 
 LIST_FILE: Final[str] = "adapters.json"
+# `listing()`'s answer while the list is there and cannot be read: every rule holds, none is served.
+NOT_KNOWN: Final[dict[str, object]] = {"adapters": {}}
 KEY_FILE: Final[str] = "engine.key"
 ADAPTER_SEPARATOR: Final[str] = "+"
 ENGINE_SEPARATOR: Final[str] = ":"
@@ -59,13 +62,15 @@ class ModelGateAdapters:
         """Keeps where the list is and where the engine is.
 
         Args:
-            state_dir: The gate's state folder (`adapters.json`, `engine.key`).
+            state_dir: The gate's state folder (its list, `engine.key`).
             upstream: The engine's loopback address and port.
         """
         self.state_dir = state_dir
         self.upstream = upstream
         # Set when the engine was given no adapters: a list in the folder is not this engine's.
         self.base_only = False
+        # This gate's own list; a gate started before the lists had ports reads the old one.
+        self.list_file = LIST_FILE
         self.loaded: OrderedDict[str, bool] = OrderedDict()
         self.synced = False
         self.locks: dict[str, asyncio.Lock] = {}
@@ -81,17 +86,37 @@ class ModelGateAdapters:
         Returns:
             dict[str, object] | None: `base` (the served id), `max_loaded` and `adapters` (name to
             `path`, `files`, `display_name`, `description`, `version`, `trust`); None when the
-            server serves no adapters.
+            server serves no adapters; `NOT_KNOWN` while the list cannot be read. The engine then
+            still wants its key, and what a client may not ask for stays refused.
         """
         if self.base_only:
             return None
         try:
-            with (Path(self.state_dir) / LIST_FILE).open(encoding="utf-8") as handle:
-                record = json.load(handle)
+            return self.read_list(Path(self.state_dir) / self.list_file)
         except (OSError, ValueError):
+            return NOT_KNOWN
+
+    @staticmethod
+    def read_list(path: Path) -> dict[str, object] | None:
+        """The one reader of a gate's list, for the gate and for `AdapterLists`.
+
+        Args:
+            path: The list's file.
+
+        Returns:
+            dict[str, object] | None: Its record, with a dict of `adapters`; None when there is
+            none.
+
+        Raises:
+            OSError: It cannot be read.
+            ValueError: It is not a list of adapters.
+        """
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
             return None
         if not isinstance(record, dict) or not isinstance(record.get("adapters"), dict):
-            return None
+            raise ValueError("it is not a list of adapters")
         return record
 
     def key(self) -> str | None:
@@ -150,12 +175,7 @@ class ModelGateAdapters:
         base, _, name = model.partition(ADAPTER_SEPARATOR)
         adapters = listing.get("adapters")
         if not isinstance(adapters, dict) or name not in adapters:
-            return self.refusal(
-                404,
-                "adapter_not_installed",
-                f"The adapter {name} is not installed on this node (`ragon-admin adapter list`); "
-                "`/adapter off` or a new session uses the base model.",
-            )
+            return self.not_listed(name, listing)
         if base != listing.get("base"):
             return self.refusal(
                 404,
@@ -163,6 +183,30 @@ class ModelGateAdapters:
                 f"The adapter {name} is for {listing.get('base')}, not {base}.",
             )
         return name
+
+    @classmethod
+    def not_listed(cls, name: str, listing: dict[str, object]) -> tuple[int, dict[str, object]]:
+        """The refusal of an adapter the list does not name.
+
+        Args:
+            name: The adapter's name.
+            listing: `listing()`'s answer.
+
+        Returns:
+            tuple[int, dict[str, object]]: The status and the body.
+        """
+        if listing is NOT_KNOWN:
+            return cls.refusal(
+                503,
+                "adapter_unavailable",
+                f"The adapter {name} cannot be served now: the node's adapter list cannot be read.",
+            )
+        return cls.refusal(
+            404,
+            "adapter_not_installed",
+            f"The adapter {name} is not installed on this node (`ragon-admin adapter list`); "
+            "`/adapter off` or a new session uses the base model.",
+        )
 
     # -- the loader ----------------------------------------------------------------------------
 

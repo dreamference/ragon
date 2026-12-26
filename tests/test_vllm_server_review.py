@@ -191,7 +191,7 @@ def test_a_failed_docker_run_takes_down_the_gate_and_the_watchdog(monkeypatch, b
     mgr = _gb10_manager(monkeypatch, available=120.0)
     monkeypatch.setattr("dreamference.hardware.download_model", lambda *a, **k: True)
     monkeypatch.setattr(mgr, "_reset_stale_compile_cache", lambda *a, **k: False)
-    monkeypatch.setattr(AdapterServing, "prepare", classmethod(lambda cls, *a: None))
+    monkeypatch.setattr(AdapterServing, "prepare", classmethod(lambda cls, *a, **k: None))
     monkeypatch.setattr(mgr, "build_launch_command", lambda **kwargs: ["docker", "run", "image"])
     monkeypatch.setattr(
         "dreamference.vllm_server.psi_watchdog.MemoryPressureWatchdog", _FakeWatchdog

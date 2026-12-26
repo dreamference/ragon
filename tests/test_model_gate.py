@@ -1165,7 +1165,7 @@ def test_adapters_are_prepared_only_behind_the_gate_with_no_key_of_the_callers(
     asked = []
     monkeypatch.setattr(
         "dreamference.vllm_server.adapter_serving.AdapterServing.prepare",
-        classmethod(lambda cls, model, image, gated, engine=None: asked.append(gated) or True),
+        classmethod(lambda cls, model, image, gated, engine, *, port: asked.append(gated) or True),
     )
     mgr.start_server(
         model="qwen3.8-27b-nvfp4-dflash2", background=False, gate=gate, api_key=api_key
@@ -1867,3 +1867,20 @@ def test_primary_serves_only_staged_desktop_distribution_assets(live, monkeypatc
     with pytest.raises(urllib.error.HTTPError) as secondary:
         urllib.request.urlopen(f"{base}/{asset}", timeout=5)
     assert secondary.value.code == 404
+
+
+def test_two_writers_of_the_gates_state_have_a_staging_file_each(tmp_path, monkeypatch):
+    """ragon-tracker#4129: the second writes from start to end while the first is half done."""
+    path, inside = tmp_path / "record.json", []
+    real = Path.replace
+
+    def replace(staging, target):
+        if not inside:
+            inside.append(staging)
+            ModelGate._write(path, {"writer": 2})
+        return real(staging, target)
+
+    monkeypatch.setattr(Path, "replace", replace)
+    ModelGate._write(path, {"writer": 1})
+    assert json.loads(path.read_text()) == {"writer": 1}
+    assert list(tmp_path.iterdir()) == [path]
