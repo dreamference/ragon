@@ -16,7 +16,9 @@
 //! Why the split: the queue (`%ProgramData%\Ragon\night`) holds each task's `CODEX_HOME`, which the
 //! unsandboxed `ragon exec` reads, so nothing a task's sandboxed commands can write may reach it. The
 //! jobs folder (repositories, the inbox, the attempts' worktrees) is the sandbox's to write, as it is
-//! for jobs; whatever comes from there is checked again before it is used.
+//! for jobs; whatever comes from there is checked again before it is used. A request is taken only
+//! from a plain file that the job account owns, and a tick only from one of the account the scheduled
+//! task runs as ([`Writers`], tracker #4139); any other file stays where it is, and the log says so once.
 //!
 //! The job account reads the queue's `tasks\` (for `night-status`), and nothing else in it: a task's
 //! `homes\<id>` (its `CODEX_HOME`, with the session's transcript), its logs and its report are the
@@ -26,6 +28,7 @@
 //! unelevated sandbox, which restricts writes only: they read what the worker reads, which is no key
 //! of the node (tracker #1441).
 
+use std::collections::BTreeSet;
 use std::fs::OpenOptions;
 use std::io::Read as _;
 use std::io::Write as _;
@@ -41,7 +44,9 @@ use chrono::DateTime;
 use chrono::Local;
 use chrono::NaiveTime;
 use ragon_node_locator::NodeRole;
+use ragon_supervisor::night_inbox;
 use ragon_supervisor::night_service::Handed;
+use ragon_supervisor::night_service::refuse_link;
 use serde_json::Value;
 use serde_json::json;
 
@@ -128,6 +133,34 @@ fn close(_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Whose files the two halves take from each other.
+#[derive(Debug, Clone)]
+pub enum Writers {
+    /// The account this process runs as: the forced command, which asks for its own requests, and a
+    /// worker that somebody started by hand.
+    ThisAccount,
+    /// The installed service: the job account's requests and the scheduled task's ticks. The function
+    /// tells an account's SID; without an answer nothing is taken, and the next look asks again.
+    Service(fn(&str) -> Option<String>),
+}
+
+impl Writers {
+    fn requests(&self) -> Vec<String> {
+        self.of(night_inbox::JOB_ACCOUNT)
+    }
+
+    fn ticks(&self) -> Vec<String> {
+        self.of(&format!(r"NT SERVICE\{}", night_timer::TICKS_AS))
+    }
+
+    fn of(&self, account: &str) -> Vec<String> {
+        match self {
+            Writers::ThisAccount => night_inbox::own().unwrap_or_default(),
+            Writers::Service(sid) => sid(account).into_iter().collect(),
+        }
+    }
+}
+
 /// The folders the two halves share.
 #[derive(Debug, Clone)]
 pub struct Places {
@@ -145,6 +178,7 @@ pub struct Places {
     /// The id of the primary this machine is a node of. Such a node finishes the tasks it holds and
     /// takes no new one.
     pub primary: Option<String>,
+    pub writers: Writers,
 }
 
 impl Places {
@@ -159,6 +193,7 @@ impl Places {
             jobs: jobs.to_path_buf(),
             config: state.join("config.toml"),
             primary: None,
+            writers: Writers::ThisAccount,
         }
     }
 
@@ -177,6 +212,12 @@ impl Places {
 
     fn drop_path(&self, id: &str, kind: &str) -> PathBuf {
         self.inbox.join(format!("{id}.{kind}"))
+    }
+
+    /// A request of the job account in the inbox.
+    fn dropped(&self, id: &str, kind: &str) -> std::io::Result<std::fs::File> {
+        refuse_link(&self.inbox)?;
+        night_inbox::open(&self.drop_path(id, kind), &self.writers.requests())
     }
 
     /// A task from another machine in the queue.
@@ -207,7 +248,7 @@ pub fn serve(places: &Places, operation: &str, args: &[String], now: DateTime<Lo
     }
     // A task not imported yet is queued, as far as the sender is concerned.
     let task = places.remote_task(id).or_else(|| {
-        places.drop_path(id, "submit.json").exists().then(|| json!({"status": "queued", "result": null, "attempts": 0}))
+        places.dropped(id, "submit.json").is_ok().then(|| json!({"status": "queued", "result": null, "attempts": 0}))
     });
     let Some(task) = task else {
         return Some((1, json!({ "error": NO_SUCH_TASK })));
@@ -259,7 +300,7 @@ fn submit(places: &Places, request: &Value, now: DateTime<Local>) -> Result<Valu
     let id = night::text(&record, "id");
     if let Some(primary) = &places.primary
         && places.remote_task(&id).is_none()
-        && !places.drop_path(&id, "submit.json").exists()
+        && places.dropped(&id, "submit.json").is_err()
     {
         return Err(node_refused(&night::primary_name(primary)));
     }
@@ -273,7 +314,7 @@ fn submit(places: &Places, request: &Value, now: DateTime<Local>) -> Result<Valu
             file.write_all(request.to_string().as_bytes()).map_err(|error| format!("the node could not queue it: {error}"))?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let pending = night::read_task(&path).and_then(|request| check(places, &request).ok());
+            let pending = places.dropped(&id, "submit.json").ok().and_then(read_request).and_then(|request| check(places, &request).ok());
             return match pending {
                 Some(pending) => held(&json!({"status": "queued", "base": pending["base"], "task": pending["task"], "remote": pending["remote"]}), &record),
                 None => Err(format!("a task {id} already exists on this node; queue it again for a new id")),
@@ -296,8 +337,18 @@ fn held(existing: &Value, new: &Value) -> Result<Value, String> {
 }
 
 fn put_drop(places: &Places, id: &str, kind: &str) -> Result<(), String> {
+    // One sent again is there already; a link or another account's file in its place is no request.
+    let put = || match OpenOptions::new().write(true).create_new(true).open(places.drop_path(id, kind)) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => match places.dropped(id, kind) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            // The service has taken it meanwhile, or will.
+            _ => Ok(()),
+        },
+        made => made.map(|_| ()),
+    };
     std::fs::create_dir_all(&places.inbox)
-        .and_then(|()| std::fs::write(places.drop_path(id, kind), b""))
+        .and_then(|()| refuse_link(&places.inbox))
+        .and_then(|()| put())
         .map_err(|error| format!("the node could not take the request: {error}"))
 }
 
@@ -418,8 +469,21 @@ fn window_note(places: &Places, now: NaiveTime) -> String {
 /// Brings the job account's requests into the queue, each checked again: a submit becomes a queued
 /// task (or a failed one that says why, which the sender then reads), a cancel and a fetched change
 /// the task. Returns a line per request, for the log.
-pub fn import(places: &Places) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(&places.inbox) else { return Vec::new() };
+///
+/// A file that is not the job account's own ([`Writers`]) is no request: it stays where it is, and one
+/// line names those that `left`, the ones of the look before, did not hold yet.
+pub fn import(places: &Places, left: &mut BTreeSet<String>) -> Vec<String> {
+    let before = std::mem::take(left);
+    let entries = match refuse_link(&places.inbox).and_then(|()| std::fs::read_dir(&places.inbox)) {
+        Ok(entries) => entries,
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                return Vec::new();
+            }
+            left.insert(String::new());
+            return if before.contains("") { Vec::new() } else { vec![format!("the requests are not taken: {error}")] };
+        }
+    };
     let mut drops: Vec<(String, u8, PathBuf)> = entries
         .flatten()
         .map(|entry| entry.path())
@@ -438,13 +502,23 @@ pub fn import(places: &Places) -> Vec<String> {
     drops.sort();
     let _ = std::fs::create_dir_all(places.queue.join("tasks"));
     let mut lines = Vec::new();
+    let writers = if drops.is_empty() { Vec::new() } else { places.writers.requests() };
     for (id, order, path) in drops {
-        if !ragon_supervisor::jobs::is_job_id(&id) || order == 3 {
+        let known = ragon_supervisor::jobs::is_job_id(&id);
+        let file = match night_inbox::open(&path, &writers) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                left.insert(path.file_name().unwrap_or_default().to_string_lossy().into_owned());
+                continue;
+            }
+        };
+        if !known || order == 3 {
             let _ = std::fs::remove_file(&path);
             continue;
         }
         let line = match order {
-            0 => import_submit(places, &id, &path),
+            0 => import_submit(places, &id, file),
             1 => update(places, &id, |task| {
                 let before = night::text(task, "status");
                 let after = cancelled(&before);
@@ -463,14 +537,25 @@ pub fn import(places: &Places) -> Vec<String> {
         let _ = std::fs::remove_file(&path);
         lines.extend(line);
     }
+    let fresh = left.difference(&before).count();
+    if fresh > 0 {
+        lines.push(format!("not taken: {} in {}, not plain files of the job account", left.len(), places.inbox.display()));
+    }
     lines
 }
 
-fn import_submit(places: &Places, id: &str, path: &Path) -> Option<String> {
+/// What the opened request says; none when it is no JSON object.
+fn read_request(mut file: std::fs::File) -> Option<Value> {
+    let mut text = String::new();
+    file.read_to_string(&mut text).ok()?;
+    serde_json::from_str::<Value>(&text).ok().filter(Value::is_object)
+}
+
+fn import_submit(places: &Places, id: &str, file: std::fs::File) -> Option<String> {
     if places.task_path(id).exists() {
         return None;
     }
-    let request = night::read_task(path).unwrap_or(Value::Null);
+    let request = read_request(file).unwrap_or(Value::Null);
     let (record, line) = match check(places, &request) {
         Ok(record) if night::text(&record, "id") == id => (record, format!("{id}: queued")),
         outcome => {
@@ -615,7 +700,15 @@ const PULSE: &str = "tick";
 fn scheduled_tick(places: &Places) -> std::io::Result<()> {
     let (start, end, _) = window(places);
     if inside(Local::now().time(), start, end) {
-        std::fs::write(places.queue.join(TIMER).join(PULSE), b"")?;
+        let timer = places.queue.join(TIMER);
+        refuse_link(&timer)?;
+        // A file of its own each time, never written through what lies there.
+        let pulse = timer.join(PULSE);
+        match std::fs::remove_file(&pulse) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
+        OpenOptions::new().write(true).create_new(true).open(pulse)?;
     }
     Ok(())
 }
@@ -623,9 +716,10 @@ fn scheduled_tick(places: &Places) -> std::io::Result<()> {
 fn timer_due(places: &Places, now: DateTime<Local>) -> std::io::Result<bool> {
     let timer = places.queue.join(TIMER);
     if timer.try_exists()? {
+        refuse_link(&timer)?;
         let pulse = timer.join(PULSE);
-        let modified = match std::fs::metadata(&pulse) {
-            Ok(meta) => meta.modified()?,
+        let modified = match night_inbox::open(&pulse, &places.writers.ticks()) {
+            Ok(file) => file.metadata()?.modified()?,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(err) => return Err(err),
         };
@@ -693,7 +787,7 @@ pub fn run_cli(args: &[String]) -> i32 {
 /// queue, as nobody reads a service's output.
 #[cfg(windows)]
 fn run_service(name: &str, places: Places) -> i32 {
-    let body = Box::new(move |stop: std::sync::Arc<AtomicBool>| serve_queue(places, &stop));
+    let body = Box::new(move |stop: std::sync::Arc<AtomicBool>| serve_queue(places, night_inbox::sid, &stop));
     // Before any thread or child: the end of the service ends the task that runs, whole.
     ragon_supervisor::windows_job::end_all_with_this_process()
         .and_then(|()| ragon_supervisor::windows_service::run_as_service(name, body))
@@ -712,7 +806,8 @@ fn run_service(name: &str, _places: Places) -> i32 {
 /// [`work`] with what the node's service left in the queue's folder: its config, the model server
 /// and the air-gap level. Without them no task runs.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn serve_queue(mut places: Places, stop: &AtomicBool) -> i32 {
+fn serve_queue(mut places: Places, sid: fn(&str) -> Option<String>, stop: &AtomicBool) -> i32 {
+    places.writers = Writers::Service(sid);
     let log = std::cell::RefCell::new(ragon_supervisor::sidecar_log::Log::new(&places.queue.join("logs"), "node"));
     let say = |line: &str| {
         let _ = log.borrow_mut().line(line.as_bytes());
@@ -756,8 +851,10 @@ fn work(places: &Places, node: &Handed, once: bool, stop: &AtomicBool, say: &dyn
     let mut running: Option<std::thread::JoinHandle<Vec<String>>> = None;
     let mut next_run = Instant::now();
     let mut next_prune = Instant::now();
+    let mut left = BTreeSet::new();
+    let mut untimed = String::new();
     while !stop.load(Ordering::SeqCst) {
-        for line in import(places) {
+        for line in import(places, &mut left) {
             say(&line);
         }
         if running.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
@@ -778,7 +875,14 @@ fn work(places: &Places, node: &Handed, once: bool, stop: &AtomicBool, say: &dyn
         if running.is_none() && Instant::now() >= next_run {
             let due = match timer_due(places, Local::now()) {
                 Ok(due) => due,
-                Err(err) => { say(&format!("cannot read the Night Shift trigger: {err}")); false }
+                Err(err) => {
+                    let line = format!("cannot read the Night Shift trigger: {err}");
+                    if line != untimed {
+                        say(&line);
+                        untimed = line;
+                    }
+                    false
+                }
             };
             if due {
                 // Again before each run: a folder made since is closed, and one that could not be

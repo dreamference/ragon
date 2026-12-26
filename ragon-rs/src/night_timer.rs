@@ -97,6 +97,9 @@ fn scheduler(script: &str, input: &str) -> Result<(), String> {
     }
 }
 
+/// The service of whose account the registered task marks its tick.
+pub(super) const TICKS_AS: &str = "ragon-node";
+
 /// Called by the elevated installer after the service account and its private queue exist.
 pub(super) fn configure(
     queue: &Path,
@@ -155,6 +158,9 @@ mod tests {
         assert!(xml.contains(r#"--jobs-dir "/var/jobs&lt;1&gt;""#));
         assert!(xml.contains("<URI>\\Ragon-Night-Shift</URI>"));
         assert!(xml.contains("night node --scheduled-tick"));
+        let account = format!(r"NT SERVICE\{TICKS_AS}");
+        assert!(xml.contains(&format!("<UserId>{account}</UserId>")));
+        assert!(REGISTER.contains(&format!("'{account}'")));
     }
 
     #[cfg(unix)]

@@ -71,6 +71,11 @@ fn ask(places: &Places, op: &str, arg: &str) -> (i32, Value) {
     serve(places, op, &[arg.to_string()], Local::now()).expect("served")
 }
 
+/// One look at the inbox by a worker that has just started.
+fn import(places: &Places) -> Vec<String> {
+    super::import(places, &mut BTreeSet::new())
+}
+
 const ID: &str = "20261214-0900-abc";
 
 #[test]
@@ -829,4 +834,103 @@ fn a_tick_that_is_a_link_or_has_two_names_starts_no_run() {
         timer_due(&places, Local::now()).unwrap();
         assert!(!timer.join(PULSE).exists());
     }
+}
+
+/// The accounts of a node on which another account than this one is the job account.
+fn others(account: &str) -> Option<String> {
+    assert!([night_inbox::JOB_ACCOUNT, r"NT SERVICE\ragon-node"].contains(&account), "{account}");
+    Some("4294967294".to_string())
+}
+
+fn nobody(_account: &str) -> Option<String> {
+    None
+}
+
+/// This account stands for both the job account and the scheduled task's.
+fn this_account(_account: &str) -> Option<String> {
+    night_inbox::own().ok()?.pop()
+}
+
+#[test]
+fn a_request_of_another_account_is_left_alone_and_said_once() {
+    let (_root, mut places, base) = node("owner");
+    for (name, sid) in [("another", others as fn(&str) -> Option<String>), ("unknown", nobody)] {
+        places.writers = Writers::ThisAccount;
+        assert_eq!(ask(&places, "night-submit", &encoded(&request(ID, &base, "t"))).0, 0);
+        let kinds = ["submit.json", "cancel", "fetched", "other"];
+        for kind in &kinds[1..] {
+            std::fs::write(places.drop_path(ID, kind), "").unwrap();
+        }
+        places.writers = Writers::Service(sid);
+        let mut left = BTreeSet::new();
+        let lines = super::import(&places, &mut left);
+        assert_eq!(lines, [format!("not taken: 4 in {}, not plain files of the job account", places.inbox.display())], "{name}");
+        assert!(super::import(&places, &mut left).is_empty(), "{name}: said again");
+        assert!(!places.task_path(ID).exists(), "{name}: it holds the task's id");
+        for kind in kinds {
+            assert!(places.drop_path(ID, kind).exists(), "{name}: {kind} was removed");
+        }
+        // The right one is taken, and the others go with it.
+        places.writers = Writers::Service(this_account);
+        assert_eq!(super::import(&places, &mut left)[0], format!("{ID}: queued"));
+        assert_eq!((left.len(), std::fs::read_dir(&places.inbox).unwrap().count()), (0, 0));
+        std::fs::remove_file(places.task_path(ID)).unwrap();
+    }
+}
+
+#[test]
+fn the_forced_command_answers_nothing_for_another_accounts_file() {
+    let (_root, mut places, base) = node("answers");
+    ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
+    std::fs::write(places.drop_path(ID, "cancel"), "").unwrap();
+    places.writers = Writers::Service(others);
+    assert_eq!(ask(&places, "night-status", ID).0, 1);
+    assert!(put_drop(&places, ID, "cancel").is_err(), "a cancel that the service will not take was promised");
+    let (code, answer) = ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
+    assert!(code == 2 && night::text(&answer, "error").contains("already exists"), "{answer}");
+    places.writers = Writers::ThisAccount;
+    assert!(put_drop(&places, ID, "cancel").is_ok());
+}
+
+#[test]
+fn a_tick_of_another_account_starts_no_run_and_the_next_one_does() {
+    let (_root, mut places, base) = node("ticks");
+    ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
+    import(&places);
+    std::fs::write(&places.config, "[night]\nwindow = \"00:00-23:59\"\n").unwrap();
+    std::fs::create_dir(places.queue.join(TIMER)).unwrap();
+    scheduled_tick(&places).unwrap();
+    for sid in [others as fn(&str) -> Option<String>, nobody] {
+        places.writers = Writers::Service(sid);
+        assert!(timer_due(&places, Local::now()).is_err());
+        assert!(places.queue.join(TIMER).join(PULSE).exists());
+    }
+    places.writers = Writers::Service(this_account);
+    scheduled_tick(&places).unwrap();
+    assert!(timer_due(&places, Local::now()).unwrap());
+}
+
+/// The installed service asks for the job account, whatever the places it is started with say.
+#[test]
+fn the_service_takes_only_the_job_accounts_requests() {
+    let (_root, places, base) = node("service");
+    std::fs::create_dir_all(&places.queue).unwrap();
+    Handed { host: "http://127.0.0.1:9".into(), airgapped: false }.write(&places.queue).unwrap();
+    ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
+    let log = || {
+        let logs = std::fs::read_dir(places.queue.join("logs")).into_iter().flatten().flatten();
+        logs.filter_map(|entry| std::fs::read_to_string(entry.path()).ok()).collect::<String>()
+    };
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| serve_queue(places.clone(), others, &stop));
+        let end = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < end && !log().contains("not taken") && !log().contains("queued") {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(worker.join().unwrap(), 0);
+    });
+    assert!(log().contains("not taken: 1 in"), "{}", log());
+    assert!(!places.task_path(ID).exists());
 }
