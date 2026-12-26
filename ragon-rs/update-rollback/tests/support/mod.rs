@@ -277,10 +277,19 @@ impl Machine {
     }
 
     pub fn update(&mut self, enabled: bool, version: &str) -> Result<Outcome> {
+        let service = self.root.join(format!("new-in-{version}.service"));
+        self.update_with_service(enabled, version, service)
+    }
+
+    pub fn update_with_service(
+        &mut self,
+        enabled: bool,
+        version: &str,
+        service: PathBuf,
+    ) -> Result<Outcome> {
         let source = self.unpack(version);
         let launch = self.launch(version);
         let bridge = self.root.join("bridge.json");
-        let service = self.root.join(format!("new-in-{version}.service"));
         let layout = self.layout.clone();
         Engine {
             layout: &layout,

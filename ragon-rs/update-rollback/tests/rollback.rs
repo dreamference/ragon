@@ -999,6 +999,33 @@ fn an_interrupted_operation_that_cannot_go_back_stops_nothing() {
     }
 }
 
+#[test]
+fn an_interrupted_update_checks_the_destination_before_stopping() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(&root.path().join("machine"));
+    let folder = machine.root.join("units");
+    fs::create_dir(&folder).unwrap();
+    let service = folder.join("new.service");
+    crash_when(
+        &mut machine,
+        |machine| machine.update_with_service(true, N2, service.clone()),
+        is_held,
+    );
+    // The update saved the absence of the new service file.
+    fs::remove_dir(&folder).unwrap();
+    fs::write(&folder, "occupied").unwrap();
+    machine.running = Some(N1.into());
+    machine.log.clear();
+    let bridge = machine.root.join("bridge.json");
+    let before = fs::read(&bridge).unwrap();
+
+    let why = machine.resume().unwrap_err();
+    assert_eq!(machine.running.as_deref(), Some(N1), "{why}");
+    assert!(machine.log.is_empty(), "{:?}", machine.log);
+    assert_eq!(machine.record().state, State::Repair);
+    assert_eq!(fs::read(bridge).unwrap(), before);
+}
+
 fn is_held(record: &ragon_update_rollback::Record) -> bool {
     record.state == State::Held
 }
