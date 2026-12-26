@@ -76,6 +76,7 @@ On a GB10, in a checkout of this repository whose `ragon-engine/` is at the comm
 
 The tests load small checkpoints. A model server may stay up if there is at least 23 GiB of available host memory (`MemAvailable` in `/proc/meminfo`).
 The tiny chat servers need about 6 GiB for scratch space and leave a 16 GiB host reserve.
+If another user owns the shared pytest temporary directory, set `TMPDIR` and `PYTEST_DEBUG_TEMPROOT` to a private directory you own with mode `0700` before running the tests.
 
 ```bash
 bash scripts/engine_server_build.sh ragon-engine ~/engine-hand-run      # no GPU; JOBS=8 for more compilers
