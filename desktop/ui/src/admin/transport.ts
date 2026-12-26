@@ -272,7 +272,8 @@ export const needsStepUp = (answer: Result | StepUpRequired): answer is StepUpRe
  * it did not accept; any other 403 (a policy, a role) carries none.
  */
 export class AdminAnswerError extends Error {
-  constructor(message: string, readonly status: number, readonly needsPassword = false, readonly refused?: string) { super(message); }
+  /** `said` is the reason in the answer's own words, for a page that shows it. */
+  constructor(message: string, readonly status: number, readonly needsPassword = false, readonly refused?: string, readonly said?: string) { super(message); }
 }
 /** The page has no Web Crypto (a plain-http origin that is not loopback): the step-up hash cannot be built, so nothing is sent. */
 export class InsecureOriginError extends Error {

@@ -12,7 +12,7 @@ import { ActionForm, AdminPreview, Dialog } from "./ActionForm";
 import { CheckStatus } from "./CheckStatus";
 import { areaMenu, areas, catalogueText, checkText, en, unavailableArea, type Area } from "./english";
 import type { AdminSignInAnswer, AdminState } from "../account";
-import { canAdmin, type AdminTransport, type IdleLockState, type NodeInfo, type Session } from "./transport";
+import { AdminAnswerError, canAdmin, type AdminTransport, type IdleLockState, type NodeInfo, type Session } from "./transport";
 import { NodesTable } from "./pages/nodes/table/NodesTable";
 import { PairingPanel } from "./pages/nodes/pairing/PairingPanel";
 import { JobDrawer, JobsPage, jobsSnapshotKey, restoreJobsDrawerFocus } from "./pages/jobs/JobsPage";
@@ -83,25 +83,37 @@ function sourceSnapshotKey(transport: AdminTransport, node: NodeInfo): string {
   return `${cap.hasSource ? 1 : 0}:${cap.codex ? 1 : 0}:${cap.desktop ? 1 : 0}`;
 }
 
-function CatalogueForms({ actions, node, session, transport, openJob }: {
+interface CatalogueFormsProps {
   actions: ReturnType<AdminTransport["catalogue"]>; node: NodeInfo; session: Session;
   transport: AdminTransport; openJob(id: string): void;
+}
+
+/** The forms, below why a pick list could not be read: without it an empty list looks like "there are none". */
+function CatalogueForms(props: CatalogueFormsProps) {
+  const [unread, setUnread] = useState<string[]>([]);
+  return <>{unread.map(reason => <p key={reason} role="alert">{reason}</p>)}<PickedForms {...props} setUnread={setUnread} /></>;
+}
+
+function PickedForms({ actions, node, session, transport, openJob, setUnread }: CatalogueFormsProps & {
+  setUnread(reasons: string[]): void;
 }) {
   const sources = [...new Set(actions.flatMap(action => Object.values(action.inputs)
     .flatMap(input => typeof input.kind === "string" && /^(?:list:)?pick:/.test(input.kind)
       ? [input.kind.replace(/^(?:list:)?pick:|\?$/g, "")] : [])))].sort().join(",");
-  // Why a pick list could not be read: without it an empty list looks like "there are none".
-  const [unread, setUnread] = useState<string[]>([]);
+  const [, refresh] = useState(0);
   useEffect(() => {
     if (!sources || !transport.fetchPicks) return;
     let active = true;
-    setUnread(old => old.length ? [] : old);
     void Promise.allSettled(sources.split(",").map(source => transport.fetchPicks!(node.id, source)))
-      .then(reads => { if (active) setUnread([...new Set(reads.flatMap(read => read.status === "fulfilled" ? []
-        : [read.reason instanceof Error && read.reason.message ? read.reason.message : en.failed]))]); });
-    return () => { active = false; };
+      .then(reads => {
+        if (!active) return;
+        refresh(count => count + 1);
+        setUnread([...new Set(reads.flatMap(read => read.status === "fulfilled" ? []
+          : [read.reason instanceof AdminAnswerError && read.reason.said || en.failed]))]);
+      });
+    return () => { active = false; setUnread([]); };
   }, [node.id, sources, transport]);
-  return <>{unread.map(reason => <p key={reason} role="alert">{reason}</p>)}{actions.map(action => action.catalogueForm
+  return <>{actions.map(action => action.catalogueForm
     ? <TypedActionCard key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }}
         picksOf={list => transport.picks(node.id, list)} />
     : <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />)}</>;
