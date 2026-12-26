@@ -288,6 +288,45 @@ fn the_caa_set_names_only_our_accounts() {
     );
 }
 
+/// A listed record that cannot be read is never taken for one to delete.
+#[test]
+fn a_listed_caa_record_that_cannot_be_read_ends_it_before_any_change() {
+    let good = r#"{"id":"old1","data":{"flags":0,"tag":"issue","value":"letsencrypt.org"}}"#;
+    let odd = [
+        r#"{"id":"o"}"#,
+        r#"{"id":"o","data":null}"#,
+        r#"{"id":"o","data":"0 issue x"}"#,
+        r#"{"id":"o","data":{"tag":"issue","value":"x"}}"#,
+        r#"{"id":"o","data":{"flags":1.5,"tag":"issue","value":"x"}}"#,
+        r#"{"id":"o","data":{"flags":256,"tag":"issue","value":"x"}}"#,
+        r#"{"id":"o","data":{"flags":-1,"tag":"issue","value":"x"}}"#,
+        r#"{"id":"o","data":{"flags":"0","tag":"issue","value":"x"}}"#,
+        r#"{"id":"o","data":{"flags":0,"value":"x"}}"#,
+        r#"{"id":"o","data":{"flags":0,"tag":"is sue","value":"x"}}"#,
+        r#"{"id":"o","data":{"flags":0,"tag":"issue"}}"#,
+        r#"{"id":"o","data":{"flags":0,"tag":"issue","value":7}}"#,
+        r#"{"data":{"flags":0,"tag":"issue","value":"x"}}"#,
+        r#"{"id":"","data":{"flags":0,"tag":"issue","value":"x"}}"#,
+        r#"{"id":7,"data":{"flags":0,"tag":"issue","value":"x"}}"#,
+        r#"{"id":"o","type":"A","data":{"flags":0,"tag":"issue","value":"x"}}"#,
+        r#"{"id":"o","name":"other.example.org","data":{"flags":0,"tag":"issue","value":"x"}}"#,
+        "7",
+        "null",
+        "[]",
+    ];
+    let mut listings: Vec<String> = odd.iter().flat_map(|o| [format!(r#"{{"result":[{o}]}}"#), format!(r#"{{"result":[{good},{o}]}}"#)]).collect();
+    listings.push(format!(r#"{{"result":[{good}],"result_info":{{"total_count":2}}}}"#));
+    for listing in listings {
+        let listing: &'static str = Box::leak(listing.into_boxed_str());
+        // The answers after the listing are there for a change that must not be asked for.
+        let yes = (200, r#"{"success":true}"#);
+        let mut cloudflare = Recorded::new(&[(200, r#"{"result":[{"id":"zone1"}]}"#), (200, listing), yes, yes, yes, yes, yes]);
+        let why = ensure_caa("remote.example.org", &[ACCOUNT.to_string()], &mut cloudflare).expect_err(listing);
+        assert!(why.contains("remote.example.org"), "{why}");
+        assert!(cloudflare.seen.iter().all(|(method, _, _)| method == "GET"), "{listing}: {:?}", cloudflare.seen);
+    }
+}
+
 #[test]
 fn obtain_registers_swaps_the_caa_and_runs_lego() {
     let scratch = Scratch::new();

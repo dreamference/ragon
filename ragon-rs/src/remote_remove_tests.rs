@@ -1,4 +1,5 @@
 use super::*;
+use ragon_remote_node::public_cert::RunOutput;
 use ragon_supervisor::json;
 
 const NODE: &str = "01234567-89ab-cdef-0123-456789abcdef";
@@ -250,4 +251,139 @@ fn the_listing_command_is_run_and_its_answer_read_for_the_thumbprint() {
     let program = dir.path().join("certutil.exe").display().to_string();
     let missing = still_trusted(&TrustCheck::Certutil(vec![program.clone(), "-store".into()]), print).unwrap_err();
     assert!(missing.starts_with(&format!("{program}: ")), "{missing}");
+}
+
+/// An ssh that writes down every command and answers as given.
+pub(crate) struct Asked {
+    pub commands: Vec<String>,
+    pub answer: RunOutput,
+}
+
+impl Ssh for Asked {
+    fn run(&mut self, argv: &[String], _input: Option<&[u8]>, _timeout: Duration) -> RunOutput {
+        self.commands.push(argv.join(" "));
+        self.answer.clone()
+    }
+}
+
+/// Records with something of a hooks name, or with nothing this version can use: each by what the
+/// refusal has to name, then `remote.json` and `hooks.json` (None: there is none).
+pub(crate) const NOT_USABLE: [(&str, Option<&str>, Option<&str>); 19] = [
+    ("hooks_name", Some(r#"{"dns_name": "remote.example.org", "hooks_name": "hooks.example.org"}"#), None),
+    (
+        "hooks_name",
+        Some(
+            r#"{"dns_name": "remote.example.org", "hooks_name": "hooks.example.org", "hooks_cleanup": {"name": "hooks.example.org", "marker": "m", "active": true, "removed": {}}}"#,
+        ),
+        Some(r#"{"enabled": true, "name": "hooks.example.org", "port": 3110}"#),
+    ),
+    (
+        "hooks_cleanup",
+        Some(r#"{"dns_name": "remote.example.org", "hooks_cleanup": {"name": "hooks.example.org", "marker": "m", "active": false, "removed": {}}}"#),
+        Some(r#"{"enabled": false}"#),
+    ),
+    ("hooks_cleanup", Some(r#"{"dns_name": "remote.example.org", "hooks_cleanup": []}"#), None),
+    ("hooks_cleanup", Some(r#"{"dns_name": "remote.example.org", "hooks_cleanup": null}"#), None),
+    ("hooks_cleanup", Some(r#"{"dns_name": "remote.example.org", "hooks_cleanup": "odd"}"#), None),
+    ("hooks_name", Some(r#"{"dns_name": "remote.example.org", "hooks_name": false}"#), None),
+    ("hooks.json", Some(r#"{"dns_name": "remote.example.org"}"#), Some(r#"{"enabled": true, "name": "hooks.example.org", "port": 3110}"#)),
+    ("hooks.json", Some(r#"{"dns_name": "remote.example.org"}"#), Some(r#"{"enabled": 0}"#)),
+    ("hooks.json", Some(r#"{"dns_name": "remote.example.org"}"#), Some("[]")),
+    ("hooks.json", Some(r#"{"dns_name": "remote.example.org"}"#), Some("{")),
+    ("hooks.json", None, Some(r#"{"enabled": true, "name": "hooks.example.org", "port": 3110}"#)),
+    ("hooks.json", None, Some(r#"{"enabled": false}"#)),
+    ("remote.json", Some("{"), None),
+    ("remote.json", Some("[]"), None),
+    ("dns_name", Some("{}"), None),
+    ("dns_name", Some(r#"{"dns_name": 7}"#), None),
+    ("ssh", Some(r#"{"dns_name": "remote.example.org", "ssh": ["box"]}"#), None),
+    ("node_peer", Some(r#"{"dns_name": "remote.example.org", "node_peer": "yes"}"#), None),
+];
+
+/// Puts the two files down and gives the bytes of the whole remote folder.
+pub(crate) fn placed(dirs: &RemoteDirs, record: Option<&str>, switch: Option<&str>) -> Vec<(String, Vec<u8>)> {
+    std::fs::create_dir_all(&dirs.state).unwrap();
+    std::fs::create_dir_all(&dirs.server).unwrap();
+    for (path, text) in [(dirs.record(), record), (dirs.state.join("hooks.json"), switch)] {
+        if let Some(text) = text {
+            std::fs::write(path, text).unwrap();
+        }
+    }
+    held(dirs)
+}
+
+pub(crate) fn held(dirs: &RemoteDirs) -> Vec<(String, Vec<u8>)> {
+    let mut found: Vec<_> = std::fs::read_dir(&dirs.state)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.path().is_file())
+        .map(|entry| (entry.file_name().to_string_lossy().into_owned(), std::fs::read(entry.path()).unwrap()))
+        .collect();
+    found.sort();
+    found
+}
+
+/// `remove` on a machine of its own: the outcome, the ssh commands, and whether the supervisor's
+/// settings were written.
+fn removed_on(root: &Path, args: &RemoveArgs) -> (Result<(), Failure>, Vec<String>, bool) {
+    let dirs = RemoteDirs::unix(root);
+    let supervisor = root.join("supervisor").join("node");
+    let mut ssh = Asked { commands: Vec::new(), answer: RunOutput { code: 0, stdout: format!("{}\n", box_deploy::REMOVED_MARK), stderr: String::new() } };
+    let machine = Machine {
+        dirs: &dirs,
+        supervisor: supervisor.clone(),
+        program: PathBuf::from("ssh"),
+        ssh: &mut ssh,
+        remove_renewal: &mut || Ok(()),
+        leave: &mut |_| Ok(()),
+    };
+    let outcome = remove_here(args, machine);
+    let switched = switch::data_root(&supervisor).join(switch::SETTINGS_FILE).exists();
+    (outcome, ssh.commands, switched)
+}
+
+#[test]
+fn remove_changes_nothing_when_the_records_cannot_be_used_or_name_hooks() {
+    for (named, record, switch) in NOT_USABLE {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = RemoteDirs::unix(root.path());
+        let before = placed(&dirs, record, switch);
+        let (outcome, asked, switched) = removed_on(root.path(), &RemoveArgs { purge: false, yes: true });
+        let (code, why) = outcome.expect_err(&format!("{record:?} {switch:?}"));
+        assert_eq!(code, 1);
+        assert!(why.contains(named) && why.contains("Nothing was changed"), "{record:?} {switch:?}: {why}");
+        assert!(asked.is_empty() && !switched, "{record:?} {switch:?}: the box or the tunnel was touched");
+        assert_eq!(held(&dirs), before, "{record:?} {switch:?}");
+    }
+}
+
+#[test]
+fn a_purge_goes_on_and_says_what_it_could_not_undo() {
+    for (named, record, switch) in NOT_USABLE {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = RemoteDirs::unix(root.path());
+        let before = placed(&dirs, record, switch);
+        let (outcome, _, switched) = removed_on(root.path(), &RemoveArgs { purge: true, yes: true });
+        let (code, why) = outcome.expect_err(&format!("{record:?} {switch:?}"));
+        assert_eq!(code, 1);
+        assert!(switched && why.contains(named), "{record:?} {switch:?}: {why}");
+        // What says how to put the DNS records back stays; everything else goes.
+        let kept = record.is_some_and(|text| text.contains("hooks_"));
+        let wanted: Vec<_> = before.into_iter().filter(|(name, _)| kept && name == "remote.json").collect();
+        assert_eq!(held(&dirs), wanted, "{record:?} {switch:?}");
+    }
+}
+
+#[test]
+fn a_record_without_hooks_is_removed_as_before() {
+    let sound = r#"{"dns_name": "remote.example.org", "ssh": "the-box", "public_certificate": {"issued": "x"}, "relay_pushed": false}"#;
+    for switch in [None, Some(r#"{"enabled": false}"#)] {
+        for purge in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            placed(&RemoteDirs::unix(root.path()), Some(sound), switch);
+            let (outcome, asked, switched) = removed_on(root.path(), &RemoveArgs { purge, yes: true });
+            assert_eq!(outcome, Ok(()), "{switch:?} {purge}");
+            assert!(asked.len() == 1 && asked[0].contains("the-box") && switched, "{asked:?}");
+        }
+    }
 }
