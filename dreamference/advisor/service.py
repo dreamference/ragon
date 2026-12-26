@@ -25,10 +25,12 @@ from dreamference.advisor.link_binding import (
     LinkBinding,
 )
 from dreamference.advisor.model_hash_error import ModelHashError
+from dreamference.advisor.optional_output import OptionalOutput
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.process_engine import LINK_PORT
 from dreamference.advisor.registered_stage import RegisteredStage
 from dreamference.advisor.serve_only import RECORD_HERE, AdvisorServeOnly
+from dreamference.advisor.setup_signals import SetupSignals
 from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.stage_layout import PAIR
 from dreamference.advisor.stage_record import StageRecord
@@ -68,6 +70,14 @@ CHAIN_OFF: Final = (
     f"no session asks it. To free its memory: {REMOVE_HINT}"
 )
 KEYS_FAILED: Final = "❌ The pair link keys could not be set up: {error}. Nothing was switched."
+ENGINE_STAYS: Final = (
+    "❌ Not everything could be put back: {problem}. The setup stays on record, and what it stopped stays "
+    f"off, because the memory is not free. Run: {REMOVE_HINT}"
+)
+CUT_OFF: Final = (
+    f"A setup was cut off here, or one still runs. If none runs, `{REMOVE_HINT}` starts again what it "
+    "stopped."
+)
 READINGS: Final = 2  # a service that was restarted or replaced during a reading is read once more
 STEP_ERRORS = (RuntimeError, OSError, subprocess.SubprocessError)
 
@@ -265,13 +275,18 @@ class AdvisorService:
         state.installed = False  # until this half listens
         state.files, state.manifest = self.store.inventory(), self.env.manifest_sha256 or ""
         state.build, state.split = self.env.engine.identity()
-        try:
-            self._bring_up(state, own, [each["key"] for each in machines], keep_desktop)
-        except BaseException as error:
-            self._undo(before, error, state.services_off)
-            if isinstance(error, STEP_ERRORS):
-                return 1
-            raise
+        with SetupSignals() as signals:
+            try:
+                try:
+                    self._bring_up(state, own, [each["key"] for each in machines], keep_desktop)
+                finally:
+                    signals.hold_off()
+            except BaseException as error:
+                with OptionalOutput.of_this_program():
+                    self._undo(before, error, state.services_off)
+                if isinstance(error, STEP_ERRORS):
+                    return 1
+                raise
         done = f"set up ({self.env.layout.called(state.half)}, link {state.link})"
         if state.machines:
             return self._chain_set_up(state, done)
@@ -339,13 +354,21 @@ class AdvisorService:
         state.write(root)
 
     def _undo(self, before: SetupSnapshot, error: BaseException, off: list[str]) -> None:
-        """Puts this box back as it was before a setup that failed, an earlier engine included."""
+        """Puts this box back as it was before a setup that failed, an earlier engine included.
+
+        An engine that does not stop still holds the memory, so then nothing else is put back: the
+        record stays for `advisor remove`, and keeps every model server off until that worked.
+        """
         self.say(f"❌ Advisor setup failed: {str(error) or type(error).__name__}.")
+        try:
+            self.env.engine.unload()
+        except STEP_ERRORS as problem:
+            self.say(ENGINE_STAYS.format(problem=problem))
+            return
         steps: list[Callable[[], None]] = [
-            self.env.engine.unload,
-            before.restore_files,
+            lambda: before.restore_files(off),
             lambda: before.restore_target(self.env.system),
-            lambda: self._services_again(off),
+            AdvisorServeOnly(self.env.root, self.say).turn_on_again,
         ]
         half = before.state.half
         if before.state.installed and half is not None:
@@ -362,14 +385,6 @@ class AdvisorService:
                 "The boot target, the pairing files and any earlier setup are as they were before. "
                 "The downloaded model is kept."
             )
-
-    def _services_again(self, off: list[str]) -> None:
-        """Starts what a failed setup stopped; with an earlier setup put back it stays off, on record."""
-        state = AdvisorState.read(self.env.root)
-        if state.services_off != off:
-            state.services_off = off
-            state.write(self.env.root)
-        AdvisorServeOnly(self.env.root, self.say).turn_on_again()
 
     def _text_only(self, state: AdvisorState, on: bool) -> None:
         system = self.env.system
@@ -487,6 +502,8 @@ class AdvisorService:
             self.say("With three Macs, on each of them: ragon-admin advisor setup --machines A B C")
         if self.store.present():
             self.say("model: present (kept from an earlier setup)")
+        if not self.env.windows and AdvisorState.read(self.env.root).half is not None:
+            self.say(CUT_OFF)
         if OwnStage(self.env.root, self.env.windows_service).left_over():
             self.say(LEFT_OVER)
         return 3

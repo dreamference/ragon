@@ -19,6 +19,10 @@ SYSTEMD_TIMEOUT_S: Final[float] = 15.0
 UNIT_STOP_LIMIT_S: Final[float] = 20.0
 STOP_CALL_LIMIT_S: Final[float] = 25.0
 QUOTED: Final[str] = "\"'\\"
+DOCKER_TIMEOUT_S: Final[float] = 15.0
+RUNNING_SERVERS: Final = (
+    "docker", "ps", "--filter", "name=^dreamference-vllm-[0-9]+$", "--format", "{{.Names}}"
+)  # fmt: skip
 
 
 class PsiGuardUnit:
@@ -113,6 +117,33 @@ class PsiGuardUnit:
             and cls._systemctl("enable", PSI_GUARD_UNIT)
             and cls._systemctl("start", PSI_GUARD_UNIT)
         )
+
+    @classmethod
+    def guard_what_runs(cls) -> None:
+        """After an attempt to stop a model server: watches one that still runs, on any port.
+
+        There is one unit for all of them. So after `stop` a server that did not stop, or another one
+        beside it, would go on without a guard, also after a restart of the machine. Of several it is
+        the one created last, as after its start.
+        """
+        # Not at the top: the unit runs that module with `python -m`.
+        from dreamference.vllm_server.psi_watchdog import PSI_MEMORY_PATH
+
+        if not Path(PSI_MEMORY_PATH).exists():
+            return
+        try:
+            asked = subprocess.run(
+                RUNNING_SERVERS,
+                capture_output=True,
+                text=True,
+                timeout=DOCKER_TIMEOUT_S,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return
+        names = asked.stdout.split() if asked.returncode == 0 else []
+        if names:
+            cls.start(names[0])
 
     @classmethod
     def stop(cls) -> None:
