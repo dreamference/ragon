@@ -1764,10 +1764,11 @@ def test_no_failed_read_of_one_entry_ends_the_report(env, monkeypatch, capsys, c
     if name == ".":
         assert ("What stays in" not in out) if vanished else (f"is not known: {why}." in out)
         return
-    assert (f"{name} (" not in out) if vanished else (f"{name} ({why})" in out)
+    # With the space before it: ".setup-notes" is a part of "model/.setup-notes" too.
+    assert (f" {name} (" not in out) if vanished else (f" {name} ({why})" in out)
     for other in (".setup-notes", ".setup-other", "model/.setup-notes", "model/.setup-other"):
         if other != name and not other.startswith(f"{name}/"):
-            assert f"{other} (empty)" in out
+            assert f" {other} (empty)" in out
     assert "state.json" in out
 
 
@@ -2667,11 +2668,20 @@ def test_the_report_of_a_windows_stage_that_ended_before_the_start_proves_no_loa
 ):
     """#4052: the stage ran when setup looked, ended, and was started anew over its old report."""
     assert run(env, *windows_setup) == 0
+    first = windows_scm.instance
+
+    def command(args, **options):
+        if "Start-Service" in args[-1]:
+            windows_scm.running = False
+        return windows_scm.run(args, **options)
+
     capsys.readouterr()
     monkeypatch.setattr(windows_scm, "renews", False)
     monkeypatch.setattr(windows_scm, "tell", lambda *_: None)
+    monkeypatch.setattr(subprocess, "run", command)
     _short_waits(monkeypatch)
     assert run(env, *windows_setup) == 1
+    assert windows_scm.instance != first
     assert "no whole and current report" in _nothing_is_set_up(env, windows_scm, capsys)
 
 
@@ -3984,7 +3994,7 @@ def test_status_does_not_join_two_registrations(
 ):
     """The id was read of one service and its health of the next."""
     assert run(env, *windows_setup) == 0
-    healthy, left = WindowsServiceManager.healthy, [changes]
+    instance, left = WindowsServiceManager.instance, [changes]
 
     def replaced(manager):
         if left[0]:
@@ -3994,13 +4004,13 @@ def test_status_does_not_join_two_registrations(
                 state = AdvisorState.read(env.root)
                 state.setup_id = str(left[0]) * 32
                 state.write(env.root)
-        return healthy(manager)
+        return instance(manager)
 
-    monkeypatch.setattr(WindowsServiceManager, "healthy", replaced)
+    monkeypatch.setattr(WindowsServiceManager, "instance", replaced)
     capsys.readouterr()
     assert run(env, "status") == 1
     out = capsys.readouterr().out
-    assert "Windows service" not in out
+    assert left == [0] and "Windows service" not in out
     assert ("replaced meanwhile" if changes == 2 else "from another profile") in out
 
 
