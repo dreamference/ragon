@@ -5086,3 +5086,63 @@ def test_native_server_waits_for_a_stage_that_failed_to_unload(native_stage, mon
         assert setup.setup() == 1
         assert not setup.running and AdvisorState.read(setup.env.root).services_off
     assert setup.remove() == 0 and setup.running
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+@pytest.mark.parametrize("failure", ["two-interrupts", "timeout", "error"])
+def test_mac_restores_a_server_still_stopping(native_stage, monkeypatch, capsys, failure):
+    pending_reads = None
+    errors = {
+        "two-interrupts": [KeyboardInterrupt(), KeyboardInterrupt()],
+        "timeout": [subprocess.TimeoutExpired("ragon", 90)],
+        "error": [OSError("stop failed after shutdown began")],
+    }[failure]
+
+    def command(words, *args, **kwargs):
+        nonlocal pending_reads
+        if list(words[1:3]) == ["server", "stop"]:
+            native_stage.actions.append("stop")
+            pending_reads = 3
+            if errors:
+                raise errors.pop(0)
+        if list(words[1:3]) == ["server", "status"] and pending_reads is not None:
+            if pending_reads == 0:
+                native_stage.running = False
+                pending_reads = None
+            else:
+                pending_reads -= 1
+        if list(words[1:3]) == ["server", "start"]:
+            assert not native_stage.running, "the previous supervisor is still stopping"
+        return native_stage.command(words, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", command)
+    if failure == "two-interrupts":
+        with pytest.raises(KeyboardInterrupt):
+            native_stage.setup()
+    else:
+        assert native_stage.setup() == 1
+    if pending_reads is not None:
+        native_stage.running = False  # the accepted stop finishes after setup returned
+    output = capsys.readouterr().out
+    if not native_stage.running:
+        assert "native-model-server" in AdvisorState.read(native_stage.env.root).services_off
+        assert "Started again: the model server" not in output
+        assert "advisor remove" in output
+    assert native_stage.remove() == 0
+    assert native_stage.running and not AdvisorState.read(native_stage.env.root).services_off
+
+
+@pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+def test_mac_setup_and_status_name_the_stopped_server(native_stage, capsys):
+    assert native_stage.setup() == 0
+    setup = capsys.readouterr().out
+    assert run(native_stage.env, "status") == 0
+    status = capsys.readouterr().out
+    assert not native_stage.running
+    for output in (setup, status):
+        off = next(
+            line.lower().split("off here:", 1)[1]
+            for line in output.splitlines()
+            if "off here:" in line.lower()
+        )
+        assert "the model server" in off
