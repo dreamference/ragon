@@ -258,23 +258,31 @@ class ApiSidecars:
             cls.remove(sidecar)
             return ""
         if airgapped and sidecar is SPEECH:
-            # Its model comes from the internet. One that runs has it, and is left as it is; one
-            # this node stopped still has it, and is started again.
-            state = cls.state(sidecar)
-            if state and not cls.started_here(sidecar):
-                return (
-                    f"the container {sidecar.container} was left as it is: it does not carry "
-                    f"this node's mark, so it may belong to something else"
-                )
-            if state == RUNNING:
-                return ""
-            if state:
-                started = cls._docker("start", sidecar.container)
-                if started.returncode == 0:
-                    return ""
-                return started.stderr.strip()[-200:] or f"docker ended with {started.returncode}"
-            return "it fetches its model from the internet, and this node is air-gapped"
+            return cls._airgapped_speech(sidecar)
         return cls.start(sidecar, pull=not airgapped)
+
+    @classmethod
+    def _airgapped_speech(cls, sidecar: ApiSidecar) -> str:
+        """Keeps or restarts the speech container of an air-gapped node; why not, or ""."""
+        # Its model comes from the internet. One that runs has it, and is left as it is; one
+        # this node stopped still has it, and is started again.
+        state = cls.state(sidecar)
+        problem = "it fetches its model from the internet, and this node is air-gapped"
+        if state and not cls.started_here(sidecar):
+            problem = (
+                f"the container {sidecar.container} was left as it is: it does not carry "
+                f"this node's mark, so it may belong to something else"
+            )
+        elif state == RUNNING:
+            problem = ""
+        elif state:
+            started = cls._docker("start", sidecar.container)
+            problem = (
+                ""
+                if started.returncode == 0
+                else started.stderr.strip()[-200:] or f"docker ended with {started.returncode}"
+            )
+        return problem
 
     @classmethod
     def allowances(cls) -> list[tuple[str, float]]:

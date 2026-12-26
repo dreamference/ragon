@@ -36,3 +36,19 @@ def test_two_updates_at_once_keep_both_changes(monkeypatch):
     records = NodeServiceFile.read()
     assert records["state"] == "ready"
     assert records["web"] == "3100"
+
+
+def test_an_update_takes_no_byte_lock_on_windows(monkeypatch):
+    # A Windows byte lock is mandatory and would stop the read that follows it (#4347).
+    NodeServiceFile.service_path.write_text(
+        NodeServiceFile.render(8000, NODE_ID, "0.9.0", "stopped", 3000, 8888, main=True),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("dreamference.node.node_service_file.sys.platform", "win32")
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a byte lock was taken")
+
+    monkeypatch.setattr("dreamference.node.node_service_file.FileLock.lock", refuse)
+    assert NodeServiceFile.update(state="ready") is True
+    assert NodeServiceFile.read()["state"] == "ready"

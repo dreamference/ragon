@@ -8,6 +8,8 @@ enabled is never advertised by a side effect.
 """
 
 import re
+import sys
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from html import escape, unescape
@@ -15,7 +17,7 @@ from pathlib import Path
 from typing import Final, cast
 
 from dreamference.config.file_lock import FileLock
-from dreamference.node.node_settings import DISPLAY_NAME_RECORD, NodeSettings
+from dreamference.node.node_settings import DISPLAY_NAME_RECORD, LINUX, NodeSettings
 
 SERVICE_TYPE: Final[str] = "_ragon-node._tcp"
 # The forge's own record beside the node's (specs/DREAMFERENCE_RAGON_FORGEJO.md §2.1).
@@ -55,6 +57,8 @@ class NodeServiceFile:
 
     # Where Avahi looks. A class attribute so tests point it at a scratch folder.
     service_path: Path = Path("/etc/avahi/services/ragon-node.service")
+    # Held by one change at a time inside this process; the file lock covers other processes.
+    _in_process: threading.Lock = threading.Lock()
 
     @classmethod
     def render(  # noqa: PLR0913 - one per TXT record
@@ -289,17 +293,23 @@ class NodeServiceFile:
         beside it. Without the file, or without the right to open it, nothing is locked and the
         write that follows reports the failure as before.
         """
-        try:
-            handle = cls.service_path.open("rb")
-        except OSError:
-            yield
-            return
-        with handle:
-            FileLock.lock(handle)
-            try:
+        with cls._in_process:
+            if sys.platform != LINUX:
+                # Off Linux (Windows) a byte lock is mandatory: it would stop `read` and `write`, which open
+                # their own handles. A node runs only on Linux, so the one process is enough.
                 yield
-            finally:
-                FileLock.unlock(handle)
+                return
+            try:
+                handle = cls.service_path.open("rb")
+            except OSError:
+                yield
+                return
+            with handle:
+                FileLock.lock(handle)
+                try:
+                    yield
+                finally:
+                    FileLock.unlock(handle)
 
     @classmethod
     def update(  # noqa: PLR0913
