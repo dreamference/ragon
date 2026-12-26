@@ -2,6 +2,9 @@
 // The app was closed in the middle of a chat handoff (tracker #1994): the whole window says so at the next start.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 // Before App is imported: which window this is, is read once.
@@ -35,7 +38,7 @@ it("shows what the main process tells of a handoff that was interrupted, and not
         const { type, message } = sent as { type: string; message?: { id?: number; method: string } };
         asked.push(type);
         if (type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
-        if (type === "handoff/interrupted") return told;
+        if (type === "handoff/interrupted") return told.map((text) => ({ id: "handoff-a", text }));
         if (type !== "work/send" || message?.id === undefined) return null;
         const result = message.method === "config/read" ? { config: {} } : { data: [], nextCursor: null };
         queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload: { id: message.id, result } } })));
@@ -54,13 +57,13 @@ it("shows what the main process tells of a handoff that was interrupted, and not
 it("keeps the line until the person dismisses it, however long and whatever else is said", async () => {
   const lines = ["Ragon closed while it saved a chat handoff from /work.", "Ragon closed in the middle of a chat handoff to /other."];
   const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
-  const told = [...lines];
+  let told = lines.map((text, index) => ({ id: `handoff-${index}`, text }));
   window.electronBridge = {
     sendMessageFromView: async (sent: unknown) => {
-      const { type, message } = sent as { type: string; message?: { id?: number; method: string } };
+      const { type, id, message } = sent as { type: string; id?: string; message?: { id?: number; method: string } };
       if (type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
-      // The main process tells each once.
-      if (type === "handoff/interrupted") return told.splice(0);
+      if (type === "handoff/interrupted") return told;
+      if (type === "handoff/dismiss") { told = told.filter((each) => each.id !== id); return undefined; }
       if (type !== "work/send" || message?.id === undefined) return null;
       const result = message.method === "config/read" ? { config: {} } : { data: [], nextCursor: null };
       queueMicrotask(() => say({ id: message.id, result }));
@@ -82,7 +85,55 @@ it("keeps the line until the person dismisses it, however long and whatever else
     expect(shown()).toHaveLength(2);
     await act(async () => shown()[0].querySelector<HTMLElement>("button")!.click());
     expect(shown().map((toast) => toast.querySelector("span")?.textContent)).toEqual([lines[1]]);
+    expect(told.map(({ text }) => text)).toEqual([lines[1]]);
   } finally {
     vi.useRealTimers();
+  }
+});
+
+it("tells it again in a window that is opened again, until it is dismissed: with the records the app keeps on disk", async () => {
+  // The main process's own store. By a name the type check does not follow: that code is the other package's.
+  const store = "../../electron/src/handoff";
+  const { dismiss, interrupted } = await import(/* @vite-ignore */ store) as {
+    dismiss: (home: string, id: string) => Promise<void>; interrupted: (home: string) => Promise<unknown>;
+  };
+  const home = mkdtempSync(join(tmpdir(), "ragon-handoff-notice-"));
+  const lines = ["If your pending changes are missing in /work, they are in its Git stash \"one\".", "All of them are in /other/chat.ragon-handoff."];
+  lines.forEach((line, index) => {
+    mkdirSync(join(home, `handoff-${index}`));
+    writeFileSync(join(home, `handoff-${index}`, "interrupted.txt"), line);
+  });
+  window.electronBridge = {
+    sendMessageFromView: async (sent: unknown) => {
+      const { type, id, message } = sent as { type: string; id: string; message?: { id?: number; method: string } };
+      if (type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
+      if (type === "handoff/interrupted") return interrupted(home);
+      if (type === "handoff/dismiss") return dismiss(home, id);
+      if (type !== "work/send" || message?.id === undefined) return null;
+      const result = message.method === "config/read" ? { config: {} } : { data: [], nextCursor: null };
+      queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload: { id: message.id, result } } })));
+      return undefined;
+    },
+  } as unknown as typeof window.electronBridge;
+  const shown = () => [...host.querySelectorAll(".toast.kept")].map((toast) => toast.querySelector("span")!.textContent).sort();
+  const reopen = async () => {
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<App />));
+  };
+  const showing = (expected: string[]) => act(async () => { await vi.waitFor(() => expect(shown()).toEqual(expected)); });
+  try {
+    await reopen();
+    await showing([lines[1], lines[0]]);
+    await reopen();
+    await showing([lines[1], lines[0]]);
+    const first = [...host.querySelectorAll(".toast.kept")].find((toast) => toast.textContent!.includes(lines[0]))!;
+    await act(async () => first.querySelector<HTMLElement>("button")!.click());
+    expect(shown()).toEqual([lines[1]]);
+    await vi.waitFor(() => expect(readdirSync(home)).toEqual(["handoff-1"]));
+    await reopen();
+    await showing([lines[1]]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });

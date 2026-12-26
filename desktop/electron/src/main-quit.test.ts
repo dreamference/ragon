@@ -78,7 +78,7 @@ afterEach(() => {
 });
 
 /** A handoff that fails: its file's name is taken by a folder. Its own folder is what the next start reads. */
-async function failedHandoff(): Promise<string[]> {
+async function failedHandoff(): Promise<{ id: string; text: string }[]> {
   const home = path.join(desktop.home, ".ragon");
   const project = path.join(desktop.home, "project");
   const file = path.join(desktop.home, "chat.ragon-handoff");
@@ -105,5 +105,5 @@ it("keeps for the next start the handoff that a quit cut off, and none before th
   expect(quit.length).toBeGreaterThan(0);
   for (const [, listener] of quit) listener({ preventDefault() {} });
   fs.rmSync(path.join(desktop.home, "project"), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-  expect(await failedHandoff()).toEqual([expect.stringContaining("Ragon closed while it saved a chat handoff")]);
+  expect(await failedHandoff()).toEqual([{ id: expect.stringMatching(/^handoff-/), text: expect.stringContaining("Ragon closed while it saved a chat handoff") }]);
 });
