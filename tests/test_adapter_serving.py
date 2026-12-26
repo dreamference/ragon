@@ -1338,8 +1338,9 @@ def in_threads(first, second, entered, go_on):
     return results
 
 
+@pytest.mark.parametrize("unlisted", ["extra", "."])
 def test_a_folder_that_cannot_be_listed_is_still_published_whole(
-    verified, ordinary_account, monkeypatch
+    verified, ordinary_account, monkeypatch, unlisted
 ):
     """#2007: the files are taken from the adapter's list, so a skipped scan loses none."""
     names = ("adapter_model.safetensors", "adapter_config.json", "extra/tokens.json")
@@ -1348,9 +1349,11 @@ def test_a_folder_that_cannot_be_listed_is_still_published_whole(
     for name in names[1:]:
         (source / name).write_text(f"what {name} holds")
 
+    closed = source / unlisted
+
     def denied(real):
         def scan(path=".", *args):
-            if not isinstance(path, int) and pathlib.Path(os.fsdecode(path)).is_relative_to(source):
+            if not isinstance(path, int) and pathlib.Path(os.fsdecode(path)).is_relative_to(closed):
                 refused(errno.EACCES)
             return real(path, *args)
 
@@ -1359,7 +1362,7 @@ def test_a_folder_that_cannot_be_listed_is_still_published_whole(
     for name in ("scandir", "listdir"):
         monkeypatch.setattr(os, name, denied(getattr(os, name)))
     with pytest.raises(PermissionError):
-        os.scandir(source)
+        os.scandir(closed)
     assert start() is True
     library = published().parent
     for name in names:
