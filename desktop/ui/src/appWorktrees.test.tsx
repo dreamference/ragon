@@ -50,6 +50,10 @@ let requests: Request[];
 let started: { id: string; cwd: string }[];
 /** The server's named projects, and what the folder picker answers. */
 let projects: unknown[];
+/** What the folder picker and the home folder answer, the folder the app was launched for, and the cloud's environments. */
+let picked: string;
+let launchedFor: string | null;
+let cloud: { id: string; label: string }[];
 
 beforeEach(async () => {
   localStorage.clear();
@@ -68,6 +72,9 @@ beforeEach(async () => {
   requests = [];
   started = [];
   projects = [];
+  picked = path.join(dir, "elsewhere");
+  launchedFor = null;
+  cloud = [];
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -83,12 +90,13 @@ const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message
 const thread = (id: string, cwd: string) => ({ id, preview: id, cwd, createdAt: 1, updatedAt: 1, name: id, turns: [], status: { type: "idle" }, modelProvider: "ragon", source: "vscode" });
 
 /** The window on the repo, with the app-server stood in for; the worktree settings are what Settings writes into config.toml. */
-async function open(keep: number) {
+async function open(keep: number, beforeStart: () => () => Promise<void> = () => async () => {}) {
   const answers = (method: string, params: Record<string, unknown>): unknown => {
     switch (method) {
       case "thread/list": return { data: [thread("thread-0", repo)], nextCursor: null };
       case "thread/read": case "thread/resume": return { thread: thread(String(params.threadId), repo) };
       case "project/list": return { data: projects };
+      case "project/read": case "project/update": return { project: projects[0] };
       case "thread/start": {
         const id = `thread-${started.length + 1}`;
         started.push({ id, cwd: String(params.cwd) });
@@ -104,12 +112,14 @@ async function open(keep: number) {
   };
   installMain(null, async (message) => {
     if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: path.join(dir, "ask") };
-    if (message.type === "work/target") return { cwd: null };
+    if (message.type === "work/target") return { cwd: launchedFor };
     if (message.type === "env/list") return { found: [], problems: [] };
-    if (message.type === "app/home" || message.type === "dialog/open-folder") return path.join(dir, "elsewhere");
-    if (message.type === "folder/check") return true;
+    if (message.type === "app/home" || message.type === "dialog/open-folder") return picked;
+    if (message.type === "folder/check") return fs.existsSync(String(message.dir));
+    if (message.type === "git/origin") return run(String(message.dir), "config", "--default", "", "remote.origin.url").trim() || null;
     if (message.type === "project/knowledge-list") return [];
-    if (message.type.startsWith("cloud/")) return { enabled: false, environments: [], tasks: [] };
+    if (message.type === "project/folder-create") return path.join(dir, "made");
+    if (message.type.startsWith("cloud/")) return { enabled: cloud.length > 0, environments: cloud, tasks: [], cursor: null };
     if (message.type === "work/send") {
       const request = message.message as Request;
       if (request.id === undefined || !request.method) return undefined;
@@ -122,7 +132,9 @@ async function open(keep: number) {
   window.location.hash = "#work";
   vi.resetModules();
   const { App } = await import("./App");
+  const whileConnecting = beforeStart();
   await act(async () => root.render(<App />));
+  await whileConnecting();
   await vi.waitFor(() => expect(titled(".project h2", repo), host.innerHTML.slice(0, 1500)).not.toBeNull(), { timeout: 10_000 });
 }
 const click = async (element: Element | null | undefined, what = "the control") => {
@@ -220,15 +232,16 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(fs.existsSync(path.join(permanent, "a.txt"))).toBe(true);
   });
 
-  /** Holds the main process's `worktree/create` back until the test lets it go, or fails it. */
-  function holdCreate(): { make: () => void; fail: (why: string) => void } {
+  /** Holds a message to the main process (`worktree/create`; for `dir` only, when given) back until the test lets it go, or fails it. */
+  function holdCreate(type = "worktree/create", dir: string | null = null): { make: () => void; fail: (why: string) => void } {
     const main = window.electronBridge!;
     const send = main.sendMessageFromView.bind(main);
     let make = () => {};
     let fail = (_why: string) => {};
     const held = new Promise<void>((resolve, reject) => { make = resolve; fail = (why) => reject(new Error(why)); });
     main.sendMessageFromView = async (message: unknown) => {
-      if ((message as { type: string }).type === "worktree/create") await held;
+      const asked = message as { type: string; dir?: string };
+      if (asked.type === type && (dir === null || asked.dir === dir)) await held;
       return send(message);
     };
     return { make, fail };
@@ -420,6 +433,299 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await leavesNamedProject(async (folder) => {
       await act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "link", payload: { cwd: folder, thread: null, page: null } } })); });
     }, (folder) => folder);
+  });
+
+  /** How many checkouts the page asked the main process for. */
+  const asksForCheckout = () => sent.filter((message) => message.type === "worktree/create").length;
+  /** Sends the first message of the new chat on screen; resolves with the folder its chat was started in. */
+  async function firstMessage(): Promise<string> {
+    await sendNow("the first message");
+    await until(() => toldIn().length === 1, "the message is sent");
+    expect(started).toHaveLength(1);
+    return started[0].cwd;
+  }
+  const chip = () => host.querySelector(".location-chip")?.textContent ?? "";
+  /** The repository's new chat with `mode` picked, as the user left it. */
+  async function modeInRepo(mode: "Local" | "Worktree"): Promise<void> {
+    await click(folderHeader());
+    await placeIs(mode);
+  }
+  /** The two ways to a permanent worktree: made now, or picked from the list with another folder's chat on screen. */
+  const ways: Record<"new" | "listed", () => Promise<string>> = {
+    new: permanent,
+    listed: async () => {
+      const made = await permanent();
+      await openChat();
+      await click(titled(".project.permanent button", made));
+      return made;
+    },
+  };
+
+  describe.each(["new", "listed"] as const)("the first message of a %s permanent worktree (#3795)", (way) => {
+    it.each(["Local", "Worktree"] as const)("works in it with %s already chosen", async (mode) => {
+      await open(4);
+      await modeInRepo(mode);
+      const made = await ways[way]();
+      expect(await firstMessage()).toBe(made);
+      expect(asksForCheckout()).toBe(1);
+      expect(grown()).toEqual([made]);
+    });
+
+    it("works in a worktree of its own when Worktree is picked afterwards", async () => {
+      await open(4);
+      await modeInRepo("Worktree");
+      const made = await ways[way]();
+      await placeIs("Worktree");
+      const cwd = await firstMessage();
+      expect(cwd).not.toBe(made);
+      expect(grown()).toContain(cwd);
+      expect(asksForCheckout()).toBe(2);
+    });
+
+    it("works in it when the mode is changed to Worktree and back to Local", async () => {
+      await open(4);
+      const made = await ways[way]();
+      await placeIs("Worktree");
+      await placeIs("Local");
+      expect(await firstMessage()).toBe(made);
+      expect(asksForCheckout()).toBe(1);
+    });
+
+    it("works in it with a cloud environment already chosen", async () => {
+      cloud = [{ id: "env-1", label: "Spark" }];
+      await open(4);
+      await click(folderHeader());
+      await click(host.querySelector(".location-chip"));
+      const entry = await vi.waitFor(() => {
+        const found = [...host.querySelectorAll('[role="menuitemradio"]')].find((candidate) => candidate.textContent?.includes("Cloud: Spark"));
+        expect(found).toBeDefined();
+        return found!;
+      });
+      await click(entry);
+      expect(chip()).toContain("Cloud");
+      const made = await ways[way]();
+      await sendNow("the first message");
+      expect(sent.filter((message) => message.type === "cloud/create")).toEqual([]);
+      await until(() => toldIn().length === 1, "the message is sent");
+      expect(started.map((chat) => chat.cwd)).toEqual([made]);
+      expect(asksForCheckout()).toBe(1);
+    });
+  });
+
+  it("Worktree picked while the permanent worktree is being made is kept (#3795)", async () => {
+    await open(4);
+    await click(folderHeader());
+    const creation = holdCreate();
+    await click(gitFork());
+    await placeIs("Worktree");
+    const made = await finish(creation);
+    expect(chip()).toContain("Worktree");
+    expect(await firstMessage()).not.toBe(made);
+    expect(asksForCheckout()).toBe(2);
+  });
+
+  it("Worktree stays the choice for the repository after a permanent worktree was chosen (#3795)", async () => {
+    await open(4);
+    await modeInRepo("Worktree");
+    const made = await permanent();
+    expect(chip()).toContain("Local");
+    await click(folderHeader());
+    expect(chip()).toContain("Worktree");
+    const cwd = await firstMessage();
+    expect([repo, made]).not.toContain(cwd);
+    expect(asksForCheckout()).toBe(2);
+  });
+
+  it("a permanent worktree that cannot be made leaves Worktree chosen for the repository (#3795)", async () => {
+    await open(4);
+    await modeInRepo("Worktree");
+    const creation = holdCreate();
+    await click(gitFork());
+    await act(async () => creation.fail("no room for a worktree"));
+    await until(() => host.textContent?.includes("no room for a worktree"), "the failure is said");
+    expect(chip()).toContain("Worktree");
+  });
+
+  it("a permanent worktree opened as a folder is worked in with Worktree already chosen (#3795)", async () => {
+    await open(4);
+    await modeInRepo("Worktree");
+    const made = await permanent();
+    await click(folderHeader());
+    picked = made;
+    await press("o");
+    expect(await firstMessage()).toBe(made);
+    expect(asksForCheckout()).toBe(1);
+  });
+
+  const follow = (link: { cwd?: string; origin?: string; prompt?: string }) =>
+    act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "link", payload: { cwd: null, thread: null, page: null, ...link } } })); });
+  const startedWith = () => requests.filter((request) => request.method === "thread/start").map((request) => ({ cwd: request.params.cwd, projectId: request.params.projectId ?? null }));
+  const composer = () => host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+  const pressSend = () => click(host.querySelector('.composer button[aria-label="Send"]'));
+  const REMOTE = "https://example.invalid/team/project.git";
+  /** A link's two ways to name a folder, the message its lookup waits on, and the folder it names. */
+  const lookups = {
+    folder: { type: "folder/check", link: () => ({ cwd: elsewhere() }), names: () => elsewhere() },
+    remote: { type: "git/origin", link: () => { run(repo, "remote", "add", "origin", REMOTE); return { origin: REMOTE }; }, names: () => repo },
+  };
+
+  describe.each(["folder", "remote"] as const)("a link whose %s is looked up slowly (#3874)", (kind) => {
+    /** A named project in a third folder, so that neither the link's folder nor the repository can be taken for it. */
+    const third = () => { const folder = path.join(dir, "third"); fs.mkdirSync(folder, { recursive: true }); projects = [{ id: "p1", name: "Named", roots: [{ path: folder }], metadata: {}, position: 0 }]; return folder; };
+
+    it("does not replace a named project chosen meanwhile", async () => {
+      const folder = third();
+      await open(4);
+      const lookup = holdCreate(lookups[kind].type);
+      await follow(lookups[kind].link());
+      await chooseNamedProject();
+      await act(async () => lookup.make());
+      await firstMessage();
+      expect(startedWith()).toEqual([{ cwd: folder, projectId: "p1" }]);
+    });
+
+    it("does not replace a folder chosen meanwhile", async () => {
+      await open(4);
+      const lookup = holdCreate(lookups[kind].type);
+      await follow(lookups[kind].link());
+      picked = path.join(dir, "picked");
+      fs.mkdirSync(picked);
+      await press("o");
+      await act(async () => lookup.make());
+      expect(await firstMessage()).toBe(picked);
+    });
+
+    it("keeps its prompt until the folder is known, and then works there", async () => {
+      third();
+      await open(4);
+      await chooseNamedProject();
+      const lookup = holdCreate(lookups[kind].type);
+      await follow({ ...lookups[kind].link(), prompt: "from the link" });
+      expect(composer().value).toBe("from the link");
+      await pressSend();
+      await until(() => host.textContent?.includes("still being looked up"), "the send is refused with its reason");
+      expect(composer().value).toBe("from the link");
+      await sendNow("/init now");
+      expect(composer().value).toBe("/init now");
+      expect(startedWith()).toEqual([]);
+      await act(async () => lookup.make());
+      expect(await firstMessage()).toBe(lookups[kind].names());
+      expect(startedWith()[0].projectId).toBeNull();
+    });
+
+    it("sends nothing when it is not found, until a place is chosen", async () => {
+      await open(4);
+      await click(folderHeader());
+      await follow(kind === "folder" ? { cwd: path.join(dir, "gone"), prompt: "from the link" } : { origin: REMOTE, prompt: "from the link" });
+      await until(() => host.textContent?.includes("Choose a folder or a project"), "the failure is said");
+      await pressSend();
+      await click(host.querySelector(".new-thread-button"));
+      await pressSend();
+      expect(startedWith()).toEqual([]);
+      expect(composer().value).toBe("from the link");
+      await click(folderHeader());
+      await pressSend();
+      await until(() => toldIn().length === 1, "the message is sent");
+      expect(startedWith()).toEqual([{ cwd: repo, projectId: null }]);
+    });
+
+    it("leaves an open chat alone, and is where the next new chat starts", async () => {
+      await open(4);
+      const lookup = holdCreate(lookups[kind].type);
+      await follow(lookups[kind].link());
+      await openChat();
+      await sendNow("to the open chat");
+      await until(() => toldIn().length === 1, "the open chat has its message");
+      expect(started).toEqual([]);
+      await act(async () => lookup.make());
+      await click(host.querySelector(".new-thread-button"));
+      await sendNow("a new one");
+      await until(() => started.length === 1, "a chat is started");
+      expect(started[0].cwd).toBe(lookups[kind].names());
+    });
+  });
+
+  it("of two links the later one counts, whichever is found first (#3874)", async () => {
+    const first = elsewhere();
+    const second = path.join(dir, "second");
+    fs.mkdirSync(second);
+    await open(4);
+    const slow = holdCreate("folder/check", first);
+    await follow({ cwd: first });
+    await follow({ cwd: second });
+    await act(async () => slow.make());
+    expect(await firstMessage()).toBe(second);
+  });
+
+  it("a prompt with no folder is not moved to the folder of an earlier link (#3874)", async () => {
+    await open(4);
+    await click(folderHeader());
+    const slow = holdCreate("folder/check");
+    await follow({ cwd: elsewhere() });
+    await follow({ prompt: "no folder named" });
+    await act(async () => slow.make());
+    expect(await firstMessage()).toBe(repo);
+  });
+
+  it("a link followed while a permanent worktree is being made is where the next chat starts (#3795, #3874)", async () => {
+    await open(4);
+    const creation = holdCreate();
+    const lookup = holdCreate("folder/check");
+    await click(gitFork());
+    // The repository itself: the place looks the same as the one the permanent worktree was asked from.
+    await follow({ cwd: repo, prompt: "from the link" });
+    await finish(creation);
+    await sendNow("too early");
+    expect(startedWith()).toEqual([]);
+    await act(async () => lookup.make());
+    expect(await firstMessage()).toBe(repo);
+  });
+
+  it("a permanent worktree asked for after a link is where the next chat starts (#3795, #3874)", async () => {
+    await open(4);
+    const lookup = holdCreate("folder/check");
+    await follow({ cwd: elsewhere() });
+    const made = await permanent();
+    await act(async () => lookup.make());
+    expect(await firstMessage()).toBe(made);
+  });
+
+  it("a standalone chat whose home folder is found late does not replace a newer choice (#3874)", async () => {
+    elsewhere();
+    await open(4);
+    const lookup = holdCreate("app/home");
+    await sendNow("/chat");
+    await click(folderHeader());
+    await act(async () => lookup.make());
+    expect(await firstMessage()).toBe(repo);
+  });
+
+  it("a folder made late for a project does not replace a newer choice (#3874)", async () => {
+    projects = [{ id: "p1", name: "Named", roots: [], metadata: {}, position: 0 }];
+    await open(4);
+    const making = holdCreate("project/folder-create");
+    await until(() => host.querySelector('button[aria-label="Project Named"]'), "the named project is listed");
+    await click(host.querySelector('button[aria-label="Project Named"]'));
+    await click([...host.querySelectorAll('[role="menuitem"]')].find((element) => element.textContent === "Add folder"), "Add folder");
+    await until(() => requests.some((request) => request.method === "project/read"), "the folder is asked for");
+    await click(folderHeader());
+    await act(async () => making.make());
+    await until(() => requests.some((request) => request.method === "project/update"), "the project has its folder");
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+    expect(await firstMessage()).toBe(repo);
+  });
+
+  it("the folder the app was launched for does not replace the one a link named meanwhile (#3874)", async () => {
+    launchedFor = repo;
+    const folder = elsewhere();
+    await open(4, () => {
+      const connecting = holdCreate("work/target");
+      return async () => {
+        await follow({ cwd: folder });
+        await act(async () => connecting.make());
+      };
+    });
+    expect(await firstMessage()).toBe(folder);
   });
 
   it("with the keep count at two, the third worktree chat removes the oldest checkout and keeps the two newest (#3243)", async () => {
