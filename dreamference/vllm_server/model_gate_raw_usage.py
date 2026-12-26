@@ -2,7 +2,6 @@
 
 import asyncio
 import contextlib
-import hashlib
 import json
 import sqlite3
 import uuid
@@ -15,8 +14,6 @@ DB_NAME: Final[str] = "raw-usage.sqlite3"
 REPLY_LIMIT: Final[int] = 256 * 1024
 MAX_COUNT: Final[int] = (1 << 63) - 1
 SUCCESS: Final[int] = 200
-REPLAY_HEADER: Final[bytes] = b"idempotency-key"
-UUID_LENGTH: Final[int] = 36
 JSON_TYPE: Final[bytes] = b"application/json"
 CONTENT_LENGTH: Final[bytes] = b"content-length"
 TRANSFER_ENCODING: Final[bytes] = b"transfer-encoding"
@@ -36,27 +33,13 @@ CREATE TABLE IF NOT EXISTS completions (
 class ModelGateRawUsage:
     """Observes one response and writes its counts when the client received the whole answer."""
 
-    def __init__(
-        self, state_dir: str, subject: str | None, path: str, headers: list[tuple[bytes, bytes]]
-    ) -> None:
+    def __init__(self, state_dir: str, subject: str | None) -> None:
         """Prepare to observe one admitted model request."""
         self.db = Path(state_dir) / "runtime" / DB_NAME
         self.subject = subject
-        self.identity = self.request_identity(subject, path, headers)
+        self.identity = uuid.uuid4().hex
         self.body: bytearray | None = None
         self.length: int | None = None
-
-    @staticmethod
-    def request_identity(subject: str | None, path: str, headers: list[tuple[bytes, bytes]]) -> str:
-        """Scope an authenticated replay UUID to its account and route."""
-        keys = [value for name, value in headers if name == REPLAY_HEADER]
-        if subject is not None and len(keys) == 1 and len(keys[0]) == UUID_LENGTH:
-            with contextlib.suppress(ValueError):
-                key = uuid.UUID(keys[0].decode("ascii"))
-                if str(key).encode() == keys[0].lower():
-                    identity = json.dumps((subject, path, str(key))).encode()
-                    return hashlib.sha256(identity).hexdigest()
-        return uuid.uuid4().hex
 
     def begin(self, status: int, headers: list[tuple[bytes, bytes]]) -> None:
         """Observe bounded JSON bodies with fixed length or close-delimited framing."""
@@ -123,10 +106,13 @@ class ModelGateRawUsage:
             return None
         return prompt - cached, cached, output
 
-    async def finish(self, log: Callable[[str], None]) -> None:
+    async def finish(self, log: Callable[[str], None], *, eof: bool) -> None:
         """Write a complete observation off the proxy loop and report a write failure."""
         body, self.body = self.body, None
-        if body is None or (self.length is not None and len(body) != self.length):
+        if body is None:
+            return
+        complete = eof if self.length is None else len(body) == self.length
+        if not complete:
             return
         counts = self.counts(body)
         if counts is None:
@@ -141,6 +127,6 @@ class ModelGateRawUsage:
         with contextlib.closing(sqlite3.connect(self.db)) as db, db:
             db.execute(SCHEMA)
             db.execute(
-                "INSERT INTO completions VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(request_id) DO NOTHING",
+                "INSERT INTO completions VALUES (?, ?, ?, ?, ?, ?)",
                 (self.identity, self.subject, day, *counts),
             )

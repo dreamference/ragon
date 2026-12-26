@@ -1784,14 +1784,10 @@ class ModelGateService:
     ) -> None:
         """Finish observing usage after both connections closed."""
         self.end_tap(tap, left=left)
-        if (
-            tap is not None
-            and (raw_usage := tap.get("raw_usage")) is not None
-            and tasks
-            and not tasks[1].cancelled()
-            and tasks[1].exception() is None
-        ):
-            await raw_usage.finish(self.log)
+        if tap is not None and (raw_usage := tap.get("raw_usage")) is not None and tasks:
+            response = tasks[1]
+            eof = not response.cancelled() and response.exception() is None
+            await raw_usage.finish(self.log, eof=eof)
 
     async def head_for_engine(
         self,
@@ -2127,7 +2123,7 @@ class ModelGateService:
         self, request: tuple[str, str, list[tuple[bytes, bytes]]], subject: str | None
     ) -> Any:  # noqa: ANN401 - a container module loaded only for primary generation requests
         """Observe raw usage only when the node record identifies this gate as primary."""
-        method, path, headers = request
+        method, path, _ = request
         if method != POST or path not in gate_adapters.GENERATION_PATHS:
             return None
         node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
@@ -2140,7 +2136,7 @@ class ModelGateService:
         ):
             return None
         raw_usage = self.load_key_usage("model_gate_raw_usage").ModelGateRawUsage
-        return raw_usage(self.state_dir, subject, path, headers)
+        return raw_usage(self.state_dir, subject)
 
     def answer_tap(
         self,
