@@ -40,7 +40,8 @@ def _plain(value: Any) -> Any:
 def test_a_valid_text_has_the_values_of_the_case(case: dict[str, Any], tmp_path: Path) -> None:
     assert _plain(toml_reader.loads(case["toml"])) == case["values"]
     path = tmp_path / "config.toml"
-    path.write_text(case["toml"], encoding="utf-8")
+    # The case's own bytes: text mode on Windows would end its CRLF lines with CRCRLF (#3865).
+    path.write_bytes(case["toml"].encode("utf-8"))
     with path.open("rb") as stream:
         assert _plain(toml_reader.load(stream)) == case["values"]
     assert _plain(ConfigFileStorageManager.parse_config_file(path)) == case["values"]
