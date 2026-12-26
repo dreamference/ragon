@@ -2,6 +2,9 @@
 
 import hashlib
 import json
+import os
+import subprocess
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -171,6 +174,28 @@ def test_a_slow_link_starts_no_half_after_its_time(tmp_path: Path, slow: str) ->
     assert not list(tmp_path.glob("box*/records/gate-1/*/program.log")), said
     assert time.monotonic() - began < 60
     assert not list(tmp_path.glob("box*/lane")), "a lock was left"
+
+
+def test_the_boxes_end_a_block_and_give_their_locks_back_without_the_host(tmp_path: Path) -> None:
+    kit = Kit(tmp_path).make().started()
+    kit.facts(hold_s=186, last_question_s=1)
+    kit.good("ship")
+    kit.act(0, hangs_at=5)
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    words = [sys.executable, kit.home / "run.py", "block", "gate-1", "gate"]
+    asked = tmp_path / "box0/records/gate-1/0/lines.jsonl"
+    with subprocess.Popen(words, env=env, stdout=subprocess.DEVNULL) as host:
+        while not asked.exists() or asked.read_text().count('"ask"') < 6:
+            assert host.poll() is None
+            time.sleep(0.05)
+        host.kill()
+    assert len(list(tmp_path.glob("box*/lane"))) == 2
+    end = time.monotonic() + 100
+    while list(tmp_path.glob("box*/lane")):
+        assert time.monotonic() < end, "a lock was left"
+        time.sleep(0.2)
+    kit.good("fetch", "gate-1")
+    assert records.left(kit.home, "gate") == GATE[5:]
 
 
 def test_both_verdicts_are_of_one_program(tmp_path: Path) -> None:
