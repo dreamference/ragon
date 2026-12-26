@@ -158,17 +158,25 @@ def test_a_finished_record_setup_installs_the_hooks_with_the_trigger_and_adverti
     assert "loopback only" in capsys.readouterr().out
 
 
-def test_a_finished_mirror_setup_installs_no_hooks_and_shows_no_password_when_asked_not_to(
-    finished_setup, monkeypatch, capsys
-):
-    monkeypatch.setattr(ForgeAccounts, "owner_is_admin", classmethod(lambda cls: True))
-    ForgeSettings.update_state(role="mirror", record_name="the record")
+@pytest.mark.parametrize("role", [None, "record", "mirror"])
+def test_secondary_setup_keeps_old_storage_and_never_starts(finished_setup, monkeypatch, role):
+    from dreamference.node.node_primary_only import NodePrimaryOnly
+
+    monkeypatch.setattr(NodePrimaryOnly, "primary", classmethod(lambda cls: "primary"))
+    monkeypatch.setattr(ForgeService, "find_record", classmethod(lambda cls: None))
+    ForgeSettings.update_state(role=role)
+    stores = [ForgeSettings.data_dir(), ForgeSettings.share_dir() / "backups"]
+    for store in stores:
+        store.mkdir(parents=True, exist_ok=True)
+        (store / "legacy").write_text("keep")
+    previous = ForgeSettings.state()
+
     assert ForgeService.setup(show_password=False) is True
-    assert finished_setup["hooks"] == [] and finished_setup["phone"] == 0
-    assert finished_setup["advertised"] == ["mirror"]
-    assert finished_setup["shown"] == []
-    out = capsys.readouterr().out
-    assert "owner account is an administrator" in out and "mirror of the record" in out
+    assert finished_setup["systemctl"] == [("disable", "--now", UNIT, *TIMERS)]
+    assert finished_setup["advertised"] == [None]
+    assert finished_setup["hooks"] == [] and finished_setup["shown"] == []
+    assert ForgeSettings.state() == previous
+    assert all((store / "legacy").read_text() == "keep" for store in stores)
 
 
 @pytest.mark.parametrize(("role", "forge"), [("record", ("record", HTTP_PORT)), (None, None)])
