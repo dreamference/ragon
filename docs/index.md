@@ -93,7 +93,7 @@ New to Ragon? The [Quick start](get-started/quickstart.md) picks a path with you
   `/airgapped on` takes the network away from every command the agent runs. See
   [Privacy & security](reference/privacy.md) for exactly what can leave the machine, and when.
 - **Fast, with no rate limits.** The default model, Qwen3.8-27B with speculative decoding, runs with up to a
-  262K-token context (196,608 per session in the default setup). Run several agents at once: there is no quota and no bill. See [Models](models/overview.md); measured results are on the [Benchmarks](reference/benchmarks.md) page.
+  262K-token context (196,608 per session in the default setup). Run several agents at once: there is no quota, no fee per token and no bill. See [Models](models/overview.md); measured results are on the [Benchmarks](reference/benchmarks.md) page.
 - **Easy and host-safe.** One installer, no tuning, and the model load is guarded so it cannot freeze the
   machine: on unified-memory machines the GPU and the system share memory, so Ragon checks the host
   before loading and watches memory pressure while it loads. See [Architecture](reference/architecture.md).
