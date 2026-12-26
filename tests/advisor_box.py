@@ -31,9 +31,9 @@ os.execv({python!r}, [{python!r}, {box!r}, "serve", sys.argv[-1], {tag!r}])
 """
 # A stage loads for `load_s` of box.json. Then it asks for the stage behind it, for `--up-wait` seconds if the
 # command has them, and says when that one is not there. Only then does it listen and speak the stage link, or,
-# as stage 0, answer each question at each effort. So does the engine's program. The one of a chain refuses the options that the
-# program refuses (mac_stage_options). As the program does, it skips what `--out` holds and refuses a file of
-# another program with exit code 5. The text is the same on all boxes: they must run one build.
+# as stage 0, answer each question at each effort. So does the engine's program. The one of a chain refuses the
+# options that the program refuses (mac_stage_options). As the program does, it skips what `--out` holds and
+# refuses a file of another program with exit code 5. The text is the same on all boxes: they must run one build.
 STAGE = """#!{python}
 import hashlib, json, os, socket, sys, time
 sys.path[:0] = {path!r}

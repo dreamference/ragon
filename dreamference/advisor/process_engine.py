@@ -26,9 +26,9 @@ LINK_PORT: Final[int] = 7611
 STOP_WAIT_S: Final[float] = 10.0
 KILL_WAIT_S: Final[float] = 60.0  # after SIGKILL the system still frees tens of GB of weights
 START_WAIT_S: Final[float] = 900.0  # a stage listens only once its weights are loaded
-# How long a stage of a chain waits for the next one, after its own load: less than START_WAIT_S, so
-# that setup still hears the program say which stage is not there.
-NEXT_WAIT_S: Final[int] = 300
+NEXT_WAIT_S: Final[int] = 300  # how long a stage of a chain waits for the next one, after its load
+# What setup waits beyond both: a stage that gave up says why, and then frees tens of GB of weights.
+GIVE_UP_S: Final[float] = 60.0
 POLL_S: Final[float] = 0.1
 LOG_LINE_CHARS: Final[int] = 200
 LOG_TAIL_BYTES: Final[int] = 64 * 1024  # the last message is in there; the log only ever grows
@@ -89,7 +89,7 @@ class ProcessAdvisorEngine:
         self._identity = identity or self._start_identity
         self.port = DEFAULT_PORT  # the loopback port of half 0's front; replaceable
         self.link_port = LINK_PORT  # the port of the stage link; replaceable
-        self.start_wait_s = START_WAIT_S  # how long a start may take; replaceable
+        self.start_wait_s = START_WAIT_S  # how long a stage may load; replaceable
         # Whether stage 0 calls all stages ready, asked by the others, and what the other machines'
         # stages run; both replaceable, "no" and nothing until they are set.
         self.peer_ready: Callable[[], bool] = lambda: False
@@ -297,7 +297,7 @@ class ProcessAdvisorEngine:
         try:
             self._register(pid)
             self._release()
-            self._wait_listening(pid, self._port(half), log, logged)
+            self._wait_listening(pid, half, log, logged)
         except BaseException as error:
             self._abandon(pid)
             if held_back and isinstance(error, RuntimeError):
@@ -312,17 +312,26 @@ class ProcessAdvisorEngine:
     def _port(self, half: int) -> int:
         return self.port if half == 0 else self.link_port
 
-    def _wait_listening(self, pid: int, port: int, log: Path, logged: int) -> None:
-        """Waits for the process's own socket on `port`; another process there does not count."""
-        deadline = time.monotonic() + self.start_wait_s
+    def _start_limit(self, half: int) -> float:
+        """How long setup waits for `half` to listen.
+
+        A stage between two others listens only once the next one is there, and waits for it after its
+        own load. Setup waits longer than both together, so that it hears which stage is not there.
+        """
+        between = 0 < half < self.layout.stages - 1
+        return self.start_wait_s + (NEXT_WAIT_S + GIVE_UP_S if between else 0)
+
+    def _wait_listening(self, pid: int, half: int, log: Path, logged: int) -> None:
+        """Waits for the process's own socket on its port; another process there does not count."""
+        port, limit = self._port(half), self._start_limit(half)
+        deadline = time.monotonic() + limit
         while self._alive(pid):
             with suppress(OSError):
                 if self._serves(pid, port):
                     return
             if time.monotonic() > deadline:
                 raise RuntimeError(
-                    f"the engine did not listen on port {port} within {self.start_wait_s:.0f} s; "
-                    f"see {log}"
+                    f"the engine did not listen on port {port} within {limit:.0f} s; see {log}"
                 )
             time.sleep(POLL_S)
         lines = self._tail(log, logged).decode("utf-8", "replace").split("\n")

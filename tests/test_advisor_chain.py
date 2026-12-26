@@ -27,7 +27,7 @@ from dreamference.advisor import (
     StubAdvisorEngine,
 )
 from dreamference.advisor.link_binding import LINK_FILES
-from dreamference.advisor.process_engine import NEXT_WAIT_S, START_WAIT_S
+from dreamference.advisor.process_engine import GIVE_UP_S, NEXT_WAIT_S, START_WAIT_S
 from dreamference.advisor.stage_layout import MAC_CHAIN, PAIR
 from dreamference.advisor.stage_record import StageRecord
 from dreamference.cli.advisor_command import CHAIN_USAGE, USAGE, AdvisorCommand
@@ -176,7 +176,8 @@ def test_a_stage_whose_load_took_long_still_says_that_the_next_one_is_not_there(
     middle.write()
     done = middle.chain()  # the last stage was never set up
     assert done.returncode == 1
-    assert "the engine stopped at start: stage 1: stage 2 is not there: " in done.stdout, done.stdout
+    said = "the engine stopped at start: stage 1: stage 2 is not there: "
+    assert said in done.stdout, done.stdout
     assert "did not listen" not in done.stdout
 
 
@@ -465,7 +466,10 @@ def test_the_command_of_each_stage(tmp_path: Path) -> None:
     for stage, words in enumerate(wanted):
         start = ["ragon-mac-stage", "--ckpt", "/m", "--stage", str(stage)]
         assert engine.argv(Path("/m"), stage) == start + words
-    assert NEXT_WAIT_S < START_WAIT_S  # setup hears the program say which stage is not there
+    # Setup's limit covers the load, the wait that the command names, and the time to give up.
+    limits = [engine._start_limit(stage) for stage in range(3)]
+    assert limits == [START_WAIT_S, START_WAIT_S + NEXT_WAIT_S + GIVE_UP_S, START_WAIT_S]
+    assert GIVE_UP_S > 0
 
 
 def test_no_file_of_a_model_without_a_pinned_manifest_is_asked_for(env, capsys) -> None:
