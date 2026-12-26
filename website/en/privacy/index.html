@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Privacy | Ragon</title>
-<meta name="description" content="What Ragon sends (nothing) and what the Ragon website sets.">
+<meta name="description" content="What Ragon sends and does not send, and what the Ragon website sets.">
 <link rel="canonical" href="https://ragon.dreamference.ai/en/privacy/">
 <link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/en/privacy/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/privacy/">
@@ -38,8 +38,8 @@
 <p><a href="/">Home</a></p>
 <h1>Privacy</h1>
 <p>Two different things: the program that runs on your machine, and this website.</p>
-<h2 id="ragon">What Ragon sends: nothing</h2>
-<p>Ragon, the program on your machine, sends nothing to us or to anyone else: no telemetry, no analytics, no crash reports. You can check it yourself with the command ragon-admin audit egress.</p>
+<h2 id="ragon">What Ragon does not send</h2>
+<p>Ragon, the program on your machine, sends no analytics and no crash reports to us or to anyone else, and by default no telemetry. On a Mac or Windows node, an administrator can turn on an export of records about its operations, such as their names, timings and errors, to a collector they control. What it does send, such as model requests, searches, downloads and updates, is listed under <a href="https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when">what reaches the network, and when</a>. To check an agent session, <code>ragon-admin audit egress</code> on Linux and <code>ragon audit egress</code> on Windows trace it and report what it contacts; the list above covers more than such a session. A Mac node has no such audit.</p>
 <h2 id="website">What this website sets</h2>
 <p>The website is not the program. It is planned to set advertising cookies from two networks, on every website page (front page, documentation and blog), so that visitors can be shown Ragon ads later. Audiences are collected before any ad runs.</p>
 <ul>
@@ -58,6 +58,6 @@
 <h3>Responsible for this website</h3>
 <p>Responsible: <span>The Ragon project</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon sends nothing</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon sends no analytics or crash reports, and no telemetry by default</a></p></footer>
 </body>
 </html>

@@ -55,7 +55,7 @@
   "companies.page_f_other_rollout": "Linux ও Mac-এ কেন্দ্রীয় রোল-আউট, এবং Windows Group Policy",
   "companies.page_f_policy": "এজেন্ট কী করতে পারবে তার কেন্দ্রীয় নীতি, গ্রুপ অনুযায়ী নির্ধারিত",
   "companies.page_f_local": "মডেল ও আপনার সেশনগুলো আপনার নিজের হার্ডওয়্যারেই থাকে",
-  "companies.page_f_telemetry": "Ragon-এর নিজস্ব প্রোগ্রামগুলি কোনো টেলিমেট্রি পাঠায় না",
+  "companies.page_f_telemetry": "ডিফল্ট অবস্থায় Ragon-এর নিজস্ব প্রোগ্রামগুলি কোনো টেলিমেট্রি পাঠায় না",
   "companies.page_f_audit": "একটি নেটওয়ার্ক অডিট যা আপনি নিজেই চালাতে পারেন (Linux ও Windows নোড)",
   "companies.page_f_airgap": "একটি এয়ার-গ্যাপ সুইচ, যা এজেন্টের কমান্ডগুলোর নেটওয়ার্ক সংযোগ বন্ধ করে এবং বিল্ট-ইন ওয়েব ও মেল টুল বন্ধ রাখে",
   "companies.page_f_backups": "অ্যাকাউন্ট, সেটিংস ও সেশনের ব্যাকআপ",

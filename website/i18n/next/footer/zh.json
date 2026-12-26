@@ -19,7 +19,7 @@
   "footer.legal_cookies": "Cookie 设置",
   "footer.legal_security": "安全",
   "footer.trademark": "依据 GNU AGPL v3 开源。NVIDIA、DGX 和 DGX Spark 是 NVIDIA Corporation 的商标；其他名称为其所有者的商标。Ragon 和 Dreamference 与它们没有关联。",
-  "footer.trust": "Ragon 不发送任何数据",
+  "footer.trust": "Ragon 不发送分析数据和崩溃报告，默认也不发送遥测",
   "footer.guides": "指南",
   "footer.models": "模型",
   "footer.night": "Night Shift",
