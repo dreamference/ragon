@@ -143,6 +143,20 @@ describe("ProjectDialog", () => {
   });
 
   describe("the drop target (#3535)", () => {
+    it.each([".project-drop", ".project-context-head button"])("opens the file chooser from %s, and what is picked there joins the list", async (opener) => {
+      renderDialog();
+      const chooser = host.querySelector<HTMLInputElement>('.project-context input[type="file"]')!;
+      // More than one file may be picked at a time.
+      expect(chooser.multiple).toBe(true);
+      const opened = vi.fn();
+      chooser.addEventListener("click", opened);
+      expect(opened).not.toHaveBeenCalled();
+      await act(async () => host.querySelector<HTMLButtonElement>(opener)!.click());
+      expect(opened).toHaveBeenCalledTimes(1);
+      choose([new File(["a"], "notes.md"), new File(["b"], "plan.pdf")]);
+      expect(rows()).toEqual(["notes.md", "plan.pdf"]);
+    });
+
     const target = () => host.querySelector<HTMLElement>(".project-context")!;
     const rows = () => Array.from(host.querySelectorAll(".project-context-items li"), (each) => each.textContent);
     const drag = (type: "dragover" | "dragleave") => {
