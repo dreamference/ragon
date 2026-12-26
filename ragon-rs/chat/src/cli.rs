@@ -1825,7 +1825,7 @@ fn valid_host(host: &str) -> bool {
 /// The hooks name `ragon-admin remote hooks on` recorded (`host` in `hooks.json`), if it is a DNS name.
 fn hooks_host(home: &Path) -> Option<String> {
     let bytes = crate::hooks::read_file(&crate::hooks::folder(home).join(crate::hooks::SETTINGS_FILE), 4096, false)?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let value = ragon_web_server::admin::wire_json::value(&bytes)?;
     value.get("name").or_else(|| value.get("host"))?.as_str().map(str::to_string).filter(|host| valid_host(host))
 }
 

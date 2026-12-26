@@ -110,7 +110,7 @@ impl HooksConfig {
     /// file that no other user can read. None means: open no socket.
     pub fn load(home: &Path) -> Option<Self> {
         let dir = folder(home);
-        let settings: serde_json::Value = serde_json::from_slice(&read_file(&dir.join(SETTINGS_FILE), 4096, false)?).ok()?;
+        let settings = ragon_web_server::admin::wire_json::value(&read_file(&dir.join(SETTINGS_FILE), 4096, false)?)?;
         if settings.get("enabled").and_then(serde_json::Value::as_bool) != Some(true) {
             return None;
         }
@@ -155,7 +155,7 @@ pub enum Leaf {
 /// The hooks name `hooks.json` records while the listener is on, or None (off, unreadable, or a
 /// name that is not a plain host name).
 pub fn recorded_name(home: &Path) -> Option<String> {
-    let settings: serde_json::Value = serde_json::from_slice(&read_file(&folder(home).join(SETTINGS_FILE), 4096, false)?).ok()?;
+    let settings = ragon_web_server::admin::wire_json::value(&read_file(&folder(home).join(SETTINGS_FILE), 4096, false)?)?;
     if settings.get("enabled").and_then(serde_json::Value::as_bool) != Some(true) {
         return None;
     }
