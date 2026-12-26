@@ -85,7 +85,8 @@ One command drives both boxes. `spark.py` runs on the controlling host; `spark_b
 
 ```json
 {"address": "ADDRESS-OF-STAGE-1:PORT",
- "boxes": [{"ssh": "SSH-NAME", "folder": "/home/.../quality", "ckpt": "/.../checkpoint", "server": true}, {}]}
+ "boxes": [{"ssh": "SSH-NAME-0", "folder": "/home/.../quality", "ckpt": "/.../checkpoint", "server": true},
+           {"ssh": "SSH-NAME-1", "folder": "/home/.../quality", "ckpt": "/.../checkpoint", "server": true}]}
 ```
 
 `"server": false` is for a box whose model server is known to be stopped before the run; it is then left stopped.
@@ -96,17 +97,17 @@ python3 spark.py run 2026-12-27T08:00Z    # holds until all is there or the book
 python3 spark.py add                      # refs/more/spark-376-600.jsonl and its line in MANIFEST
 ```
 
-**One hold** is 58 minutes at most, from the first GPU lock to the last model server that answers again, and never past the booking's end. The last 15 minutes are kept for the way back. Between two holds are 150 seconds. In a hold:
+**One hold** is planned for 58 minutes from the first GPU lock on, or until the booking ends if that is sooner. The work ends 15 minutes before that, and those are kept for the way back: it took 6 minutes as a rule and 12 once. The lock is not given back to keep the time: a server that starts slower than ever before keeps it longer, 40 minutes at most. Between two holds are 150 seconds. In a hold:
 
 1. Stage 1, then stage 0 takes the GPU lock of its box. Each box ends its work by its own clock; it needs no word from here for that.
 2. Nobody may use the model servers and both must answer; else nothing is stopped and the hold is tried again after the pause.
 3. Both servers stop, stage 1 loads and listens, stage 0 loads and answers. The ten repeated questions come first.
 4. After each answer the box looks for the whole row in its file. A row that is missing or cut (a full disk) ends the hold at once. The row comes here, is checked like the recorded ones and is kept in `spark/answers.jsonl`; one that is not the recorded program's, or a repeat with other tokens or digests, ends the run with `WRONG`.
-5. At the end, whatever the reason, the program is ended, the model server is started and asked, and only then the lock goes.
+5. At the end, whatever the reason, the program is ended, the model server is started and asked, and only then the lock goes. If the server does not answer after four tries, the lock goes too, the run ends and says `A MODEL SERVER IS NOT BACK`.
 
 The servers come back by the boxes themselves when this host, the network or one of the two processes that hold the lock is gone: at once when a process is dead, after 90 seconds without a word from here. A question that is cut is asked again in the next hold; an answer that is here is never asked again.
 
-**Time.** The recorded answers took 40 seconds each, the longest 229 (2,048 tokens). A hold has about 38 minutes for answers, about 57 of them. The 225 answers take 2.5 hours: 4 holds if all goes well, so book 5 (5 hours). If every answer had all 2,048 tokens, a hold would give 10 and the run would take 23 holds.
+**Time.** The recorded answers took 40 seconds each, the longest 229 (2,048 tokens). A hold has about 38 minutes for answers, about 57 of them. The 225 answers take 2.5 hours: 4 holds if all goes well, so book 5 (5 hours). If every answer had all 2,048 tokens, a hold would give 10 and the run would take 23 holds, 23 hours: more than one night.
 
 Exit code 0: done. 75: the booking had no room for more; give the command again in the next one. 1: look at the last lines, also in `spark/log.txt`:
 

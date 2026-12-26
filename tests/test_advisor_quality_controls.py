@@ -74,6 +74,7 @@ def test_every_row_of_a_later_reference_is_checked(copy: Kit, name: str) -> None
 
 
 def test_a_missing_reference_row_keeps_the_night_open(copy: Kit) -> None:  # noqa: F811
+    """The other side of the control above, true before and after: a row that is not there is no fault."""
     code, said = added(copy, lambda lines: lines[:-1])
     assert (code, last(said)) == (2, "OPEN"), said
 
