@@ -37,6 +37,7 @@ use serde::Serialize;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::approvals::CHANGED;
 use crate::auth;
 use crate::sync_store::Caller;
 
@@ -94,15 +95,18 @@ pub struct Known {
 /// The refusal of an approval that has to be given on the device itself; the desktop app's host says the same.
 pub const ANSWER_THERE: &str = "this request can only be approved on the device itself";
 
-/// The stub of a message too large to pass on. It names its request and its item, whose earlier
-/// news it ends.
+/// The stub of a message too large to pass on. It names its request, its turn and its item, whose
+/// earlier news it ends.
 pub fn cut(thread: &str, message: &Value, length: usize) -> Value {
     let mut stub = json!({ "method": message.get("method"), "params": { "threadId": thread, "truncated": length } });
     if let Some(id) = message.get("id") {
         stub["id"] = id.clone();
     }
-    if let Some(id) = id_of(message.pointer("/params/itemId")).or(id_of(message.pointer("/params/item/id"))) {
-        stub["params"]["itemId"] = json!(id);
+    for (name, of) in [("turnId", "/params/turn/id"), ("itemId", "/params/item/id")] {
+        let id = |value: Option<&Value>| value.and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_string);
+        if let Some(id) = id(message.pointer(&format!("/params/{name}"))).or(id(message.pointer(of))) {
+            stub["params"][name] = json!(id);
+        }
     }
     stub
 }
@@ -123,121 +127,6 @@ pub fn may_answer(params: &Value, decision: &str, known: Known) -> bool {
         }
         _ => false,
     }
-}
-
-/// The refusal of an approval of what the request or its item no longer says; the desktop app's host says the same.
-pub const CHANGED: &str = "this request has changed since it was shown";
-
-/// What the newest message of each item says, by item id: its command, or its changes without their
-/// text. `None` is an item whose newest message could not be read. The same as `Newest` of
-/// `desktop/ui/src/approval-scope.ts`; both are held to `vectors/remote-approval.json`.
-pub type Newest = HashMap<String, Option<Value>>;
-
-fn id_of(value: Option<&Value>) -> Option<&str> {
-    value.and_then(Value::as_str).filter(|id| !id.is_empty())
-}
-
-fn forget(known: &mut Newest) {
-    known.values_mut().for_each(|item| *item = None);
-}
-
-/// Whether the item is of a kind a request asks about, and what it says then.
-fn said(item: &Value) -> Option<Option<Value>> {
-    match item.get("type").and_then(Value::as_str) {
-        Some("commandExecution") => Some(item.get("command").filter(|command| command.is_string()).map(|command| json!({ "command": command }))),
-        Some("fileChange") => Some(item.get("changes").and_then(Value::as_array).map(|changes| {
-            let operations = changes.iter().map(|change| match change {
-                Value::Object(change) => Value::Object(change.iter().filter(|(key, _)| *key != "diff").map(|(key, value)| (key.clone(), value.clone())).collect()),
-                other => other.clone(),
-            });
-            json!({ "changes": operations.collect::<Vec<Value>>() })
-        })),
-        Some(_) => None,
-        None => Some(None),
-    }
-}
-
-fn note_item(known: &mut Newest, item: &Value) {
-    let Some(id) = id_of(item.get("id")) else { return forget(known) };
-    match said(item) {
-        Some(item) => {
-            known.insert(id.to_string(), item);
-        }
-        // Another kind under the id of one a request may be about.
-        None => {
-            if let Some(item) = known.get_mut(id) {
-                *item = None;
-            }
-        }
-    }
-}
-
-/// Takes in one more notification. One that was cut or cannot be read leaves nothing known of the
-/// item it names, and of no item when it does not name one.
-pub fn note_items(known: &mut Newest, method: &str, params: &Value) {
-    let present = |value: Option<&Value>| value.is_some_and(|value| !value.is_null());
-    let cut = present(params.get("truncated"));
-    match method {
-        "item/started" | "item/completed" | "item/fileChange/patchUpdated" => {
-            if cut {
-                match id_of(params.pointer("/item/id")).or(id_of(params.get("itemId"))) {
-                    Some(id) => {
-                        known.insert(id.to_string(), None);
-                    }
-                    None => forget(known),
-                }
-            } else if method == "item/fileChange/patchUpdated" {
-                note_item(known, &json!({ "type": "fileChange", "id": params.get("itemId"), "changes": params.get("changes") }));
-            } else {
-                note_item(known, params.get("item").unwrap_or(&Value::Null));
-            }
-        }
-        "turn/started" | "turn/completed" => match params.pointer("/turn/items") {
-            _ if cut => forget(known),
-            None | Some(Value::Null) => {}
-            Some(Value::Array(items)) => items.iter().for_each(|item| note_item(known, item)),
-            Some(_) => forget(known),
-        },
-        _ => {}
-    }
-}
-
-/// Takes in a snapshot of the thread (`thread/resume`, `thread/read`). It may have been taken before
-/// what is known, or after: an item it tells otherwise is not known.
-pub fn note_snapshot(known: &mut Newest, thread: &Value) {
-    let turns = thread.get("turns").and_then(Value::as_array).into_iter().flatten();
-    for item in turns.filter_map(|turn| turn.get("items").and_then(Value::as_array)).flatten() {
-        let Some(id) = id_of(item.get("id")) else { return forget(known) };
-        let now = said(item);
-        match known.get_mut(id) {
-            Some(before) => {
-                if now.as_ref() != Some(&*before) {
-                    *before = None;
-                }
-            }
-            None => {
-                if let Some(now) = now {
-                    known.insert(id.to_string(), now);
-                }
-            }
-        }
-    }
-}
-
-/// Whether what another device showed (`seen`: the request's parameters, and its item where they do
-/// not say what it does) is still what the request and the newest message of its item say.
-pub fn still_seen(method: &str, params: &Value, known: &Newest, seen: &Value) -> bool {
-    let item = id_of(params.get("itemId")).and_then(|id| known.get(id)).and_then(Option::as_ref);
-    let item = if method == "item/fileChange/requestApproval" {
-        item.filter(|item| item.get("changes").is_some())
-    } else {
-        let own = id_of(params.get("command")).is_some();
-        item.filter(|item| !own && item.get("command").is_some())
-    };
-    if method == "item/fileChange/requestApproval" && item.is_none() {
-        return false;
-    }
-    *seen == json!({ "params": params, "item": item })
 }
 
 fn now_secs() -> u64 {
@@ -293,7 +182,7 @@ pub struct Command {
     /// For the host: the sender showed all of the request ([`Known::shown`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shown: bool,
-    /// For the host: what that was ([`still_seen`]).
+    /// For the host: what that was ([`crate::approvals::Asked::seen`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -726,7 +615,7 @@ impl Live {
                     return Err(Refused::BadRequest(ANSWER_THERE.to_string()));
                 }
                 // The request the page showed has to be the one that waits; its item is the host's to check.
-                if ask.decision.as_deref() == Some("accept") && ask.seen.as_ref().and_then(|seen| seen.get("params")) != Some(params) {
+                if ask.decision.as_deref() == Some("accept") && !ask.seen.as_ref().is_some_and(|seen| seen.get("params") == Some(params) && seen["method"] == method) {
                     return Err(Refused::BadRequest(CHANGED.to_string()));
                 }
             }
@@ -926,7 +815,7 @@ mod tests {
 
     /// What a page showed of [`approval`].
     fn seen(id: u64) -> Option<Value> {
-        Some(json!({ "params": approval(id)["params"], "item": null }))
+        Some(json!({ "method": "item/commandExecution/requestApproval", "params": approval(id)["params"], "item": null }))
     }
 
     #[test]
@@ -1184,7 +1073,7 @@ mod tests {
             request: Some(json!(request)),
             decision: Some(decision.to_string()),
             shown,
-            seen: shown.then(|| json!({ "params": live.follow(T, 0).pending.iter().find(|message| message["id"] == request).unwrap()["params"], "item": null })),
+            seen: shown.then(|| json!({ "method": "item/commandExecution/requestApproval", "params": live.follow(T, 0).pending.iter().find(|message| message["id"] == request).unwrap()["params"], "item": null })),
             ..Ask::default()
         };
         let there = Err(Refused::BadRequest(ANSWER_THERE.to_string()));
@@ -1202,59 +1091,6 @@ mod tests {
         assert_eq!(delivered.iter().map(|command| command.shown).collect::<Vec<_>>(), [false, false, true], "the host is told what the page said");
     }
 
-    /// The messages of a case, taken in one after another.
-    fn known(steps: &Value) -> Newest {
-        let mut known = Newest::new();
-        for step in steps.as_array().unwrap() {
-            match step.get("snapshot") {
-                Some(items) => note_snapshot(&mut known, &json!({ "turns": [{ "items": items }] })),
-                None => note_items(&mut known, step["method"].as_str().unwrap(), &step["params"]),
-            }
-        }
-        known
-    }
-
-    #[test]
-    fn what_a_page_showed_is_held_to_the_newest_message_as_the_desktop_app_holds_it() {
-        let remote = remote();
-        let cases = remote["seen"].as_array().unwrap();
-        assert!(cases.len() > 15);
-        for case in cases {
-            let request = &case["request"];
-            let current = still_seen(request["method"].as_str().unwrap(), &request["params"], &known(&case["steps"]), &case["seen"]);
-            assert_eq!(Value::Bool(current), case["current"], "{}", case["name"]);
-        }
-    }
-
-    #[test]
-    fn a_message_that_cannot_be_read_leaves_nothing_known_of_what_it_may_be_about() {
-        let started = json!({ "method": "item/started", "params": { "item": { "type": "fileChange", "id": "f", "changes": [] } } });
-        let read = Some(json!({ "changes": [] }));
-        assert_eq!(known(&json!([started]))["f"], read);
-        for message in [
-            json!({ "method": "item/completed", "params": {} }),
-            json!({ "method": "item/completed", "params": { "item": { "type": "fileChange", "changes": [] } } }),
-            json!({ "method": "item/completed", "params": { "item": { "id": "f" } } }),
-            json!({ "method": "item/completed", "params": { "item": { "type": "agentMessage", "id": "f" } } }),
-            json!({ "method": "item/fileChange/patchUpdated", "params": { "changes": [] } }),
-            json!({ "method": "item/fileChange/patchUpdated", "params": { "itemId": "f", "changes": "none" } }),
-            json!({ "method": "turn/started", "params": { "truncated": 9 } }),
-            json!({ "method": "turn/started", "params": { "turn": { "items": "none" } } }),
-            json!({ "method": "turn/completed", "params": { "turn": { "items": [7] } } }),
-            json!({ "snapshot": [{ "type": "fileChange" }] }),
-        ] {
-            assert_eq!(known(&json!([started, message]))["f"], None, "{message}");
-        }
-        for message in [
-            json!({ "method": "item/completed", "params": { "itemId": "g", "truncated": 9 } }),
-            json!({ "method": "item/completed", "params": { "item": { "type": "agentMessage", "id": "g" } } }),
-            json!({ "method": "turn/started", "params": { "turn": { "items": null } } }),
-            json!({ "method": "item/agentMessage/delta", "params": { "itemId": "f", "delta": "x" } }),
-        ] {
-            assert_eq!(known(&json!([started, message]))["f"], read, "{message}");
-        }
-    }
-
     #[test]
     fn an_approval_is_of_the_request_that_waits_and_a_cut_one_takes_none() {
         let live = Live::new(scratch("changed"));
@@ -1265,11 +1101,11 @@ mod tests {
         live.host_post(&laptop, post(vec![approval(7), again.clone()], &[T]), &owners, &title);
         let ask = |request: u64, decision: &str, seen: Value| Ask { kind: "approve".to_string(), thread: Some(T.to_string()), request: Some(json!(request)), decision: Some(decision.to_string()), shown: true, seen: Some(seen), ..Ask::default() };
         let changed = Err(Refused::BadRequest(CHANGED.to_string()));
-        for shown in [seen(7).unwrap(), json!({}), json!("yes"), json!({ "params": null })] {
+        for shown in [seen(7).unwrap(), json!({}), json!("yes"), json!({ "method": "item/commandExecution/requestApproval", "params": null })] {
             assert_eq!(live.command(&phone, ask(7, "accept", shown.clone()), "lap"), changed, "{shown}");
         }
         assert!(live.host_post(&laptop, post(vec![], &[T]), &owners, &title).is_empty(), "nothing refused reaches the host");
-        assert!(live.command(&phone, ask(7, "accept", json!({ "params": again["params"], "item": null })), "lap").is_ok());
+        assert!(live.command(&phone, ask(7, "accept", json!({ "method": "item/commandExecution/requestApproval", "params": again["params"], "item": null })), "lap").is_ok());
         // Declining needs nothing shown.
         assert!(live.command(&phone, ask(7, "decline", json!({})), "lap").is_ok());
 
@@ -1284,7 +1120,7 @@ mod tests {
         let stub = following.pending.iter().find(|message| message["id"] == 8).unwrap();
         assert_eq!((&stub["method"], &stub["params"]["itemId"], &stub["params"]["command"]), (&json!("item/commandExecution/requestApproval"), &json!("c"), &Value::Null));
         assert_eq!(following.whole, [json!(7)]);
-        assert_eq!(live.command(&phone, ask(8, "accept", json!({ "params": stub["params"], "item": null })), "lap"), Err(Refused::BadRequest(ANSWER_THERE.to_string())));
+        assert_eq!(live.command(&phone, ask(8, "accept", json!({ "method": "item/commandExecution/requestApproval", "params": stub["params"], "item": null })), "lap"), Err(Refused::BadRequest(ANSWER_THERE.to_string())));
         let named: Vec<&Value> = following.events.iter().rev().take(2).map(|(_, message)| &message["params"]["itemId"]).collect();
         assert_eq!(named, ["g", "f"], "what is cut says which item it was about");
     }
@@ -1302,7 +1138,7 @@ mod tests {
             assert_eq!((seen.events.len(), seen.running, seen.pending[0]["id"].clone()), (3, true, json!(41)), "{host} is followed");
             assert!(seen.whole.is_empty(), "{host} does not say that it sent all");
             // Not even a page of this release that says it showed the request.
-            let newer = Ask { shown: true, seen: Some(json!({ "params": seen.pending[0]["params"], "item": null })), ..asked("page_accept") };
+            let newer = Ask { shown: true, seen: Some(json!({ "method": "item/commandExecution/requestApproval", "params": seen.pending[0]["params"], "item": null })), ..asked("page_accept") };
             assert_eq!(live.command(&phone, newer, "lap"), Err(Refused::BadRequest(ANSWER_THERE.to_string())), "{host}");
             assert!(live.command(&phone, asked("page_decline"), "lap").is_ok(), "{host}");
         }

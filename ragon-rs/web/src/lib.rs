@@ -18,6 +18,7 @@ pub mod accounts_forward;
 pub mod admin;
 pub mod anonymity;
 pub mod apps_connect;
+pub mod approvals;
 pub mod app_server;
 pub mod app_session;
 pub mod ask;

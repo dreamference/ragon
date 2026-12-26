@@ -165,67 +165,110 @@
     const keys = Object.keys(one);
     return isObject(other) && Object.keys(other).length === keys.length && keys.every((k) => Object.hasOwn(other, k) && same(one[k], other[k]));
   }
-  // What the newest message of each item says of it, for the approvals that name the item: its command,
-  // or its changes. UNREAD is an item whose newest message was cut or could not be read; then only
-  // declining stays possible. The same rule as the app's (noteItems and noteSnapshot there).
-  const items = new Map(), UNREAD = {};
-  const keyOf = (t, id) => JSON.stringify([t, id]);
-  const waitingFor = (t) => [...(approvals.get(t) || new Map()).values()].filter((entry) => !entry.elsewhere).map((entry) => entry.message.params?.itemId);
-  // An item as a card takes it.
-  function askedOf(t, id) {
-    const { command, changes } = items.get(keyOf(t, id)) || UNREAD;
-    return { files: changeLines(changes), ...(command === undefined ? {} : { command }) };
-  }
-  // An item's evidence; null for one of a kind no request asks about.
-  function said(item) {
-    if (item.type === "commandExecution") return typeof item.command === "string" ? { command: item.command } : UNREAD;
-    if (item.type === "fileChange") return Array.isArray(item.changes) ? { changes: item.changes.map((c) => isObject(c) && typeof c.diff === "string" ? { ...c, diff: "" } : c) } : UNREAD;
-    return typeof item.type === "string" ? null : UNREAD;
-  }
-  function know(t, id, evidence) {
-    const key = keyOf(t, id);
-    items.delete(key); items.set(key, evidence);
-    // An item that a waiting approval names is kept.
-    const kept = new Set([...approvals.keys()].flatMap((on) => waitingFor(on).map((of) => keyOf(on, of))));
-    for (const old of items.keys()) {
-      if (items.size <= MAX_ITEMS) break;
-      if (old !== key && !kept.has(old)) items.delete(old);
-    }
-  }
-  function forget(t) {
-    for (const key of [...items.keys()]) if (same(JSON.parse(key)[0], t)) items.set(key, UNREAD);
-  }
+  // Follows the connection: every message of the node, in the order it came. The same rule as the app's
+  // (Asked in desktop/ui/src/approval-scope.ts). An item is known by its thread, turn and id, and is
+  // readable or null. An approval keeps what its item said when it was asked: the agent fixes what it
+  // will do before it asks, so a later message can only withdraw that; then only declining stays
+  // possible. The relay follows the same connection and checks an approval again as it passes it on.
+  const items = new Map(), asked = new Map();
+  let changes = 0;
   const idOf = (v) => typeof v === "string" ? v : "";
-  function noteItem(t, item) {
-    if (!isObject(item) || !idOf(item.id)) return forget(t);
-    const evidence = said(item) || (items.has(keyOf(t, item.id)) ? UNREAD : null);
-    if (evidence) know(t, item.id, evidence);
+  // The only place that decides whether an item can be read; undefined for a kind no request asks about.
+  function evidenceOf(item) {
+    if (item.type === "commandExecution") return typeof item.command === "string" ? { command: item.command } : null;
+    if (item.type !== "fileChange") return typeof item.type === "string" ? undefined : null;
+    if (!changeLines(item.changes).length) return null;
+    return { changes: item.changes.map(({ path, kind }) => ({ path, kind: { type: kind.type, ...(absent(kind.move_path) ? {} : { move_path: kind.move_path }) } })) };
   }
-  // Draws the approvals again when `change` changed what is known of an item they name.
-  function noting(t, change) {
-    const now = () => waitingFor(t).map((id) => askedOf(t, id)), before = now();
-    change();
-    if (t === thread && !same(before, now())) renderApprovals();
+  function end(key) { if (asked.delete(key)) changes++; }
+  function withdraw(from) {
+    for (const entry of asked.values()) if (entry.evidence && from(entry)) { entry.evidence = null; changes++; }
   }
-  function noteItems(t, method, p) {
-    if (["item/started", "item/completed", "item/fileChange/patchUpdated"].includes(method)) {
-      const id = idOf(isObject(p.item) ? p.item.id : null) || idOf(p.itemId);
-      if (!absent(p.truncated)) id ? know(t, id, UNREAD) : forget(t);
-      else noteItem(t, method === "item/fileChange/patchUpdated" ? { type: "fileChange", id: p.itemId, changes: p.changes } : p.item);
+  function keep(key, evidence) {
+    items.delete(key); items.set(key, evidence);
+    if (items.size > MAX_ITEMS) items.delete(items.keys().next().value);
+  }
+  // Nothing is known any more of the items this names; an empty name is any.
+  function unread(t, turn, item) {
+    const about = (of, on, id) => (!t || of === t) && (!turn || !on || on === turn) && (!item || !id || id === item);
+    for (const key of items.keys()) if (about(...JSON.parse(key))) items.set(key, null);
+    if (t && turn && item) keep(JSON.stringify([t, turn, item]), null);
+    withdraw((e) => about(e.thread, e.turn, e.item));
+  }
+  function tell(t, turn, item, snapshot) {
+    const id = isObject(item) ? idOf(item.id) : "";
+    // One that does not say whose it is may be about any.
+    if (!t || !turn || !id) return unread(t, turn, id);
+    const key = JSON.stringify([t, turn, id]), known = items.get(key);
+    let evidence = evidenceOf(item);
+    if (evidence === undefined) {
+      if (known === undefined) return;
+      evidence = null;
+    }
+    if (snapshot && known !== undefined && !same(known, evidence)) evidence = null;
+    keep(key, evidence);
+    withdraw((e) => e.thread === t && e.turn === turn && e.item === id && !same(e.evidence, evidence));
+  }
+  // Takes in one message. Returns the ids of the approvals a newer request took the place of.
+  function take(m) {
+    const p = isObject(m.params) ? m.params : {};
+    if (typeof m.method === "string") {
+      if (m.id !== undefined) return ask(m.id, m.method, p);
+      notice(m.method, p);
+    } else if (isObject(m.result) && isObject(m.result.thread)) {
+      const { id, turns } = m.result.thread;
+      for (const turn of Array.isArray(turns) ? turns : []) for (const item of Array.isArray(turn?.items) ? turn.items : []) tell(idOf(id), idOf(turn.id), item, true);
+    }
+    return [];
+  }
+  function ask(id, method, p) {
+    const key = JSON.stringify(id), before = asked.get(key), ended = [];
+    const again = before !== undefined && before.method === method && same(before.params, p);
+    if (before && !again) { end(key); ended.push(id); }
+    if (!Object.hasOwn(KNOWN, method)) return ended;
+    const t = idOf(p.threadId), turn = idOf(p.turnId), item = idOf(p.itemId), named = idOf(p.approvalId) || item;
+    // The agent keeps one waiting question for each call of a turn: an answer to an older one would reach this one.
+    for (const [other, e] of [...asked]) {
+      if (other === key || !named || e.thread !== t || e.turn !== turn || e.named !== named) continue;
+      end(other); ended.push(JSON.parse(other));
+    }
+    const now = t && turn && item ? items.get(JSON.stringify([t, turn, item])) : undefined;
+    // Sent again as it was (a session opened again): what was withdrawn stays so.
+    const evidence = again && before.evidence !== undefined ? (same(before.evidence, now) ? before.evidence : null) : now;
+    if (!again || !same(before.evidence, evidence)) changes++;
+    asked.set(key, { method, params: p, thread: t, turn, item, named, evidence });
+    return ended;
+  }
+  function notice(method, p) {
+    const t = idOf(p.threadId), cut = !absent(p.truncated);
+    if (method === "serverRequest/resolved") end(JSON.stringify(p.requestId));
+    else if (["item/started", "item/completed", "item/fileChange/patchUpdated"].includes(method)) {
+      const item = method === "item/fileChange/patchUpdated" ? { type: "fileChange", id: p.itemId, changes: p.changes } : p.item;
+      if (cut) unread(t, idOf(p.turnId), idOf(p.itemId) || idOf(isObject(item) ? item.id : null));
+      else tell(t, idOf(p.turnId), item, false);
     } else if (method === "turn/started" || method === "turn/completed") {
-      const list = isObject(p.turn) ? p.turn.items : null;
-      if (!absent(p.truncated) || (!absent(list) && !Array.isArray(list))) forget(t);
-      else for (const item of list || []) noteItem(t, item);
+      const turn = isObject(p.turn) ? p.turn : {}, id = idOf(turn.id) || idOf(p.turnId);
+      if (cut || !(absent(turn.items) || Array.isArray(turn.items))) unread(t, id, "");
+      else for (const item of turn.items || []) tell(t, id, item, false);
+      // The agent withdraws what a turn asked when it ends and when another begins.
+      for (const [key, e] of [...asked]) {
+        if (t && e.thread !== t) continue;
+        if (method === "turn/completed" ? !id || e.turn === id : id && e.turn && e.turn !== id) end(key);
+      }
     }
   }
-  // The items a session is opened with: taken before what is known, or after. One told otherwise is not known.
-  function noteSnapshot(t, turns) {
-    for (const turn of Array.isArray(turns) ? turns : []) for (const item of Array.isArray(turn?.items) ? turn.items : []) {
-      if (!isObject(item) || !idOf(item.id)) return forget(t);
-      const key = keyOf(t, item.id), now = said(item);
-      if (!items.has(key)) { if (now) know(t, item.id, now); }
-      else if (!now || !same(items.get(key), now)) know(t, item.id, UNREAD);
-    }
+  // What a card shows of an approval; null when it does not wait.
+  function seenOf(id) {
+    const entry = asked.get(JSON.stringify(id));
+    if (!entry) return null;
+    const { method, params, evidence } = entry;
+    const wants = method === "item/fileChange/requestApproval" ? "changes" : idOf(params.command) ? null : "command";
+    return { method, params, item: wants && evidence && wants in evidence ? evidence : null };
+  }
+  // The item of an approval as a card takes it.
+  function askedOf(seen) {
+    const item = seen && seen.item;
+    return { files: item && item.changes ? changeLines(item.changes.map((c) => ({ ...c, diff: "" }))) : [], ...(item && item.command !== undefined ? { command: item.command } : {}) };
   }
   // One frame of the relay's tab protocol: {call, message} out, {answer, result|error} back.
   function call(message) {
@@ -354,18 +397,28 @@
     }
   }
   function onMessage(m) {
-    if (m.id === undefined && isObject(m.params)) noting(threadOf(m), () => noteItems(threadOf(m), m.method, m.params));
+    const before = changes;
+    // One that a newer question took the place of has no card any more, whatever the newer one is.
+    for (const id of take(m)) drop(id);
+    if (m.id !== undefined && m.method && !APPROVALS.includes(m.method) && !ELSEWHERE.includes(m.method)) drop(m.id);
+    route(m);
+    if (changes !== before) renderApprovals();
+  }
+  // Ids are the connection's, not a session's.
+  function drop(id) {
+    for (const [t, cards] of [...approvals]) if (cards.delete(id) && !cards.size) approvals.delete(t);
+  }
+  function route(m) {
     if (m.id !== undefined && !m.method && pending.has(m.id)) {
       const w = pending.get(m.id); pending.delete(m.id);
       m.error ? w.reject(new Error(m.error.message || "refused")) : w.resolve(m.result);
     } else if (m.method === "serverRequest/resolved") {
-      const t = threadOf(m), cards = approvals.get(t);
-      if (cards && cards.delete(m.params.requestId)) {
-        if (!cards.size) approvals.delete(t);
-        if (thread === t) renderApprovals();
-      }
+      drop(m.params?.requestId);
+      renderApprovals();
     } else if ((APPROVALS.includes(m.method) || ELSEWHERE.includes(m.method)) && m.id !== undefined) {
-      const elsewhere = ELSEWHERE.includes(m.method), t = threadOf(m);
+      const elsewhere = ELSEWHERE.includes(m.method), t = threadOf(m), of = [...approvals].find(([, cards]) => cards.has(m.id));
+      // A question is known by its id alone; one of another session or kind takes its place.
+      if (of && (of[0] !== t || Boolean(of[1].get(m.id).elsewhere) !== elsewhere)) drop(m.id);
       if (!t || typeof t !== "string" || t.length > 256) return;
       if (!approvals.has(t)) {
         if (approvals.size >= MAX_THREADS) return stopOnOverflow();
@@ -466,9 +519,9 @@
       return;
     }
     const p = message.params || {}, file = message.method === "item/fileChange/requestApproval";
-    // What the card is drawn with is what its buttons answer for.
-    const item = askedOf(t, p.itemId), scope = approvalScope(message.method, p, item);
-    const may = (decision) => mayAnswer(message.method, p, item, decision);
+    // What the card is drawn with is what its buttons answer for, and goes with the answer.
+    const seen = seenOf(message.id), item = askedOf(seen), scope = approvalScope(message.method, p, item);
+    const may = (decision) => decision === "decline" || (seen !== null && same(seen.params, p) && mayAnswer(message.method, p, item, decision));
     what.className = "ask";
     say(what, scope.command || (file ? "Change these files?" : isObject(p.networkApprovalContext) ? "Reach this host?" : "Run a command?"));
     const lines = [...(file && item.files.length ? [["Files", item.files.join("\n")]] : []), ...(scope.reason ? [["Why", scope.reason]] : []), ...scope.lines];
@@ -490,12 +543,12 @@
     say(note, entry.note);
     const answer = async (decision) => {
       if (thread !== t || approvals.get(t)?.get(message.id) !== entry || entry.sending || !may(decision)) return;
-      if (decision !== "decline" && !same(askedOf(t, p.itemId), item)) return;
+      if (decision !== "decline" && !same(seenOf(message.id), seen)) return;
       entry.sending = true; entry.note = "Sending...";
       renderApprovals();
       try {
         if (!ws) throw new Error("disconnected");
-        await call({ type: "work/send", message: { id: message.id, result: { decision } } });
+        await call({ type: "work/send", message: { id: message.id, result: { decision }, seen } });
         const cards = approvals.get(t);
         if (cards?.get(message.id) === entry) {
           cards.delete(message.id);
@@ -526,8 +579,7 @@
   }
   async function attach(id, name) {
     await ready();
-    const resumed = await send("thread/resume", { threadId: id });
-    noting(id, () => noteSnapshot(id, resumed?.thread?.turns));
+    await send("thread/resume", { threadId: id });
     thread = id; $("open").hidden = false; say($("title"), name);
     say($("log"), logs.get(id) || ""); renderApprovals();
   }
