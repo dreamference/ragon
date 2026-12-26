@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 
-use crate::node_processes::{self, Page};
+use ragon_web_server::page_process::node::Page;
 
 /// The record `install.ps1` writes beside `current`.
 pub const RECORD: &str = "node-install";
@@ -137,8 +137,13 @@ pub trait NodeHost {
     /// Jobs running or queued, from `ragon server job list`.
     fn jobs_in_flight(&self) -> anyhow::Result<usize>;
     fn stop(&self) -> anyhow::Result<()>;
-    /// Ends what else runs from the node's folder, the web page a user started among it, before the
-    /// folders move (node_processes.rs); `pages` gets the pages that are to be started again.
+    /// Refuses when a program runs from the node's folder that the update may not end; asked before
+    /// anything stops.
+    fn check_pages(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    /// Ends the web page this user started from the node's folder, before the folders move
+    /// (page_process/node.rs of the web crate); `pages` gets it, to be started again.
     fn end_pages(&self, _pages: &mut Vec<Page>) -> anyhow::Result<()> {
         Ok(())
     }
@@ -267,6 +272,7 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
         }
     }
     refuse_busy(host)?;
+    host.check_pages().context("nothing was changed")?;
     // Before anything stops: afterwards nobody can tell a stopped Advisor from one the update stopped.
     let advisor = host
         .advisor_state()
@@ -534,10 +540,28 @@ impl CommandHost<'_> {
 }
 
 impl CommandHost<'_> {
-    /// Where the node's programs are started from: its folder, and the junction on the machine's PATH.
-    fn program_roots(&self) -> Vec<String> {
-        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
-        vec![self.install.root.display().to_string(), format!(r"{drive}\Ragon\bin")]
+    /// Does `work` with what runs from the node's folder and this account's own web page.
+    #[cfg(windows)]
+    fn with_page<T>(&self, work: impl FnOnce(&ragon_web_server::page_process::node::Node) -> T) -> anyhow::Result<T> {
+        use ragon_supervisor::{advisor_stage, job_service, public_service, windows_service};
+        use ragon_web_server::page_process::{node::Node, windows};
+        let codex_home = ragon_node_locator::codex_home().context("this account's Ragon folder is not known")?;
+        let own = ragon_node_locator::home_dir().is_some_and(|home| ragon_automations_sched::host::is_owner_home(&codex_home, &home));
+        let task = if own { ragon_web_server::cli::windows_user_task().ok() } else { None };
+        let services = || {
+            let names = [&self.install.service, &job_service::name(&self.install.service), advisor_stage::SERVICE, public_service::SERVICE_NAME];
+            names.iter().map(|name| Ok(windows_service::query(name)?.map_or(0, |found| found.pid))).collect()
+        };
+        Ok(work(&Node {
+            root: &self.install.root,
+            state: &ragon_web_server::auth::state_dir(&codex_home),
+            task: task.as_ref().map(|(_, name)| name.as_str()),
+            services: &services,
+            own: std::process::id(),
+            machine: &windows::Windows,
+            shell: &windows::powershell,
+            pause: Duration::from_secs(1),
+        }))
     }
 }
 
@@ -578,26 +602,21 @@ impl NodeHost for CommandHost<'_> {
         Ok(windows_service::start(SERVICE)?)
     }
 
-    fn end_pages(&self, pages: &mut Vec<Page>) -> anyhow::Result<()> {
-        if !cfg!(windows) {
-            return Ok(());
-        }
-        let (ended, result) = match node_processes::end_under(&self.program_roots(), std::process::id(), &node_processes::powershell) {
-            Ok(ended) => (ended, Ok(())),
-            Err((ended, why)) => (ended, Err(anyhow::anyhow!("{why}"))),
-        };
-        for page in ended {
-            if !pages.contains(&page) {
-                pages.push(page);
-            }
-        }
-        result
+    #[cfg(windows)]
+    fn check_pages(&self) -> anyhow::Result<()> {
+        self.with_page(|node| node.look().map(drop))?.map_err(anyhow::Error::msg)
     }
 
+    #[cfg(windows)]
+    fn end_pages(&self, pages: &mut Vec<Page>) -> anyhow::Result<()> {
+        self.with_page(|node| node.end(pages))?.map_err(anyhow::Error::msg)
+    }
+
+    #[cfg(windows)]
     fn start_pages(&self, pages: &[Page]) {
-        let (wait, pause) = (std::time::Duration::from_secs(20), std::time::Duration::from_secs(1));
-        for line in node_processes::start_again(pages, &self.program_roots(), &node_processes::powershell, wait, pause) {
-            println!("{line}");
+        for page in pages {
+            let said = self.with_page(|node| node.start(page, Duration::from_secs(20)));
+            println!("{}", said.unwrap_or_else(|why| format!("⚠️  the web page was stopped for the update ({why:#}): start it with `{}`", page.command())));
         }
     }
 
@@ -1019,6 +1038,8 @@ mod tests {
         failing_prepare: bool,
         failing_restore: bool,
         failing_end: bool,
+        /// Another account's program runs from the folder.
+        foreign_program: bool,
         /// The state of the Advisor's service, None when it cannot be read.
         advisor: std::cell::Cell<Option<&'static str>>,
         /// The states it goes through once its start was accepted; None: the start is refused.
@@ -1053,13 +1074,16 @@ mod tests {
             }
             Ok(())
         }
+        fn check_pages(&self) -> anyhow::Result<()> {
+            if self.foreign_program { bail!("programs run from the node's folder") } else { Ok(()) }
+        }
         fn end_pages(&self, pages: &mut Vec<Page>) -> anyhow::Result<()> {
             self.note("end pages");
             if self.failing_end {
                 bail!("the process 10 could not be ended");
             }
             if pages.is_empty() {
-                pages.push(Page { command: "ragon web start --lan".into(), task: None });
+                pages.push(Page { lan: true, port: 3100, task: None });
             }
             Ok(())
         }
@@ -1170,6 +1194,7 @@ mod tests {
             failing_prepare: false,
             failing_restore: false,
             failing_end: false,
+            foreign_program: false,
             advisor: std::cell::Cell::new(Some("absent")),
             advisor_start: None,
             advisor_next: RefCell::default(),
@@ -1285,6 +1310,17 @@ mod tests {
             *host.page_calls.borrow(),
             ["end pages after stop", "end pages after stop", "end pages after stop", "pages again 1 after start old"]
         );
+    }
+
+    #[test]
+    fn a_program_the_update_may_not_end_stops_it_before_anything_stops() {
+        let install = node("pages-foreign");
+        let mut host = host(&install, 0, &[]);
+        host.foreign_program = true;
+        let why = format!("{:#}", swap(&install, &host, "v0.9.11").unwrap_err());
+        assert_eq!(why, "nothing was changed: programs run from the node's folder");
+        assert_eq!(*host.calls.borrow(), ["jobs"], "the service runs on");
+        assert!(host.page_calls.borrow().is_empty() && install.staging().is_dir());
     }
 
     #[test]

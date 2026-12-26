@@ -384,7 +384,6 @@
 /dreamference/cli/installed_version.py            @dreamference/release
 /tests/test_installed_version.py                 @dreamference/release
 /ragon-rs/src/desk_release.rs                     @dreamference/release
-/ragon-rs/src/node_processes.rs                   @dreamference/agent
 /ragon-rs/web/src/page_process.rs                  @dreamference/web
 /ragon-rs/web/src/page_process/node.rs             @dreamference/web
 /ragon-rs/web/src/page_process/tests.rs            @dreamference/web
