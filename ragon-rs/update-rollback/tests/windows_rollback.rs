@@ -353,6 +353,12 @@ fn write_record(layout: &Layout, base: &Path) {
     let saved = layout.state.join("saved").join(OLD);
     fs::create_dir_all(&saved).unwrap();
     fs::write(saved.join("index.json"), "[]").unwrap();
+    // The update makes them the administrators', and not the account's that runs it.
+    let owned = Command::new(system("icacls.exe"))
+        .arg(layout.state.join("saved"))
+        .args(["/setowner", "*S-1-5-32-544", "/T"])
+        .output();
+    assert!(owned.unwrap().status.success());
 }
 
 /// What `ragon update` does with a release, whose `ragon-rescue` is `rescue` if that is given.
@@ -832,9 +838,6 @@ fn the_real_service_manager_updates_and_goes_back() {
         reserve_bytes: 0,
         ..place.layout(&folders)
     };
-    for folder in [&folders.state, &folders.generations] {
-        fs::create_dir_all(folder).unwrap();
-    }
     let machine = || Machine {
         patience: Duration::from_secs(60),
         ..Machine::new(&folders, &place)

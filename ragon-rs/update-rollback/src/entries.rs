@@ -50,7 +50,7 @@ impl Entries<'_> {
     pub fn guard(&self) -> Result<()> {
         for found in self.unguarded()? {
             let saved = self.saved(&found.label);
-            fs::create_dir_all(self.services()).map_err(|error| at(&self.services(), error))?;
+            files::make_folder(&self.services()).map_err(|error| at(&self.services(), error))?;
             files::atomic_write(&saved, found.text.as_bytes())
                 .map_err(|error| at(&saved, error))?;
             let lock = lock_file(&self.layout.state, &found.label);

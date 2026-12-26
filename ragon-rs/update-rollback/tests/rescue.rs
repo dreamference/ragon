@@ -808,3 +808,137 @@ fn only_a_true_switch_counts() {
     }
     assert!(switched_on("[features]\nupdate_rollback = true\n"));
 }
+
+/// Tracker #3867: a folder or a file that was there before the set-up stays its owner's when the folder
+/// above it is closed. This check refuses what has `theirs` in its name.
+#[test]
+fn the_set_up_uses_nothing_that_somebody_else_can_have_written() {
+    fn theirs(path: &Path) -> Result<()> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if name.contains("theirs") {
+            return Err(format!("a user can write {}", path.display()));
+        }
+        Ok(())
+    }
+    let mut wrong = Vec::new();
+    for (name, is_folder) in [
+        ("saved/theirs", true),
+        ("saved/0.9.12/theirs.json", false),
+        ("services/theirs.service", false),
+        ("services/deep/er/theirs", true),
+        ("theirs", false),
+        ("theirs", true),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let folders = folders(root.path());
+        let place = client(root.path(), "501");
+        let layout = place.layout(&folders);
+        let path = layout.state.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::create_dir_all(&layout.generations).unwrap();
+        if is_folder {
+            fs::create_dir(&path).unwrap();
+        } else {
+            fs::write(&path, "theirs").unwrap();
+        }
+        let mut machine = Machine {
+            trusted: theirs,
+            ..Machine::new(&folders, &place)
+        };
+        let said = machine.prepare_rescue(&layout);
+        let words = ["theirs", "was there before", "Nothing was changed"];
+        let is_clear = said
+            .as_ref()
+            .is_err_and(|why| words.iter().all(|word| why.contains(word)));
+        let is_as_it_was = path.exists() && !folders.rescue().exists();
+        if !is_clear || !is_as_it_was || layout.state.join("place.json").exists() {
+            wrong.push(format!("{name}: {said:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Tracker #3867: a link in the state folder leads out of it.
+#[cfg(unix)]
+#[test]
+fn the_set_up_uses_no_link_in_the_state_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(root.path());
+    let place = client(root.path(), "501");
+    let layout = place.layout(&folders);
+    let other = root.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    for name in ["saved", "services", "reserve"] {
+        fs::create_dir_all(&layout.state).unwrap();
+        fs::create_dir_all(&layout.generations).unwrap();
+        std::os::unix::fs::symlink(&other, layout.state.join(name)).unwrap();
+        let mut machine = Machine {
+            trusted: anybody,
+            ..Machine::new(&folders, &place)
+        };
+        let why = machine.prepare_rescue(&layout).unwrap_err();
+        assert!(why.contains(name) && why.contains("neither"), "{why}");
+        fs::remove_dir_all(&layout.state).unwrap();
+    }
+}
+
+/// The set-up gives the lock of a service to its account, and it stays after an undo: a second set-up
+/// takes it, but none that others can write or that is another file as well.
+#[cfg(unix)]
+#[test]
+fn a_second_set_up_takes_the_locks_of_the_services() {
+    use std::os::unix::fs::PermissionsExt;
+    fn no_lock(path: &Path) -> Result<()> {
+        if path.extension().is_some_and(|end| end == "lock") {
+            return Err(format!("{} is the service's", path.display()));
+        }
+        Ok(())
+    }
+    let root = tempfile::tempdir().unwrap();
+    let place = client(root.path(), "501");
+    let layout = set_up(root.path(), &place, State::Stable);
+    let folders = folders(root.path());
+    let services = layout.state.join("services");
+    fs::create_dir_all(&services).unwrap();
+    let lock = services.join("ragon-web.lock");
+    let rights = |mode| fs::set_permissions(&lock, fs::Permissions::from_mode(mode)).unwrap();
+    fs::write(&lock, "").unwrap();
+    let again = || {
+        Machine {
+            trusted: no_lock,
+            ..Machine::new(&folders, &place)
+        }
+        .prepare_rescue(&layout)
+    };
+    rights(0o600);
+    again().unwrap();
+    rights(0o666);
+    again().unwrap_err();
+    rights(0o600);
+    fs::hard_link(&lock, root.path().join("another name")).unwrap();
+    again().unwrap_err();
+    fs::remove_file(root.path().join("another name")).unwrap();
+    fs::rename(&lock, layout.state.join("elsewhere.lock")).unwrap();
+    again().unwrap_err();
+}
+
+/// The folders are closed whatever the mask of the process is, and one that is there is not made again.
+#[cfg(unix)]
+#[test]
+fn the_set_up_makes_the_folders_that_are_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(root.path());
+    let place = client(root.path(), "501");
+    let layout = place.layout(&folders);
+    let mut machine = Machine {
+        trusted: anybody,
+        ..Machine::new(&folders, &place)
+    };
+    machine.prepare_rescue(&layout).unwrap();
+    for folder in [&folders.state, &layout.state, &layout.generations] {
+        let mode = fs::metadata(folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755, "{}", folder.display());
+    }
+    machine.prepare_rescue(&layout).unwrap();
+}
