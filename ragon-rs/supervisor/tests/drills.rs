@@ -691,6 +691,16 @@ mod registered {
         assert!(said.contains("made"), "{said}");
         assert_eq!((jobs::status_of(&record), record.get("branch").and_then(Value::as_str).is_some()), ("done", true), "{}", record.to_json());
 
+        // Tracker #3657: the level Admin sets counts for the very next job, before the node's service
+        // looks again, though the job service may not read it.
+        let policy = path(r"web\.config\dreamference\config.toml");
+        std::fs::create_dir_all(Path::new(&policy).parent().unwrap()).unwrap();
+        for (level, status) in [("on", "refused"), ("off", "done")] {
+            std::fs::write(&policy, format!("ragon_airgapped = \"{level}\"\n")).unwrap();
+            let (record, _) = job(&["whoami"]);
+            assert_eq!(jobs::status_of(&record), status, "at {level}: {}", record.to_json());
+        }
+
         // A node from before the job service, started by the service manager: no job runs.
         let job_service = job_service::name(&setup.name);
         setup.ok("stop", false);

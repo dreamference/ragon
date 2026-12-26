@@ -359,6 +359,20 @@ pub fn now() -> String {
     crate::core::utc_timestamp(unix_now())
 }
 
+/// Refuses the job `id` with `why` if it is still queued; whether it was.
+pub fn refuse(store: &Store, id: &str, why: &str) -> bool {
+    let mut refused = false;
+    let _ = store.update(id, |r| {
+        if jobs::status_of(r) == "queued" {
+            r.set("status", Value::str("refused"));
+            r.set("note", Value::str(why));
+            r.set("finished", Value::str(now()));
+            refused = true;
+        }
+    });
+    refused
+}
+
 /// Runs the job and returns its exit code (the test's when the command passed and the test failed;
 /// 1 when it could not run or was stopped).
 pub fn execute(store: &Store, id: &str, sandbox: &Sandbox) -> i32 {

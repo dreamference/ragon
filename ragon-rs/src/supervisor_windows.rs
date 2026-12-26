@@ -30,7 +30,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         {
             let web_home =
                 ragon_supervisor::node_home::web_home(&ragon_supervisor::cli::default_state_dir());
-            return ragon_supervisor::job_cli::run(rest, &|| win::airgap_on(&web_home));
+            return ragon_supervisor::job_cli::run(rest, win::airgap_reader(web_home));
         }
         match ragon_supervisor::cli::parse(args) {
             Ok(opts) if opts.command == "run" => {
@@ -212,7 +212,7 @@ mod win {
         super::node_airgapped(web_home, &crate::airgapped::resolve(None))
     }
 
-    fn airgap_reader(web_home: PathBuf) -> Option<AirgapReader> {
+    pub fn airgap_reader(web_home: PathBuf) -> Option<AirgapReader> {
         Some(std::sync::Arc::new(move || airgap_on(&web_home)))
     }
 
