@@ -1784,6 +1784,8 @@ RBRB_REPO: Final = "dreamference/rbrb"
 RBRB_REMOTE: Final = f"https://github.com/{RBRB_REPO}.git"
 RBRB_DATA_ENV: Final = "RBRB_DATA_DIR"
 RBRB_REFRESH_HOUR_UTC: Final = 21
+RBRB_GIT_TIMEOUT_S: Final = 300
+RBRB_SCRIPT_TIMEOUT_S: Final = 900
 
 
 def rbrb_data_dir() -> Path:
@@ -1879,14 +1881,26 @@ def refresh_rbrb(
         now: The current time, in UTC.
     """
     root = root or REPO_ROOT
-    data = data or rbrb_data_dir()
+    data = (data or rbrb_data_dir()).expanduser().resolve()
 
     def git(*args: str, cwd: Path = data) -> subprocess.CompletedProcess[str]:
         # No prompt: GitHub asks for a login when a repository is missing, and the flush has nobody to answer.
         env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, env=env)
+        return subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            timeout=RBRB_GIT_TIMEOUT_S,
+        )
 
-    print(f"rbrb refresh: {_refresh_rbrb(git, root, data, remote, now())}")
+    try:
+        line = _refresh_rbrb(git, root, data, remote, now())
+    except (OSError, subprocess.SubprocessError) as error:
+        line = f"failed ({type(error).__name__}: {str(error).splitlines()[0] if str(error) else 'no message'})"
+    print(f"rbrb refresh: {line}")
 
 
 def _refresh_rbrb(
@@ -1916,6 +1930,8 @@ def _refresh_rbrb(
             cwd=tree,
             capture_output=True,
             text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=RBRB_SCRIPT_TIMEOUT_S,
         )
     finally:
         git("worktree", "remove", "--force", str(tree), cwd=root)
