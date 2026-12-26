@@ -362,6 +362,7 @@ def test_secrets_are_private_and_the_role_is_kept():
 def test_the_first_node_is_the_record_and_one_beside_a_record_waits_to_be_told(monkeypatch):
     def announced(value):
         monkeypatch.setattr(ForgeService, "record_announced", classmethod(lambda cls: value))
+        monkeypatch.setattr(ForgeService, "asked_record", classmethod(lambda cls: (value, None)))
 
     announced(False)
     assert ForgeService.decide_role() == "record"

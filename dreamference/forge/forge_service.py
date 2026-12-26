@@ -19,6 +19,7 @@ itself. Otherwise the role is decided at the first setup: a node that finds a fo
 (another node's `_ragon-forge._tcp` with `role=record`) is a mirror, else it is the record.
 """
 
+import json
 import os
 import shutil
 import socket
@@ -55,6 +56,8 @@ TIMERS: Final[tuple] = (
     "ragon-forge-check.timer",
     "ragon-forge-mirror.path",
 )
+# How long a paired node may take to say whether it holds the record.
+ASK_TIMEOUT_S: Final[float] = 30.0
 GIB_IN_GB: Final[float] = 1024**3 / 1000**3
 # What `--record` takes besides a node id: a person's word that this node holds the record, and a
 # provisioning node's word that it knows of none.
@@ -259,12 +262,49 @@ class ForgeService:
         )
 
     @classmethod
+    def asked_record(cls) -> tuple[bool, dict[str, str] | None]:
+        """Look for another node's forge of record and ask it, over the pairing, whether it is one.
+
+        What a node announces is a hint about whom to ask. Only a paired node can answer, and it
+        answers with its own id; two that say yes settle nothing.
+
+        Returns:
+            tuple[bool, dict[str, str] | None]: Whether any node announces a record, and the
+            `node` and `name` of the one that answered for it, or None.
+        """
+        from dreamference.forge.forge_serve import PLAN
+        from dreamference.node.node_browser import NodeBrowser
+        from dreamference.node.node_identity import NodeIdentity
+        from dreamference.node.node_pairing import NodePairing
+
+        mine = NodeIdentity.read()
+        announced = {
+            str(entry.get("node") or "")
+            for entry in NodeBrowser.browse_service(SERVICE_TYPE)
+            if entry.get("role") == ROLE_RECORD and entry.get("node") != mine
+        }
+        answered = []
+        for record in NodePairing.paired() if announced else []:
+            if record["node"] not in announced:
+                continue
+            answer = NodePairing.run(record, PLAN, timeout=ASK_TIMEOUT_S)
+            try:
+                plan = json.loads(answer.stdout) if answer.returncode == 0 else None
+            except ValueError:
+                continue
+            if isinstance(plan, dict) and plan.get("record_node") == record["node"]:
+                answered.append(
+                    {"node": record["node"], "name": str(plan.get("record_name") or "")}
+                )
+        return bool(announced), answered[0] if len(answered) == 1 else None
+
+    @classmethod
     def record_arguments(cls) -> list[str]:
         """Say which machine holds the record, for a machine this one provisions.
 
         Returns:
             list[str]: `--record NODE [--record-name NAME]` for that machine's `forge on`; NODE is
-            `unknown` when this node has no role in the forge itself.
+            `unknown` when this node has no role itself and no paired node answers for the record.
         """
         from dreamference.node.node_identity import NodeIdentity
 
@@ -274,6 +314,8 @@ class ForgeService:
             node, name = NodeIdentity.read(), cls.host_name()
         elif role == ROLE_MIRROR:
             node, name = state.get("record_node"), state.get("record_name")
+        elif found := cls.asked_record()[1]:
+            node, name = found["node"], found["name"]
         arguments = ["--record", node or RECORD_UNKNOWN]
         if node and name:
             arguments += ["--record-name", name]
@@ -414,12 +456,20 @@ class ForgeService:
         return ""
 
     @classmethod
+    def _waits_or_is_new(cls) -> bool:
+        """Whether this node has no role and was not told which node holds the record."""
+        state = ForgeSettings.kept_state()
+        told = state.get("told_record")
+        node = told.get("node") if isinstance(told, dict) else None
+        return not state.get("role") and node in (None, "", RECORD_UNKNOWN)
+
+    @classmethod
     def decide_role(cls) -> str | None:
         """Decide the role once and keep it.
 
         The first node set up alone is the record. A node that was told of the record follows what
         it was told. One that was told that nobody knows, or that is set up while another record is
-        announced, has no role until it is told more.
+        announced, has no role until a paired node answers for the record or it is told more.
 
         Returns:
             str | None: `record`, `mirror`, or None while this node waits to know.
@@ -430,6 +480,8 @@ class ForgeService:
         """
         from dreamference.node.node_identity import NodeIdentity
 
+        # Asked before the lock: a node that is slow to answer keeps nobody else waiting.
+        seen, answered = cls.asked_record() if cls._waits_or_is_new() else (False, None)
         with ForgeSettings.state_lock():
             state = ForgeSettings.kept_state()
             if state.get("role"):
@@ -437,12 +489,14 @@ class ForgeService:
             told = state.get("told_record")
             if not (isinstance(told, dict) and told.get("node") == NodeIdentity.read()):
                 ForgeSettings.decided_state()
-            if told is None and cls.record_announced():
+            if told is None and (seen or cls.record_announced()):
                 told = {"node": RECORD_UNKNOWN, "name": ""}
                 ForgeSettings.update_state(told_record=told)
             node = told.get("node") if isinstance(told, dict) else None
             if told is not None and node in (None, "", RECORD_UNKNOWN):
-                return None
+                if answered is None:
+                    return None
+                told, node = answered, answered["node"]
             if told is None or node == NodeIdentity.read():
                 ForgeSettings.update_state(role=ROLE_RECORD, told_record=None)
                 return ROLE_RECORD

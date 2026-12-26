@@ -5,6 +5,8 @@ network browse are stand-ins.
 """
 
 import argparse
+import json
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -19,6 +21,7 @@ from dreamference.forge.forge_service import ForgeService
 from dreamference.forge.forge_settings import ForgeSettings
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_pairing import NodePairing
 
 REAL_FORGE_SETUP = ForgeService.__dict__["setup"]
 
@@ -252,3 +255,109 @@ def test_a_first_setup_beside_an_announced_record_waits_to_be_told(machines, cap
 def test_a_first_setup_beside_no_record_is_the_record(machines, announced):
     machines.lan["announced"] = announced
     record_of_main(machines)
+
+
+A, B = "a" * 32, "b" * 32
+
+
+def announce(machines, *nodes):
+    machines.lan["announced"] = [{"node": n, "name": "said", "role": "record"} for n in nodes]
+
+
+def pair(monkeypatch, answers):
+    """Pair this machine with the nodes of `answers`, each with what it says to the question."""
+    asked = []
+
+    def run(cls, record, request, **options):
+        asked.append((record["node"], request))
+        answer = answers[record["node"]]
+        return SimpleNamespace(returncode=int(answer is None), stdout=answer or "", stderr="")
+
+    monkeypatch.setattr(
+        NodePairing, "paired", classmethod(lambda cls: [{"node": n, "name": n[0]} for n in answers])
+    )
+    monkeypatch.setattr(NodePairing, "run", classmethod(run))
+    return asked
+
+
+def says(node, name="main"):
+    return json.dumps({"record_node": node, "record_name": name, "token": "t", "repositories": []})
+
+
+@pytest.mark.parametrize(
+    ("announced", "answers"),
+    [
+        ([A], {}),
+        ([""], {A: says(A)}),
+        ([A], {B: says(B)}),
+        ([A], {A: None}),
+        ([A], {A: "no plan"}),
+        ([A], {A: "[]"}),
+        ([A], {A: says(B)}),
+        ([A, B], {A: says(A), B: says(B)}),
+    ],
+    ids=["stranger", "nameless", "other", "silent", "garbled", "list", "for-another", "two"],
+)
+def test_a_first_setup_waits_while_the_record_is_not_settled(
+    machines, monkeypatch, announced, answers
+):
+    machines.at("new")
+    announce(machines, *announced)
+    pair(monkeypatch, answers)
+    assert forge("on") == 1
+    assert ForgeSettings.role() is None and machines.lan["roles"] == []
+    assert ForgeService.record_arguments() == ["--record", "unknown"]
+    # The announcement going away is no news about the record.
+    announce(machines)
+    assert forge("on") == 1
+    assert ForgeSettings.role() is None and machines.lan["roles"] == []
+
+
+@pytest.mark.parametrize("others", [[], [B]], ids=["alone", "beside-a-stranger"])
+def test_a_first_setup_mirrors_the_paired_node_that_answers(machines, monkeypatch, others):
+    machines.at("new")
+    announce(machines, A, *others)
+    asked = pair(monkeypatch, {A: says(A)})
+    assert ForgeService.record_arguments() == ["--record", A, "--record-name", "main"]
+    assert forge("on") == 0
+    state = ForgeSettings.state()
+    # The name is the node's own answer, not the announced one.
+    assert (state["role"], state["record_node"], state["record_name"]) == ("mirror", A, "main")
+    assert set(asked) == {(A, "forge-mirror-plan")}
+
+
+def test_a_waiting_machine_goes_on_once_the_record_answers(machines, monkeypatch):
+    machines.at("new")
+    announce(machines, A)
+    pair(monkeypatch, {})
+    assert forge("on") == 1
+    pair(monkeypatch, {A: says(A)})
+    assert forge("on") == 0
+    assert (ForgeSettings.role(), ForgeSettings.state()["record_node"]) == ("mirror", A)
+
+
+def test_the_record_is_asked_outside_the_lock(machines, monkeypatch):
+    machines.at("new")
+    announce(machines, A)
+    held, depth = [], []
+    real = ForgeSettings.state_lock
+
+    @contextmanager
+    def lock():
+        with real():
+            depth.append(1)
+            try:
+                yield
+            finally:
+                depth.pop()
+
+    monkeypatch.setattr(ForgeSettings, "state_lock", lock)
+    pair(monkeypatch, {A: says(A)})
+    answer = NodePairing.run
+    monkeypatch.setattr(
+        NodePairing,
+        "run",
+        classmethod(lambda cls, *a, **k: held.append(len(depth)) or answer(*a, **k)),
+    )
+    assert forge("on") == 0 and ForgeSettings.role() == "mirror"
+    assert held and set(held) == {0}

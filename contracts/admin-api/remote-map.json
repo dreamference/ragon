@@ -6,6 +6,7 @@
   "dreamference/forge/forge_backup.py",
   "dreamference/forge/forge_mirrors.py",
   "dreamference/forge/forge_move.py",
+  "dreamference/forge/forge_service.py",
   "dreamference/night_shift/night_shift_remote.py",
   "dreamference/node/move_primary.py",
   "dreamference/node/node_adapter_sync.py",
@@ -86,7 +87,9 @@
    ],
    "forge.follow": "local",
    "forge.off": "local",
-   "forge.on": "local",
+   "forge.on": [
+    "forge-mirror-plan"
+   ],
    "forge.password": "local",
    "forge.promote": [
     "forge-promote",
@@ -1010,6 +1013,7 @@
    "dreamference/forge/forge_move.py::ForgeMove.pull_here": 3,
    "dreamference/forge/forge_move.py::ForgeMove.receive_hand_over": 1,
    "dreamference/forge/forge_move.py::ForgeMove.promote": 1,
+   "dreamference/forge/forge_service.py::ForgeService.asked_record": 1,
    "dreamference/night_shift/night_shift_remote.py::NightShiftRemote.submit": 3,
    "dreamference/night_shift/night_shift_remote.py::NightShiftRemote.collect": 2,
    "dreamference/night_shift/night_shift_remote.py::NightShiftRemote._bring_back": 1,
