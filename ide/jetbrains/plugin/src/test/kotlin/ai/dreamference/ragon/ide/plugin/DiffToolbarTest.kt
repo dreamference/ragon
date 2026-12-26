@@ -269,6 +269,8 @@ class DiffToolbarTest {
         takesAcceptAway(listOf(
             "a folder outside the project" to worksIn("/elsewhere"), "a folder that is no text" to worksIn(7),
             "a folder outside the project, settings" to settings("/elsewhere"), "no folder, settings" to settings(null),
+            // It may be this thread's.
+            "the folder of a thread that is not named" to mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to 7, "cwd" to base))),
         ))
         // Good again with a folder that can be read.
         server(worksIn("/elsewhere"), changes("a.txt"), asks() + ("id" to 8), settings(base))
@@ -287,6 +289,15 @@ class DiffToolbarTest {
             "another kind" to item("type" to "agentMessage"), "no kind" to item("type" to null),
             "the end of the turn" to mapOf("method" to "turn/completed", "params" to mapOf("threadId" to "t1", "turn" to mapOf("id" to "u1"))),
         ))
+        // The same when the state was so before the question. A patch update alone states none.
+        val before = listOf("applied", null, "failed", "declined", "completed").withIndex().map { (n, status) -> "state $status" to item("id" to "s$n", "status" to status) } +
+            ("only a patch" to mapOf("method" to "item/fileChange/patchUpdated", "params" to ids + mapOf("itemId" to "p", "changes" to listOf(change("a.txt")))))
+        for ((name, message) in before) {
+            val params = Json.asObject(message["params"])!!
+            val id = (Json.asObject(params["item"])?.get("id") ?: params["itemId"]) as String
+            server(message, asks("itemId" to id))
+            assertTrue(open(id).none { Messages.text("accept") in labels(it) }, "$name, before the question")
+        }
         server(changes("a.txt"), asks() + ("id" to 8))
         onlyTheLastIsAccepted()
     }
