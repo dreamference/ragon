@@ -561,72 +561,6 @@ fn large_repo_hold_in(file: &Path, repo: &Repo, limit: u64) -> Option<String> {
     })
 }
 
-/// Why the repository is never indexed, if it is over `code_index_max_files` (§9.1): every file git
-/// tracks or would track, with those of the submodules that are indexed. A repository whose files
-/// cannot be counted is refused too.
-pub fn too_many_files(repo: &Repo, settings: &Settings, decisions: &[Submodule]) -> Option<String> {
-    let limit = settings.max_files;
-    match count_files(repo, decisions, limit) {
-        Ok(count) if count <= limit => None,
-        Ok(_) => Some(format!(
-            "repository: more than {limit} files, never indexed (`code_index_max_files` in the settings file is the limit)"
-        )),
-        Err(error) => Some(format!(
-            "repository: not indexed, its files cannot be counted against `code_index_max_files`: {error:#}"
-        )),
-    }
-}
-
-/// The files an index of `repo` would cover; without git, counting stops just past `limit`.
-fn count_files(repo: &Repo, decisions: &[Submodule], limit: usize) -> Result<usize> {
-    if !repo.is_git {
-        return count_tree(&repo.main_root, limit);
-    }
-    // The graph is the main worktree's, the exact indexes are this one's: the larger counts.
-    let mut count = 0;
-    for root in BTreeSet::from([&repo.main_root, &repo.root]) {
-        let files: BTreeSet<String> =
-            crate::paths::git_z(root, &["ls-files", "-co", "--exclude-standard", "-z"])?
-                .into_iter()
-                .collect();
-        let links = decisions.iter().filter(|s| files.contains(&s.path)).count();
-        count = count.max(files.len() - links);
-    }
-    let inside: usize = decisions
-        .iter()
-        .filter(|s| s.indexed)
-        .map(|s| s.files)
-        .sum();
-    Ok(count + inside)
-}
-
-/// The files under `root`, no link followed, except git's and Ragon's own directories. A directory
-/// this user may not read holds nothing an indexer could read either.
-fn count_tree(root: &Path, limit: usize) -> Result<usize> {
-    let mut count = 0;
-    let mut dirs = vec![root.to_path_buf()];
-    while let Some(dir) = dirs.pop() {
-        let entries = match std::fs::read_dir(&dir) {
-            Err(error) if dir != root && error.kind() == std::io::ErrorKind::PermissionDenied => {
-                continue
-            }
-            entries => entries.with_context(|| format!("reading {}", dir.display()))?,
-        };
-        for entry in entries {
-            let entry = entry?;
-            if !entry.file_type()?.is_dir() {
-                count += 1;
-                if count > limit {
-                    return Ok(count);
-                }
-            } else if entry.file_name() != ".git" && entry.file_name() != ".dreamference" {
-                dirs.push(entry.path());
-            }
-        }
-    }
-    Ok(count)
-}
-
 /// The submodules `dir`'s `.gitmodules` declares: `(name, path relative to dir)`.
 ///
 /// Read from the file, not from `git submodule status`, which starts a git process per submodule
@@ -711,6 +645,17 @@ fn max_files(repo: &Repo, settings: &Settings) -> usize {
 /// Every submodule of the repository with its decision (spec §4.3), in path order.
 pub fn evaluate(repo: &Repo, settings: &Settings) -> Vec<Submodule> {
     evaluate_with(repo, max_files(repo, settings), &choices(repo))
+}
+
+/// The decisions for the main checkout, which the graph is built from, when asked in `repo`'s own
+/// worktree: `settings` may be a file of that worktree, inside the repository all the same.
+pub fn evaluate_main(repo: &Repo, settings: &Settings) -> Vec<Submodule> {
+    let main = Repo {
+        root: repo.main_root.clone(),
+        main_root: repo.main_root.clone(),
+        is_git: repo.is_git,
+    };
+    evaluate_with(&main, max_files(repo, settings), &choices(repo))
 }
 
 /// [`evaluate`] with the size guard and the user's choices given.

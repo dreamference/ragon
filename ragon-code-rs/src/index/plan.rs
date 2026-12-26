@@ -1227,10 +1227,7 @@ pub fn build_with(
     exact: bool,
     on_demand: bool,
 ) -> (Plan, Vec<String>) {
-    let decisions = crate::submodules::evaluate(repo, settings);
-    let held = crate::submodules::large_repo_hold(repo, crate::submodules::LARGE_REPO_BYTES)
-        .or_else(|| crate::submodules::too_many_files(repo, settings, &decisions));
-    if let Some(why) = held {
+    if let Some(why) = crate::file_limit::held(repo, settings) {
         let plan = Plan {
             repo_root: repo.root.clone(),
             main_root: repo.main_root.clone(),
@@ -1264,6 +1261,7 @@ pub fn build_with(
     }
     let trusted = crate::config::is_trusted(&repo.main_root);
     skipped.extend(root_python_note(root_python_files(repo).1, ""));
+    let decisions = crate::submodules::evaluate(repo, settings);
     let (in_submodules, notes) = detect_in_submodules(repo, &decisions);
     skipped.extend(notes);
     for target in detect(repo).into_iter().chain(in_submodules) {
