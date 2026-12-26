@@ -179,6 +179,10 @@ import sys
 from types import SimpleNamespace
 
 words = " ".join(sys.orig_argv)
+if "ragon-admin node upgrade" in words:  # It looks for other machines on the real network.
+    from dreamference.node.node_browser import NodeBrowser
+
+    NodeBrowser.browse = classmethod(lambda cls, *args, **kwargs: [])
 if "ragon-admin model download" in words:
     from dreamference.cli import dreamference_cli_controller as cli
 
@@ -193,6 +197,11 @@ if "ragon-admin server start" in words:
     from dreamference.vllm_server.model_gate import ModelGate
     from dreamference.vllm_server.vllm_server_manager import VLLMServerManager as Server
 
+    import dreamference.hardware
+    from dreamference.node.node_job import NodeJob
+
+    NodeJob.node_airgap_level = classmethod(lambda cls: "off")
+    dreamference.hardware.download_model = lambda *args, **kwargs: None
     box = HardwareTelemetry(is_gb10=True, gpu_name="NVIDIA GB10", driver_version="0", arch="aarch64",
         total_unified_memory_gb=128.0, available_memory_gb=128.0, used_memory_gb=0.0, vram_gb=0.0)
     ready = SimpleNamespace(server_ready=True, fatal=None, stop=lambda: None)
