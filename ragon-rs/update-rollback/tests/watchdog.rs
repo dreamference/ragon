@@ -10,11 +10,15 @@ use support::{Machine, N, N1, N2, at_every_point};
 
 /// N1 was installed, never started, and `age` seconds have passed.
 fn failed(root: &std::path::Path, age: u64) -> Machine {
+    failed_ms(root, age * 1000)
+}
+
+fn failed_ms(root: &std::path::Path, age: u64) -> Machine {
     let mut machine = Machine::new(root);
     machine.no_model = true;
     assert_eq!(machine.update(true, N1), Ok(Outcome::Done));
     machine.sick.insert(N1.into());
-    machine.now = Some(machine.record().activated + age);
+    machine.at_age(age);
     machine.log.clear();
     machine
 }
@@ -46,10 +50,93 @@ fn it_goes_back_until_the_deadline_and_not_one_tick_later() {
         assert_eq!(machine.record().asked_by, "watchdog");
         assert!(machine.alerts.is_empty(), "{:?}", machine.alerts);
     }
+    // One tick of the clock, and one second.
+    for late in [1, 999, 1000] {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = failed_ms(root.path(), WATCHDOG_WINDOW_S * 1000 + late);
+        only_alerts(&mut machine, "is over");
+        machine.assert_installed(N1, &[N, N1]);
+    }
+}
+
+/// What `--status` tells the watchdog: whole seconds, never too few.
+fn age(machine: &mut Machine) -> Option<u64> {
+    let (code, status) = machine.cli(true, &["--status"], None);
+    assert_eq!(code, 0);
+    let status: serde_json::Value = serde_json::from_str(&status).unwrap();
+    status["age"].as_u64()
+}
+
+/// R3: 35 minutes after the update the clock on the wall is set back, before the first reading or
+/// between the two. Both readings of that clock would show 29 minutes.
+#[test]
+fn r3_a_wall_clock_that_is_set_back_does_not_reopen_the_window() {
     let root = tempfile::tempdir().unwrap();
-    let mut machine = failed(root.path(), WATCHDOG_WINDOW_S + 1);
+    let mut machine = failed(root.path(), 35 * 60);
+    machine.now = Some(machine.record().activated + 29 * 60);
     only_alerts(&mut machine, "is over");
-    machine.assert_installed(N1, &[N, N1]);
+    assert_eq!(age(&mut machine), Some(35 * 60));
+
+    for state in [State::Claimed, State::Held] {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = failed(root.path(), 29 * 60);
+        machine.meanwhile = Some((state, |machine| {
+            machine.pass(6 * 60 * 1000);
+            machine.now = machine.now.map(|now| now - 6 * 60);
+        }));
+        assert!(
+            machine.watchdog(true).unwrap_err().contains("is over"),
+            "{state:?}"
+        );
+        assert_eq!(machine.log, Vec::<String>::new(), "a service was stopped");
+        machine.assert_installed(N1, &[N, N1]);
+        assert_eq!(machine.alerts.len(), 1);
+    }
+
+    // Set forward or not known, it takes nothing away.
+    for now in [Some(9_000_000), Some(0), None] {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = failed(root.path(), WATCHDOG_WINDOW_S);
+        machine.now = now;
+        assert_eq!(machine.watchdog(true), Ok(Outcome::Done), "{now:?}");
+    }
+}
+
+/// R3: the machine sleeps across the deadline, and its clock on the wall slept too.
+#[test]
+fn r3_a_suspend_across_the_deadline_counts() {
+    for state in [State::Claimed, State::Held] {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = failed(root.path(), 60);
+        machine.meanwhile = Some((state, |machine| {
+            machine.elapsed = machine.elapsed.map(|elapsed| elapsed + 8 * 3600 * 1000);
+        }));
+        assert!(
+            machine.watchdog(true).unwrap_err().contains("is over"),
+            "{state:?}"
+        );
+        assert_eq!(machine.log, Vec::<String>::new(), "a service was stopped");
+        machine.assert_installed(N1, &[N, N1]);
+        assert_eq!(machine.alerts.len(), 1);
+    }
+}
+
+/// R3: after a restart nothing says how long the machine was off. The clock of the new boot may even show
+/// more than the stored reading. A person can still go back.
+#[test]
+fn r3_after_a_restart_before_the_claim_it_only_alerts() {
+    for since_boot in [0, 40_000, 60_000, 5_000_000] {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine = failed(root.path(), 60);
+        machine.boot();
+        machine.elapsed = Some(since_boot);
+        machine.log.clear();
+        only_alerts(&mut machine, "not known");
+        assert_eq!(age(&mut machine), None);
+        assert_eq!(machine.record().watchdog, None, "the attempt is not spent");
+        assert_eq!(machine.rollback(), Ok(Outcome::Done));
+        machine.assert_installed(N, &[N]);
+    }
 }
 
 /// R3: the time read before a write says nothing about when the write was on the disk.
@@ -59,7 +146,7 @@ fn a_write_that_ends_after_the_deadline_permits_nothing() {
         for (age, in_time) in [(WATCHDOG_WINDOW_S - 1, true), (WATCHDOG_WINDOW_S, false)] {
             let root = tempfile::tempdir().unwrap();
             let mut machine = failed(root.path(), age);
-            machine.slow = Some((state, 1));
+            machine.meanwhile = Some((state, |machine| machine.pass(1000)));
             let result = machine.watchdog(true);
             if in_time {
                 assert_eq!(result, Ok(Outcome::Done), "{state:?}");
@@ -71,8 +158,8 @@ fn a_write_that_ends_after_the_deadline_permits_nothing() {
             machine.assert_installed(N1, &[N, N1]);
             assert_eq!(machine.alerts.len(), 1);
             // The attempt is spent, whatever the clock says later.
-            machine.slow = None;
-            machine.now = Some(machine.record().activated);
+            machine.meanwhile = None;
+            machine.at_age(0);
             only_alerts(&mut machine, "tried already");
         }
     }
@@ -90,7 +177,7 @@ fn power_loss_never_starts_a_rollback_after_the_deadline() {
             let confirmed = machine.log.iter().any(|step| step == "stop")
                 && machine.record().state != State::Held;
             let committed = machine.record().installed.version == N;
-            machine.now = machine.now.map(|now| now + 1);
+            machine.pass(1000);
             machine.boot();
             machine.alerts.clear();
             let claimed = machine.record().state != State::Stable;
@@ -106,7 +193,13 @@ fn power_loss_never_starts_a_rollback_after_the_deadline() {
             end.set(end.get() + 1);
             // Whatever happened, nothing goes back a second time.
             let installed = machine.record().installed;
-            assert!(machine.watchdog(true).is_err(), "point {point}");
+            let why = machine.watchdog(true).unwrap_err();
+            let reason = match (confirmed, claimed || machine.record().watchdog.is_some()) {
+                (true, _) => "no previous version",
+                (false, true) => "tried already",
+                (false, false) => "not known",
+            };
+            assert!(why.contains(reason), "point {point}: {why}");
             assert_eq!(machine.record().installed, installed, "point {point}");
         },
     );
@@ -150,8 +243,9 @@ fn everything_that_is_uncertain_only_alerts() {
         change(&mut machine);
         only_alerts(&mut machine, word);
     };
-    machine(&|m| m.now = None, "not known");
-    machine(&|m| m.now = Some(m.record().activated - 1), "not known");
+    machine(&|m| m.elapsed = None, "not known");
+    let before = |m: &mut Machine| m.elapsed = Some(m.record().since.unwrap().ms - 1);
+    machine(&before, "not known");
     machine(&|m| m.sick.clear(), "is healthy");
     machine(&|m| m.no_model = false, "load the model");
     machine(
@@ -171,12 +265,13 @@ fn an_update_at_an_unknown_time_is_never_undone_automatically() {
     let root = tempfile::tempdir().unwrap();
     let mut machine = Machine::new(root.path());
     machine.no_model = true;
-    machine.now = None;
+    machine.elapsed = None;
     machine.update(true, N1).unwrap();
     machine.sick.insert(N1.into());
     machine.log.clear();
-    // Even if the clock starts at zero.
-    machine.now = Some(1);
+    assert_eq!(machine.record().since, None);
+    // Even if the clock can be read later.
+    machine.elapsed = Some(1);
     only_alerts(&mut machine, "not known");
 }
 
@@ -211,10 +306,13 @@ fn a_new_update_may_be_undone_again_and_a_person_always_may() {
     machine.job = None;
     machine.assert_installed(N1, &[N, N1]);
     let attempt = machine.record().watchdog.unwrap();
-    assert_eq!((attempt.at, attempt.running), (machine.now.unwrap(), false));
+    assert_eq!(
+        (attempt.at, attempt.running),
+        (machine.elapsed.unwrap(), false)
+    );
 
     // A person's rollback has no deadline, and one that is interrupted while held starts again.
-    machine.now = None;
+    machine.elapsed = None;
     (machine.effects, machine.crash_at) = (0, Some(3));
     assert!(catch_unwind(AssertUnwindSafe(|| machine.rollback())).is_err());
     assert_eq!(machine.record().state, State::Held);
@@ -223,7 +321,6 @@ fn a_new_update_may_be_undone_again_and_a_person_always_may() {
     machine.assert_installed(N, &[N]);
     assert_eq!(machine.record().watchdog, None);
 
-    machine.now = Some(5_000_000);
     machine.update(true, N2).unwrap();
     machine.sick.insert(N2.into());
     assert_eq!(machine.watchdog(true), Ok(Outcome::Done));
