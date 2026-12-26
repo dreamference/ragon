@@ -12,8 +12,10 @@ class ApprovalAnswerTest {
     private val fileChange = "item/fileChange/requestApproval"
     private val diff = "@@ -1,2 +1,2 @@\n a\n-b\n+B\n"
 
-    /** `root`: the project folder. */
-    private class Rig(root: String = "/work/p") {
+    /** `roots`: the project's folders. */
+    private class Rig(vararg roots: String = arrayOf("/work/p")) {
+        /** The symbolic links of the disk, and where each leads. */
+        var links = emptyMap<String, String>()
         val sent = ArrayList<Pair<Any, Any>>()
         val events = ArrayList<ApprovalEvent>()
         val ids = mapOf<String, Any?>("threadId" to "t1", "turnId" to "u1", "itemId" to "i1", "startedAtMs" to 1)
@@ -24,11 +26,12 @@ class ApprovalAnswerTest {
                 override fun notify(event: ApprovalEvent) { events.add(event) }
             },
             object : BufferState { override fun isDirty(fsPath: String) = false },
-            { listOf(root) },
+            { roots.toList() },
             object : FileSystemReader {
                 override fun readText(path: String): String? = "a\nb\n"
-                override fun realpath(path: String): String? = path
-                override fun isSymlink(path: String) = false
+                override fun realpath(path: String): String? =
+                    links.entries.firstOrNull { path == it.key || path.startsWith(it.key + "/") }?.let { it.value + path.removePrefix(it.key) } ?: path
+                override fun isSymlink(path: String) = path in links
             },
         )
 
@@ -36,6 +39,9 @@ class ApprovalAnswerTest {
             c.handleServerMessage(mapOf("id" to 7, "method" to method, "params" to ids + params))
             return card()
         }
+
+        /** The server says where the thread works. */
+        fun worksIn(cwd: String) = c.handleServerMessage(mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to "t1", "cwd" to cwd))))
 
         fun card(): PendingApproval = (c.pendingCommandApprovals() + c.pendingFileApprovals()).single()
 
@@ -561,7 +567,7 @@ class ApprovalAnswerTest {
         for (method in listOf(command, fileChange)) {
             val rig = Rig()
             rig.changes(listOf(change("a.txt", update())))
-            assertTrue("Reason:  " in cardLines(rig.ask(method, mapOf("command" to "ls").filter { method == command } + ("reason" to " "))), method)
+            assertTrue("Reason: \\u{20}" in cardLines(rig.ask(method, mapOf("command" to "ls").filter { method == command } + ("reason" to " "))), method)
         }
     }
 
@@ -819,5 +825,224 @@ class ApprovalAnswerTest {
         val lines = cardLines(rig.card())
         assertTrue(lines.none { it.startsWith("Reason: ") }, "$lines")
         assertAccepts(false, rig, "protocol")
+    }
+
+    // ── what was shown is what is answered ────────────────────────────────────────────────────
+
+    /** A change shown in one state of the disk and the thread; `move` makes it another file, though nothing of the request changed. */
+    private class Shown(val name: String, val kind: Map<String, Any?>, val move: Rig.() -> Unit, val path: String = "a.txt")
+
+    private val shownThenMoved get() = listOf(
+        Shown("the file", update(), { worksIn("/work/p/two") }),
+        Shown("only the target of a move", update("move_path" to "b.txt"), { worksIn("/work/p/two") }, "/work/p/one/a.txt"),
+        Shown("only the file that moves", update("move_path" to "/work/p/b.txt"), { worksIn("/work/p/two") }),
+        Shown("out of the project", update(), { links = mapOf("/work/p/one" to "/etc") }),
+        Shown("a folder that became a link", update(), { links = mapOf("/work/p/one" to "/work/p/two") }),
+        Shown("the target's folder became a link", update("move_path" to "new/b.txt"), { links = mapOf("/work/p/one/new" to "/work/p/two") }),
+    )
+
+    private fun shown(case: Shown) = Rig().apply {
+        worksIn("/work/p/one")
+        changes(listOf(change(case.path, case.kind)))
+        ask(fileChange, emptyMap())
+    }
+
+    @Test fun aWindowAnswersOnlyForTheFilesItShowed() {
+        for (case in shownThenMoved) {
+            val rig = shown(case)
+            val old = rig.c.preview("t1", "u1", "i1")!!
+            assertTrue(old.acceptOffered, case.name)
+            case.move(rig)
+            assertFalse(old.acceptOffered, case.name)
+            for (decision in listOf("accept", "acceptForSession", "decline")) {
+                assertEquals("staleDiff", (rig.c.answerFromDiff(old, decision) as AnswerResult.Lost).reason, "${case.name}: $decision")
+            }
+            assertEquals(emptyList(), rig.sent, case.name)
+        }
+    }
+
+    @Test fun aWindowOpenedAfterTheMoveAcceptsAndTheOldOneIsGoodAgainWhenItsFilesAreBack() {
+        val rig = shown(shownThenMoved.first())
+        val old = rig.c.preview("t1", "u1", "i1")!!
+        rig.worksIn("/work/p/one")
+        assertTrue(old.acceptOffered, "the same folder said again")
+        rig.worksIn("/work/p/two")
+        val now = rig.c.preview("t1", "u1", "i1")!!
+        assertEquals("Change: two/a.txt", (now.view as ApprovalCoordinator.DiffView.Files).files.single().operation)
+        assertTrue(now.acceptOffered)
+        assertFalse(old.acceptOffered)
+        rig.worksIn("/work/p/one")
+        assertFalse(now.acceptOffered)
+        assertTrue(old.acceptOffered)
+        assertTrue(rig.c.answerFromDiff(old, "accept") is AnswerResult.Won)
+        assertEquals(listOf<Pair<Any, Any>>(7 to "accept"), rig.sent)
+    }
+
+    @Test fun aCardAcceptsOnlyTheFilesItShowedAndIsShownAgainWhenTheyMove() = onEdt {
+        for (case in shownThenMoved) {
+            val rig = shown(case)
+            val old = rig.card()
+            assertFalse(old.acceptDisabled, case.name)
+            case.move(rig)
+            for (decision in listOf("accept", "acceptForSession")) assertTrue(rig.answer(old, decision) is AnswerResult.Lost, "${case.name}: $decision")
+            assertEquals(emptyList(), rig.sent, case.name)
+            assertEquals(rig.card(), (rig.events.last() as ApprovalEvent.Updated).approval, case.name)
+        }
+        val rig = shown(shownThenMoved.first())
+        rig.worksIn("/work/p/two")
+        assertEquals("Change: two/a.txt", cardLines((rig.events.last() as ApprovalEvent.Updated).approval).last())
+        assertAccepts(true, rig, "the new card")
+    }
+
+    /** Two folders of a project can hold a file of the same name: the card reads the same, the file is another. */
+    @Test fun aCardOfTheSameNameInAnotherFolderOfTheProjectIsNotTheSameCard() {
+        val rig = Rig("/work/p", "/work/q")
+        rig.worksIn("/work/p")
+        rig.changes(listOf(change("a.txt", update())))
+        val old = rig.ask(fileChange, emptyMap())
+        rig.worksIn("/work/q")
+        assertEquals(cardLines(old), cardLines(rig.card()))
+        assertEquals("staleCard", (rig.answer(old, "accept") as AnswerResult.Lost).reason)
+        assertTrue(rig.answer(rig.card(), "accept") is AnswerResult.Won)
+    }
+
+    // ── two values never look the same ────────────────────────────────────────────────────────
+
+    /** The value a shown text was written from. `line`: a value on a line of the card's own, where line breaks and tabs are written too. */
+    private fun valueOf(shown: String, line: Boolean = true): String =
+        Regex("\\\\(?:u\\{([0-9a-f]+)\\}|([nt]))").replace(shown) {
+            val (code, letter) = it.destructured
+            when {
+                code.isNotEmpty() -> String(Character.toChars(code.toInt(16)))
+                !line -> it.value
+                else -> if (letter == "n") "\n" else "\t"
+            }
+        }
+
+    /** What an eye makes of a text: blanks at its ends and in a row are one, what a font draws as nothing is not there. */
+    private fun eye(shown: String): String = java.text.Normalizer.normalize(
+        shown.replace(Regex("[\\p{Cf}\\p{Cc}&&[^\\n]]|[\\u034f\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u2800\\u3164\\uffa0\\ufe00-\\ufe0f]"), "")
+            .replace(Regex("[\\p{Z}]+"), " ").trim(' '), java.text.Normalizer.Form.NFC)
+
+    /** Values that an eye, or an older way of writing them out, takes for one another. */
+    private val alike = listOf(
+        "/srv/a\nb" to "/srv/a\\nb", "/srv/a\tb" to "/srv/a\\tb", "/srv/\u202ea" to "/srv/\\u{202e}a", "/srv/a\\\nb" to "/srv/a\\\\nb",
+        "/srv/a\\nb" to "/srv/a\\u{5c}nb", "/srv/a" to "/srv/a ", "/srv/a b" to "/srv/a\u00a0b", "/srv/a b" to "/srv/a  b", "/srv/ab" to "/srv/a\u00adb",
+        "/srv/ab" to "/srv/a\u200bb", "/srv/ab" to "/srv/a\ufe0fb", "/srv/ab" to "/srv/a\u2800b", "/srv/ab" to "/srv/a\udb40\udc41b", "/srv/\u00e9" to "/srv/e\u0301",
+        "/srv/\u00c5" to "/srv/\u212b", "/srv/\u1ea1\u0302" to "/srv/\u1ead", "/srv/a" to " /srv/a", "/srv/a\ud800" to "/srv/a\ud801",
+    )
+
+    /** The one value of a request on its card: where it stands, the request that carries it, and the text of its line. */
+    private class Field(val name: String, val ask: Rig.(String) -> Unit, val label: String)
+
+    private val fields get() = listOf(
+        Field("cwd", { ask(command, mapOf("command" to "ls", "cwd" to it)) }, "Working directory: "),
+        Field("reason", { ask(command, mapOf("command" to "ls", "reason" to it)) }, "Reason: "),
+        Field("environment", { ask(command, mapOf("command" to "ls", "environmentId" to it)) }, "Environment: "),
+        Field("grantRoot", { changes(listOf(change("a.txt", update()))); ask(fileChange, mapOf("grantRoot" to it)) }, "Grant write access to: "),
+        Field("read", { ask(command, permits(mapOf("read" to listOf(it)))) }, "May read: "),
+        Field("write", { ask(command, permits(mapOf("write" to listOf(it)))) }, "May write: "),
+        Field("entry", { ask(command, permits(mapOf("entries" to listOf(mapOf("path" to at(it), "access" to "write"))))) }, "May write: "),
+        Field("subpath", { ask(command, permits(mapOf("entries" to listOf(mapOf("path" to special("project_roots", it), "access" to "read"))))) }, "May read: the project's folders, "),
+        Field("file", { changes(listOf(change("/work/p/x" + it, update()))); ask(fileChange, emptyMap()) }, "Change: x"),
+        Field("new name", { changes(listOf(change("a.txt", update("move_path" to "/work/p/x" + it)))); ask(fileChange, emptyMap()) }, "Move to: x"),
+    )
+
+    @Test fun oneValueInARequestOfItsOwnReadsAsNoOtherValue() = onEdt {
+        for (field in fields) for ((a, b) in alike) {
+            val shown = listOf(a, b).map { value ->
+                val rig = Rig()
+                field.ask(rig, value)
+                val name = "${field.name}: ${Json.stringify(value)}"
+                val line = cardLines(rig.card()).singleOrNull { it.startsWith(field.label) } ?: error("$name: ${cardLines(rig.card())}")
+                assertEquals(value, valueOf(line.removePrefix(field.label)), name)
+                assertAccepts(true, rig, name)
+                line
+            }
+            assertTrue(eye(shown[0]) != eye(shown[1]), "${field.name}: $shown")
+        }
+    }
+
+    @Test fun oneCommandReadsAsNoOtherCommand() = onEdt {
+        for ((a, b) in alike + listOf("ls\ta" to "ls a", "ls a" to "ls a \n", "ls \nb" to "ls\nb")) {
+            val shown = listOf(a, b).map { value ->
+                val rig = Rig()
+                rig.ask(command, mapOf("command" to value))
+                val text = areasOf(ApprovalCard(rig.card()) {}).single(::isCommand).text
+                assertEquals(value, valueOf(text, line = false))
+                assertAccepts(true, rig, value)
+                text
+            }
+            // Blanks in a row are seen in the frame, whose letters are all of one width.
+            if (b != "/srv/a  b") assertTrue(eye(shown[0]) != eye(shown[1]), "$shown")
+        }
+    }
+
+    @Test fun aPlaceIsNotTakenForAPlaceOfAnotherKind() = onEdt {
+        for ((path, other) in listOf(
+            "/srv (pattern)" to glob("/srv"), "the whole disk" to special("root"), "the system's own files" to special("minimal"),
+            "the project's folders" to special("project_roots"), "the project's folders, docs" to special("project_roots", "docs"),
+            "the temporary folder (\$TMPDIR)" to special("tmpdir"),
+        )) {
+            val shown = listOf(at(path), other).map { place ->
+                val rig = Rig()
+                rig.ask(command, permits(mapOf("entries" to listOf(mapOf("path" to place, "access" to "write")))))
+                assertAccepts(true, rig, path).lines().last()
+            }
+            assertTrue(shown[0] != shown[1], "$shown")
+            assertEquals(path, valueOf(shown[0].removePrefix("May write: ")))
+            assertFalse('\\' in shown[1], "$shown")
+        }
+    }
+
+    @Test fun anOrdinaryValueIsShownAsItIs() = onEdt {
+        val rig = Rig()
+        val plain = "/srv/My files/\u00e9t\u00e9 (1), \u4e2d\u6587 \u0939\u093f\u0928\u094d\u0926\u0940 \ud83d\ude00.txt"
+        rig.ask(command, mapOf("command" to "if a; then\n    echo '\\n' \\\\x\nfi", "cwd" to plain, "reason" to "\\\\server\\share"))
+        assertEquals(
+            listOf("Ragon requests command approval", "\u27e6if a; then\n    echo '\\n' \\\\x\nfi\u27e7", "Working directory: $plain", "Reason: \\\\server\\share"),
+            cardLines(rig.card()),
+        )
+    }
+
+    @Test fun theTitleOfAWindowNamesNoOtherFile() {
+        fun title(waits: Boolean, path: String, kind: Map<String, Any?>): String {
+            val rig = Rig()
+            rig.changes(listOf(change(path, kind)))
+            if (waits) rig.ask(fileChange, emptyMap())
+            val preview = rig.c.preview("t1", "u1", "i1")!!
+            return preview.title((preview.view as ApprovalCoordinator.DiffView.Files).files.single())
+        }
+        for (waits in listOf(true, false)) {
+            assertEquals(if (waits) "Change: a\\nb.txt" else "a\\nb.txt", title(waits, "a\nb.txt", update()))
+            assertTrue(title(waits, "a\nb.txt", update()) != title(waits, "a\\nb.txt", update()))
+        }
+        val titles = listOf("a" to "b, Move to: c", "a, Move to: b" to "c").map { (from, to) -> title(true, from, update("move_path" to to)) }
+        assertEquals(2, titles.toSet().size, "$titles")
+        assertEquals(titles.map(::valueOf).toSet(), setOf("Move from: a, Move to: b, Move to: c"))
+        assertEquals("Move from: a.txt, Move to: b.txt", title(true, "a.txt", update("move_path" to "b.txt")))
+        // The window of a patch that could not be rebuilt has the bare name.
+        val rig = Rig()
+        rig.changes(listOf(change("a\u202e.txt", update())))
+        assertEquals("a\\u{202e}.txt", rig.c.preview("t1", "u1", "i1")!!.title("a\u202e.txt"))
+    }
+
+    /** A line that is only too long for the card, and one that ends there: drawn at the same width, they differ. */
+    @Test fun aLineBreakIsNotTakenForALineThatWraps() = onEdt {
+        fun drawn(params: Map<String, Any?>, which: (javax.swing.JTextArea) -> Boolean): List<Int> {
+            val rig = Rig()
+            rig.ask(command, params)
+            val area = areasOf(ApprovalCard(rig.card()) {}).single(which)
+            // Wide enough for the first half alone, too narrow for both.
+            area.setSize(area.getFontMetrics(area.font).stringWidth("m".repeat(30)), 200)
+            val image = java.awt.image.BufferedImage(area.width, area.height, java.awt.image.BufferedImage.TYPE_INT_RGB)
+            image.createGraphics().let { area.paint(it); it.dispose() }
+            assertTrue(area.preferredSize.height >= 2 * area.getFontMetrics(area.font).height, area.text)
+            return image.getRGB(0, 0, image.width, image.height, null, 0, image.width).toList()
+        }
+        val (a, b) = "/" + "a".repeat(18) to "/" + "b".repeat(18)
+        assertTrue(drawn(mapOf("command" to "$a $b"), ::isCommand) != drawn(mapOf("command" to "$a\n$b"), ::isCommand), "a command")
+        val places = { text: javax.swing.JTextArea -> text.text.startsWith("May read") }
+        assertTrue(drawn(permits(mapOf("read" to listOf("$a $b"))), places) != drawn(permits(mapOf("read" to listOf(a, b))), places), "places")
     }
 }
