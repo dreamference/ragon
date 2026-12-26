@@ -555,6 +555,30 @@ async fn a_machine_that_node_add_paired_refuses_strangers_and_keeps_its_own_pers
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A pairing survives missing credentials until the node explicitly leaves the cluster.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_web_policy_keeps_a_paired_machine_closed_when_a_record_is_missing() {
+    use ragon_remote_node::primary_pin;
+    for secondary in [false, true] {
+        for missing in [NODE_FILE, TRUST_FILE, "pin"] {
+            let home = scratch(&format!("kept-{secondary}-{missing}"));
+            pair(&home);
+            if !secondary {
+                std::fs::write(home.join(".config/dreamference/node-advertise.json"), "{}").unwrap();
+            }
+            let folder = cluster_certificate::directory(&home);
+            let pin = primary_pin::path(&home);
+            std::fs::write(&pin, format!("Primary-Node: {PRIMARY_ID}\nkey")).unwrap();
+            std::fs::write(folder.join("paired"), "").unwrap();
+            std::fs::remove_file(if missing == "pin" { pin } else { folder.join(missing) }).unwrap();
+            let expected = if missing == "pin" && !secondary { "" } else { PRIMARY_ID };
+            assert_eq!(primary_only::only_primary(&home).as_deref(), Some(expected), "secondary={secondary}, missing={missing}");
+            std::fs::remove_dir_all(home).unwrap();
+        }
+    }
+}
+
 /// A Windows node: its service keeps the pin and the certificate, and pairing changes nothing in the
 /// home of the web server, whose settings name no primary.
 #[test]
