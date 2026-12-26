@@ -575,3 +575,41 @@ fn the_preview_of_a_second_answer_replaces_the_first() {
     send(&mut socket, &format!("{}{}{DONE}", words(" advice"), words(META)));
     assert!(worker.join().unwrap().unwrap().contains("new advice"));
 }
+
+
+fn check_incomplete_reasoning(stream: bool, as_event: bool) {
+    let home = tempfile::tempdir().unwrap();
+    // Only the reason code is public. A peer's diagnostic must never become the notice.
+    let body = r#"{"reason":"incomplete_reasoning","error":"private stage output"}"#;
+    let reply = if as_event {
+        format!("{HEAD}data: {body}\n\n")
+    } else {
+        format!("HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+    };
+    let (url, pair) = replies(vec![reply]);
+    let mut env = env(home.path(), &url, LONG, true);
+    env.stream = stream;
+    let output = hook(&env);
+    assert_eq!(pair.join().unwrap().len(), 1);
+    let log = std::fs::read_to_string(home.path().join("s.log")).unwrap();
+    let message = "The advisor finished reasoning without giving an answer.";
+    assert!(log.contains(message) && !log.contains("private stage output"), "{log}");
+    let notice: Value = serde_json::from_str(&output.expect("a notice")).unwrap();
+    assert_eq!(notice, json!({"systemMessage": message}));
+    assert_eq!(outcome(home.path()), "error");
+}
+
+#[test]
+fn the_hook_explains_unclosed_reasoning_in_a_whole_answer() {
+    check_incomplete_reasoning(false, false);
+}
+
+#[test]
+fn the_stream_client_explains_unclosed_reasoning_in_a_refusal() {
+    check_incomplete_reasoning(true, false);
+}
+
+#[test]
+fn the_stream_client_explains_unclosed_reasoning_after_headers() {
+    check_incomplete_reasoning(true, true);
+}
