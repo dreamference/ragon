@@ -245,12 +245,16 @@ class AccountsInvites:
         return None
 
     def kind_of(self, secret: str) -> str | None:
-        """The kind of the open invite or reset behind a token or short code, or None."""
+        """The kind of the open invite or reset behind a token or short code, or None.
+
+        A reset whose person was removed is no longer open: its password could never be set.
+        """
         digests = (self._hash(secret), self._hash(self.normalize_code(secret)))
         row = self.store.db.execute(
             "SELECT kind FROM invites WHERE (token_hash = ? OR code_hash = ?)"
-            " AND used IS NULL AND revoked IS NULL AND expires > ?",
-            (*digests, self.clock()),
+            " AND used IS NULL AND revoked IS NULL AND expires > ? AND (kind = ? OR EXISTS"
+            " (SELECT 1 FROM users WHERE users.user_id = invites.user_id AND removed IS NULL))",
+            (*digests, self.clock(), KIND_INVITE),
         ).fetchone()
         return None if row is None else str(row["kind"])
 
