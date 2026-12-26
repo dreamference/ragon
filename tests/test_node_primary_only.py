@@ -714,7 +714,10 @@ def test_a_pairing_that_lost_a_file_stays_closed(gate, machine, added, lost):
     assert gate.call(ask("/v1/models"), THIRD)[0] == 403
 
 
-def test_the_primary_that_takes_the_certificate_back_opens_the_machine(machine, added):
+@pytest.mark.parametrize("lost_closed", [False, True])
+def test_the_primary_that_takes_the_certificate_back_opens_the_machine(machine, added, lost_closed):
+    if lost_closed:
+        NodeSettings.write_value("ports_closed", None)
     NodeCertificateReceiver.install("", "")
     assert not NodePrimaryOnly.on() and machine.published == EVERY_INTERFACE
 
