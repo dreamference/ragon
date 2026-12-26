@@ -810,12 +810,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [client]);
 
   /** The link the window was opened with is followed once: a server started again leaves the user where they are. */
-  /** Follows what came from outside the window (a link, Quick Entry, the main process), once the account was read; behind the gate it is refused. */
+  /**
+   * Follows what came from outside the window (a link, Quick Entry, the main process), once the account was read; behind the
+   * gate it is refused and the window stays as it was. `keepDraft`: no dialog is up, but it is not known who is signed in.
+   */
   const whenSignedIn = useRef((follow: () => void, keepDraft?: () => void): void => {
     const go = () => {
       const refused = refusal.current();
       if (!refused) return follow();
-      keepDraft?.();
+      if (refused !== SIGN_IN_FIRST) keepDraft?.();
       notice(refused);
     };
     const asked = firstAccount.current.waiting;
