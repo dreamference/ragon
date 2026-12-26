@@ -8,7 +8,7 @@
   "platforms.any_heading": "أربع منصات للعقد",
   "platforms.any_note": "تشغّل ذاكرة موحدة بسعة 64 GB عقدة ابتدائية، وتشغّل سعة 128 GB عقدة كاملة. على Linux وWindows تُرفض الأجهزة ذات الذاكرة الفعلية 32 GB عند البدء برسالة واضحة بوحدة GiB (استخدم وضع العميل بدلاً منها). أما جهاز Mac بمعالج Apple M5 وذاكرة 32 GB فيمكن مع ذلك تثبيته يدويًا (install.sh --role node) لمحادثة قصيرة واحدة في كل مرة، ويبدأ مع تحذير من قلة الذاكرة، إلا إذا لم يبلّغ macOS عن حجم الذاكرة أو لم تتسع الذاكرة المتاحة ولو لجلسة قصيرة واحدة. تقدّم عقد AMD وApple silicon النصوص والشيفرة فقط وترفض طلبات الصور.",
   "platforms.type0": "NVIDIA DGX Spark (ذاكرة موحدة 128 GB، نظام Linux، نصوص وصور)",
-  "platforms.type1": "جهاز Mac بشريحة Apple silicon (M3 أو أحدث بسعة 48 GB أو أكثر؛ السرعة الكاملة على M5؛ نظام macOS 27.2+)",
+  "platforms.type1": "جهاز Mac بشريحة Apple silicon (M3 أو أحدث بسعة 48 GB أو أكثر؛ ومع M5 يدويًا ابتداءً من 32 GB؛ السرعة الكاملة على M5؛ نظام macOS 27.2+)",
   "platforms.type2": "نظام Windows 11 بمعالج AMD Ryzen AI Max (Strix Halo، بسعة 64 GB أو 128 GB)",
   "platforms.type3": "نظام Linux بمعالج AMD Ryzen AI Max (Strix Halo، بسعة 64 GB أو 128 GB، توزيعة Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark والأجهزة المتوافقة",

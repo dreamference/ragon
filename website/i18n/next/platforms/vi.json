@@ -8,7 +8,7 @@
   "platforms.any_heading": "Bốn nền tảng nút",
   "platforms.any_note": "Bộ nhớ hợp nhất 64 GB chạy nút khởi điểm; 128 GB chạy nút đầy đủ. Trên Linux và Windows, máy vật lý 32 GB bị từ chối ngay khi khởi động kèm thông báo rõ bằng GiB (hãy dùng chế độ trình khách). Mac Apple M5 32 GB vẫn có thể được cài thủ công (install.sh --role node), cho một cuộc trò chuyện ngắn mỗi lần, và khởi động kèm cảnh báo bộ nhớ nhỏ, trừ khi macOS không báo dung lượng bộ nhớ hoặc ngay cả một phiên ngắn cũng không vừa bộ nhớ còn trống. Các nút AMD và Apple silicon chỉ phục vụ văn bản cùng mã nguồn và từ chối yêu cầu hình ảnh.",
   "platforms.type0": "NVIDIA DGX Spark (128 GB bộ nhớ hợp nhất, Linux, đầu vào văn bản và ảnh)",
-  "platforms.type1": "Mac dùng Apple silicon (M3 trở lên với 48 GB trở lên; tốc độ tối đa trên M5; macOS 27.2+)",
+  "platforms.type1": "Mac dùng Apple silicon (M3 trở lên với 48 GB trở lên; trên M5 cài thủ công từ 32 GB; tốc độ tối đa trên M5; macOS 27.2+)",
   "platforms.type2": "Windows 11 trên AMD Ryzen AI Max (Strix Halo, 64 GB hoặc 128 GB)",
   "platforms.type3": "Linux trên AMD Ryzen AI Max (Strix Halo, 64 GB hoặc 128 GB, Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark và các máy tương thích",

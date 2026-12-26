@@ -26,6 +26,8 @@ from typing import Final
 SITE_URL: Final[str] = "https://ragon.dreamference.ai"
 H2_LEVEL: Final[int] = 2
 CODE_TAG: Final[str] = "code"
+# The front-page section whose terminal panels are README's "Terminal agent" block.
+TERMINAL_SECTION = "surfaces"
 MIN_REASON_WORDS: Final[int] = 4
 
 VOID_TAGS: Final[frozenset[str]] = frozenset(
@@ -665,7 +667,8 @@ def _command_lines(blocks: list[str]) -> list[str]:
 def _compare_commands(front: SectionData, readme: SectionData) -> list[str]:
     """Compare the command blocks and terminal panels of one paired section."""
     front_commands, readme_commands = front.commands, readme.commands
-    if front.terminal_commands:
+    # The panels' section is compared by name too: a page that lost every command must not pass.
+    if front.section_id == TERMINAL_SECTION or front.terminal_commands:
         # README shows the panels as one block, each command under a comment saying what it does.
         front_commands = _command_lines(front.commands) + front.terminal_commands
         readme_commands = _command_lines(readme.commands)

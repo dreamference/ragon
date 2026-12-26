@@ -8,7 +8,7 @@
   "platforms.any_heading": "Cuatro plataformas de nodo",
   "platforms.any_note": "64 GB de memoria unificada ejecutan un nodo básico; 128 GB ejecutan un nodo completo. En Linux y Windows, los equipos con 32 GB físicos se rechazan al iniciar con un mensaje claro en GiB (use el modo cliente). Un Mac Apple M5 con 32 GB aún puede instalarse a mano (install.sh --role node), para una conversación corta cada vez, y arranca con una advertencia de poca memoria, salvo que macOS no indique el tamaño de la memoria o ni siquiera una sesión corta quepa en la memoria disponible. Los nodos AMD y Apple silicon sirven solo texto y código y rechazan solicitudes de imagen.",
   "platforms.type0": "NVIDIA DGX Spark (128 GB de memoria unificada, Linux, entrada de texto e imagen)",
-  "platforms.type1": "Mac con Apple silicon (M3 o posterior con 48 GB o más; velocidad máxima con M5; macOS 27.2+)",
+  "platforms.type1": "Mac con Apple silicon (M3 o posterior con 48 GB o más; con M5, a mano desde 32 GB; velocidad máxima con M5; macOS 27.2+)",
   "platforms.type2": "Windows 11 en AMD Ryzen AI Max (Strix Halo, 64 GB o 128 GB)",
   "platforms.type3": "Linux en AMD Ryzen AI Max (Strix Halo, 64 GB o 128 GB, Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark y equipos compatibles",
