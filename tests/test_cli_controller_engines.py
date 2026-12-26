@@ -414,3 +414,14 @@ def test_start_server_without_docker_raises_the_docker_error(monkeypatch):
     monkeypatch.setattr(mgr, "is_docker_available", lambda: False)
     with pytest.raises(DockerUnavailableError):
         mgr.start_server(gate=False)
+
+
+def test_a_vllm_launch_without_docker_raises_the_docker_error(monkeypatch):
+    """Bug #2830: the vLLM fallback of build_launch_command raises the same error type."""
+    from dreamference.vllm_server.docker_unavailable_error import DockerUnavailableError
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    mgr = VLLMServerManager()
+    monkeypatch.setattr(mgr, "is_docker_available", lambda: False)
+    with pytest.raises(DockerUnavailableError):
+        mgr.build_launch_command(model="org/plain-model", engine="vllm", gate=False)
