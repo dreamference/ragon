@@ -3924,11 +3924,16 @@ impl Hub {
                     text.push('\n');
                 }
                 text.push_str(&visible(body));
-                let labels: Vec<String> = question
-                    .get("options")
-                    .and_then(Value::as_array)
-                    .map(|options| options.iter().filter_map(|o| o.get("label").and_then(Value::as_str).map(str::to_string)).collect())
-                    .unwrap_or_default();
+                let labels: Option<Vec<String>> = match &question["options"] {
+                    Value::Null => Some(Vec::new()),
+                    Value::Array(options) => options.iter().map(|option| option["label"].as_str().map(str::to_owned)).collect(),
+                    _ => None,
+                };
+                let Some(labels) = labels else {
+                    agent.respond(id, json!({ "answers": {} }));
+                    self.notice(&chat, TOO_MANY_CHOICES);
+                    return;
+                };
                 if labels.is_empty() && adapter_of(&chat) == "discord" {
                     // Discord cannot collect a typed approval response.
                     agent.respond(id, json!({ "answers": {} }));
@@ -4337,9 +4342,7 @@ impl Hub {
             let refused = matches!(words.trim().to_ascii_lowercase().as_str(), "no" | "decline");
             return Some(if refused { Reply::Decline } else { Reply::Answer(words.trim().to_string()) });
         }
-        // Of more than two choices, a word that is the name of one means that one.
-        let labels = self.cards.get(approval).map(|(_, options)| options.as_slice()).filter(|options| options.len() > 2).unwrap_or_default();
-        let choice = labels.iter().position(|label| label.to_lowercase() == words.trim().to_lowercase()).or_else(|| text_choice(words, pending.replies.len()))?;
+        let choice = text_choice(words, pending.replies.len())?;
         pending.replies.get(choice).cloned()
     }
 
