@@ -604,7 +604,9 @@ def test_a_machine_that_an_earlier_build_left_open_is_closed(machine, added, way
     assert json.loads((machine.state / "node.json").read_text())["follows_name"] == "alpha"
 
 
-def test_a_removed_machine_is_closed_by_no_pairing_any_more(gate, machine, added, monkeypatch, tmp_path):
+def test_a_removed_machine_is_closed_by_no_pairing_any_more(
+    gate, machine, added, monkeypatch, tmp_path
+):
     # The published address and restart belong to the fixture. Inspect that same live sidecar.
     tools = tmp_path / "bin"
     tools.mkdir()
