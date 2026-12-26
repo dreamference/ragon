@@ -2039,6 +2039,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   /** A project made with no folder gets one of its own (Add folder), and the next thread starts there. */
   const addProjectFolder = async (project: Project) => {
+    // The main process makes the folder, so the client's own check would come after it.
+    const refused = refusal.current();
+    if (refused) return notice(refused);
     try {
       const folder = await giveFolder(client, project);
       await loadProjects();
