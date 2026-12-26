@@ -49,6 +49,7 @@ SHIPPED: Final = (
 LAYERS: Final = ("0-23", "24-44")
 SPARE_BYTES: Final = 32 << 20
 LATE_S: Final = 20
+USAGE: Final = 64  # the exit code of the program without options
 RESTORE_LIMIT_S: Final = 2400
 ANSWERED: Final = re.compile(r"^(\S+) (\S+): \d+ prompt tokens, \d+ generated ")
 
@@ -372,6 +373,15 @@ def work(worker: Worker, done: int) -> None:
         finish()
 
 
+def loads() -> bool:
+    """Whether the system can start the program: without options it says how it is used."""
+    try:
+        done = subprocess.run([PROGRAM], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return done.returncode == USAGE
+
+
 def ready(stage: int) -> dict[str, Any]:
     """What spark.py looks at before it takes a lock."""
     box = json.loads((HERE / "spark.json").read_text())["boxes"][stage]
@@ -382,6 +392,7 @@ def ready(stage: int) -> dict[str, Any]:
         },
         "keys": all((HERE / "keys" / n).exists() for n in ("own", "peers")),
         "ckpt": Path(box["ckpt"], "config.json").exists(),
+        "loads": loads(),
         "disk_mb": place.f_bavail * place.f_frsize >> 20,
         "stopped": STOPPED.exists(),
         "time": time.time(),
