@@ -317,17 +317,37 @@ const UNCONFIRMED: &[&str] = &[
 ];
 const UNCONFIRMED_OTHER: &str = "the telemetry export on the node gives the reason";
 
-/// The sentence for the page (#1700): with the node's reason if it is a known one.
-fn unconfirmed_sentence(said: Option<&serde_json::Value>) -> String {
-    let sentence = |why: &str| format!("Air-gap is set to on for this node, but not confirmed: {why}.");
-    let said = said.and_then(serde_json::Value::as_str);
-    let known = UNCONFIRMED.iter().find(|why| said == Some(sentence(why).as_str()));
-    sentence(known.unwrap_or(&UNCONFIRMED_OTHER))
+/// How the node begins each sentence that ends with such a reason (`admin/native_runner.rs`).
+const UNCONFIRMED_STATUS: &str = "Air-gap is set to on for this node, but not confirmed: ";
+const REFUSED_SET: [&str; 2] = [
+    "The air-gap setting is saved, but Air-gap is not confirmed as on: ",
+    "Air-gap is off for this node, but the telemetry export stays held: ",
+];
+
+/// `start` with the reason that `said` gives after it, if that is a known one (#1700).
+fn with_known_reason(start: &str, said: &str) -> String {
+    let why = said.strip_prefix(start).and_then(|why| why.strip_suffix('.'));
+    let why = why.filter(|why| UNCONFIRMED.contains(why)).unwrap_or(UNCONFIRMED_OTHER);
+    format!("{start}{why}.")
+}
+
+/// A refused change says why too. Its other refusals are the node's own fixed sentences.
+fn sanitize_refused_airgap(response: &mut serde_json::Value) {
+    let Some(summary) = response.pointer_mut("/result/summary") else {
+        return;
+    };
+    let said = summary.as_str().unwrap_or_default();
+    if let Some(start) = REFUSED_SET.iter().find(|start| said.starts_with(**start)) {
+        *summary = serde_json::Value::String(with_known_reason(start, said));
+    }
 }
 
 /// Enforces fail-closed non-secret field projection for Admin sidecar and air-gap actions.
 pub fn sanitize_admin_sidecar_response(action: &str, response: &mut serde_json::Value) {
     if response.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+        if action == "airgap.set" {
+            sanitize_refused_airgap(response);
+        }
         return;
     }
     let Some(fields) = response.pointer_mut("/result/fields") else {
@@ -360,12 +380,11 @@ pub fn sanitize_admin_sidecar_response(action: &str, response: &mut serde_json::
                 .or_else(|| fields.get("writable")) // a node of an older release
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
-            // Only where the node itself says both: a set answer has no `configured`.
-            let says = |name: &str, level: &str| {
-                fields.get(name).and_then(serde_json::Value::as_str) == Some(level)
-            };
-            let unconfirmed = (says("level", "off") && says("configured", "on"))
-                .then(|| unconfirmed_sentence(fields.get("unconfirmed")));
+            // By the levels as they go to the page, which offers Off by them. A set answer has no `configured`.
+            let unconfirmed = (action == "airgap.status" && level == "off" && configured == "on").then(|| {
+                let said = fields.get("unconfirmed").and_then(serde_json::Value::as_str);
+                with_known_reason(UNCONFIRMED_STATUS, said.unwrap_or_default())
+            });
             let summary = unconfirmed.clone().unwrap_or(format!("Air-gap is {level} for this node."));
             let last_audit = sanitize_last_audit(fields.get("lastAudit"));
             let items: Vec<serde_json::Value> = fields

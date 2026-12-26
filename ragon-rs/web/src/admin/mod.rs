@@ -4202,6 +4202,10 @@ async fn run(
             // "Not now" and "no answer yet" are not the request's answer: the retry must reach the
             // node, whose own receipt says whether it ran.
             let unanswered = !ok && matches!(result.get("refused").and_then(Value::as_str), Some("conflict" | "busy" | "busy_now"));
+            // Before anybody gets it: the answer, its replay and Ask's ticket.
+            let mut wire = json!({ "ok": ok, "result": result });
+            crate::sidecars::sanitize_admin_sidecar_response(&action, &mut wire);
+            let result = wire["result"].take();
             let summary_text = result.get("summary").and_then(Value::as_str).unwrap_or_default().to_string();
             if let Some((id, _)) = &ask {
                 let ticket_outcome = if ok {
@@ -4223,9 +4227,6 @@ async fn run(
             let mut first = json!({ "ok": ok, "result": result, "risk": risk });
             if ok && action == "dashboard.summary" {
                 project_developer_capability(&mut first);
-            }
-            if ok {
-                crate::sidecars::sanitize_admin_sidecar_response(&action, &mut first);
             }
             if remember {
                 if unanswered {
