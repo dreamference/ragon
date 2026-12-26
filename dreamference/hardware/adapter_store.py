@@ -53,12 +53,32 @@ class AdapterStore:
             file cannot be read.
         """
         try:
-            record = json.loads(cls.path().read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            return cls.read()
+        except ValueError:
             return {}
-        adapters = record.get("adapters") if isinstance(record, dict) else None
-        if not isinstance(adapters, dict):
-            return {}
+
+    @classmethod
+    def read(cls) -> dict[str, dict[str, object]]:
+        """Every installed adapter, refusing a file that is there and cannot be read.
+
+        Returns:
+            dict[str, dict[str, object]]: Name to entry; empty when there is no file yet.
+
+        Raises:
+            ValueError: The file cannot be read or is not an installed set.
+        """
+        path = cls.path()
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            if isinstance(error, FileNotFoundError) and not path.is_symlink():
+                return {}
+            raise ValueError(
+                f"{path} could not be read, so it was not changed ({error})"
+            ) from error
+        if not isinstance(record, dict) or not isinstance(record.get("adapters"), dict):
+            raise ValueError(f"{path} is not an installed set, so it was not changed")
+        adapters = record["adapters"]
         return {name: entry for name, entry in adapters.items() if isinstance(entry, dict)}
 
     @classmethod
@@ -85,7 +105,7 @@ class AdapterStore:
             bool: Whether it was recorded.
         """
         with cls._locked():
-            entries = cls._entries_to_change()
+            entries = cls.read()  # What is written back is what was read, at one look.
             if not replace and str(entry["name"]) in entries:
                 return False
             entries[str(entry["name"])] = entry
@@ -103,7 +123,7 @@ class AdapterStore:
             bool: Whether there was one.
         """
         with cls._locked():
-            entries = cls._entries_to_change()
+            entries = cls.read()  # What is written back is what was read, at one look.
             if entries.pop(name, None) is None:
                 return False
             cls._write(entries)
@@ -147,32 +167,6 @@ class AdapterStore:
                 elif msvcrt is not None:
                     handle.seek(0)
                     msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-
-    @classmethod
-    def _entries_to_change(cls) -> dict[str, dict[str, object]]:
-        """The installed set about to be rewritten, refusing a file that cannot be read.
-
-        `entries()` reads such a file as empty, and rewriting that would forget every adapter it
-        records.
-
-        Returns:
-            dict[str, dict[str, object]]: Name to entry; empty when there is no file yet.
-
-        Raises:
-            ValueError: When the file exists but is not an installed set.
-        """
-        path = cls.path()
-        if not path.exists():
-            return {}
-        try:
-            record = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
-            raise ValueError(
-                f"{path} could not be read, so it was not changed ({error})"
-            ) from error
-        if not isinstance(record, dict) or not isinstance(record.get("adapters"), dict):
-            raise ValueError(f"{path} is not an installed set, so it was not changed")
-        return cls.entries()
 
     @classmethod
     def _write(cls, entries: dict[str, dict[str, object]]) -> None:

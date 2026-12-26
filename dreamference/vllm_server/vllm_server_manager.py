@@ -67,6 +67,7 @@ from dreamference.vllm_server.vllm_server_status import VLLMServerStatus
 if TYPE_CHECKING:
     import urllib.request
 
+    from dreamference.vllm_server.adapter_start import AdapterStart
     from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
 
 _T = TypeVar("_T")
@@ -1000,7 +1001,7 @@ class VLLMServerManager:
         # max_num_batched_tokens.
         docker_image: str | None = None,
         gate: bool = False,
-        serve_adapters: bool | Path = True,
+        serve_adapters: "bool | AdapterStart" = True,
         engine: str | None = None,
         ragon_sessions: int | None = None,
         no_draft: bool = False,
@@ -1049,9 +1050,9 @@ class VLLMServerManager:
             gate (bool): The model gate owns `port` (`ModelGate`): the engine listens on loopback
                 at the internal port instead, so nothing reaches it but through the gate. The
                 container is still named after `port`.
-            serve_adapters (bool): Serve the installed adapters (only behind the gate, and only
-                with no API key of the caller's: the engine's key is the gate's). False when
-                `server start` could not prepare what serving them needs.
+            serve_adapters (bool | AdapterStart): What `server start` prepared for this launch; True
+                takes the installed adapters (the drift check), False none. Only behind the gate,
+                and only with no API key of the caller's: the engine's key is the gate's.
             engine (str | None): The engine to serve the model with (`server start --engine`,
                 `server_engine` in the config); None is the model's default recipe's.
             ragon_sessions (int | None): Fewer ragon-serve sessions than the recipe's, when `start_server`
@@ -1178,17 +1179,13 @@ class VLLMServerManager:
             from dreamference.vllm_server.adapter_serving import AdapterServing
 
             adapter_args: list[str] = []
-            library = None
             if gate and serve_adapters:
-                library = AdapterServing.library_for(serve_adapters, port)
+                start = AdapterServing.for_launch(model, port, serve_adapters)
                 adapter_args = AdapterServing.ragon_args(
-                    model,
-                    recipe,
-                    AdapterServing.adapters_for(model, port, serve_adapters),
-                    library,
+                    model, recipe, start.adapters, start.library, start.key
                 )
-            if adapter_args:
-                cmd.extend(AdapterServing.library_mounts(library))
+                if adapter_args:
+                    cmd.extend(AdapterServing.library_mounts(start.library))
             cmd.append(docker_image)
             cmd.extend(
                 RagonServeLaunchBuilder.server_args(
@@ -1214,11 +1211,10 @@ class VLLMServerManager:
             # installed for this model, so the launch line is otherwise unchanged.
             from dreamference.vllm_server.adapter_serving import AdapterServing
 
-            adapters = (
-                AdapterServing.adapters_for(model, port, serve_adapters)
-                if gate and serve_adapters and not api_key
-                else []
+            start = AdapterServing.for_launch(
+                model, port, serve_adapters if gate and not api_key else False, own_library=False
             )
+            adapters = start.adapters
             cmd = self._docker_run_prefix(
                 port,
                 gpu_memory_utilization,
@@ -1251,7 +1247,7 @@ class VLLMServerManager:
                     host=engine_host,
                 )
             )
-            cmd.extend(AdapterServing.server_args(recipe, adapters))
+            cmd.extend(AdapterServing.server_args(recipe, adapters, start.key))
             return cmd
 
         base_args: list[str] = [
@@ -3017,7 +3013,7 @@ class VLLMServerManager:
         self,
         launch: dict[str, Any],
         overrides: dict[str, Any],
-        serve_adapters: bool | Path,
+        serve_adapters: "AdapterStart",
         gate: bool,
         background: bool,
     ) -> subprocess.Popen[str] | None:
@@ -3036,9 +3032,7 @@ class VLLMServerManager:
         from dreamference.vllm_server.adapter_serving import AdapterServing
 
         cmd = HostMountSources.ensure(
-            self.build_launch_command(
-                **launch, gate=gate, serve_adapters=AdapterServing.launch_answer(serve_adapters)
-            )
+            self.build_launch_command(**launch, gate=gate, serve_adapters=serve_adapters)
         )
         if TELEMETRY_FLAG not in cmd and telemetry_enabled():
             _say(
@@ -3120,7 +3114,7 @@ class VLLMServerManager:
         revision: str | None,
         gate: bool,
         background: bool,
-        prepared: bool | Path,
+        prepared: "AdapterStart",
     ) -> subprocess.Popen[str] | None:
         """Replaces the old engine of the port with a new one; what `start_server` ends with.
 
@@ -3149,6 +3143,7 @@ class VLLMServerManager:
             if in_docker:
                 recorded = self._replace_old_engine(container_name, port)
                 replaced = True
+                AdapterServing.confirm(prepared, port)
                 AdapterServing.sweep_libraries(prepared)
                 cmd = self._take_public_port(cmd, launch, revision, gate)
             _say(f"🚀 Starting GB10 vLLM Server: {' '.join(cmd)}")
