@@ -1863,3 +1863,4 @@
 /scripts/qa/windows_drafter_trial.sh @dreamference/quality
 /tests/test_windows_drafter_artifact.py @dreamference/quality
 /tests/test_node_service_file_lock.py @dreamference/nodes
+/tests/test_web_wire_json_visitors.py @dreamference/security
