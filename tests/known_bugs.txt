@@ -4,6 +4,7 @@
 # The fix removes its line together with the mark. tests/test_known_bugs.py checks both ways.
 1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_with_the_time_limit
 1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_without_the_time_limit
+3813 tests/test_ragon_commands_built.py::test_completion_offers_ragons_own_commands
 3830 tests/test_ragon_cloud_attempts.py::test_cloud_status_prints_the_state_the_task_is_in
 3825 ragon-rs/src/compat_keys.rs::the_help_names_reload_skills
 3862 ragon-rs/web/tests/admin.rs::the_feedback_route_answers_every_upload_not_only_the_accounts_first_page
