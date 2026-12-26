@@ -111,8 +111,11 @@ impl Place {
         own: &Path,
         trusted: fn(&Path) -> Result<()>,
     ) -> Result<KeptBy> {
-        // <generations>/<generation>/client/ragon
-        let Some(generations) = own.ancestors().nth(3) else {
+        // <generations>/<generation>/client/ragon, and node/bin/ragon.exe on a Windows node.
+        let folder = own.parent();
+        let part = folder.filter(|folder| !folder.ends_with("node/bin"));
+        let part = part.or_else(|| folder?.parent());
+        let Some(generations) = part.and_then(|part| part.parent()?.parent()) else {
             return Ok(KeptBy::Nobody);
         };
         let Ok(user) = generations.strip_prefix(&folders.generations) else {
