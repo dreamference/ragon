@@ -131,6 +131,58 @@ impl Sandbox {
         runtime.join("ragon-airgapped").join(THREAD)
     }
 
+    /// On Windows `on` is refused unless the elevated sandbox is selected and set up, and its set-up
+    /// needs an administrator. First the refusal is checked in this home, which has none; then the
+    /// home gets what the set-up leaves for Codex to check: the choice and the two records.
+    /// No command runs in these cases, so nothing here stands for the sandbox's own enforcement.
+    #[cfg(windows)]
+    fn set_up_windows_sandbox(&self) {
+        for text in ["on", "default on"] {
+            let said = self.slash(text);
+            assert!(
+                said.starts_with("Airgapped not changed: no Windows sandbox is set up"),
+                "{text}: {said}"
+            );
+            assert!(!self.session_file().exists() && !self.seal_file().exists());
+            assert!(!self.config().exists(), "{text} wrote the default");
+        }
+        let home = self.home().join(".ragon");
+        let version = codex_windows_sandbox::SETUP_VERSION;
+        let user = |name: &str| format!(r#"{{"username":"{name}","password":""}}"#);
+        let (offline, online) = ("stand-in-offline", "stand-in-online");
+        for (file, text) in [
+            (
+                "config.toml",
+                "[windows]\nsandbox = \"elevated\"\n".to_string(),
+            ),
+            (
+                ".sandbox/setup_marker.json",
+                format!(
+                    r#"{{"version":{version},"offline_username":"{offline}","online_username":"{online}"}}"#
+                ),
+            ),
+            (
+                ".sandbox-secrets/sandbox_users.json",
+                format!(
+                    r#"{{"version":{version},"offline":{},"online":{}}}"#,
+                    user(offline),
+                    user(online)
+                ),
+            ),
+        ] {
+            let path = home.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        assert!(
+            ragon_launcher::airgapped::windows_sandbox_set_up(&home),
+            "Codex does not take the stand-in for a set-up sandbox"
+        );
+    }
+
+    #[cfg(not(windows))]
+    fn set_up_windows_sandbox(&self) {}
+
     fn write_config(&self, text: &str) {
         std::fs::create_dir_all(self.config().parent().unwrap()).unwrap();
         std::fs::write(self.config(), text).unwrap();
@@ -310,6 +362,7 @@ fn json_sealed_by() {
         return;
     }
     let b = Sandbox::new();
+    b.set_up_windows_sandbox();
     b.write_config("ragon_airgapped = \"off\"\n");
     let out = b
         .command(&["--airgapped-session", THREAD], &b.work())
@@ -348,6 +401,7 @@ fn slash_on_and_off() {
         return;
     }
     let b = Sandbox::new();
+    b.set_up_windows_sandbox();
     let said = b.slash("on");
     assert!(
         said.starts_with(
@@ -393,12 +447,13 @@ fn slash_status() {
         );
         assert!(
             said.contains(
-                "Change: /airgapped on (this session) or /airgapped default on (new sessions)."
+                "Change: ragon airgapped default <level>, then restart ragon (on macOS the level is set when ragon starts)."
             ),
             "{said}"
         );
         return;
     }
+    b.set_up_windows_sandbox();
     b.slash("on");
     let said = b.slash("");
     let lines: Vec<&str> = said.lines().collect();
@@ -441,6 +496,7 @@ fn slash_status() {
 
 fn slash_default() {
     let b = Sandbox::new();
+    b.set_up_windows_sandbox();
     b.write_config("model = \"keep-me\"\n\n[tables]\nkey = 1\n");
     let said = b.slash("default on");
     assert!(
