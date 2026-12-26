@@ -3125,8 +3125,9 @@ async fn status_names_the_thread_whether_it_answers_and_the_air_gap() {
 #[tokio::test]
 async fn whoami_and_sessions_say_that_this_node_has_no_accounts() {
     let mut rig = rig("no-accounts", default_script(), false, |_| {});
+    let said = "This node has no accounts: everyone paired with this bot talks to it as its owner.";
     for command in ["/whoami", "/sessions"] {
         rig.inbound.send(text("matrix:!s:x", command)).unwrap();
-        assert_eq!(next(&mut rig.matrix).await, Outbound::Notice { chat: "matrix:!s:x".into(), text: ragon_chat::bindings::NO_ACCOUNTS.into() }, "{command}");
+        assert_eq!(next(&mut rig.matrix).await, Outbound::Notice { chat: "matrix:!s:x".into(), text: said.into() }, "{command}");
     }
 }

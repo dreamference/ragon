@@ -11,10 +11,11 @@ use ragon_chat::bindings::Bindings;
 use ragon_chat::cli::Environment;
 use ragon_chat::cli::run_cli;
 use ragon_chat::grouplog;
+use ragon_chat::hooks;
+use ragon_chat::hooks::HooksConfig;
 use ragon_chat::kakao::KakaoConfig;
 use ragon_chat::relay_client::ClientConfig;
 use ragon_chat::relay_client::Endpoint;
-use ragon_chat::relay_client::SENTENCE;
 use ragon_chat::store::WecomConfig;
 
 const CHILD_HOME: &str = "RAGON_TEST_OPERATOR_HOME";
@@ -55,7 +56,9 @@ impl Home {
         child
             .args(["child_runs_the_command", "--exact", "--nocapture", "--test-threads=1"])
             .env(CHILD_HOME, self.0.path())
-            .env(CHILD_ARGS, words.join("\n"));
+            .env(CHILD_ARGS, words.join("\n"))
+            // Where a Windows node's service keeps its role: the machine's own must not reach the test.
+            .env("ProgramData", self.0.path().join("ProgramData"));
         child
     }
 
@@ -146,23 +149,23 @@ fn kakao_pair_users_remove_and_off_work_on_the_saved_setup() {
 
 #[test]
 fn kakao_relay_status_says_whether_the_shared_relay_is_on_and_who_reads() {
-    let home = Home::new();
     let status = |home: &Home| {
         let (code, shown) = home.run(&["kakao", "relay", "status"]);
         assert_eq!(code, 0, "{shown}");
-        assert!(shown.contains(SENTENCE), "who reads the messages is not said: {shown}");
+        let who_reads = "The shared relay run by the Ragon project reads your KakaoTalk messages and the answers while it passes them on. \
+                         It stores none of them. Use your own relay box to keep them from it.";
+        assert!(shown.contains(who_reads), "who reads the messages is not said: {shown}");
         shown
     };
-    assert!(status(&home).contains("The shared relay is off."));
+    assert!(status(&Home::new()).contains("The shared relay is off."));
 
     // A node with a relay box of its own uses no shared relay.
-    std::fs::write(
-        home.0.path().join(".config/dreamference/config.toml"),
-        "[features]\nmessenger_groups = true\n[chat]\nhooks_host = \"box.example.org\"\n",
-    )
-    .unwrap();
-    assert!(status(&home).contains("The shared relay is off."));
+    let own = Home::new();
+    install_relay_box(own.0.path());
+    assert!(HooksConfig::load(own.0.path()).is_some(), "the fixture is not a relay box the product loads");
+    assert!(status(&own).contains("The shared relay is off."));
 
+    let home = Home::new();
     ClientConfig {
         endpoint: Endpoint { url: "wss://relay.example.org:443".into(), domain: "relay.example.org".into() },
         name: "quiet-name".into(),
@@ -174,6 +177,22 @@ fn kakao_relay_status_says_whether_the_shared_relay_is_on_and_who_reads() {
     let shown = status(&home);
     assert!(shown.contains("The shared relay is on (name quiet-name, relay.example.org)."), "{shown}");
     assert!(!shown.contains("relay-token") && !shown.contains("0123456789abcdef"), "a secret was printed: {shown}");
+}
+
+/// The files of a relay box of one's own, as the listener's loader reads them.
+fn install_relay_box(home: &Path) {
+    let folder = hooks::folder(home);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(hooks::SETTINGS_FILE), r#"{"enabled":true,"port":3110,"name":"box.example.org"}"#).unwrap();
+    std::fs::write(folder.join(hooks::CERT_FILE), "").unwrap();
+    std::fs::write(folder.join(hooks::KEY_FILE), "").unwrap();
+    let secret = folder.join(hooks::SECRET_FILE);
+    std::fs::write(&secret, "a".repeat(43)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
 }
 
 #[test]
