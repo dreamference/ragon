@@ -10,6 +10,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from dreamference.admin.local_reads import AdminLocalReads
 from dreamference.admin.result_adapters import AdminResultAdapters
 from dreamference.admin.runner import AdminRunner
 from dreamference.cli.dreamference_cli_controller import main
+from dreamference.cli.monitor_command import MonitorCommand
 from dreamference.context_engine import ContextEngine
 from dreamference.forge.forge_repositories import ForgeRepositories
 from dreamference.forge.forge_settings import ForgeSettings
@@ -122,6 +124,8 @@ def test_the_node_has_a_list_for_every_picker(monkeypatch, tmp_path, action, fie
     """An action whose list the node cannot name would refuse every value (#4098)."""
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(AdminAccounts, "lists", lambda _self: {})
+    # Whether this machine has a monitor, and what it says of a home without one, is not asked here.
+    monkeypatch.setattr(MonitorCommand, "executable", lambda: None)
     lists = AdminRunner._picker_lists(action, None, {field: ABSENT})
     assert source in lists, f"{action}: nothing on the node answers `{source}`"
     spec = catalogue.load_catalogue()["actions"][action]["inputs"]
@@ -291,10 +295,14 @@ def test_a_picked_repository_that_cannot_be_copied_starts_no_run(forge_repositor
 
 
 def _kept(home: Path) -> dict[str, bytes | None]:
-    """What the node keeps of the Forge and of training runs, and what lies in the temporary folder."""
-    folders = (home / ".local/share/dreamference", home / "scratch")
-    paths = [path for folder in folders for path in folder.rglob("*")]
-    return {str(path): path.read_bytes() if path.is_file() else None for path in paths}
+    """Everything on the node but the Forge's own data and the lock that every action takes."""
+    lock = home / ".local/state/dreamference/admin-jobs"
+    apart = {home / "source", lock, *lock.parents}
+    return {
+        str(path): path.read_bytes() if path.is_file() else None
+        for path in home.rglob("*")
+        if path not in apart and home / "source" not in path.parents and lock not in path.parents
+    }
 
 
 def test_a_dry_run_on_a_forge_repository_leaves_its_checkout_alone(
@@ -381,9 +389,7 @@ def _choices(name: str) -> dict[str, Any]:
 )
 def test_a_read_that_failed_is_no_empty_list(node, monkeypatch, name, read, reason):
     """The read says itself that it failed; the list said nothing of it (#4273)."""
-    monkeypatch.setattr(
-        "dreamference.cli.monitor_command.MonitorCommand.executable", lambda: "monitor"
-    )
+    monkeypatch.setattr(MonitorCommand, "executable", lambda: "monitor")
     monkeypatch.setattr(AdminRunner, read, lambda _inputs: {"fields": {"items": []}})
     assert _choices(name)["fields"]["items"] == []
     monkeypatch.setattr(
@@ -394,6 +400,13 @@ def test_a_read_that_failed_is_no_empty_list(node, monkeypatch, name, read, reas
 
 
 def test_certificates_that_cannot_be_read_are_no_empty_list(node, monkeypatch):
+    rows = [{"service": name} for name in ("web", "forge", "accounts")]
+    monkeypatch.setattr(
+        AdminRunner, "_read_projected_certificates", lambda: (OWN, False, None, rows)
+    )
+    assert [item["id"] for item in _choices("cert.list")["fields"]["items"]] == [
+        "web", "forge", "accounts",
+    ]  # fmt: skip
     monkeypatch.setattr(
         AdminRunner,
         "_read_projected_certificates",
@@ -417,6 +430,7 @@ def test_a_forge_that_answers_without_repositories_is_an_empty_list(node, monkey
     assert answer["ok"] is False and "Forge" in answer["summary"], answer
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a symlink needs a privilege on Windows")
 def test_a_diffusion_model_is_still_picked_when_a_model_folder_is_unread(node):
     """The registry offers it, whatever the folders hold."""
     from dreamference.admin.signal_server_actions import AdminSignalServerActions
