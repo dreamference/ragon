@@ -628,3 +628,62 @@ def test_putting_a_record_in_place_keeps_the_mode_of_the_record_it_replaces(tmp_
         os.umask(previous)
     assert (fresh.stat().st_mode & 0o7777) == 0o644
     assert sorted(p.name for p in tmp_path.iterdir()) == ["fresh-record", "install-record"]
+
+
+@pytest.mark.parametrize("mode", [0o400, 0o440, 0o444, 0o600])
+def test_putting_a_record_in_place_replaces_a_read_only_record_and_keeps_its_mode(tmp_path, mode):
+    """Tracker #4327: the new file was given the old mode before it was written; 0400 refused the write."""
+    old = tmp_path / "install-record"
+    old.write_text("old\n", encoding="utf-8")
+    old.chmod(mode)
+    _run_put(old, "new\n")
+    assert old.read_text(encoding="utf-8") == "new\n"
+    assert (old.stat().st_mode & 0o7777) == mode
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["install-record"]
+
+
+def test_putting_a_record_in_place_keeps_the_group_of_the_record_it_replaces(tmp_path):
+    import os
+
+    other = [g for g in os.getgroups() if g != os.getgid()]
+    if not other:
+        pytest.skip("the user has no second group to hand the record to")
+    old = tmp_path / "install-record"
+    old.write_text("old\n", encoding="utf-8")
+    os.chown(old, -1, other[0])
+    _run_put(old, "new\n")
+    assert old.stat().st_gid == other[0]
+
+
+def test_putting_a_record_in_place_does_not_follow_a_link_at_the_record(tmp_path):
+    """Tracker #4327: in a shared folder a link at the record's name must not lend its mode (or content)."""
+    target = tmp_path / "target"
+    target.write_text("theirs\n", encoding="utf-8")
+    target.chmod(0o400)
+    link = tmp_path / "install-record"
+    link.symlink_to(target)
+    _run_put(link, "new\n")
+    assert not link.is_symlink()
+    assert link.read_text(encoding="utf-8") == "new\n"
+    assert (link.stat().st_mode & 0o7777) == 0o644
+    assert target.read_text(encoding="utf-8") == "theirs\n"
+
+
+def test_a_record_that_root_owns_is_read_through_sudo_when_the_installer_runs_as_an_admin(tmp_path):
+    """Tracker #4327: is_record and record_lines read $MAC_RECORD as the user, which a 0600 root record refuses."""
+    import subprocess
+
+    script = INSTALL_SH.read_text(encoding="utf-8")
+    start = script.index("probe() {")
+    end = script.index("RECORD_PUT=")
+    record = tmp_path / "install-record"
+    record.write_text("ragon-install-record\t1\nline\n", encoding="utf-8")
+    seen = tmp_path / "seen"
+    shell = (
+        f"fakesudo() {{ echo \"$1\" >> {seen}; \"$@\"; }}\n{script[start:end]}\n"
+        f'is_record "$1" fakesudo && record_lines "$1" fakesudo\n'
+    )
+    done = subprocess.run(["bash", "-c", shell, "bash", str(record)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == "ragon-install-record\t1\nline\n"
+    assert seen.read_text(encoding="utf-8").split() == ["head", "tail", "cat"]
