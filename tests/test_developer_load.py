@@ -101,6 +101,8 @@ def rig(tmp_path):
         "kit_head": "a" * 40,
         "model": "test",
         "machine": "DGX Spark",
+        "open_utc": time.time() - 120,
+        "close_utc": time.time() + 900,
         "release": "test",
         "corpus_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "meter_id": "socket",
@@ -191,7 +193,7 @@ def test_both_paired_limits_and_contiguous_capacity(monkeypatch, delay, tokens, 
                     "round": r,
                     "level": n,
                     "turn": t,
-                    "pause_s": 0,
+                    "pause_s": 8 if t else 0,
                 }
             )
     result = summarize.seats(rows)
@@ -199,8 +201,8 @@ def test_both_paired_limits_and_contiguous_capacity(monkeypatch, delay, tokens, 
     row = result["levels"][4]["rows"][-1]
     assert row["wait_over_share"] == (0.2 if delay > 1.25 else 0)
     assert row["pace_under_share"] == (0.2 if tokens < 75 else 0)
-    # Four parallel sessions finish twenty timed answers over 42 seconds.
-    assert row["round_total_tok_per_s"] == pytest.approx((1900 + tokens) / 42)
+    # Four parallel sessions finish twenty timed answers over 50 seconds, including the first pause.
+    assert row["round_total_tok_per_s"] == pytest.approx((1900 + tokens) / 50)
 
 
 def test_three_power_windows_and_raw_receipts(endpoint, rig, tmp_path, monkeypatch):
@@ -211,7 +213,7 @@ def test_three_power_windows_and_raw_receipts(endpoint, rig, tmp_path, monkeypat
 
     monkeypatch.setattr(power, "SECONDS", 2)
     monkeypatch.setattr(summarize, "SECONDS", 2)
-    for phase in ["curve", "idle", "one", "several"]:
+    for phase in ["idle", "one", "several", "curve"]:
         monkeypatch.setattr(
             sys, "argv", ["run", phase, *rig, "--server", endpoint, "--meter", endpoint]
         )
@@ -257,5 +259,15 @@ def test_missing_or_late_wall_sample_invalidates_hour(monkeypatch):
     with pytest.raises(ValueError, match="incomplete"):
         summarize.power(rows[:-1], "idle", "meter", [])
     rows[200]["at"] += 0.6
+    rows[200]["utc"] += 0.6
     with pytest.raises(ValueError, match="invalid"):
         summarize.power(rows, "idle", "meter", [])
+
+
+def test_collection_refuses_expired_booking(rig, tmp_path):
+    path = tmp_path / "rig.json"
+    ident = json.loads(path.read_text())
+    path.write_text(json.dumps({**ident, "open_utc": 1, "close_utc": 2}))
+    result = cli(["curve", *rig, "--server", "unused"])
+    assert result.returncode != 0 and "outside booking" in result.stderr
+    assert not (tmp_path / "out/curve").exists()
