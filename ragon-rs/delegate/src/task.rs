@@ -1455,7 +1455,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::exec::RunOutput;
     use crate::lookup::stays_inside;
-    use crate::tools::tests::{link_folder, submodule_spellings};
+    use crate::tools::tests::{link_folder, make_submodule_folders, submodule_spellings};
     use std::cell::RefCell;
 
     /// Real git on a real linked worktree; the test runner, ruff, systemctl and `ragon exec` are
@@ -2231,8 +2231,8 @@ pub(crate) mod tests {
     #[test]
     fn an_ordinary_scope_holds_its_files_however_it_is_written() {
         let (wt, env) = setup("plain-names");
-        submodule_spellings(&wt);
-        link_folder(&wt.join("src"), &wt.join("to-src"));
+        make_submodule_folders(&wt);
+        link("src", wt.join("to-src"));
         for name in [
             ".gitignore",
             ".github/a.md",
@@ -2289,17 +2289,10 @@ pub(crate) mod tests {
             "to-src",
         ];
         for name in names {
-            // A junction is no link git tracks.
-            if cfg!(windows) && name == "to-src" {
-                continue;
-            }
             let mut w = world(&wt);
             w.writes = vec![];
             w.act = Box::new(move |dir| match name {
-                "to-src" => {
-                    let _ = std::fs::remove_file(dir.join(name));
-                    link_folder(Path::new("a b"), &dir.join(name));
-                }
+                "to-src" => link("a b", dir.join(name)),
                 _ => put(dir, name, "y\n"),
             });
             let mut q = request(&wt, "T3");
@@ -2319,10 +2312,7 @@ pub(crate) mod tests {
     fn a_task_never_edits_the_test_that_judges_it_however_it_is_named() {
         let (wt, env) = setup("judge-names");
         put(&wt, "tests/unit/test_u.py", "");
-        #[cfg(unix)]
         link("tests", wt.join("checks"));
-        #[cfg(windows)]
-        link_folder(&wt.join("tests"), &wt.join("checks"));
         commit(&wt);
         let mut edited = Vec::new();
         let targets = [

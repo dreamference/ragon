@@ -746,9 +746,7 @@ pub(crate) mod tests {
         Some(name)
     }
 
-    /// Two submodules, `codex` and `third_party/sub`, on disk under `dir`, and spellings of a
-    /// folder in one of them that this system resolves to it.
-    pub(crate) fn submodule_spellings(dir: &Path) -> Vec<String> {
+    pub(crate) fn make_submodule_folders(dir: &Path) {
         std::fs::write(
             dir.join(".gitmodules"),
             "[submodule \"codex\"]\n\tpath = codex\n[submodule \"sub\"]\n\tpath = third_party/sub\n",
@@ -756,6 +754,12 @@ pub(crate) mod tests {
         .unwrap();
         std::fs::create_dir_all(dir.join("codex/codex-rs")).unwrap();
         std::fs::create_dir_all(dir.join("third_party/sub/codex-rs")).unwrap();
+    }
+
+    /// Two submodules, `codex` and `third_party/sub`, on disk under `dir`, and spellings of a
+    /// folder in one of them that this system resolves to it.
+    pub(crate) fn submodule_spellings(dir: &Path) -> Vec<String> {
+        make_submodule_folders(dir);
         link_folder(&dir.join("codex"), &dir.join("way"));
         link_folder(&dir.join("third_party"), &dir.join("parties"));
         let mut all: Vec<String> = [
