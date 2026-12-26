@@ -66,7 +66,7 @@ async function commit(root: string, ref: string): Promise<string | null> {
 /** The Git operation the checkout is in the middle of: `stash push` drops its state, and no bundle carries it. */
 async function unfinished(root: string): Promise<string | null> {
   for (const [marker, operation] of [["MERGE_HEAD", "merge"], ["rebase-merge", "rebase"], ["rebase-apply", "rebase"],
-    ["CHERRY_PICK_HEAD", "cherry-pick"], ["REVERT_HEAD", "revert"], ["sequencer", "cherry-pick or revert"]]) {
+    ["CHERRY_PICK_HEAD", "cherry-pick"], ["REVERT_HEAD", "revert"], ["sequencer", "cherry-pick or revert"], ["BISECT_LOG", "bisect"]]) {
     const file = path.resolve(root, (await git(root, ["rev-parse", "--git-path", marker])).trim());
     if (await fs.stat(file).then(() => true, () => false)) return operation;
   }
@@ -75,6 +75,22 @@ async function unfinished(root: string): Promise<string | null> {
 
 async function branch(root: string): Promise<string | null> {
   return (await git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(() => "")).trim() || null;
+}
+
+/** The commit a chat can be handed off from; throws for a checkout in a state no handoff file carries. */
+async function sendable({ root, folder }: Project): Promise<string> {
+  const operation = await unfinished(root);
+  if (operation) throw new Error(`Finish or abort the ${operation} in this project before handing off.`);
+  const head = await commit(root, "HEAD");
+  if (!head) throw new Error("Commit the initial project files before handing off.");
+  if (folder && (await git(root, ["cat-file", "-t", head + ":" + folder]).catch(() => "")).trim() !== "tree") {
+    throw new Error("Commit the project subfolder before handing off.");
+  }
+  // `S<commit><modified><untracked>` of a submodule's line: what is not in a commit of its own is in no stash here.
+  if (/^[12u] \S+ S.(?:M.|.U) /m.test(await git(root, ["status", "--porcelain=v2", "--untracked-files=normal", "--ignore-submodules=none"]))) {
+    throw new Error("Save pending changes in submodules before handing off.");
+  }
+  return head;
 }
 
 const status = (root: string) => git(root, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]);
@@ -157,6 +173,7 @@ async function stopAndRead(request: Request, threadId: string, source: Project):
   let thread = await read();
   const original = await project(thread.cwd);
   if (source.repository !== original.repository || source.folder !== original.folder) throw new Error("This folder is outside the chat's project.");
+  if (thread.ephemeral) throw new Error("This chat has no saved history to hand off.");
   const active = thread.turns.find((turn) => turn.status === "inProgress");
   if (active) {
     await result(request, "turn/interrupt", { threadId, turnId: active.id });
@@ -165,7 +182,7 @@ async function stopAndRead(request: Request, threadId: string, source: Project):
   if (thread.status.type === "active" || thread.turns.some((turn) => turn.status === "inProgress")) {
     throw new Error("The turn is still stopping. Try handing off again once it has stopped.");
   }
-  if (thread.ephemeral || !thread.path) throw new Error("This chat has no saved history to hand off.");
+  if (!thread.path) throw new Error("This chat has no saved history to hand off.");
   return thread;
 }
 
@@ -280,21 +297,14 @@ export async function send(home: string, request: Request, threadId: string, cwd
   if (!saveRelative || (!path.isAbsolute(saveRelative) && saveRelative !== ".." && !saveRelative.startsWith(".." + path.sep))) {
     throw new Error("Save the handoff file outside the project checkout.");
   }
+  // Before the running turn is stopped for nothing, and again for what that turn left behind.
+  await sendable(source);
   const thread = await stopAndRead(request, threadId, source);
   const history = await rollout(home, thread);
   const { root } = source;
-  const operation = await unfinished(root);
-  if (operation) throw new Error(`Finish or abort the ${operation} in this project before handing off.`);
-  const head = await commit(root, "HEAD");
-  if (!head) throw new Error("Commit the initial project files before handing off.");
-  if (source.folder && (await git(root, ["cat-file", "-t", head + ":" + source.folder]).catch(() => "")).trim() !== "tree") {
-    throw new Error("Commit the project subfolder before handing off.");
-  }
+  const head = await sendable(source);
   const name = await branch(root);
   const dirty = await status(root);
-  if (dirty !== await git(root, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty"])) {
-    throw new Error("Save pending changes in submodules before handing off.");
-  }
   const temp = await fs.mkdtemp(path.join(home, "handoff-"));
   const before = await commit(root, "refs/stash");
   const label = "Ragon handoff " + randomUUID();
@@ -429,6 +439,8 @@ export async function receive(home: string, request: Request, cwd: string, file:
     throw new Error("Choose a checkout of the same repository and the same project subfolder.");
   }
   const { root } = destination;
+  const operation = await unfinished(root);
+  if (operation) throw new Error(`Finish or abort the ${operation} in the destination checkout first.`);
   if (await status(root)) throw new Error("Commit or stash the destination checkout's changes first.");
   const previous = await commit(root, "HEAD");
   if (!previous) throw new Error("The destination has no Git commit.");
