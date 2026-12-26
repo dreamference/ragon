@@ -162,6 +162,17 @@ function readBrowserNote(home: string, name: string): Buffer | null {
   }
 }
 
+/** One app-server this app started: its process id, and the name the app gave it. */
+export interface ServerInstance {
+  pid: number;
+  instance: string;
+}
+
+/** The file name of a server's record. */
+export function serverRecordName({ pid }: ServerInstance): string {
+  return `app-server.${pid}.json`;
+}
+
 /**
  * What the app-server with this process id says of browser use: its own record,
  * `$CODEX_HOME/browser/app-server.<pid>.json`, a regular private file owned by the user (never a link
@@ -169,13 +180,13 @@ function readBrowserNote(home: string, name: string): Buffer | null {
  * other windows and the editor start or end changes nothing here. No such record: the composer has no
  * `@Browser` and no thread may switch the browser on.
  */
-export function browserStatusIn(home: string, pid: number | undefined): { switchable: boolean | null; firstRun: unknown } {
+export function browserStatusIn(home: string, server: ServerInstance | null): { switchable: boolean | null; firstRun: unknown } {
   const none = { switchable: null, firstRun: null };
-  const record = pid === undefined ? null : readBrowserNote(home, `app-server.${pid}.json`);
-  if (!record) return none;
+  const record = server && readBrowserNote(home, serverRecordName(server));
+  if (!server || !record) return none;
   try {
     const said = JSON.parse(record.toString("utf8")) as { pid?: unknown; switchable?: unknown; firstRun?: unknown } | null;
-    if (said?.pid !== pid || typeof said?.switchable !== "boolean") return none;
+    if (said?.pid !== server.pid || typeof said?.switchable !== "boolean") return none;
     return { switchable: said.switchable, firstRun: said.firstRun ?? null };
   } catch {
     return none;
@@ -183,8 +194,8 @@ export function browserStatusIn(home: string, pid: number | undefined): { switch
 }
 
 /** Whether browser use is off only in the user's settings, so one thread may switch it on. */
-export function browserSwitchableIn(home: string, pid: number | undefined): boolean {
-  return browserStatusIn(home, pid).switchable === true;
+export function browserSwitchableIn(home: string, server: ServerInstance | null): boolean {
+  return browserStatusIn(home, server).switchable === true;
 }
 
 /** The policy's view of the Ask folders while one message is vetted, with the prompt composed beforehand. */

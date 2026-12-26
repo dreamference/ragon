@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { FILE_CAP, IMAGE_CAP, INCOGNITO_MARK, cleanFileName, composePrompt, folderOf, forgetIncognito, isFolder, isWorkFolder, linkThread, MessagePrompts, browserStatusIn, browserSwitchableIn, markIncognito, newFolder, sweepIncognito, writeUpload } from "./ask";
+import { FILE_CAP, IMAGE_CAP, INCOGNITO_MARK, cleanFileName, composePrompt, folderOf, forgetIncognito, isFolder, isWorkFolder, linkThread, MessagePrompts, browserStatusIn, browserSwitchableIn, markIncognito, newFolder, serverRecordName, sweepIncognito, writeUpload } from "./ask";
 import type { ForView } from "./api";
 import { samePath } from "./platform";
 import { AppServer } from "./server";
@@ -138,34 +138,37 @@ describe("Ask folders", () => {
   });
 
   const NONE = { switchable: null, firstRun: null };
-  const SAID = { pid: 42, switchable: true, firstRun: { key: "chrome-linux", title: "Browser use is on", lines: ["Ragon found Chrome — it works."] } };
+  /** Two names the app gave to servers it started. */
+  const [ONE, OTHER] = ["1".repeat(32), "2".repeat(32)];
+  const server = (pid: number, instance = ONE) => ({ pid, instance });
+  const SAID = { pid: 42, instance: ONE, switchable: true, firstRun: { key: "chrome-linux", title: "Browser use is on", lines: ["Ragon found Chrome — it works."] } };
   /** The record of one server, as the launcher leaves it. */
-  const recordOf = (home: string, pid: number, said: unknown = { ...SAID, pid }) => {
+  const recordOf = (home: string, pid: number, said: unknown = { ...SAID, pid }, instance = ONE) => {
     fs.mkdirSync(path.join(home, "browser"), { recursive: true, mode: 0o700 });
-    const file = path.join(home, "browser", `app-server.${pid}.json`);
+    const file = path.join(home, "browser", serverRecordName(server(pid, instance)));
     fs.writeFileSync(file, typeof said === "string" ? said : JSON.stringify(said), { mode: 0o600 });
     return file;
   };
 
   it("let @Browser switch browser use on only where the server's record says the user's settings have it off", (context) => {
     const home = scratch("browser");
-    expect(browserSwitchableIn(home, 42)).toBe(false);
+    expect(browserSwitchableIn(home, server(42))).toBe(false);
     fs.mkdirSync(path.join(home, "browser"), { mode: 0o700 });
     const outside = path.join(home, "outside");
     fs.writeFileSync(outside, JSON.stringify(SAID), { mode: 0o600 });
     skipWithoutLinks(context);
-    const link = path.join(home, "browser", "app-server.42.json");
+    const link = path.join(home, "browser", serverRecordName(server(42)));
     fs.symlinkSync(outside, link);
-    expect(browserSwitchableIn(home, 42), "a link is not the launcher's record").toBe(false);
+    expect(browserSwitchableIn(home, server(42)), "a link is not the launcher's record").toBe(false);
     fs.rmSync(link);
     recordOf(home, 42, {});
-    expect(browserSwitchableIn(home, 42)).toBe(false);
+    expect(browserSwitchableIn(home, server(42))).toBe(false);
     recordOf(home, 42, { ...SAID, switchable: false });
-    expect(browserSwitchableIn(home, 42)).toBe(false);
+    expect(browserSwitchableIn(home, server(42))).toBe(false);
     recordOf(home, 42);
-    expect(browserSwitchableIn(home, 41)).toBe(false);
-    expect(browserSwitchableIn(home, undefined)).toBe(false);
-    expect(browserSwitchableIn(home, 42)).toBe(true);
+    expect(browserSwitchableIn(home, server(41))).toBe(false);
+    expect(browserSwitchableIn(home, null)).toBe(false);
+    expect(browserSwitchableIn(home, server(42))).toBe(true);
     expect(new MessagePrompts("", null, false, new Map(), true).browserSwitchable()).toBe(true);
     expect(new MessagePrompts("", null, true, new Map(), true).browserSwitchable(), "never at /airgapped on").toBe(false);
     expect(new MessagePrompts("", null).browserSwitchable()).toBe(false);
@@ -175,36 +178,50 @@ describe("Ask folders", () => {
     const home = scratch("browser-servers");
     recordOf(home, 42);
     recordOf(home, 43, { ...SAID, pid: 43, switchable: false, firstRun: null });
-    expect(browserStatusIn(home, 42)).toEqual({ switchable: true, firstRun: SAID.firstRun });
-    expect(browserStatusIn(home, 43)).toEqual({ switchable: false, firstRun: null });
-    expect(browserStatusIn(home, 44)).toEqual(NONE);
-    fs.renameSync(path.join(home, "browser", "app-server.43.json"), path.join(home, "browser", "app-server.44.json"));
-    expect(browserStatusIn(home, 44), "a record that names another process").toEqual(NONE);
+    expect(browserStatusIn(home, server(42))).toEqual({ switchable: true, firstRun: SAID.firstRun });
+    expect(browserStatusIn(home, server(43))).toEqual({ switchable: false, firstRun: null });
+    expect(browserStatusIn(home, server(44))).toEqual(NONE);
+    fs.renameSync(path.join(home, "browser", serverRecordName(server(43))), path.join(home, "browser", serverRecordName(server(44))));
+    expect(browserStatusIn(home, server(44)), "a record that names another process").toEqual(NONE);
+  });
+
+  it("tells two live servers with the same process id apart", () => {
+    // Two process namespaces, one home (#4384).
+    const home = scratch("browser-namespaces");
+    recordOf(home, 42);
+    recordOf(home, 42, { ...SAID, instance: OTHER, switchable: false, firstRun: null }, OTHER);
+    expect(browserStatusIn(home, server(42))).toEqual({ switchable: true, firstRun: SAID.firstRun });
+    expect(browserStatusIn(home, server(42, OTHER))).toEqual({ switchable: false, firstRun: null });
+    fs.rmSync(path.join(home, "browser", serverRecordName(server(42, OTHER))));
+    expect(browserSwitchableIn(home, server(42))).toBe(true);
+    expect(browserStatusIn(home, server(42, OTHER))).toEqual(NONE);
+    recordOf(home, 42, SAID, OTHER);
+    expect(browserStatusIn(home, server(42, OTHER)), "a record that names another server").toEqual(NONE);
   });
 
   it("offers nothing for a record that is not the launcher's", () => {
     const home = scratch("browser-damaged");
     for (const said of ["", "broken", "null", "42", '{"pid":42}', '{"pid":42,"switchable":"true"}', '{"pid":"42","switchable":true}', '{"switchable":true}']) {
       recordOf(home, 42, said);
-      expect(browserStatusIn(home, 42), said).toEqual(NONE);
+      expect(browserStatusIn(home, server(42)), said).toEqual(NONE);
     }
     recordOf(home, 42, { pid: 42, switchable: false });
-    expect(browserStatusIn(home, 42)).toEqual({ switchable: false, firstRun: null });
+    expect(browserStatusIn(home, server(42))).toEqual({ switchable: false, firstRun: null });
   });
 
   it("bounds the record and refuses a substituted browser folder", () => {
     const home = scratch("browser-status");
     const record = recordOf(home, 42);
-    expect(browserStatusIn(home, 42)).toEqual({ switchable: true, firstRun: SAID.firstRun });
+    expect(browserStatusIn(home, server(42))).toEqual({ switchable: true, firstRun: SAID.firstRun });
     fs.appendFileSync(record, " ".repeat(65536));
-    expect(browserStatusIn(home, 42)).toEqual(NONE);
+    expect(browserStatusIn(home, server(42))).toEqual(NONE);
     recordOf(home, 42);
     const dir = path.join(home, "browser");
     const moved = path.join(home, "moved");
     fs.renameSync(dir, moved);
     fs.symlinkSync(moved, dir, "junction");
-    expect(browserSwitchableIn(home, 42)).toBe(false);
-    expect(browserStatusIn(home, 42)).toEqual(NONE);
+    expect(browserSwitchableIn(home, server(42))).toBe(false);
+    expect(browserStatusIn(home, server(42))).toEqual(NONE);
   });
 
   it.skipIf(process.platform === "win32")("refuses a hard-linked or group-writable record", () => {
@@ -212,14 +229,14 @@ describe("Ask folders", () => {
     const record = recordOf(home, 42);
     const alias = path.join(home, "outside");
     fs.linkSync(record, alias);
-    expect(browserStatusIn(home, 42)).toEqual(NONE);
+    expect(browserStatusIn(home, server(42))).toEqual(NONE);
     fs.unlinkSync(alias);
     fs.chmodSync(record, 0o660);
-    expect(browserStatusIn(home, 42)).toEqual(NONE);
+    expect(browserStatusIn(home, server(42))).toEqual(NONE);
     fs.chmodSync(record, 0o600);
-    expect(browserSwitchableIn(home, 42)).toBe(true);
+    expect(browserSwitchableIn(home, server(42))).toBe(true);
     fs.chmodSync(path.join(home, "browser"), 0o770);
-    expect(browserStatusIn(home, 42)).toEqual(NONE);
+    expect(browserStatusIn(home, server(42))).toEqual(NONE);
   });
 
   it("discards a record that grows or is replaced during its read", () => {
@@ -233,12 +250,12 @@ describe("Ask folders", () => {
         recordOf(home, 42);
         return Reflect.apply(read, fs, args);
       });
-      expect(browserStatusIn(home, 42)).toEqual(NONE);
+      expect(browserStatusIn(home, server(42))).toEqual(NONE);
       spy.mockImplementationOnce((...args: Parameters<typeof read>) => {
         fs.appendFileSync(record, " ".repeat(65536));
         return Reflect.apply(read, fs, args);
       });
-      expect(browserStatusIn(home, 42)).toEqual(NONE);
+      expect(browserStatusIn(home, server(42))).toEqual(NONE);
     } finally {
       spy.mockRestore();
     }
