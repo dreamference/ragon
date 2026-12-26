@@ -56,6 +56,12 @@ class AdvisorLinkServer(ThreadingHTTPServer):
         """The node id of the machine with the other half, for the primary's list."""
         return AdvisorState.read(self._root).peer_node
 
+    @property
+    def peers(self) -> list[str]:
+        """Every other machine of a chain, for the primary's list; empty for a pair."""
+        state = AdvisorState.read(self._root)
+        return list(state.others().values()) if len(state.machines) > 2 else []
+
     def finish_request(self, request: Any, client_address: Any) -> None:  # noqa: ANN401
         """Shake hands in the request's own thread, so a silent caller holds up no other."""
         request.settimeout(HANDSHAKE_S)

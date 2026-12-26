@@ -39,6 +39,8 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         answer: dict = {"data": [{"id": model, "object": "model", "state": state}]}
         if peer := getattr(self.server, "peer", ""):  # at the port of the cluster's primary
             answer["peer"] = peer
+        if peers := getattr(self.server, "peers", []):  # the other stages of a chain
+            answer["peers"] = peers
         self._send(HTTPStatus.OK, answer)
 
     def _request(self) -> tuple[list[dict], int, bool] | None:

@@ -359,6 +359,21 @@ def test_a_new_node_with_a_stale_peers_id_gets_its_first_model(pair, monkeypatch
     assert DoorNodeList.advisors()[OTHER]["peer"] == NODE and sent == [NODE]
 
 
+def test_the_node_check_lists_every_other_stage_of_a_chain_as_a_half_to_leave_alone(pair):
+    """Bug #4074: the third Mac is no ordinary node when it is silent."""
+    cluster, front = pair  # noqa: F811
+    third = "c" * 32
+    machines = [
+        {"name": "mini-a", "node": "", "key": ""},
+        {"name": "mini-b", "node": NODE, "key": "k"},
+        {"name": "mini-c", "node": third, "key": "k"},
+    ]
+    state = {"half": 0, "peer_node": NODE, "machines": machines}
+    (front.link._root / "state.json").write_text(json.dumps(state))
+    NodePoolCheck().look()
+    assert DoorNodeList.advisor_peers() == {NODE, third}
+
+
 def test_an_advisor_that_is_removed_from_the_cluster_leaves_the_list(pair):
     NodePoolCheck().look()
     DoorNodeList.forget(OTHER)

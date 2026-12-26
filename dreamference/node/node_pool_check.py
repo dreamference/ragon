@@ -302,7 +302,8 @@ class NodePoolCheck:
             except (ClusterTlsError, ValueError):
                 continue
             else:
-                DoorNodeList.advisor(node, (host, LINK_PORT), str(said.get("peer") or ""))
+                others = [str(name) for name in said.get("peers") or [] if isinstance(name, str)]
+                DoorNodeList.advisor(node, (host, LINK_PORT), str(said.get("peer") or ""), others)
                 return
         if refused and node in DoorNodeList.advisors():
             DoorNodeList.no_advisor(node)

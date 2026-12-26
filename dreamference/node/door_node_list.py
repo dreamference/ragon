@@ -164,7 +164,9 @@ class DoorNodeList:
         return rows
 
     @classmethod
-    def advisor(cls, node_id: str, place: tuple[str, int], peer: str) -> None:
+    def advisor(
+        cls, node_id: str, place: tuple[str, int], peer: str, peers: list[str] | None = None
+    ) -> None:
         """Write that a paired node answers the advisor's questions, and take it off the nodes.
 
         It gets no model from here any more, also when the advisor is down. What it says of its
@@ -174,12 +176,15 @@ class DoorNodeList:
             node_id: The node. One whose pairing is gone by now gets no row.
             place: The address and the port of its advisor.
             peer: The node id of the machine with the other half; empty when it is not known.
+            peers: Every other machine of a chain of more than two, by node id.
         """
 
         def change(found: dict[str, Any]) -> None:
             if not NodePairing.record_path(node_id).is_file():
                 return
-            row = {"host": place[0], "port": place[1], "peer": peer}
+            row: Row = {"host": place[0], "port": place[1], "peer": peer}
+            if peers:
+                row["peers"] = peers
             found.setdefault("advisors", {})[node_id] = row
             found["nodes"].pop(node_id, None)
             found["new"] = [name for name in found["new"] if name != node_id]
@@ -189,7 +194,11 @@ class DoorNodeList:
     @classmethod
     def advisor_peers(cls) -> set[str]:
         """Return the ids that the advisor machines name as their other half; they may be wrong."""
-        return {str(row["peer"]) for row in cls.advisors().values()}
+        return {
+            str(name)
+            for row in cls.advisors().values()
+            for name in (row["peer"], *row.get("peers", []))
+        }
 
     @classmethod
     def unlist(cls, node_id: str) -> None:
