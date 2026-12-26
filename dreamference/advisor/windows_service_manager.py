@@ -18,6 +18,7 @@ SETUP_ID: Final = re.compile(r"[0-9a-f]{32}")
 _OWN_NAME: Final = re.compile(rf"{DISPLAY_NAME} ({SETUP_ID.pattern})")
 SERVICE_ACCOUNT: Final = rf"NT SERVICE\{SERVICE_NAME}"
 _RUNNING: Final = "Running"
+_START: Final = re.compile(r"[0-9]+ [0-9]+")
 _SERVICE: Final = (
     f"$ErrorActionPreference = 'Stop'; $service = Get-Service -Name '{SERVICE_NAME}'; "
 )
@@ -360,8 +361,18 @@ class WindowsServiceManager:
             if (above / name).is_dir():
                 shutil.rmtree(above / name)
 
-    def process(self) -> int:
-        """The process id of the running service, which every start changes; 0 while it does not run.
+    @staticmethod
+    def since_boot() -> int:
+        """Milliseconds since the machine started, which nobody can correct as they can the wall clock."""
+        ticks = ctypes.WinDLL("kernel32").GetTickCount64  # type: ignore[attr-defined]
+        ticks.restype = ctypes.c_uint64
+        return int(ticks())
+
+    def running_start(self) -> str:
+        """Which start of the service runs, as `this_start` in advisor_stage.rs says it; "" for none.
+
+        It is the process id and the process's creation time in units of 100 ns. Windows gives the id
+        of a process that ended to a later one, but not with the same creation time.
 
         Raises:
             OSError: The service manager did not say.
@@ -370,13 +381,15 @@ class WindowsServiceManager:
             "check health of",
             "$ErrorActionPreference = 'Stop'; $service = Get-CimInstance -ClassName Win32_Service "
             f"-Filter 'Name=''{SERVICE_NAME}'''; "
-            f"if ($service.State -eq '{_RUNNING}') {{ [Console]::WriteLine($service.ProcessId) }} "
-            "else { [Console]::WriteLine(0) }",
+            f"if ($service.State -eq '{_RUNNING}') {{ "
+            "$process = Get-Process -Id $service.ProcessId -ErrorAction SilentlyContinue; "
+            "if ($process) { [Console]::WriteLine('{0} {1}', $process.Id, "
+            "$process.StartTime.ToFileTimeUtc()) } }",
         )
         said = result.stdout.strip()
-        if not said.isdecimal():
-            raise OSError(f"Could not read the process of Windows service {SERVICE_NAME}.")
-        return int(said)
+        if said and not _START.fullmatch(said):
+            raise OSError(f"Could not read the start of Windows service {SERVICE_NAME}.")
+        return said
 
     def _transition(self, operation: str, verb: str, target: str) -> None:
         pending = f"{verb}Pending"

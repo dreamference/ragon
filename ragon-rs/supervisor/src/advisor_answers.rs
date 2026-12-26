@@ -11,7 +11,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use crate::json::{self, Value};
 
@@ -63,9 +63,24 @@ pub fn folder() -> Option<PathBuf> {
     None
 }
 
+/// How long the machine has been on: the clock of [`STATE`], which nobody can correct as they can the
+/// wall clock, and which every program of the box reads alike.
+#[cfg(windows)]
+pub fn since_boot() -> Duration {
+    // SAFETY: the call takes nothing and cannot fail.
+    Duration::from_millis(unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() })
+}
+
+/// No service writes the file elsewhere: only the tests need a clock, within one program.
+#[cfg(not(windows))]
+pub fn since_boot() -> Duration {
+    static BEGAN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    BEGAN.get_or_init(std::time::Instant::now).elapsed()
+}
+
 /// Answers `words` for the node whose key has `tag`; None refuses, as this box offers no half or the
-/// request is none of the four.
-pub fn serve(folder: &Path, words: &[String], tag: &str, now: SystemTime, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
+/// request is none of the four. `now` is [`since_boot`].
+pub fn serve(folder: &Path, words: &[String], tag: &str, now: &dyn Fn() -> Duration, out: &mut dyn Write, err: &mut dyn Write) -> Option<i32> {
     if !is_request(words) {
         return None;
     }
@@ -125,19 +140,19 @@ fn public_key(offer: &Value, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     }
 }
 
-/// What the service said of the stage, unless it is too old or from a clock that was set back.
+/// What the service said of the stage, unless it is too old or of another boot.
 ///
 /// The service writes the file in place, for it may write nothing else in that folder. A reading that
 /// met it half written is made once more.
-pub fn fresh(folder: &Path, now: SystemTime) -> Option<Value> {
+pub fn fresh(folder: &Path, now: &dyn Fn() -> Duration) -> Option<Value> {
     let path = folder.join(PAIR).join(STATE);
     let state = read(&path).or_else(|| {
         std::thread::sleep(Duration::from_millis(50));
         read(&path)
     })?;
-    let now = now.duration_since(UNIX_EPOCH).ok()?.as_secs();
-    let at = state.get("at")?.as_u64()?;
-    (now.abs_diff(at) <= STATE_KEPT.as_secs()).then_some(state)
+    let at = Duration::from_millis(state.get("at")?.as_u64()?);
+    // Asked after the reading: the service may write between the two, and time only goes on.
+    now().checked_sub(at).is_some_and(|age| age <= STATE_KEPT).then_some(state)
 }
 
 fn half(state: &Value) -> Option<u64> {

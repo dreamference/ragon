@@ -35,7 +35,7 @@ from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.state import PEER_RE, AdvisorState
 from dreamference.advisor.store import CHANGED, ModelStore
 from dreamference.advisor.system import TEXT_TARGET
-from dreamference.advisor.windows_pair_files import SERVES, WindowsPairFiles
+from dreamference.advisor.windows_pair_files import SERVES, STARTING, STOPPED, WindowsPairFiles
 from dreamference.advisor.windows_service_manager import LINK_RULE, WindowsServiceManager
 
 WINDOWS_DISABLED: Final = "Enable [features] advisor_windows_pair for Windows Advisor Preview."
@@ -68,7 +68,7 @@ CHAIN_OFF: Final = (
     f"no session asks it. To free its memory: {REMOVE_HINT}"
 )
 KEYS_FAILED: Final = "❌ The pair link keys could not be set up: {error}. Nothing was switched."
-READINGS: Final = 2  # a service that was replaced during a reading is read once more
+READINGS: Final = 2  # a service that was restarted or replaced during a reading is read once more
 STEP_ERRORS = (RuntimeError, OSError, subprocess.SubprocessError)
 
 
@@ -749,16 +749,23 @@ class AdvisorService:
                 if not stage.ours():
                     self.say(f"{self._not_ours(stage)} {WITHOUT_ADVICE}")
                     return 1
-                process = manager.process()
+                start = manager.running_start()
                 whole = InstalledStage(self.env.root, stage.state.program).record()
-                if OwnStage(self.env.root, manager).registered == stage.registered:
-                    pair = WindowsPairFiles(manager)
-                    said = pair.health(stage.state, process) if process else ("", "")
-                    return self._say_windows(stage.state, process != 0, said, whole is not None)
+                pair = WindowsPairFiles(manager)
+                said = pair.health(stage.state, start) if start else (STOPPED, "")
+                # What was read is of one setup and one start only if both are still the same.
+                if (
+                    OwnStage(self.env.root, manager).registered == stage.registered
+                    and manager.running_start() == start
+                ):
+                    return self._say_windows(stage.state, start != "", said, whole is not None)
         except OSError as error:
             self.say(f"❌ {error} {WITHOUT_ADVICE}")
             return 1
-        self.say(f"The Windows Advisor stage was replaced meanwhile. Ask again. {WITHOUT_ADVICE}")
+        self.say(
+            f"The Windows Advisor stage was restarted or replaced meanwhile. Ask again. "
+            f"{WITHOUT_ADVICE}"
+        )
         return 1
 
     def _say_windows(
@@ -795,9 +802,10 @@ class AdvisorService:
             else "ready, and waiting for stage 0",
             "loaded": "loaded, and connecting to the other half",
             "loading": "loading the model",
-            "starting": "starting",
+            STARTING: "starting",
+            STOPPED: "not running",
         }
-        text = words.get(health, "not running")
+        text = words.get(health, "not known")
         return f"{text} ({why})" if why else text
 
     def _windows_remove(self, state: AdvisorState, purge: bool, *, box_held: bool) -> int:

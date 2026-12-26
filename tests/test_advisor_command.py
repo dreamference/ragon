@@ -925,8 +925,13 @@ class FakeWindowsSCM:
         started = json.loads((machine / "link" / "stage.json").read_text("utf-8"))
         said = {name: started[name] for name in ("build", "manifest", "split")}
         said |= {"half": int("--stage 1" in self.image), "state": state, "why": why}
-        said |= {"process": self.process, "at": int(time.time())}
+        said |= {"start": self.start, "at": self.clock}
         path.write_text(json.dumps(said | other))
+
+    @property
+    def start(self) -> str:
+        """What Windows says of the running service's process: no other start has the same two."""
+        return f"{self.process} {self.created}"
 
     def begin(self) -> None:
         """Starts the service anew, as somebody else may do while a command runs."""
@@ -953,7 +958,8 @@ class FakeWindowsSCM:
             asked = {"-Name ImagePath": self.image, ").DisplayName": self.name}
             return "".join(f"{value}\r\n" for name, value in asked.items() if name in script)
         if "Win32_Service" in script:
-            return f"{self.process if self.running else 0}\r\n"
+            assert "StartTime" in script
+            return f"{self.start}\r\n" if self.running else ""
         if "Start-Service" in script and not self.running:
             self.begin()
         if "Stop-Service" in script:
@@ -990,8 +996,9 @@ def windows_scm(env, monkeypatch, tmp_path):
         (node / name).write_bytes(name.encode())
         (node / name).chmod(0o755)
     monkeypatch.setattr(subprocess, "run", scm.run)
-    wall, began = time.time, scm.clock
-    monkeypatch.setattr(time, "time", lambda: wall() + scm.corrected + (scm.clock - began) / 1000)
+    monkeypatch.setattr(WindowsServiceManager, "since_boot", staticmethod(lambda: scm.clock))
+    wall = time.time
+    monkeypatch.setattr(time, "time", lambda: wall() + scm.corrected)
     return scm
 
 
@@ -1882,11 +1889,12 @@ ANOTHER = "not known (it runs another half, program, model or split than setup r
 UNREADABLE = "not known (what it says of itself could not be read)"
 # What a heartbeat says otherwise than the one of the installed half, from this start of its service.
 FOREIGN = {
-    "too old": (lambda scm: {"at": int(time.time()) - 12}, SILENT),
-    "of another boot": (lambda scm: {"at": int(time.time()) + 12}, SILENT),
+    "too old": (lambda scm: {"at": scm.clock - 10_001}, SILENT),
+    "of another boot": (lambda scm: {"at": scm.clock + 1}, SILENT),
     "without a time": (lambda scm: {"at": None}, SILENT),
-    "of another process": (lambda scm: {"process": scm.process - 1}, STARTING),
-    "without a start": (lambda scm: {"process": None}, STARTING),
+    "of another process": (lambda scm: {"start": f"{scm.process - 1} {scm.created}"}, STARTING),
+    "of the id's last owner": (lambda scm: {"start": f"{scm.process} {scm.created - 1}"}, STARTING),
+    "without a start": (lambda scm: {"start": None}, STARTING),
     "of another program": (lambda scm: {"build": "0" * 64}, ANOTHER),
     "of another model": (lambda scm: {"manifest": "0" * 64}, ANOTHER),
     "of another split": (lambda scm: {"split": "7"}, ANOTHER),
@@ -1958,12 +1966,13 @@ def test_windows_status_believes_no_health_from_before_a_restart(
 
 
 @pytest.mark.usefixtures("ids")
-@pytest.mark.parametrize("step", ["before the reading", "after the reading"])
+@pytest.mark.parametrize("before", [True, False], ids=["before the reading", "after it"])
 @pytest.mark.parametrize("then", ["serves", "is silent", "is stopped", "starts once more"])
 def test_windows_status_begins_again_when_the_service_starts_meanwhile(
-    env, windows_scm, half, step, then, monkeypatch, capsys
+    env, windows_scm, before, then, monkeypatch, capsys
 ):
     """What the service manager said, and what the file says, must be of one and the same start."""
+    half = AdvisorState.read(env.root).half
     left = [2 if then == "starts once more" else 1]
     windows_scm.speaks = then in ("serves", "starts once more")
     windows_scm.says = SERVING[half]
@@ -1978,13 +1987,13 @@ def test_windows_status_begins_again_when_the_service_starts_meanwhile(
     record, health = InstalledStage.record, WindowsPairFiles.health
 
     def checked(stage):
-        if step == "before the reading":
+        if before:
             meanwhile()
         return record(stage)
 
     def read(*args):
         said = health(*args)
-        if step == "after the reading":
+        if not before:
             meanwhile()
         return said
 
@@ -2015,6 +2024,19 @@ def test_windows_status_does_not_go_by_the_wall_clock(env, windows_scm, half, co
     capsys.readouterr()
     assert run(env, "status") == 1
     assert _own_line(half, capsys.readouterr().out) == f"Stage {half} on this box: {SILENT}."
+
+
+def test_windows_status_reads_the_clock_after_the_health(env, windows_scm, half, monkeypatch):
+    """A health that the service writes between the two would else be of the future."""
+
+    def since_boot() -> int:
+        now = windows_scm.clock
+        windows_scm.clock += 500
+        windows_scm.tell(SERVING[half])
+        return now
+
+    monkeypatch.setattr(WindowsServiceManager, "since_boot", staticmethod(since_boot))
+    assert run(env, "status") == 0
 
 
 @pytest.mark.parametrize(
@@ -2048,6 +2070,17 @@ def test_windows_status_says_so_when_the_service_does_not_run(env, windows_scm, 
     out = capsys.readouterr().out
     assert "Windows service: unavailable." in out
     assert _own_line(half, out) == f"Stage {half} on this box: not running."
+
+
+@pytest.mark.parametrize("answer", ["4001", "4001 x", "Running", "0"])
+def test_windows_status_refuses_an_answer_that_names_no_start(
+    env, windows_scm, half, answer, monkeypatch, capsys
+):
+    monkeypatch.setattr(FakeWindowsSCM, "start", answer)
+    assert run(env, "status") == 1
+    out = capsys.readouterr().out
+    assert "Could not read the start of Windows service RagonAdvisor." in out
+    assert "on this box" not in out
 
 
 def test_windows_status_reads_a_half_written_health_again(env, windows_scm, half, monkeypatch):
@@ -2475,7 +2508,7 @@ def test_status_does_not_join_two_registrations(
 ):
     """The id was read of one service and its health of the next."""
     assert run(env, *windows_setup) == 0
-    ask, left = WindowsServiceManager.process, [changes]
+    running_start, left = WindowsServiceManager.running_start, [changes]
 
     def replaced(manager):
         if left[0]:
@@ -2485,9 +2518,9 @@ def test_status_does_not_join_two_registrations(
                 state = AdvisorState.read(env.root)
                 state.setup_id = str(left[0]) * 32
                 state.write(env.root)
-        return ask(manager)
+        return running_start(manager)
 
-    monkeypatch.setattr(WindowsServiceManager, "process", replaced)
+    monkeypatch.setattr(WindowsServiceManager, "running_start", replaced)
     capsys.readouterr()
     assert run(env, "status") == 1
     out = capsys.readouterr().out
