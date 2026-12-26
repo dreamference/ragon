@@ -1197,8 +1197,11 @@ pub fn close_state_dir(state_dir: &Path, account: &str) -> Result<(), String> {
     std::fs::create_dir_all(state_dir).map_err(|e| told(e.to_string()))?;
     close_and_look_alone(state_dir, &trusted, || {
         let dir = state_dir.display().to_string();
+        // Asked before the grant: it has Windows take the entries of the folder above anew, and that
+        // one may be closed by now, so who could write here would not show any more.
+        let open = nobody_else_writes(&win::access(state_dir)?.aces, &[SID_SYSTEM, SID_ADMINISTRATORS, &service]).is_err();
         icacls(&[dir.clone(), "/grant".into(), format!("{account}:(OI)(CI)M")])?;
-        if only_the_service_writes(&win::access(state_dir)?.aces, &service).is_err() {
+        if open || only_the_service_writes(&win::access(state_dir)?.aces, &service).is_err() {
             // The administrator's own account only reads there, so it must not own it either.
             icacls(&[dir, "/setowner".into(), format!("*{SID_ADMINISTRATORS}")])?;
             icacls(&state_dir_args(state_dir, account, &installer))?;
