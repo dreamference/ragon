@@ -106,6 +106,7 @@ def served_model() -> str | None:
         _SERVED.append(_served_model())
     return _SERVED[0]
 
+
 # Every test here runs the built `ragon` (and the live ones its model server): the one module that
 # opts out of the suite's offline rule (tests/conftest.py, `installed_binary`).
 pytestmark = pytest.mark.installed_binary
@@ -117,6 +118,8 @@ needs_ragon = pytest.mark.skipif(
     ANOTHER_BUILD is not None or not os.access(RAGON, os.X_OK),
     reason=ANOTHER_BUILD or f"{RAGON} is not built; run `ragon-admin codex build`",
 )
+
+
 def needs_server(test: Callable) -> Callable:
     """Skips the test at run time unless a model server answers (no request at collection)."""
 
@@ -810,7 +813,7 @@ def test_importing_this_module_makes_no_request_to_the_model_service(tmp_path: P
     seen: list[str] = []
 
     class Recorder(http.server.BaseHTTPRequestHandler):
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             seen.append(self.path)
             self.send_response(404)
             self.end_headers()
