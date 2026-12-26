@@ -127,9 +127,10 @@ function unasked(text: string): string[] {
 
 describe("the right to change what is in front", () => {
   it("is taken before anything is waited for, everywhere (#3795, #3874)", () => {
-    const late = Object.entries(sources).filter(([name]) => !name.includes(".test.")).flatMap(([name, text]) => taken(text).late.map((what) => `${name}: ${what}`));
-    expect(late).toEqual([]);
-    expect(taken(sources["./App.tsx"]).all.length).toBeGreaterThan(50);
+    // Each file is read once: App.tsx alone takes most of the time.
+    const found = Object.entries(sources).filter(([name]) => !name.includes(".test.")).map(([name, text]) => ({ name, ...taken(text) }));
+    expect(found.flatMap(({ name, late }) => late.map((what) => `${name}: ${what}`))).toEqual([]);
+    expect(found.find(({ name }) => name === "./App.tsx")!.all.length).toBeGreaterThan(50);
   });
 
   it("is not taken late by a function or a handler that takes it itself", () => {
