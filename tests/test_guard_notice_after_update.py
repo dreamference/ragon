@@ -208,9 +208,29 @@ esac
 # `start_server` itself, the record and the guard's unit are the product's.
 MACHINE = '''"""Imported by every Python of this test's venv; only `ragon-admin` gets the stand-ins."""
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 words = " ".join(sys.orig_argv)
+
+
+def local_only(event, args):
+    """Refuses the network and writes down who asked for it, because the product may hide the error."""
+    if event == "socket.getaddrinfo":
+        host = args[0]
+    elif event == "socket.connect" and isinstance(args[1], tuple):
+        host = args[1][0]
+    else:
+        return
+    host = host.decode() if isinstance(host, bytes) else host
+    if host not in (None, "", "localhost", "::1") and not host.startswith("127."):
+        with (Path.home() / "network.log").open("a") as log:
+            log.write(f"{event} {host}: {words}\\n")
+        raise OSError("this test reaches no network")
+
+
+if "ragon-admin" in words:
+    sys.addaudithook(local_only)
 if "ragon-admin node upgrade" in words:  # It looks for other machines on the real network.
     from dreamference.node.node_browser import NodeBrowser
 
@@ -223,6 +243,7 @@ if "ragon-admin server start" in words:
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as Cli
     from dreamference.hardware import model_disk_check
     from dreamference.hardware.hardware_manager import HardwareManager
+    from dreamference.hardware.release_asset_downloader import ReleaseAssetDownloader
     from dreamference.hardware.hardware_telemetry import HardwareTelemetry
     from dreamference.vllm_server import DEFAULT_VLLM_IMAGE
     from dreamference.vllm_server.adapter_serving import AdapterServing
@@ -239,6 +260,7 @@ if "ragon-admin server start" in words:
     ready = SimpleNamespace(server_ready=True, fatal=None, stop=lambda: None)
     HardwareManager.detect_gb10_hardware = classmethod(lambda cls: box)
     model_disk_check.check_model_disk = lambda model: None
+    ReleaseAssetDownloader.ensure = classmethod(lambda cls, *args: True)  # 1.7 GB otherwise.
     AdapterServing.prepare = classmethod(lambda cls, *args: False)
     ModelGate.start = classmethod(lambda cls, *args: True)
     Server.is_docker_available = lambda self: True
@@ -283,7 +305,9 @@ def old_node(tmp_path, monkeypatch):
     _unit(home)
     (home / "boxes").mkdir(exist_ok=True)
     (home / "boxes" / NAME).write_text(OLD)
-    return home, install
+    yield home, install
+    asked = home / "network.log"
+    assert not asked.exists(), asked.read_text()
 
 
 @pytest.mark.parametrize("way", ["by hand", "sent by the primary"])
