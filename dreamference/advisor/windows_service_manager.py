@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.advisor.registered_stage import RegisteredStage
+from dreamference.advisor.windows_access_list import WindowsAccessList
 
 SERVICE_NAME: Final = "RagonAdvisor"
 DISPLAY_NAME: Final = "Ragon Advisor stage"
@@ -28,7 +29,6 @@ _HOST: Final = Path("bin", "ragon.exe")
 _ENGINE: Final = Path("engine", "ragon-advisor-packed.exe")
 LINK_RULE: Final = "Ragon-Advisor-Link"
 _OWN: Final = "own"
-_CLOSED: Final = ("*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
 _WAIT: Final = "[TimeSpan]::FromSeconds(20)"
 _MISSING: Final = 1060
 _MAX_PATH: Final = 260
@@ -79,18 +79,16 @@ class WindowsServiceManager:
         Raises:
             OSError: The caller is no administrator.
         """
-        from dreamference.node.service_key import set_windows_acl
-
         folder = cls.machine_path()
         folder.mkdir(exist_ok=True)
-        set_windows_acl(folder, administrators_only=True)
+        WindowsAccessList.close(folder)
         return folder
 
-    def folder(self, name: str, *grants: str) -> Path:
-        """A folder in the box's Advisor folder, for administrators, the system and `grants`.
+    def folder(self, name: str, account: str, rights: str) -> Path:
+        """A folder in the box's Advisor folder, for administrators, the system and `account`.
 
         Who may open it is set before the caller writes anything in it. The folder above stays closed
-        to every account that is granted this one: Windows lets it pass through to what it may open.
+        to the account that is granted this one: Windows lets it pass through to what it may open.
 
         Raises:
             OSError: The folder, or the one above, is a link or another account's, or its access
@@ -101,16 +99,8 @@ class WindowsServiceManager:
         folder.mkdir(exist_ok=True)
         for each in (above, folder):
             self._own(each)
-        # What an earlier setup granted goes; what is inherited then is the administrators' alone.
-        self._run("set who may open the files of", "icacls.exe", str(folder), "/reset")
-        granted = [word for grant in (*_CLOSED, *grants) for word in ("/grant:r", grant)]
-        self._run(
-            "set who may open the files of",
-            "icacls.exe",
-            str(folder),
-            "/inheritance:r",
-            *granted,
-        )
+        WindowsAccessList.close(folder)  # what an earlier setup granted goes
+        self._grant(folder, f"{account}:(OI)(CI){rights}")
         return folder
 
     def _own(self, folder: Path) -> None:
@@ -214,13 +204,10 @@ class WindowsServiceManager:
 
     def grant(self, path: Path, rights: str) -> None:
         """Gives the account of the registered service `rights` on one file, beside what it inherits."""
-        self._run(
-            "set who may open the files of",
-            "icacls.exe",
-            str(path),
-            "/grant:r",
-            f"{self.account()}:({rights})",
-        )
+        self._grant(path, f"{self.account()}:({rights})")
+
+    def _grant(self, path: Path, grant: str) -> None:
+        self._run("set who may open the files of", "icacls.exe", str(path), "/grant:r", grant)
 
     def open_link_port(self, engine: Path, port: int) -> None:
         """Lets the other half reach this box's stage: that program on that port, never on a public network."""
@@ -242,30 +229,25 @@ class WindowsServiceManager:
         )
 
     def grant_model_access(self, model_dir: Path) -> None:
-        """Grant the service account inheritable read and execute on the model directory."""
-        self._run(
-            "grant model access to",
-            "icacls.exe",
-            str(model_dir),
-            "/grant:r",
-            f"{self.account()}:(OI)(CI)RX",
-        )
+        """Lets the service's account read the model folder, beside every entry that is there."""
+        try:
+            WindowsAccessList.grant_read(model_dir, self._sid())
+        except OSError as error:
+            raise OSError(f"Could not grant model access to {SERVICE_NAME}: {error}") from error
 
     def _revoke_model_access(self, model_dir: Path) -> None:
-        """Takes that grant back, also when the service is gone.
+        """Takes that one entry back, also when the service is gone.
 
-        `icacls` looks the account up even by its SID, and an account whose service is gone is not
-        found (exit 1332). The access list itself takes the SID as it is.
+        The folder is the user's and stays, and so does what somebody else set there for the same
+        account. Only an entry equal to setup's own cannot be told from it, and goes with it.
         """
         if model_dir.is_dir():
-            name = str(model_dir).replace("'", "''")
-            self._powershell(
-                "revoke model access from",
-                f"$ErrorActionPreference = 'Stop'; $item = Get-Item -Force -LiteralPath '{name}'; "
-                "$access = $item.GetAccessControl('Access'); $access.PurgeAccessRules("
-                f"[Security.Principal.SecurityIdentifier]'{self._sid()}'); "
-                "$item.SetAccessControl($access)",
-            )
+            try:
+                WindowsAccessList.revoke_read(model_dir, self._sid())
+            except OSError as error:
+                raise OSError(
+                    f"Could not revoke model access from {SERVICE_NAME}: {error}"
+                ) from error
 
     def account(self) -> str:
         """The service's own account, as `icacls` takes it while the service is registered.

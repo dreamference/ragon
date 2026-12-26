@@ -59,7 +59,7 @@ class WindowsPairFiles:
             OSError: The folder is not this box's own, or could not be written.
         """
         try:
-            folder = self._manager.folder(PAIR_FOLDER, f"{PAIRED_ACCOUNT}:(OI)(CI)RX")
+            folder = self._manager.folder(PAIR_FOLDER, PAIRED_ACCOUNT, "RX")
         except OSError as error:
             raise OSError(f"{error} {NEEDS_NODE}") from error
         path = folder / OFFER_NAME
@@ -86,8 +86,8 @@ class WindowsPairFiles:
             OSError: A folder is not this box's own, or could not be written.
         """
         account = self._manager.account()
-        folder = self._manager.folder(LINK_FOLDER, f"{account}:(OI)(CI)RX")
-        self._manager.folder(RUN_FOLDER, f"{account}:(OI)(CI)M")
+        folder = self._manager.folder(LINK_FOLDER, account, "RX")
+        self._manager.folder(RUN_FOLDER, account, "M")
         for name, content in self._handed(state, key, peer_key).items():
             (folder / name).write_bytes(content)
 
