@@ -922,6 +922,82 @@ fn a_server_goes_by_the_pairing_of_the_service_that_started_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A speech-to-text service that answers every recording with `text`; its port.
+fn voice_that_says(text: &'static str) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut asked = Vec::new();
+            let mut chunk = [0u8; 4096];
+            // The recording is the last part of the form, whose end has two more dashes.
+            while !asked.ends_with(b"--\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => asked.extend_from_slice(&chunk[..read]),
+                }
+            }
+            let body = format!(r#"{{"text":"{text}"}}"#);
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    port
+}
+
+/// Tracker #2182: the server looked for its sidecars in the folder `node`, whatever the state folder
+/// of its service is called. Each server asks the voice of the service that started it.
+#[test]
+fn a_server_finds_the_sidecars_of_the_service_that_started_it() {
+    use ragon_supervisor::sidecar::{Descriptor, Folders, Policy, Settings, Tier};
+    let dir = scratch("two-voices");
+    let policy = Policy::parse(include_str!("../../supervisor/sidecars/policy.json"), "policy").unwrap();
+    let root = dir.join("root");
+    let services = ["node", "two"];
+    for service in services {
+        let own = root.join(service);
+        std::fs::create_dir_all(&own).unwrap();
+        let card = format!(r#"[{{"id":"voice","state":"running","port":{}}}]"#, voice_that_says(service));
+        std::fs::write(own.join(ragon_supervisor::sidecar_run::STATE), card).unwrap();
+    }
+    let mut wrong = Vec::new();
+    for service in services {
+        let own = root.join(service);
+        // A sidecar of a descriptor, and one that the launcher hands over: its folder is the service's own.
+        for data_root in [&root, &own] {
+            let folders = Folders { install: PathBuf::new(), data_root: data_root.clone(), state: own.clone() };
+            let plan = Descriptor::process("web", &["ragon".into()]).unwrap().plan(&policy, &Settings::default(), Tier::Large, &folders);
+            let mut node = Node::new(&dir, &format!("web-{service}-{}", data_root == &root), None);
+            node.given = ragon_supervisor::sidecar_run::base_env(&plan.unwrap());
+            node.serve("");
+            let code = auth::issue_login_code(&auth::state_dir(&node.home.join(".ragon"))).unwrap();
+            let signed_in = request(node.port, "GET", &format!("/login?code={code}&bridge=1"));
+            let cookie = signed_in.header("set-cookie").expect("a session").split(';').next().unwrap().to_string();
+            let answer = record(node.port, &cookie);
+            if !answer.contains(&format!(r#""text":"{service}""#)) {
+                wrong.push(format!("{service} started it in {data_root:?}: {answer}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Sends a recording to be written down; the whole answer.
+fn record(port: u16, cookie: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    let host = format!("127.0.0.1:{port}");
+    write!(
+        stream,
+        "POST /api/transcribe HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nCookie: {cookie}\r\nContent-Type: audio/webm\r\nConnection: close\r\nContent-Length: 5\r\n\r\nsound"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    let _ = stream.read_to_string(&mut answer);
+    answer
+}
+
 /// The same through the real server: started as a node, or paired while it runs, and unpaired again.
 #[test]
 fn a_real_node_sends_browsers_to_the_primary_and_refuses_programs() {

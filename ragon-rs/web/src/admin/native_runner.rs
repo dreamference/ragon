@@ -3396,7 +3396,9 @@ mod tests {
         const NODE_FIXTURE: &str = "RAGON_TEST_DASHBOARD_TELEGRAM_NODE";
         if let Some(node) = std::env::var_os(NODE_FIXTURE).map(PathBuf::from) {
             let home = node.join("user");
-            let state_path = node.join(crate::node_sidecars::STATE_FILE);
+            // Tracker #2182: the state folder that the supervisor names, whatever it is called.
+            let state = std::env::var_os(ragon_supervisor::sidecar::STATE_DIR_VAR).map_or_else(|| node.join("node"), PathBuf::from);
+            let state_path = state.join("sidecars-state.json");
             let request = json!({"action": "dashboard.summary", "inputs": {}});
             let status = || run_one(&home, &request)["fields"]["bridges"]["telegram"].clone();
             assert_eq!(status(), false);
@@ -3410,21 +3412,28 @@ mod tests {
             return;
         }
 
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("node")).unwrap();
-        std::fs::create_dir(dir.path().join("user")).unwrap();
-        std::fs::create_dir(dir.path().join("secrets")).unwrap();
-        let test = format!("{}::native_dashboard_reports_configured_supervised_telegram",
-            module_path!().split_once("::").unwrap().1);
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &test])
-            .env(NODE_FIXTURE, dir.path())
-            .env(crate::node_sidecars::NODE_DIR_VAR, dir.path())
-            .env("CODEX_HOME", dir.path().join("other-profile"))
-            .output()
-            .unwrap();
-        assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
-            "{}", String::from_utf8_lossy(&output.stdout));
+        // A supervisor from before 0.9.12 does not name its state folder.
+        for named in [None, Some("node"), Some("two")] {
+            let dir = tempfile::tempdir().unwrap();
+            for folder in ["node", "two", "user", "secrets"] {
+                std::fs::create_dir(dir.path().join(folder)).unwrap();
+            }
+            let test = format!("{}::native_dashboard_reports_configured_supervised_telegram",
+                module_path!().split_once("::").unwrap().1);
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", &test])
+                .env(NODE_FIXTURE, dir.path())
+                .env(crate::node_sidecars::NODE_DIR_VAR, dir.path())
+                .env_remove(ragon_supervisor::sidecar::STATE_DIR_VAR)
+                .env("CODEX_HOME", dir.path().join("other-profile"));
+            if let Some(named) = named {
+                command.env(ragon_supervisor::sidecar::STATE_DIR_VAR, dir.path().join(named));
+            }
+            let output = command.output().unwrap();
+            assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{named:?}: {}", String::from_utf8_lossy(&output.stdout));
+        }
     }
 
     #[test]

@@ -214,13 +214,14 @@ pub struct Live {
     pub store_dir: PathBuf,
     pub parent: Option<u32>,
     pub port: u16,
-    node_dir: Option<PathBuf>,
+    /// The supervisor's, which says when the sidecar is ready and at which port.
+    state_dir: Option<PathBuf>,
 }
 
 impl Live {
     pub fn new(ragon: PathBuf, home: PathBuf, parent: Option<u32>) -> Live {
         let store_dir = crate::config::default_data_dir(&home, cfg!(windows)).join("images");
-        Live { ragon, secret_file: home.join("secret"), store_dir, parent, port: SERVICE_PORT, node_dir: None }
+        Live { ragon, secret_file: home.join("secret"), store_dir, parent, port: SERVICE_PORT, state_dir: None }
     }
 
     pub fn from_env(ragon: PathBuf, env: &std::collections::BTreeMap<String, String>, parent: Option<u32>) -> Live {
@@ -228,7 +229,7 @@ impl Live {
         if let Some(port) = crate::config::non_empty(env, crate::config::PORT_ENV).and_then(|v| v.parse().ok()) {
             live.port = port;
         } else {
-            live.node_dir = crate::config::node_dir(env);
+            live.state_dir = crate::config::state_dir(env);
         }
         live
     }
@@ -249,7 +250,7 @@ impl Live {
     }
 
     fn ready_port(&self) -> Option<u16> {
-        if let Some(dir) = &self.node_dir {
+        if let Some(dir) = &self.state_dir {
             return crate::config::sidecar_port(dir, SIDECAR_ID, true);
         }
         let url = format!("http://127.0.0.1:{}/health", self.port);
@@ -367,7 +368,7 @@ mod tests {
     fn cold_search_waits_for_health_then_uses_the_current_port_and_secret() {
         use std::{fs, io::{BufReader, Read}, net::TcpListener};
         let tmp = tempfile::tempdir().unwrap();
-        let state = tmp.path().join(crate::config::STATE_FILE);
+        let state = tmp.path().join("node").join(crate::config::STATE_FILE);
         fs::create_dir(state.parent().unwrap()).unwrap();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -407,7 +408,7 @@ mod tests {
     fn acknowledged_start_has_a_deadline() {
         let tmp = tempfile::tempdir().unwrap();
         let mut live = Live::new(PathBuf::new(), tmp.path().to_owned(), None);
-        live.node_dir = Some(tmp.path().to_owned());
+        live.state_dir = Some(tmp.path().to_owned());
         let (status, reply) = live.search_when_ready(&json!({}), Instant::now(), || true);
         assert_eq!(status, 0);
         assert!(reply["error"].as_str().unwrap().contains("deadline"));

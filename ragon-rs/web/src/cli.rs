@@ -1431,8 +1431,9 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     server.primary.follow(&environment.home);
     crate::admin::runtime::install(&server, &environment.home);
     let supervised = node_dir.is_some();
-    if let Some(dir) = node_dir.clone() {
-        server.set_supervised(dir);
+    if let Some(node_dir) = node_dir.clone() {
+        let state_dir = crate::primary_only::state_folder_in(&node_dir);
+        server.set_supervised(crate::node_sidecars::Supervisor { node_dir, state_dir });
     }
     // The certificate first, then the listeners: a Windows node serving the LAN serves it over
     // HTTPS or not at all, so the supervisor's check never sees a node without it as up.
