@@ -391,9 +391,9 @@ pub(super) async fn command(
     };
     let typed = fields.remove("confirmPhrase");
     let inputs = Value::Object(fields);
-    let lists =
-        super::lists_for_slashes(catalogue, &server.admin.parts(), node, &operation.id, &inputs, caller)
-            .await;
+    let Ok(lists) = super::lists_for_slashes(server, node, &operation.id, &inputs, caller, headers, true).await else {
+        return refuse(StatusCode::FORBIDDEN, "scope_refused");
+    };
     if catalogue
         .vet_inputs(&operation.id, &inputs, &lists)
         .is_err()
@@ -437,7 +437,7 @@ pub(super) async fn command(
         caller,
         headers,
         message.to_string().as_bytes(),
-        Some(&submission),
+        Some((&submission, lists)),
     )
     .await;
     let status = response.status();
