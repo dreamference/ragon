@@ -2,7 +2,9 @@
 // one format at a time, and on X11 the contents go with the program that owns them). So such a case runs
 // only where the clipboard is nobody's (tracker #4185). On Linux that is an X server the harness starts
 // itself, with its own number and authority file: what the environment says about the display it was run
-// from (DISPLAY, XAUTHORITY, a file's name) establishes nothing and is replaced.
+// from (DISPLAY, XAUTHORITY, a file's name) establishes nothing and is replaced. On Windows and macOS there
+// is no such place, so there the case is always skipped; what their Copy buttons hand to the page's clipboard
+// call is checked, with a recorder in its place, by ui/src/PreviewTab.test.tsx and updateNotice.test.tsx.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -75,17 +77,15 @@ async function ownXServer(xvfb: string): Promise<OwnClipboard> {
 }
 
 /** A clipboard that is nobody's, or why there is none to be had here. */
-export async function ownClipboard(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, xvfb = "Xvfb"): Promise<OwnClipboard | string> {
-  if (platform === "linux") {
-    try {
-      return await ownXServer(xvfb);
-    } catch (error) {
-      return `it writes the clipboard and no X server of its own could be started (${xvfb}: ${(error as Error).message})`;
-    }
+export async function ownClipboard(platform: NodeJS.Platform = process.platform, xvfb = "Xvfb"): Promise<OwnClipboard | string> {
+  // Windows and macOS have one clipboard per session, and nothing a test can read proves that the session is
+  // nobody's: the real clipboard is never written there.
+  if (platform !== "linux") return "it writes the real clipboard, which may be yours: it runs on Linux only, in an X server of its own";
+  try {
+    return await ownXServer(xvfb);
+  } catch (error) {
+    return `it writes the clipboard and no X server of its own could be started (${xvfb}: ${(error as Error).message})`;
   }
-  // Windows and macOS have one clipboard per session: only a hosted runner's is nobody's.
-  if (env.GITHUB_ACTIONS === "true" && env.RUNNER_ENVIRONMENT === "github-hosted") return { env: {}, args: [], end: async () => undefined };
-  return "it writes the clipboard, which here may be yours: on this system it runs on a hosted runner only";
 }
 
 /** A clipboard of this run's own for the running case, which is skipped, saying why, where there is none. */

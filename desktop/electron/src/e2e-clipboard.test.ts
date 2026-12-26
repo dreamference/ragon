@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { ownClipboard, type OwnClipboard } from "../e2e/private-clipboard";
 
@@ -22,12 +22,11 @@ function program(name: string, script: string): string {
 
 // A desktop that looks, by its authority file's name, like xvfb-run's, and is not.
 const somebodys = { DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0", XAUTHORITY: "/tmp/xvfb-run.Ab12cd/Xauthority" };
-const hosted = { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" };
 
 describe("the Electron specs and the clipboard", () => {
   it.skipIf(process.platform === "win32")("on Linux takes a display of its own, never the one it was run from", async () => {
     const xvfb = program("Xvfb", 'echo "$@" > "$0.args"; echo 77 >&3; exec sleep 60');
-    const own = (await ownClipboard(somebodys, "linux", xvfb)) as OwnClipboard;
+    const own = (await ownClipboard("linux", xvfb)) as OwnClipboard;
     const authority = own.env.XAUTHORITY!;
     try {
       expect(own.env.DISPLAY).toBe(":77");
@@ -45,18 +44,19 @@ describe("the Electron specs and the clipboard", () => {
   it("on Linux is skipped, with the reason, where no X server can be started", async () => {
     const broken = process.platform === "win32" ? [] : [program("broken", "exit 1")];
     for (const xvfb of [path.join(scratch, "no-such-Xvfb"), ...broken]) {
-      for (const env of [somebodys, hosted]) {
-        expect(await ownClipboard(env, "linux", xvfb), xvfb).toContain("no X server of its own");
-      }
+      expect(await ownClipboard("linux", xvfb), xvfb).toContain("no X server of its own");
     }
   });
 
-  it("on Windows and macOS runs on a hosted runner only", async () => {
-    for (const platform of ["win32", "darwin"] as const) {
-      expect(await ownClipboard(hosted, platform)).toMatchObject({ env: {}, args: [] });
-      for (const env of [{}, somebodys, { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" }]) {
-        expect(typeof (await ownClipboard(env, platform)), JSON.stringify([env, platform])).toBe("string");
+  it("on Windows and macOS is skipped whatever the environment says: runner labels prove nothing", async () => {
+    vi.stubEnv("GITHUB_ACTIONS", "true");
+    vi.stubEnv("RUNNER_ENVIRONMENT", "github-hosted");
+    try {
+      for (const platform of ["win32", "darwin"] as const) {
+        expect(await ownClipboard(platform), platform).toContain("it runs on Linux only");
       }
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
