@@ -15,6 +15,8 @@ use axum::http::header;
 use ragon_web_server::server;
 use ragon_web_server::server::Config;
 use ragon_web_server::server::Server;
+use ragon_web_server::tls::Peer;
+use ragon_web_server::tls::peer_as_socket_addr;
 use serde_json::Value;
 use serde_json::json;
 use tokio::io::AsyncReadExt;
@@ -39,6 +41,8 @@ impl Drop for Node {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
+
+const LAN: &str = "192.0.2.4:3100";
 
 /// A node whose accounts service gives every request this answer.
 async fn node(tag: &str, status: u16, head: &'static str, answer: Value) -> Node {
@@ -68,14 +72,21 @@ async fn node(tag: &str, status: u16, head: &'static str, answer: Value) -> Node
             let _ = stream.write_all(reply.as_bytes()).await;
         }
     });
-    let config = Config { accounts_addr, ..Config::for_test(&dir, dir.join("home"), 3100) };
+    let config = Config { accounts_addr, lan_names: vec!["192.0.2.4".into()], ..Config::for_test(&dir, dir.join("home"), 3100) };
     Node { server: Server::new(config).unwrap(), asked, dir }
 }
 
 impl Node {
-    async fn send(&self, mut request: Request<Body>) -> (StatusCode, HeaderMap, String) {
-        request.extensions_mut().insert(ConnectInfo(SocketAddr::new(PEER.parse().unwrap(), 50000)));
-        let response = server::router(self.server.clone()).oneshot(request).await.unwrap();
+    /// A request of a browser on another machine, over HTTPS.
+    async fn send(&self, request: Request<Body>) -> (StatusCode, HeaderMap, String) {
+        self.send_from(PEER, true, request).await
+    }
+
+    /// A request as the listener hands it over: who connected, and whether over TLS.
+    async fn send_from(&self, peer: &str, tls: bool, mut request: Request<Body>) -> (StatusCode, HeaderMap, String) {
+        request.extensions_mut().insert(ConnectInfo(Peer { address: SocketAddr::new(peer.parse().unwrap(), 50000), interface: None, tls }));
+        let app = server::router(self.server.clone()).layer(axum::middleware::map_request(peer_as_socket_addr));
+        let response = app.oneshot(request).await.unwrap();
         let (parts, body) = response.into_parts();
         let bytes = axum::body::to_bytes(body, 1 << 20).await.unwrap();
         (parts.status, parts.headers, String::from_utf8_lossy(&bytes).into_owned())
@@ -125,10 +136,12 @@ async fn a_person_without_an_account_gets_the_page_in_their_language_and_nothing
 
 #[tokio::test]
 async fn the_service_gets_the_secret_in_the_body_and_the_address_of_the_browser() {
-    let node = node("relay", 200, "", json!({ "username": "bea", "user_id": "u-bea" })).await;
+    let node = node("relay", 200, "", json!({ "kind": "reset", "username": "bea", "user_id": "u-bea" })).await;
     let sent = json!({ "secret": " the-secret ", "username": "bea", "password": " pw ", "role": "admin" });
-    let (status, _, _) = node.post(OPEN, &own(), sent.clone()).await;
+    let (status, _, opened) = node.post(OPEN, &own(), sent.clone()).await;
     assert_eq!(status, StatusCode::OK);
+    // The kind only, whatever else the service said (#3906).
+    assert_eq!(serde_json::from_str::<Value>(&opened).unwrap(), json!({ "kind": "reset" }));
     let (status, _, answer) = node.post(REDEEM, &own(), sent).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(serde_json::from_str::<Value>(&answer).unwrap(), json!({ "username": "bea", "sign_in": true }));
@@ -170,4 +183,87 @@ async fn another_site_cannot_send_a_secret() {
         assert_eq!(node.post(path, "https://elsewhere.example", json!({ "secret": "s" })).await.0, StatusCode::FORBIDDEN);
     }
     assert!(node.asked().is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_the_page_cannot_use_is_refused_and_not_passed_on() {
+    let person = json!({ "username": "bea", "user_id": "u-bea" });
+    let with = |kind: Value| {
+        let mut said = person.clone();
+        said["kind"] = kind;
+        said
+    };
+    for (at, (status, answer)) in [
+        (200, person.clone()),
+        (200, Value::Null),
+        (200, json!(["invite"])),
+        (200, with(json!("admin"))),
+        (200, with(json!("Invite"))),
+        (200, with(json!(["invite"]))),
+        (201, with(json!("invite"))),
+        (302, with(json!("invite"))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let node = node(&format!("open-{at}"), status, "", answer.clone()).await;
+        let (code, _, said) = node.post(OPEN, &own(), json!({ "secret": "s" })).await;
+        assert_eq!(code, StatusCode::BAD_GATEWAY, "{status} {answer}: {said}");
+        assert!(!said.contains("bea") && !said.contains("kind"), "{status} {answer}: {said}");
+    }
+    for (at, answer) in [Value::Null, json!({}), json!({ "username": "bea" }), json!({ "username": 7, "user_id": "u-bea" })].into_iter().enumerate() {
+        let node = node(&format!("redeem-{at}"), 200, "", answer.clone()).await;
+        let (code, _, said) = node.post(REDEEM, &own(), json!({ "secret": "s", "password": "p" })).await;
+        assert_eq!(code, StatusCode::BAD_GATEWAY, "{answer}: {said}");
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_carries_its_reason_and_nobodys_name() {
+    let node = node("refusal", 400, "", json!({ "error": { "code": "invalid_invite", "message": "This link is not valid.", "user": "bea" }, "user_id": "u-bea" })).await;
+    for path in [OPEN, REDEEM] {
+        let (status, _, said) = node.post(path, &own(), json!({ "secret": "s" })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(serde_json::from_str::<Value>(&said).unwrap(), json!({ "error": { "code": "invalid_invite", "message": "This link is not valid." } }));
+    }
+}
+
+#[tokio::test]
+async fn plain_http_from_another_machine_opens_no_page_and_takes_no_secret() {
+    let node = node("plain", 200, "", json!({ "kind": "invite", "username": "bea", "user_id": "u-bea" })).await;
+    let get = |path: &str| Request::builder().uri(path).header(header::HOST, LAN).header(header::ACCEPT_LANGUAGE, "en").body(Body::empty()).unwrap();
+    let post = |path: &str, forwarded: Option<(&str, &str)>| {
+        let mut request = Request::builder().method("POST").uri(path).header(header::HOST, LAN).header(header::ORIGIN, format!("http://{LAN}")).header(header::CONTENT_TYPE, "application/json");
+        if let Some((name, value)) = forwarded {
+            request = request.header("x-forwarded-for", PEER).header(name, value);
+        }
+        request.body(Body::from(json!({ "secret": "the-secret", "username": "bea", "password": "pw" }).to_string())).unwrap()
+    };
+    let (status, _, page) = node.send_from(PEER, false, get("/invite")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{page}");
+    assert!(page.contains("new link") && !page.contains("<form") && !page.contains("<script"), "{page}");
+    assert_eq!(node.send_from(PEER, false, get("/invite.js")).await.0, StatusCode::FORBIDDEN);
+    // A link of before the fragment: the secret leaves the address, then the same sentence.
+    let (status, headers, _) = node.send_from(PEER, false, get("/invite?token=the-secret")).await;
+    assert_eq!((status, headers[header::LOCATION].to_str().unwrap()), (StatusCode::SEE_OTHER, "/invite"));
+    for path in [OPEN, REDEEM] {
+        // A header that the other machine writes itself changes nothing.
+        for forwarded in [None, Some(("x-forwarded-proto", "https"))] {
+            let (status, _, said) = node.send_from(PEER, false, post(path, forwarded)).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{path} {forwarded:?}");
+            assert!(said.contains("not_encrypted"), "{said}");
+        }
+        // A proxy on this machine that took the request over plain HTTP, or does not say.
+        for forwarded in [("x-forwarded-proto", "http"), ("x-real-ip", PEER)] {
+            assert_eq!(node.send_from("127.0.0.1", false, post(path, Some(forwarded))).await.0, StatusCode::FORBIDDEN, "{path} {forwarded:?}");
+        }
+    }
+    assert!(node.asked().is_empty(), "the accounts service got a secret that crossed the network in the clear");
+    // This machine itself, HTTPS from anywhere, and an HTTPS front on this machine.
+    for (peer, tls, forwarded) in [("127.0.0.1", false, None), ("::1", false, None), (PEER, true, None), ("127.0.0.1", false, Some(("x-forwarded-proto", "https")))] {
+        assert_eq!(node.send_from(peer, tls, post(OPEN, forwarded)).await.0, StatusCode::OK, "{peer} {tls} {forwarded:?}");
+        if forwarded.is_none() {
+            assert_eq!(node.send_from(peer, tls, get("/invite")).await.0, StatusCode::OK, "{peer} {tls}");
+        }
+    }
 }

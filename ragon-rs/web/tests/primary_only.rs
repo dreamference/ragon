@@ -313,6 +313,28 @@ fn only_the_primary_serves_the_web_ui_and_the_other_node_sends_browsers_there() 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An invite's or a reset's page takes a secret and a password: its hand-off to the primary goes to
+/// HTTPS or to this machine, never over the network in the clear (tracker #3912).
+#[test]
+fn a_secondary_hands_an_invite_page_on_over_https_only() {
+    for (tag, url, sent) in [
+        ("plain", "http://192.0.2.7:3100", false),
+        ("https", "https://primary.local:3100", true),
+        ("own", "http://127.0.0.1:3100", true),
+    ] {
+        let dir = scratch(&format!("invite-{tag}"));
+        let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"advertise": true, "primary": "{PRIMARY_ID}"}}"#)));
+        secondary.serve(&format!("{PRIMARY_ID}={url}"));
+        let answer = request(secondary.port, "GET", "/invite?token=one-time");
+        let to = format!("{url}/invite");
+        assert_eq!((answer.status, answer.header("location")), if sent { (307, Some(to.as_str())) } else { (403, None) }, "{url}: {}", answer.body);
+        assert!(!answer.body.contains("one-time") && (sent || answer.body.contains("new link")), "{url}: {}", answer.body);
+        assert_eq!(request(secondary.port, "GET", "/signin").status, 307, "{url}: the other pages are handed on as before");
+        drop(secondary);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn a_secondary_whose_primary_cannot_be_found_says_so_in_one_plain_line() {
     let dir = scratch("lost");

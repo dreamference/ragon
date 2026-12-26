@@ -211,6 +211,10 @@ async fn env_with_profile(tag: &str, public_names: &[&str], oversized_chunked: O
         ..Config::for_test(&dir.0, dir.0.join("home"), 3100)
     };
     let server = Server::new(config).unwrap();
+    // The node serves its network over HTTPS (cli.rs says so once the certificate is loaded).
+    if tag != "no-https" {
+        server.set_node_ca_dir(dir.0.join("tls"));
+    }
     let runs: Arc<Mutex<Vec<RunRequest>>> = Arc::default();
     {
         let runs = runs.clone();
@@ -408,6 +412,83 @@ async fn an_admin_uses_the_admin_actions_alike_on_both_listeners() {
         assert_eq!(status, StatusCode::OK, "{side:?} {body}");
     }
     assert_eq!(runs(&env), ran + 2);
+}
+
+/// Answers an invite or a reset as the accounts runner does.
+struct Links(Arc<Mutex<Vec<RunRequest>>>);
+
+impl Runner for Links {
+    fn run(&self, request: RunRequest) -> Boxed<RunAnswer> {
+        self.0.lock().unwrap().push(request);
+        Box::pin(async { RunAnswer::Done { result: json!({ "ok": true, "summary": "done", "once": { "link": "/invite#token=one-time" } }) } })
+    }
+}
+
+fn links(env: &Env) {
+    let runs = env.runs.clone();
+    env.server.admin.set_parts(move |parts| parts.runner = Arc::new(Links(runs)));
+}
+
+fn invite_and_reset(nonce: u32) -> [Spec; 2] {
+    [
+        Spec::run("node.user.invite", json!({ "role": "user", "expires": "1d" }), nonce, ADMIN_TOKEN),
+        Spec::run("node.user.reset", json!({ "name": "member", "handOver": true }), nonce + 1, ADMIN_TOKEN).confirmed().with_step_up(),
+    ]
+}
+
+/// `send`, again after the pause that a danger action's limit names.
+async fn send_waiting(env: &Env, side: Side, spec: &Spec) -> (StatusCode, String) {
+    let (status, body, _) = send(env, side, spec).await;
+    if status != StatusCode::TOO_MANY_REQUESTS {
+        return (status, body);
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(json_of(&body)["retryAfter"].as_u64().unwrap_or(2) + 1)).await;
+    let (status, body, _) = send(env, side, spec).await;
+    (status, body)
+}
+
+/// The link that Admin shows is the node's HTTPS address on its network, from the internet page (whose
+/// visitors must be signed in, #3907) and from a page opened over plain HTTP (#3912) alike.
+#[tokio::test]
+async fn a_link_made_in_admin_is_one_a_person_without_an_account_can_open_over_https() {
+    let env = env("links", &[NAME]).await;
+    links(&env);
+    let label = ragon_web_server::cli::node_label();
+    assert_ne!(label, "ragon-node", "this machine needs a host name");
+    let expected = format!("https://{label}.local:3100/invite#token=one-time");
+    for (nonce, side) in [(1, Side::Lan), (11, Side::Public)] {
+        for spec in invite_and_reset(nonce) {
+            let (status, body) = send_waiting(&env, side, &spec).await;
+            assert_eq!(status, StatusCode::OK, "{side:?} {body}");
+            assert_eq!(json_of(&body)["result"]["once"]["link"], expected.as_str(), "{side:?} {body}");
+        }
+    }
+    // Signed out, the internet page keeps the person out and the link's own server lets them in.
+    assert_eq!(send(&env, Side::Public, &Spec::get("/invite")).await.0, StatusCode::UNAUTHORIZED);
+    let mut request = Request::builder().uri("/invite").header(header::HOST, LAN_HOST).body(Body::empty()).unwrap();
+    let peer = ragon_web_server::tls::Peer { address: "192.168.1.9:50000".parse().unwrap(), interface: None, tls: true };
+    request.extensions_mut().insert(ConnectInfo(peer));
+    let app = lan(&env).layer(axum::middleware::map_request(ragon_web_server::tls::peer_as_socket_addr));
+    assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn admin_makes_no_link_when_the_node_has_no_address_to_give() {
+    let env = env("no-https", &[NAME]).await;
+    links(&env);
+    for (nonce, side) in [(1, Side::Lan), (11, Side::Public)] {
+        for spec in invite_and_reset(nonce) {
+            let (status, body) = send_waiting(&env, side, &spec).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{side:?} {body}");
+            let said = json_of(&body);
+            assert_eq!(said["refused"], "no_link_address", "{body}");
+            assert!(said["error"].as_str().unwrap().contains("HTTPS"), "{body}");
+        }
+    }
+    assert_eq!(runs(&env), 0, "an invite that no one can get was made");
+    // A reset that goes to the person's chat shows the admin no link, so no address is needed.
+    let chat = Spec::run("node.user.reset", json!({ "name": "member", "channel": "0123456789abcdef" }), 21, ADMIN_TOKEN).confirmed().with_step_up();
+    assert_eq!(send_waiting(&env, Side::Lan, &chat).await.0, StatusCode::OK);
 }
 
 #[tokio::test]
