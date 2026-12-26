@@ -253,6 +253,37 @@ describe("the window while nobody is signed in (#4314)", () => {
       expect(await newQuestionDraft()).toBe("");
     });
 
+    it("leaves them as they were when a later reading failed and the dialog stayed up", async () => {
+      account = ANN;
+      await open();
+      await openChat();
+      await write(composer(), "Fix the login page");
+      account = OUT;
+      await accountChanged();
+      await vi.waitFor(() => expect(gate()).not.toBeNull());
+      account = new Error("busy");
+      await accountChanged();
+      await settle();
+      expect(gate()).not.toBeNull();
+      const before = shown();
+      expect(before).toMatchObject({ thread: "thread-1", draft: "Fix the login page" });
+      await news("link", ASK_LINK);
+      await settle();
+      expect(page()).toContain("Sign in first");
+      expect(shown()).toEqual(before);
+      expect(left()).toEqual([]);
+      expect(await newQuestionDraft()).toBe("");
+    });
+
+    it.each([["Quick Entry's question", QUICK_ENTRY], ["a link", ASK_LINK]])("sends and keeps nothing of the one the window was opened with: %s", async (_name, link) => {
+      target = { cwd: null, thread: null, ...link };
+      await open();
+      expect(gate()).not.toBeNull();
+      expect(shown()).toMatchObject({ thread: undefined, draft: "", address: "#work" });
+      expect(left()).toEqual([]);
+      expect(await newQuestionDraft()).toBe("");
+    });
+
     it.each([["Quick Entry's question", QUICK_ENTRY], ["a link", ASK_LINK]])("leaves them as they were when it waited for the first reading: %s", async (_name, link) => {
       let answer: (state: AccountState) => void = () => {};
       account = new Promise<AccountState>((resolve) => { answer = resolve; });
