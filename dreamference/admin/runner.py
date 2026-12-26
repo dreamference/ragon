@@ -275,6 +275,7 @@ _IMAGE_REF_SEPARATORS: Final[tuple[str, str]] = (":", "/")
 PICK: Final[str] = "pick:"
 # Their lists show an ID or a name; the command takes the folder and the host behind it.
 INDEX_ACTION: Final[str] = "index"
+TRAIN_ACTION: Final[str] = "adapter.train"
 # Handlers that print no secret: their jobs keep a log, scrubbed as every other one is. The output of
 # any other handler is thrown away, except a backup's.
 KEPT_OUTPUT: Final[frozenset[str]] = frozenset({HOST_SETUP})
@@ -876,7 +877,7 @@ class AdminRunner:
             else:
                 setattr(namespace, surface, True)
         vars(namespace).update(dict.fromkeys(ALWAYS_ON.get(action, ()), True))
-        for field, value in inputs.items():
+        for field, value in cls._named(action, inputs).items():
             if action == AUDIT_EGRESS and field == AUDIT_SURFACE_FIELD:
                 continue
             option = cls._option(parser, cls._dest(action, field))
@@ -906,6 +907,16 @@ class AdminRunner:
             if folder is None:
                 raise AdminRefusalError(f"`{action}`: {cls._text('no_folder', field='dir')}")
             given["dir"] = str(folder)
+        return given
+
+    @staticmethod
+    def _named(action: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """The inputs with a picked Forge repository named as the training command takes it."""
+        from dreamference.forge.forge_repositories import CHECKOUT_PREFIX
+
+        given = dict(inputs)
+        if action == TRAIN_ACTION and given.get("repo"):
+            given["repo"] = f"{CHECKOUT_PREFIX}{given['repo']}"
         return given
 
     @classmethod
@@ -1015,7 +1026,7 @@ class AdminRunner:
         spec = catalogue.load_catalogue()["actions"][action]["inputs"]
         words = ["ragon-admin", *action.split(".")]
         positional: list[str] = []
-        for field, value in inputs.items():
+        for field, value in cls._named(action, inputs).items():
             if action == AUDIT_EGRESS and field == AUDIT_SURFACE_FIELD:
                 if not isinstance(value, str) or value not in AUDIT_SURFACES:
                     raise AdminRefusalError(

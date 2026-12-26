@@ -11,6 +11,7 @@ history.
 
 import json
 import os
+import re
 import subprocess
 from http import HTTPStatus
 from pathlib import Path
@@ -27,6 +28,12 @@ BRANCHES_AND_TAGS: Final[tuple] = ("refs/heads/*:refs/heads/*", "refs/tags/*:ref
 NEVER_MIRRORED: Final[tuple] = ("archive-pre-rewrite", "memos")
 # Repositories per page of the API's search.
 PAGE_SIZE: Final[int] = 50
+# In front of `owner/name` where a command takes a folder or a repository of this node's Forge.
+CHECKOUT_PREFIX: Final[str] = "forge:"
+# `owner/name` as Forgejo allows it; neither part starts with a dot, so it is safe as a folder.
+FULL_NAME: Final[re.Pattern[str]] = re.compile(
+    r"[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*"
+)
 
 
 class ForgeRepositories:
@@ -357,6 +364,46 @@ class ForgeRepositories:
             )
         except (OSError, subprocess.SubprocessError) as error:
             return subprocess.CompletedProcess(arguments, 127, "", str(error))
+
+    @classmethod
+    def checkout(cls, full_name: str) -> Path:
+        """Return this node's own checkout of a repository, brought to its default branch's head.
+
+        Args:
+            full_name: `owner/name`.
+
+        Returns:
+            Path: The folder with the files, which only this method writes.
+
+        Raises:
+            ValueError: The name is none, or the forge did not hand the repository over.
+        """
+        if not FULL_NAME.fullmatch(full_name):
+            raise ValueError(f"{full_name} is not the name of a Forge repository (owner/name)")
+        folder = ForgeSettings.share_dir() / "checkouts" / full_name.lower()
+        folder.mkdir(parents=True, exist_ok=True)
+        fetch = [
+            *cls.forge_credential_arguments(),
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--prune",
+            cls.forge_url(full_name),
+            "+HEAD:refs/forge/head",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ]
+        for arguments in (
+            ["init", "--quiet"],
+            fetch,
+            ["checkout", "--quiet", "--force", "--detach", "refs/forge/head"],
+        ):
+            done = cls.git(
+                folder, arguments, cls.git_environment(ForgeAccounts.admin_token() or "")
+            )
+            if done.returncode != 0:
+                said = done.stderr.strip()[-400:]
+                raise ValueError(f"could not read {full_name} from this node's Forge: {said}")
+        return folder
 
     @classmethod
     def import_github(

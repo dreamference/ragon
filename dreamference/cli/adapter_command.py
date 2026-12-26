@@ -111,7 +111,11 @@ class AdapterCommand:
             help="Train a LoRA adapter on a repository's own history (stages; --dry-run changes nothing)",
         )
         train.add_argument("name", help="The adapter's name (the run's folder name)")
-        train.add_argument("--repo", required=True, help="The git repository to learn from")
+        train.add_argument(
+            "--repo",
+            required=True,
+            help="The git repository to learn from: a folder, or forge:OWNER/NAME on this node's Forge",
+        )
         train.add_argument("--test-cmd", default=None, help="The repository's test command")
         train.add_argument("--language", default=None, help="The repository's main language")
         train.add_argument(
@@ -447,11 +451,15 @@ class AdapterCommand:
             and the training and hold-out tasks.
         """
         from dreamference.config.airgapped_resolver import AIRGAPPED_OFF, AirgappedResolver
+        from dreamference.forge.forge_repositories import CHECKOUT_PREFIX, ForgeRepositories
 
         try:
             host = cls._trainer_host(args.trainer)
             run = AdapterTrainRun(args.name)
-            repo = Path(args.repo).expanduser()
+            if args.repo.startswith(CHECKOUT_PREFIX):
+                repo = ForgeRepositories.checkout(args.repo.removeprefix(CHECKOUT_PREFIX))
+            else:
+                repo = Path(args.repo).expanduser()
             if not (repo / ".git").exists():
                 raise ValueError(f"{repo} is not a git repository")
         except ValueError as error:
