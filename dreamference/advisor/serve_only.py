@@ -90,8 +90,7 @@ class AdvisorServeOnly:
         """
         if AdvisorState.damaged(self.root):
             raise SystemExit(self._refused(UNREADABLE))
-        if self.on(self.root):
-            self.turn_off()
+        if self.on(self.root) and self.turn_off():
             raise SystemExit(self._refused(NO_SERVER))
 
     def _refused(self, why: str) -> int:
@@ -279,36 +278,44 @@ class AdvisorServeOnly:
                 known[name] = DIFFUSION_LABEL
         return list(dict.fromkeys(known.get(name, name) for name in names))
 
-    def turn_off(self, state: AdvisorState | None = None) -> None:
+    def turn_off(self, state: AdvisorState | None = None) -> bool:
         """Stops what runs beside the advisor model and says so in one line.
 
         A Windows half says nothing: its services are Windows programs, which are not stopped here.
 
         Args:
             state: The record of a setup that holds the lock and writes it again later.
+
+        Returns:
+            bool: False when the half went away meanwhile. Nothing was stopped then: what runs may be
+                what the removal of the half has just started again.
         """
         from dreamference.advisor.link_authorization import LinkAuthorization
 
         if sys.platform == WINDOWS:
-            return
+            return True
         running = self.running()
         if FORGE in running and self.holds_record():
             self.say(f"⚠️  {RECORD_OFF}")
         failed: list[str] = []
         if running:
             with LinkAuthorization.lock(self.root):
+                if state is None and not self.on(self.root):
+                    return False
                 noted = state or AdvisorState.read(self.root)
                 noted.services_off = list(dict.fromkeys([*noted.services_off, *running]))
                 noted.write(
                     self.root
                 )  # before the first stop, so that a stop cut off is undone too
-                failed = self._stop_all(running)
+                failed = self._stop_all(running, noted)
+                noted.write(self.root)
             self._advertise()
         servers = [name for name in running if name.startswith(MODEL_SERVER) and name not in failed]
         if servers:
             self._advertise_stopped()
         off = [*self._labels(servers), *self._off(failed)]
         self.say(f"💡 {ONLY} Off here: {', '.join(off)}. {BACK}")
+        return True
 
     def _off(self, running: list[str]) -> list[str]:
         """What is off here by rule, less what runs all the same. The node API's services are optional."""
@@ -319,42 +326,63 @@ class AdvisorServeOnly:
         still = self._labels(running)
         return [label for label in self._labels(names) if label not in still]
 
-    def _stop_all(self, names: list[str]) -> list[str]:
+    def _stop_all(self, names: list[str], noted: AdvisorState) -> list[str]:
         """Stops each service and returns those that did not stop.
 
         The guard of the model servers goes at the end, once none of them runs.
         """
         try:
-            return [name for name in names if not self._stopped(name)]
+            return [name for name in names if not self._stopped(name, noted)]
         finally:  # also when a stop is cut off
             if any(name.startswith(MODEL_SERVER) for name in names):
                 self._guard_what_runs()
 
-    def _stopped(self, name: str) -> bool:
+    def _stopped(self, name: str, noted: AdvisorState) -> bool:
         """Stops one service; says why when it does not stop."""
         try:
-            self._stop(name)
+            self._stop(name, noted)
         except ERRORS as error:
             self.say(f"⚠️  Could not stop {self._labels([name])[0]}: {error}")
             return False
         return True
 
-    def _stop(self, name: str) -> None:
-        if name != FORGE:
-            try:
-                self._docker("stop", name)
-            except Exception:
-                raise
-            except BaseException:
-                # Docker goes on with a stop whose command was cut off. Its end is awaited, or the undo
-                # takes a container that is about to end for one that runs, and does not start it.
-                with contextlib.suppress(*ERRORS):
-                    self._docker("stop", name)
-                raise
-            return
-        from dreamference.forge.forge_service import ForgeService
+    def _stop(self, name: str, noted: AdvisorState) -> None:
+        """Stops one service. A container is on record as stopping until docker says how that ended.
 
-        ForgeService.stop_units()
+        Docker goes on with a stop whose command timed out or was cut off. Whoever starts the service
+        again has to know, or takes a container that is about to end for one that runs.
+        """
+        if name == FORGE:
+            from dreamference.forge.forge_service import ForgeService
+
+            ForgeService.stop_units()
+            return
+        noted.stopping = list(dict.fromkeys([*noted.stopping, name]))
+        noted.write(self.root)
+        try:
+            self._docker("stop", name)
+        except OSError:  # refused, so nothing goes on
+            noted.stopping.remove(name)
+            raise
+        noted.stopping.remove(name)
+
+    def _settle(self, state: AdvisorState, names: list[str]) -> list[str]:
+        """Waits for the stops that docker had not confirmed; returns the services still stopping."""
+        stuck = []
+        for name in [each for each in names if each in state.stopping]:
+            try:
+                with contextlib.suppress(
+                    OSError
+                ):  # refused: nothing goes on, and it runs or is gone
+                    self._docker("stop", name)
+            except subprocess.SubprocessError as error:
+                self.say(f"⚠️  Docker has not stopped {self._labels([name])[0]} yet: {error}")
+                stuck.append(name)
+                continue
+            state.stopping.remove(name)
+        if any(name.startswith(MODEL_SERVER) for name in stuck):
+            self._guard_what_runs()
+        return stuck
 
     @staticmethod
     def _guard_what_runs() -> None:
@@ -367,11 +395,13 @@ class AdvisorServeOnly:
         from dreamference.advisor.link_authorization import LinkAuthorization
 
         with LinkAuthorization.lock(self.root):
+            if not self.on(self.root):
+                return  # the half went away meanwhile, and its removal started the forge again
+            state = AdvisorState.read(self.root)
             if not AdvisorState.damaged(self.root):
-                state = AdvisorState.read(self.root)
                 state.services_off = list(dict.fromkeys([*state.services_off, FORGE]))
                 state.write(self.root)
-            self._stop(FORGE)
+            self._stop(FORGE, state)
 
     def turn_on_again(self, *, server: bool = True) -> None:
         """Starts what `turn_off` stopped, once this machine is no advisor machine any more.
@@ -396,7 +426,9 @@ class AdvisorServeOnly:
                 if not server:
                     waiting += [n for n in state.services_off if n.startswith(MODEL_SERVER)]
                 names = [name for name in state.services_off if name not in waiting]
-                left = self._start_all(names, started, waiting)
+                stuck = self._settle(state, names)
+                names = [name for name in names if name not in stuck]
+                left = [*stuck, *self._start_all(names, started, waiting)]
                 state.services_off = [*left, *waiting]
                 state.write(self.root)
             self._advertise()
@@ -443,6 +475,7 @@ class AdvisorServeOnly:
                 if not allowed():
                     return
                 state.services_off = [each for each in state.services_off if each != name]
+                state.stopping = [each for each in state.stopping if each != name]
                 state.write(self.root)
             self._say_servers(state.services_off)
 

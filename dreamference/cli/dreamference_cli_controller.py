@@ -826,7 +826,7 @@ class DreamferenceCLIController:
             reason (str): Why the engine did not start; its first line is shown.
             raw_argv (list[str]): The command line `server start` was given.
         """
-        # A setup that stopped the engine keeps the gate, which `stop_server` would take down.
+        # A setup that stopped the engine is no failure of that engine, so nothing takes its place.
         cls._refuse_on_an_advisor_machine()
         vllm_mgr.stop_server(port=args.port)
         vllm_mgr.remove_server(port=args.port)
