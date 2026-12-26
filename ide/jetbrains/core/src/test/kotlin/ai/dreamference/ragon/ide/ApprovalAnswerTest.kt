@@ -336,7 +336,7 @@ class ApprovalAnswerTest {
     private fun assertNoAcceptAnywhere(rig: Rig, name: String): String {
         val shown = rig.card()
         for (decision in listOf("accept", "acceptForSession")) assertTrue(rig.answer(shown, decision) is AnswerResult.Lost, "$name: $decision")
-        if (shown.kind == ApprovalKind.FILE_CHANGE) assertNoAcceptInTheDiff(rig, name)
+        assertNoAcceptInTheDiff(rig, name)
         return assertAccepts(false, rig, name)
     }
 
