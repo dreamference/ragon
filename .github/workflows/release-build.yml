@@ -1487,6 +1487,8 @@ jobs:
       - name: Test adapters against the built ragon
         run: |
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          # Without it a failed test ends with tee's answer, which is green (tracker #4312).
+          set -o pipefail
           # The `/adapter` test drives the TUI on a pseudo-terminal.
           python -m pip install pyte pexpect
           python -m pytest tests/test_adapter_binary.py -q -rs | tee adapters.log
