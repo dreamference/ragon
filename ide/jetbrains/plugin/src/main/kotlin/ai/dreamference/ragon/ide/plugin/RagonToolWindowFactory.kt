@@ -164,7 +164,7 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
     }
 
     private fun card(coordinator: ApprovalCoordinator, a: PendingApproval) = ApprovalCard(
-        a, JBTextArea(), { JBScrollPane(it) },
+        a, ::JBTextArea, { JBScrollPane(it) },
         onDiff = { service.openDiff(coordinator, a.threadId, a.turnId, a.itemId) },
         onAnswer = { decision ->
             service.answerApproval(coordinator, a, decision)?.let { JOptionPane.showMessageDialog(this, it) }

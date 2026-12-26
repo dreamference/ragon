@@ -98,8 +98,14 @@ data class ApprovalScope(
         /** A value on one line, with every unseen character written out. */
         fun plainLine(value: String): String = UNSEEN.replace(value) { escaped(it.value[0]) }
 
-        /** A text that keeps its own lines, with every other unseen character written out. */
-        fun plainText(value: String): String = UNSEEN.replace(value) {
+        /** A backslash that would begin what [escaped] writes. */
+        private val LOOKS_ESCAPED = Regex("\\\\(?=u\\{)")
+
+        /**
+         * A text that keeps its own lines, with every other unseen character written out. What is written out can be told
+         * from the same characters in the text itself: there the backslash is written out too.
+         */
+        fun plainText(value: String): String = UNSEEN.replace(LOOKS_ESCAPED.replace(value) { escaped('\\') }) {
             val c = it.value[0]
             if (c == '\n' || c == '\t') it.value else escaped(c)
         }
