@@ -1,7 +1,10 @@
 """Tests for the release-asset model downloader, with the registry and network mocked."""
 
+import errno
 import hashlib
 import io
+import os
+import shutil
 import sys
 from pathlib import Path
 from unittest import mock
@@ -10,6 +13,7 @@ import pytest
 
 from dreamference.hardware import release_asset_downloader as module
 from dreamference.hardware.release_asset_downloader import ReleaseAssetDownloader as Dl
+from dreamference.link_or_copy import link_or_copy
 
 DATA = b"node-a payload"
 SHA = hashlib.sha256(DATA).hexdigest()
@@ -103,3 +107,33 @@ def test_incomplete_read_returns_false(tmp_path):
 def test_mkstemp_failure_returns_false(tmp_path):
     with mock.patch.object(module.tempfile, "mkstemp", side_effect=OSError("full")):
         assert _run(tmp_path, Dl.download, "m", opener=mock.Mock()) is False
+
+
+@pytest.mark.parametrize("fails", ["the disk is full", "the start is stopped"])
+def test_a_copy_that_does_not_finish_leaves_no_file_under_the_name(
+    tmp_path, monkeypatch, no_symlinks, fails
+):
+    """#1380: without links a file is copied, and its name never holds part of it."""
+    source, name = tmp_path / "blob", tmp_path / "snapshot" / "weights"
+    source.write_bytes(b"x" * 4096)
+    name.parent.mkdir()
+
+    def not_linked(*_args, **_kwargs):
+        raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+
+    def half(_source, target, **_kwargs):
+        Path(target).write_bytes(b"x" * 100)
+        if fails == "the start is stopped":
+            raise KeyboardInterrupt
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    monkeypatch.setattr(os, "link", not_linked)
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "copyfile", half)
+        with pytest.raises((OSError, KeyboardInterrupt)) as raised:
+            link_or_copy(name, source)
+        if fails == "the disk is full":
+            assert "neither linked nor copied" in str(raised.value)
+    assert list(name.parent.iterdir()) == []
+    link_or_copy(name, source)
+    assert name.read_bytes() == source.read_bytes()
