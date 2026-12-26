@@ -55,6 +55,7 @@ from dreamference.vllm_server import (
     VLLMServerManager,
 )
 from dreamference.vllm_server.model_loading_monitor import create_model_loading_monitor
+from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 
 if TYPE_CHECKING:
     from rich.console import Console
@@ -1929,6 +1930,8 @@ class DreamferenceCLIController:
         engine_row = cls._running_engine_status(config, vllm_status["healthy"])
         if engine_row:
             agent_table.add_row("Engine", engine_row)
+        if (lost_guard := PsiGuardUnit.notice()) is not None:
+            agent_table.add_row("Memory Guard", f"[yellow]{lost_guard}[/yellow]")
         agent_table.add_row(
             "Active Served Models",
             ", ".join(vllm_status["models"]) if vllm_status["models"] else "None (vLLM idle)",
@@ -3382,6 +3385,11 @@ class DreamferenceCLIController:
             "--notice",
             action="store_true",
             help="Only say what the update changed and what is left",
+        )
+        node_upgrade.add_argument(
+            "--guard",
+            action="store_true",
+            help="Only say whether the running model server lost its memory guard",
         )
         node_check = node_subparsers.add_parser(
             _ARG_CHECK,
@@ -6442,7 +6450,7 @@ class DreamferenceCLIController:
             if args.node_command == _ARG_UPGRADE:
                 from dreamference.node.cluster_upgrade import ClusterUpgrade
 
-                sys.exit(ClusterUpgrade.run(notice=args.notice, name=args.name))
+                sys.exit(ClusterUpgrade.run(notice=args.notice, name=args.name, guard=args.guard))
             if args.node_command == _ARG_CHECK:
                 from dreamference.node.node_pool_check import NodePoolCheck
 
