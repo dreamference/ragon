@@ -35,6 +35,7 @@ import http.client
 import io
 import json
 import os
+import random
 import shlex
 import shutil
 import signal
@@ -325,10 +326,16 @@ def member_log(log: Path) -> Path:
 
 
 def free_port() -> int:
-    """A loopback port nothing listens on now."""
-    with socket.socket() as probe:
-        probe.bind((LOOPBACK, 0))
-        return int(probe.getsockname()[1])
+    """A free loopback port below the ranges from which systems give a socket one unasked.
+
+    The member sshd binds it only after pairing setup: an ephemeral port could be given to any
+    other socket of the machine in between (bug #3832).
+    """
+    for port in random.sample(range(20000, 30000), 100):
+        with socket.socket() as free, contextlib.suppress(OSError):
+            free.bind((LOOPBACK, port))
+            return port
+    raise RuntimeError("no free port between 20000 and 30000")
 
 
 def sshd_config(member: Path, port: int) -> tuple[Path, str]:
