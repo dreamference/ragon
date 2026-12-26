@@ -48,27 +48,6 @@ def handlers(monkeypatch):
     return seen
 
 
-@pytest.mark.parametrize(
-    ("operation", "arguments", "called"),
-    [
-        ("forge-mirror-apply", [], ("serve_apply", "plan text")),
-        ("forge-restore", ["set-1"], ("serve_restore", "set-1", None)),
-        ("forge-restore", ["set-1", "node-2"], ("serve_restore", "set-1", "node-2")),
-        ("forge-promote", [], ("serve_promote",)),
-        ("forge-hand-over", [], ("serve_hand_over",)),
-        ("forge-unfreeze", [], ("freeze", False)),
-        (
-            "forge-become-mirror",
-            ["node-2", "forge-b"],
-            ("serve_become_mirror", "node-2", "forge-b"),
-        ),
-    ],
-)
-def test_each_forge_operation_reaches_only_its_own_handler(handlers, operation, arguments, called):
-    assert ForgeServe.serve(operation, arguments) == 0
-    assert handlers == [called]
-
-
 def test_a_backup_set_is_received_from_the_raw_input(handlers):
     assert ForgeServe.serve("forge-backup-receive", ["set-1"]) == 0
     assert handlers[0][:2] == ("receive", "set-1")
@@ -92,7 +71,7 @@ def test_a_forge_operation_with_the_wrong_arguments_is_refused_and_runs_nothing(
 ):
     assert ForgeServe.serve(operation, arguments) == REFUSED
     assert handlers == []
-    assert "forge operations are" in capsys.readouterr().err
+    assert "only receives backups" in capsys.readouterr().err
 
 
 # -- forge anonymity hook [key]
@@ -379,7 +358,7 @@ def test_a_forge_move_needs_exactly_one_of_a_node_or_back(monkeypatch, node, bac
 
     monkeypatch.setattr(ForgeMove, "move", classmethod(lambda cls, *a, **k: pytest.fail("moved")))
     assert ForgeCommand.run_move(argparse.Namespace(node=node, back=back)) == USAGE_EXIT
-    assert "forge move <node> | --back" in capsys.readouterr().out
+    assert "Forge moves are disabled" in capsys.readouterr().out
 
 
 def test_a_forge_key_command_other_than_add_prints_the_usage(monkeypatch):
@@ -552,7 +531,7 @@ def test_promoting_here_without_a_backup_set_restores_nothing(promotion, capsys)
 def test_promoting_a_node_that_is_not_paired_asks_nothing(promotion, capsys):
     _, seen = promotion
     assert ForgeMove.promote("stranger") == 1
-    assert "stranger is not a paired node" in capsys.readouterr().out
+    assert "Run the restore locally on the primary" in capsys.readouterr().out
     assert seen["ran"] == [] and seen["synced"] == 0
 
 
@@ -560,31 +539,16 @@ def test_a_failed_promotion_here_syncs_no_mirrors(promotion, capsys):
     state, seen = promotion
     state["result"] = {"ok": False, "error": "the set did not restore"}
     assert ForgeMove.promote(None) == 1
-    assert "Promotion failed: the set did not restore" in capsys.readouterr().out
+    assert "Restore failed: the set did not restore" in capsys.readouterr().out
     assert seen["synced"] == 0
 
 
-@pytest.mark.parametrize(
-    ("stdout", "stderr", "error"),
-    [("", "", "no answer"), ("not json\n", "permission denied", "permission denied")],
-)
-def test_a_remote_promotion_without_a_readable_answer_fails_and_syncs_no_mirrors(
-    promotion, stdout, stderr, error, capsys
-):
+def test_remote_promotion_refuses_even_a_paired_node(promotion, capsys):
     state, seen = promotion
     state["target"] = {"node": "n-2", "name": "node-2"}
-    state["answer"] = subprocess.CompletedProcess([], 1, stdout, stderr)
     assert ForgeMove.promote("node-2") == 1
-    assert f"Promotion failed: {error}" in capsys.readouterr().out
-    assert seen["ran"] == ["forge-promote"] and seen["synced"] == 0
-
-
-def test_a_remote_promotion_that_answers_ok_syncs_the_mirrors(promotion, capsys):
-    state, seen = promotion
-    state["target"] = {"node": "n-2", "name": "node-2"}
-    state["answer"] = subprocess.CompletedProcess([], 0, 'restoring\n{"ok": true}\n', "")
-    assert ForgeMove.promote("node-2") == 0
-    assert seen["synced"] == 1 and seen["restored"] == []
+    assert "Run the restore locally on the primary" in capsys.readouterr().out
+    assert seen["ran"] == seen["restored"] == [] and seen["synced"] == 0
 
 
 def test_serving_a_promotion_without_a_backup_set_answers_an_error(promotion, capsys):

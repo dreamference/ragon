@@ -18,7 +18,6 @@ from dreamference.forge.forge_github_mirror import ForgeGithubMirror
 from dreamference.forge.forge_mirrors import ForgeMirrors
 from dreamference.forge.forge_repositories import ForgeRepositories
 from dreamference.forge.forge_service import (
-    MIRROR_SYNC_INTERVAL_S,
     TIMERS,
     UNIT,
     ForgeService,
@@ -76,6 +75,7 @@ def test_a_forge_with_no_record_node_resolves_no_address_and_browses_nothing(mon
 
 @pytest.fixture
 def container(monkeypatch):
+    ForgeSettings.update_state(role="record")
     state = {"network": True, "image": True, "exec": []}
     monkeypatch.setattr(ForgeContainer, "ensure_network", classmethod(lambda cls: state["network"]))
     monkeypatch.setattr(ForgeContainer, "ensure_image", classmethod(lambda cls: state["image"]))
@@ -99,6 +99,14 @@ def test_the_unit_does_not_start_a_container_docker_cannot_prepare(container, ca
 def test_the_unit_becomes_the_container(container):
     ForgeService.run()
     assert container["exec"] == [("docker", ["docker", "run", "forge"])]
+
+
+def test_a_paired_record_never_starts_its_old_container(container, monkeypatch):
+    from dreamference.node.node_primary_only import NodePrimaryOnly
+
+    monkeypatch.setattr(NodePrimaryOnly, "primary", classmethod(lambda cls: ""))
+    assert ForgeService.run() == 0
+    assert container["exec"] == []
 
 
 # -- a setup that finishes
@@ -172,8 +180,9 @@ def test_secondary_setup_keeps_old_storage_and_never_starts(finished_setup, monk
     previous = ForgeSettings.state()
 
     assert ForgeService.setup(show_password=False) is True
-    assert finished_setup["systemctl"] == [("disable", "--now", UNIT, *TIMERS)]
-    assert finished_setup["advertised"] == [None]
+    expected = [("disable", "--now", UNIT, *TIMERS)] if role else []
+    assert finished_setup["systemctl"] == expected
+    assert finished_setup["advertised"] == ([None] if role else [])
     assert finished_setup["hooks"] == [] and finished_setup["shown"] == []
     assert ForgeSettings.state() == previous
     assert all((store / "legacy").read_text() == "keep" for store in stores)
@@ -187,15 +196,15 @@ def test_the_advertisement_names_the_role_and_port_or_drops_the_forge(monkeypatc
     assert updates == [{"forge": forge}]
 
 
-def test_housekeeping_reports_the_pruned_storage_and_the_old_data_removed(monkeypatch, capsys):
-    from dreamference.forge.forge_move import ForgeMove
+def test_housekeeping_keeps_old_data_set_aside_by_a_move(monkeypatch):
     from dreamference.forge.forge_storage import ForgeStorage
 
-    monkeypatch.setattr(ForgeStorage, "prune", classmethod(lambda cls: ["🧹 pruned a dump"]))
-    monkeypatch.setattr(ForgeMove, "prune_old_data", classmethod(lambda cls: ["data-old"]))
+    monkeypatch.setattr(ForgeStorage, "prune", classmethod(lambda cls: []))
+    legacy = ForgeSettings.share_dir() / "data.record-20151027-063000"
+    legacy.mkdir(parents=True)
+    (legacy / "saved").write_text("keep")
     ForgeService.housekeeping()
-    out = capsys.readouterr().out
-    assert "pruned a dump" in out and "Removed data-old" in out
+    assert (legacy / "saved").read_text() == "keep"
 
 
 # -- the tick
@@ -242,21 +251,13 @@ def test_push_mirrors_that_cannot_be_listed_are_reported_and_the_tick_goes_on(
     assert tick["hooks"] == 1 and tick["github"] == 1
 
 
-@pytest.mark.parametrize(("address", "restarts"), [("record-new", 1), ("record-old", 0), (None, 0)])
-def test_a_mirror_restarts_only_when_the_record_address_moved(tick, monkeypatch, address, restarts):
-    monkeypatch.setattr(ForgeService, "record_address", classmethod(lambda cls: address))
-    ForgeSettings.update_state(role="mirror", record_address_at_start="record-old")
+def test_mirror_tick_disables_legacy_service_before_housekeeping(tick, monkeypatch):
+    retired = []
+    monkeypatch.setattr(ForgeService, "stop_units", classmethod(lambda cls: retired.append(True)))
+    ForgeSettings.update_state(role="mirror")
     assert ForgeService.tick() == 0
-    assert tick["restarts"] == restarts
-    assert tick["hooks"] == tick["github"] == 0 and tick["syncs"] == [], "no record work"
-
-
-def test_a_mirror_the_tick_already_restarted_is_not_restarted_again(tick, monkeypatch):
-    monkeypatch.setattr(ForgeService, "rebind", classmethod(lambda cls: True))
-    monkeypatch.setattr(ForgeService, "record_address", classmethod(lambda cls: "record-new"))
-    ForgeSettings.update_state(role="mirror", record_address_at_start="record-old")
-    ForgeService.tick()
-    assert tick["restarts"] == 0
+    assert retired == [True]
+    assert tick["restarts"] == tick["hooks"] == tick["github"] == 0
 
 
 def test_hooks_that_cannot_be_refreshed_do_not_stop_the_github_mirror(tick, monkeypatch, capsys):
@@ -270,19 +271,10 @@ def test_hooks_that_cannot_be_refreshed_do_not_stop_the_github_mirror(tick, monk
     assert tick["github"] == 1 and tick["phone"] == 1
 
 
-def test_the_record_syncs_its_mirrors_once_an_hour(tick, monkeypatch):
-    now = [10_000.0]
-    monkeypatch.setattr(forge_service.time, "time", lambda: now[0])
-    ForgeSettings.update_state(role="record", mirrors_synced_at=now[0] - MIRROR_SYNC_INTERVAL_S)
-    ForgeService.tick()
-    assert tick["syncs"] == [], "not more than an hour yet"
-
-    now[0] += 1
-    ForgeService.tick()
-    assert tick["syncs"] == [True]
-    assert ForgeSettings.state()["mirrors_synced_at"] == int(now[0])
-    ForgeService.tick()
-    assert tick["syncs"] == [True]
+def test_record_tick_does_not_send_a_live_mirror_plan(tick):
+    ForgeSettings.update_state(role="record", mirrors_synced_at=0)
+    assert ForgeService.tick() == 0
+    assert tick["syncs"] == [] and tick["hooks"] == 1
 
 
 # -- the Ragon sign-in source (AUTH §14.2)

@@ -228,7 +228,6 @@ def test_a_role_run_provisions_a_fresh_machine_in_order(role_fleet, capsys):
         f'-m 0755 "$f" {HELPER_PATH}',
         "visudo -cf",
         "node enable",
-        "forge on",
         "key login",
         "sshd -t",
         "swe-bench setup",
@@ -243,15 +242,7 @@ def test_a_role_run_provisions_a_fresh_machine_in_order(role_fleet, capsys):
     script = sudoers.split("sh -c ", 1)[1]
     assert script.index("visudo -cf") < script.index("install -o root")
     assert any("dreamference-vllm-" in c and "systemctl restart docker" in c for c in commands)
-    assert role_fleet["synced"] == [True]
-    # Both set-ups name the record, so the new machine never elects itself (#4079).
-    mine = NodeIdentity.read()
-    assert any(
-        f"node enable --no-web --forge-record {mine}" in c
-        or f"node enable --forge-record {mine}" in c
-        for c in commands
-    )
-    assert any(f"forge on --record {mine}" in c for c in commands)
+    assert role_fleet["synced"] == [] and not any("forge on" in c for c in commands)
     # The password went to sudo's standard input only: never into a command line.
     assert not any(SECRET in c for c in commands)
     assert ("sudo", "new-node", SECRET) in FakeSession.order

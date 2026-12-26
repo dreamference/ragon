@@ -2542,6 +2542,8 @@ def test_forge_structured_reads_scrub_secrets_and_preserve_password_and_platform
         "sentTo": ["node-b"],
         "errorCode": "failed",
         "latestHeld": None,
+        "destinationWarning": "missing",
+        "savedToFolder": False,
     }
     assert fields["githubMirror"] == {
         "enabled": True,

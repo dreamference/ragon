@@ -5,7 +5,6 @@ the data, and sending is mocked (no ssh, no tar).
 """
 
 import io
-from types import SimpleNamespace
 import json
 import os
 import socket
@@ -14,6 +13,7 @@ import subprocess
 import tarfile
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_forge import make_set, repositories  # noqa: F401  (a fixture)
@@ -301,12 +301,18 @@ def test_nightly_backup_reaches_one_node_and_restores_there(tmp_path, monkeypatc
     restored = tmp_path / "restored"
     ForgeBackup.unpack(ForgeBackup.latest(), restored)
     heads = ForgeBackup.repository_refs(restored / "git" / "repositories")
-    assert heads["owner/demo"]["refs/heads/main"] == sha
+    assert heads is not None and heads["owner/demo"]["refs/heads/main"] == sha
+
+    monkeypatch.setenv("HOME", str(primary))
+    nodes.pop(0)
+    assert ForgeBackup.run() == 1
+    assert attempts == ["receiver"] and not other.exists()
 
 
 def test_single_node_folder_backup_warns_about_the_same_disk(tmp_path, monkeypatch, capsys):
     import argparse
 
+    from dreamference.admin.runner import AdminRunner
     from dreamference.forge.forge_command import ForgeCommand
     from dreamference.forge.forge_service import ForgeService
 
@@ -317,6 +323,7 @@ def test_single_node_folder_backup_warns_about_the_same_disk(tmp_path, monkeypat
     backup_dir = tmp_path / "external"
     backup_dir.mkdir()
     assert any("no backup destination" in line.lower() for line in ForgeCommand.record_lines())
+    assert AdminRunner._forge_backup_fields(ROLE_RECORD)["destinationWarning"] == "missing"
     parser = argparse.ArgumentParser()
     ForgeCommand.add_parser(parser.add_subparsers())
     args = parser.parse_args(["forge", "on", "--backup-dir", str(backup_dir)])
@@ -326,6 +333,8 @@ def test_single_node_folder_backup_warns_about_the_same_disk(tmp_path, monkeypat
     assert len(list(backup_dir.glob("forge-*"))) == 1
     assert "same disk" in capsys.readouterr().out.lower()
     assert any("same disk" in line.lower() for line in ForgeCommand.record_lines())
+    fields = AdminRunner._forge_backup_fields(ROLE_RECORD)
+    assert fields["destinationWarning"] == "same_disk" and fields["savedToFolder"] is True
 
 
 @pytest.mark.parametrize("secrets", [None, "not json"])

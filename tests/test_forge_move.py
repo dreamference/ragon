@@ -247,7 +247,7 @@ def test_promoting_this_node_restores_its_newest_set(monkeypatch, capsys):
             lambda cls, record, request, **k: requests.append(request) or answered('{"ok": true}\n')
         ),
     )
-    assert ForgeMove.promote("node-b") == 0 and requests == ["forge-promote"]
+    assert ForgeMove.promote("node-b") == 1 and requests == []
 
 
 def test_a_node_picked_by_its_own_id_promotes_itself(monkeypatch, capsys):
@@ -511,7 +511,7 @@ def restorable(monkeypatch):
     """A set that installs, with every later step stubbed; tests change one step."""
     from dreamference.forge import ForgeContainer, ForgeMirrors, ForgeRepositories
 
-    ForgeSettings.update_state(role=ROLE_MIRROR)
+    ForgeSettings.update_state(role=ROLE_RECORD)
     monkeypatch.setattr(
         ForgeBackup, "install_data", classmethod(lambda cls, f: ({"refs": 1}, None))
     )
