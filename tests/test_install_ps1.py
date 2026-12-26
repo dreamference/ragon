@@ -169,10 +169,12 @@ def test_the_raised_step_takes_its_text_from_the_call_and_no_file():
     assert not re.search(r"-File\b", code[code.index("$RaisedStep = @'") :])
     raised = [line for line in code_lines() if "Start-Process" in line and "$Arguments" in line]
     raised = [line for line in raised if "$Keygen" not in line]
-    assert len(raised) == 2
-    # The system's own PowerShell by its full path, never one that a search path names.
-    for line in raised:
-        assert "Start-Process -FilePath $Shell -ArgumentList $Arguments" in line
+    assert len(raised) == 1 and "-Verb RunAs" in raised[0]
+    # The system's own PowerShell by its full path, never one that a search path names; started in
+    # one place, with or without the prompt.
+    assert "Start-Process -FilePath $Shell -ArgumentList $Arguments" in raised[0]
+    assert code.count("New-Object Diagnostics.ProcessStartInfo($Shell, $Arguments)") == 1
+    assert code.count("Invoke-RaisedStep $Shell $Arguments") == 2
     assert (
         '$Shell = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\\v1.0\\powershell.exe"'
         in code

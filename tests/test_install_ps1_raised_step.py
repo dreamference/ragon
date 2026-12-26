@@ -6,6 +6,7 @@ the test, the firewall by a file with one rule a line, a folder's access list by
 names. `tests/windows/raised-step.tests.ps1` runs the step as it is on Windows.
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -379,7 +380,6 @@ STEPS = {
 }
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4136: the step shares the caller's standard handles")
 @pytest.mark.parametrize("case", sorted(STEPS))
 def test_the_step_ends_whatever_its_caller_does_with_its_own_handles(tmp_path, case):
     """#4136: as over ssh, with the installer's output through a pipe that is not read any more."""
@@ -392,7 +392,15 @@ def test_the_step_ends_whatever_its_caller_does_with_its_own_handles(tmp_path, c
     done = tmp_path / "done"
     # The caller's input stays open and nothing reads its output while it runs.
     caller = subprocess.Popen(
-        [shell, "-NoProfile", "-File", str(launch), str(ROOT / "install.ps1"), str(stand_in), str(done)],
+        [
+            shell,
+            "-NoProfile",
+            "-File",
+            str(launch),
+            str(ROOT / "install.ps1"),
+            str(stand_in),
+            str(done),
+        ],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -405,7 +413,8 @@ def test_the_step_ends_whatever_its_caller_does_with_its_own_handles(tmp_path, c
         pass
     finally:
         # The caller and, under the old launch, the step that still waits.
-        os.killpg(caller.pid, signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(caller.pid, signal.SIGKILL)
         caller.communicate()
     said = done.read_text(encoding="utf-8") if done.exists() else "nothing"
     assert said == "exit=5"
