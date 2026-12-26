@@ -10,6 +10,7 @@ file mounted over the image's `/v1/responses`, starts the engine with an API key
 holds, and writes the verified list the gate loads from. Adapters need the gate: a launch without it serves none.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -22,7 +23,8 @@ from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, Final
 
 from dreamference.hardware.adapter_installer import AdapterInstaller
-from dreamference.hardware.adapter_store import AdapterStore
+from dreamference.hardware.adapter_manifest import MANIFEST_FILE, SIGNATURE_FILE
+from dreamference.hardware.adapter_store import TRUST_THIRD_PARTY, AdapterStore
 from dreamference.hardware.adapter_verifier import AdapterVerifier
 from dreamference.hardware.model_downloader import ModelDownloader
 from dreamference.hardware.model_matrix_registry import (
@@ -179,7 +181,7 @@ class AdapterServing:
 
     @classmethod
     def problem(cls, entry: dict[str, object], base: dict[str, str]) -> str | None:
-        """An installed adapter's check, remembered for files that have not changed.
+        """An installed adapter's check, remembered while everything it reads is as it was.
 
         Args:
             entry: Its installed entry.
@@ -188,18 +190,44 @@ class AdapterServing:
         Returns:
             str | None: Why it is not served, or None.
         """
-        folder = AdapterInstaller.folder_of(entry)
-        stamps = []
-        for relative in sorted(entry.get("files") or {}):  # type: ignore[call-overload]
-            try:
-                stat = (folder / relative).stat()
-                stamps.append((relative, stat.st_size, stat.st_mtime_ns))
-            except OSError:
-                stamps.append((relative, -1, -1))
-        key = (entry.get("name"), entry.get("manifest_sha256"), base["revision"], tuple(stamps))
+        inputs = cls._inputs(entry)
+        if inputs is None:  # Never answered from memory: what was read once may not be there now.
+            return AdapterInstaller.verify(entry, base)
+        pin, trust = entry.get("manifest_sha256"), entry.get("trust")
+        key = (entry.get("name"), pin, trust, base["repo"], base["revision"], inputs)
         if key not in cls.checked:
-            cls.checked[key] = AdapterInstaller.verify(entry, base)
+            found = AdapterInstaller.verify(entry, base)
+            if cls._inputs(entry) != inputs:
+                return found or "its files changed while they were checked"
+            cls.checked[key] = found
         return cls.checked[key]
+
+    @classmethod
+    def _inputs(cls, entry: dict[str, object]) -> tuple[object, ...] | None:
+        """What an adapter's check reads, as it is now.
+
+        The manifest and the signature are read whole, the large files opened: a file that may no
+        longer be read has the size and the times it had.
+
+        Args:
+            entry: Its installed entry.
+
+        Returns:
+            tuple[object, ...] | None: None when one of the files cannot be read.
+        """
+        folder = AdapterInstaller.folder_of(entry)
+        signed = entry.get("trust") != TRUST_THIRD_PARTY
+        found: list[object] = []
+        try:
+            for name in (MANIFEST_FILE, SIGNATURE_FILE) if signed else (MANIFEST_FILE,):
+                found.append(hashlib.sha256((folder / name).read_bytes()).hexdigest())
+            for relative in sorted(entry.get("files") or {}):  # type: ignore[call-overload]
+                with (folder / relative).open("rb") as handle:
+                    now = os.fstat(handle.fileno())
+                found.append((relative, now.st_ino, now.st_size, now.st_mtime_ns, now.st_ctime_ns))
+        except OSError:
+            return None
+        return tuple(found)
 
     @classmethod
     def container_path(cls, entry: dict[str, object]) -> str:
