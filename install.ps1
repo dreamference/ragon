@@ -2574,7 +2574,20 @@ function Invoke-RaisedStep([string]$Shell, [string]$Arguments, [switch]$Prompt) 
     if ($Prompt) {
         return (Start-Process -FilePath $Shell -ArgumentList $Arguments -Verb RunAs -Wait -PassThru -WindowStyle Hidden).ExitCode
     }
-    return (Start-Process -FilePath $Shell -ArgumentList $Arguments -Wait -PassThru -NoNewWindow).ExitCode
+    # In this session the step gets standard handles of its own, as it does behind the prompt: no input,
+    # and pipes that only this function reads. With this session's, the step's progress went into an ssh
+    # or PowerShell pipe that was no longer read, filled it, and neither the step nor the installer went on.
+    $Start = New-Object Diagnostics.ProcessStartInfo($Shell, $Arguments)
+    $Start.UseShellExecute = $false
+    $Start.RedirectStandardInput = $true
+    $Start.RedirectStandardOutput = $true
+    $Start.RedirectStandardError = $true
+    $Step = [Diagnostics.Process]::Start($Start)
+    $Step.StandardInput.Close()
+    # Read to the end, so that the step never waits for room; the step's log is what the installer reads.
+    $null = $Step.StandardOutput.ReadToEndAsync(), $Step.StandardError.ReadToEndAsync()
+    $Step.WaitForExit()
+    return $Step.ExitCode
 }
 
 $Ragon = Join-Path $InstallDir "ragon.exe"
