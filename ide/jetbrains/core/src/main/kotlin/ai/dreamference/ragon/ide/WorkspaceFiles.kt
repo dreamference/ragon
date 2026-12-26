@@ -101,18 +101,24 @@ object WorkspaceFiles {
         return false
     }
 
+    /**
+     * `cwd`: the folder a relative path starts from; null when none was ever named, which is the first of `roots`. One
+     * that was named and is not a folder of the project has no stand-in: a relative path is refused then.
+     */
     fun resolve(rawPath: String, roots: List<String>, cwd: String? = null, fs: FileSystemReader = NioFileSystemReader): ResolvedFile? {
         if (rawPath.isEmpty() || rawPath.contains('\u0000') || touchesGit(rawPath)) return null
         val rootPaths = roots.mapNotNull(::pathOrNull).filter(Path::isAbsolute).map(Path::normalize)
         if (rootPaths.isEmpty()) return null
-        var baseDir = rootPaths[0]
-        val workingDir = cwd?.let(::pathOrNull)?.normalize()
-        if (workingDir != null && workingDir.isAbsolute) {
-            val c = workingDir
-            if (rootPaths.any { c == it || inside(it, c) }) baseDir = c
-        }
         val raw = pathOrNull(rawPath) ?: return null
-        val candidate = (if (raw.isAbsolute) raw else baseDir.resolve(raw)).normalize()
+        val candidate = when {
+            raw.isAbsolute -> raw
+            cwd == null -> rootPaths[0].resolve(raw)
+            else -> {
+                val base = pathOrNull(cwd)?.takeIf(Path::isAbsolute)?.normalize() ?: return null
+                if (rootPaths.none { base == it || inside(it, base) }) return null
+                base.resolve(raw)
+            }
+        }.normalize()
         val root = rootPaths.firstOrNull { inside(it, candidate) } ?: return null
         val lexicalRel = root.relativize(candidate).toString()
         if (touchesGit(candidate.toString())) return null
