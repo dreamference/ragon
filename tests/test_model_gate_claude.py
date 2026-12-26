@@ -649,6 +649,15 @@ def test_a_name_no_header_can_carry_is_not_found(gate, name):
     assert len(gate.engine.generated) == before
 
 
+def test_an_adapters_name_is_not_found_where_no_adapter_is_served(gate):
+    """#1706: an engine started without adapters answers any name with the base; never here."""
+    before = len(gate.engine.generated)
+    status, _, body = gate.ask(model=f"{MODEL}+rust")
+    assert (status, body["type"], body["error"]["type"]) == (404, "error", "not_found_error"), body
+    assert "is not installed on this node" in body["error"]["message"]
+    assert len(gate.engine.generated) == before
+
+
 def test_an_unknown_name_is_not_found(gate):
     status, _, body = gate.ask(model="gpt-unknown")
     assert (status, body["error"]) == (

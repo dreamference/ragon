@@ -4,6 +4,7 @@ specs/DREAMFERENCE_RAGON_ADAPTERS.md §16 (Gate, Recipe). No docker, no engine: 
 comes from a replaced `docker` call, and the engine behind the gate is a stand-in on a scratch port.
 """
 
+import argparse
 import asyncio
 import errno
 import gc
@@ -25,6 +26,7 @@ from typing import ClassVar
 import pytest
 from test_model_gate import _quiet_start, stop_gate
 
+from dreamference.cli.adapter_command import AdapterCommand
 from dreamference.config import file_lock
 from dreamference.hardware.adapter_installer import AdapterInstaller
 from dreamference.hardware.adapter_store import AdapterStore
@@ -1894,6 +1896,59 @@ def test_two_gates_serve_the_adapters_each_was_started_with(
     engines.clear()  # Both libraries stay by their lists alone.
     AdapterServing.sweep_libraries()
     assert published().is_file() and published("cpp", 8010).is_file()
+
+
+def gate_running(monkeypatch, command, engine):
+    """The gate service of a gate's own command line, listening, its engine the stand-in one."""
+    services = []
+
+    async def serve(service):
+        services.append(service)
+
+    monkeypatch.setattr(ModelGateService, "serve", serve)
+    line = command[command.index("--listen") :]
+    line[line.index("--listen") + 1] = "127.0.0.1:0"
+    line[line.index("--upstream") + 1] = f"{engine[0]}:{engine[1]}"
+    line[line.index("--state") + 1] = str(AdapterServing.gate_dir())
+    model_gate_service.main(line)
+    (service,) = services
+    loop = asyncio.new_event_loop()
+    port = loop.run_until_complete(service.start())
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    return port, lambda: stop_gate(loop, thread, service)
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/responses", "/v1/completions"])
+def test_a_removed_adapters_name_is_refused_after_the_next_start(
+    verified, monkeypatch, engines, gate, path
+):
+    """#1706: the engine starts without it and answers any name with the base; the gate refuses it."""
+    install()
+    mgr, gates = quiet_server(monkeypatch, engines)
+    mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=False)
+    root = argparse.ArgumentParser()
+    AdapterCommand.add_parser(root.add_subparsers(dest="command"))
+    assert AdapterCommand._remove(root.parse_args(["adapter", "remove", "rust"]), None) == 0
+    engines.clear()
+    mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=False)
+    (engine,) = engines.values()
+    assert "--lora-paths" not in engine and "--base-only" in gates[-1]
+    port, stop = gate_running(monkeypatch, gates[-1], gate["adapters"].upstream)
+    Engine.seen = []
+    try:
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            call(port, path, {"model": f"{BASE}+rust", "input": "hi", "prompt": "hi"})
+        assert refused.value.code == 404
+        assert json.load(refused.value)["error"]["code"] == "adapter_not_installed"
+        assert not [entry for entry in Engine.seen if entry[0] == "POST"], "the base answered it"
+        # The base, a request without a name and the names an upstream client sends still go on.
+        for asked in [{"model": BASE}, {}, *({"model": alias} for alias in gate_compat.ALIASES)]:
+            call(port, path, {**asked, "input": "hi", "prompt": "hi"})
+            assert Engine.seen[-1][3].get("model") == (BASE if asked else None)
+    finally:
+        stop()
 
 
 @pytest.mark.usefixtures("airgap_off")
