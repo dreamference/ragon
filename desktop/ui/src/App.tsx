@@ -155,7 +155,7 @@ import { adminLocation, navigateAdmin, principalChanged, readAdminRoute, watchAd
 import { connectAdmin, webAdminMessage } from "./admin/production";
 import { connectAsk } from "./admin/ask/connect";
 import type { AskPorts } from "./admin/ask/port";
-import { canAdmin, mockPrimary, webSession, type AdminTransport, type Session } from "./admin/transport";
+import { adminOnlyInBrowser, canAdmin, mockPrimary, webSession, type AdminTransport, type Session } from "./admin/transport";
 import { AskFiles } from "./AskFiles";
 import { BrowserCard } from "./BrowserCard";
 import { type BrowserModeState, isBrowserToolCall, threadBrowserModes, vettedBrowserShotPath } from "./browserCardModel";
@@ -357,6 +357,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const webSignInRequired = HOST === "web" && webAccount === "refused";
   const adminSession = HOST === "web" ? (webAccount === "refused" ? null : webAccount) : account;
   const allowed = !POPOUT && canAdmin(adminSession);
+  // A node without accounts: the app asks the primary nothing and says where Admin is opened (adminOnlyInBrowser).
+  const adminInBrowser = allowed && adminOnlyInBrowser(HOST, adminSession);
   const canOpenAdmin = allowed || webSignInRequired;
   const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
   const previewTransport = useMemo(() => adminPreview && principal ? mockPrimary() : null, [adminPreview, principal]);
@@ -378,7 +380,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
   }, [accountResolved, adminSearch, allowed, principal, webSignInRequired]);
   useEffect(() => {
-    if (!adminOpen || !principal || adminPreview || !readAdminRoute(adminLocation())) return;
+    if (!adminOpen || !principal || adminPreview || adminInBrowser || !readAdminRoute(adminLocation())) return;
     let active = true;
     setConnectedAdmin(previous => previous?.principal === principal
       ? { ...previous, attempt: connectAttempt, transport: undefined } : undefined);
@@ -395,7 +397,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         }));
       });
     return () => { active = false; };
-  }, [adminOpen, principal, adminAccounts, adminPreview, connectAttempt]);
+  }, [adminOpen, principal, adminAccounts, adminPreview, adminInBrowser, connectAttempt]);
   // The question is about one node, account and session, which the name shown does not tell apart: when
   // another one is active at the next account read, what was typed goes and Admin asks for that one.
   const askedBinding = attempted && connectedAdmin?.transport === null && connectedAdmin.state?.wants ? connectedAdmin.state.binding : null;
@@ -3702,7 +3704,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   if (adminOpen && allowed) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
     if (!adminTransport) {
-      return <AdminConnecting failed={adminTransport === null} modes={modes}
+      return <AdminConnecting failed={adminTransport === null} modes={modes} browserOnly={adminInBrowser}
         state={adminTransport === null ? connectedAdmin?.state : null} signIn={bridge.account.adminSignIn}
         lastSuccess={connectedAdmin?.principal === principal ? connectedAdmin?.lastSuccess : undefined}
         retry={() => setConnectAttempt(attempt => attempt + 1)} />;

@@ -216,12 +216,15 @@ jobs:
           python-version: "3.12"
       # The builder imports only these; the package's own dependencies (PyTorch among them) are
       # for the node and have no Windows on Arm wheels.
+      # This job signs: only hashed files, and no build backend fetched for the checkout
+      # (tracker #3903). bash stops at the first command that fails.
       - name: Install the builder
+        shell: bash
         run: |
-          pip install --no-deps -e .
-          pip install requests rich
+          pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/windows-builder.txt
           # For the launcher tests: tests/pairing_live.rs runs the accounts service from this checkout.
           pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/launcher-tests.txt
+          pip install --no-build-isolation --no-deps -e .
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           targets: ${{ matrix.target }}
@@ -312,6 +315,25 @@ jobs:
           # Who may read or write the hooks secret: a Windows access list, so only this job compiles the test.
           cargo test --release -p ragon-chat --lib hooks::tests::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # A sandboxed command without network reaches no service on this machine (tracker #3669). The
+      # test creates the sandbox's accounts and filters, so it runs on GitHub's Arm runner only, which
+      # is an administrator's and is thrown away. A test that did not run fails the step.
+      - name: Sandbox loopback test
+        if: ${{ !cancelled() && matrix.target == 'aarch64-pc-windows-msvc' }}
+        shell: pwsh
+        run: |
+          python -c "import os; from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; B.git_apply(os.path.dirname(os.environ['RAGON_EXPORT']), os.path.abspath('codex-tests/patches/0024-tests-windows-loopback.patch')).check_returncode()"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location $env:RAGON_EXPORT
+          cargo build --release -p codex-windows-sandbox --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The test looks for the two helpers beside its own program.
+          $out = Join-Path $env:CARGO_TARGET_DIR "release"
+          New-Item -ItemType Directory -Force (Join-Path $out "deps") | Out-Null
+          Copy-Item (Join-Path $out "codex-windows-sandbox-setup.exe"), (Join-Path $out "codex-command-runner.exe") (Join-Path $out "deps") -ErrorAction Stop
+          cargo test --release -p codex-windows-sandbox --lib -- --ignored elevated_loopback_is_closed_without_network | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($said -match '^test \S*elevated_loopback_is_closed_without_network \.\.\. ok$')) { throw "the loopback test did not run" }
       # The published release installed as a user has it, then `ragon update` to the programs this job
       # packaged (tracker #1021, #699). First a candidate changed after it was signed: it must change
       # nothing. The release key never leaves its owner, so the updater is this build's, in a test that
@@ -1195,8 +1217,11 @@ jobs:
           PYTHONUTF8: "1"
         run: |
           set -euo pipefail
-          python -m pip install --no-deps -e .
-          python -m pip install --only-binary=:all: 'argon2-cffi>=23.1.0' 'cryptography>=42.0'
+          # This job signs: only the hashed files, and no build backend fetched for the checkout
+          # (tracker #3903).
+          python -m pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/launcher-tests.txt
+          python -m pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/windows-builder.txt
+          python -m pip install --no-build-isolation --no-deps -e .
           python scripts/desktop_signin_release_check.py \
             --app "desktop/electron/out/Ragon-win32-${{ matrix.arch }}/Ragon.exe" --version "$RAGON_VERSION"
       # Sign the app and its bundled programs before NSIS embeds them.

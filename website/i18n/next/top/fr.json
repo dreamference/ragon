@@ -38,5 +38,7 @@
   "top.d_proof": "Les chiffres, avec leur provenance.",
   "top.discussions": "Échanges",
   "top.d_issues": "Signalez un bogue ou demandez une fonctionnalité.",
-  "top.d_discussions": "Posez une question ou partagez votre usage de Ragon."
+  "top.d_discussions": "Posez une question ou partagez votre usage de Ragon.",
+  "top.whitepaper": "Livre blanc (PDF)",
+  "top.d_whitepaper": "Livre blanc technique"
 }

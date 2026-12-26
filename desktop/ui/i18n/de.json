@@ -2117,5 +2117,6 @@
   "admin.messageLog.messageLogText.older": "Ältere Nachrichten",
   "admin.messageLog.messageLogText.newer": "Neuere Nachrichten",
   "admin.messageLog.messageLogText.loading": "Das Nachrichtenprotokoll wird gelesen…",
-  "admin.messageLog.messageLogText.failed": "Das Nachrichtenprotokoll konnte nicht gelesen werden."
+  "admin.messageLog.messageLogText.failed": "Das Nachrichtenprotokoll konnte nicht gelesen werden.",
+  "admin.shell.en.browserOnlyAdmin": "Admin dieses Knotens wird im Browser auf dem Knoten selbst geöffnet."
 }

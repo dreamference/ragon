@@ -744,6 +744,35 @@ async fn a_threads_files_are_listed_and_given_and_never_at_air_gap_on() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 
+/// `/api/ask/file` sends no file over 100 MB (tracker #3086): a sparse file one byte over the cap is
+/// refused with 413 and the same folder's small file still goes; `/api/ask/files` lists both.
+#[tokio::test]
+async fn an_ask_file_over_the_cap_is_refused_and_a_smaller_one_still_goes() {
+    let _env = AIRGAP_ENV.lock().await;
+    let scratch = scratch("filecap");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+    let cookie = sign_in(&server).await;
+    let root = server.ask_root();
+    let folder = ragon_web_server::ask::new_folder(&root).unwrap();
+    ragon_web_server::ask::link_thread(&root, "thr-cap", &folder).unwrap();
+    std::fs::write(folder.join("small.md"), "ok").unwrap();
+    let cap = ragon_web_server::ask_files::MAX_FILE_BYTES;
+    std::fs::File::create(folder.join("big.bin")).unwrap().set_len(cap + 1).unwrap();
+    // SAFETY: the other tests here accept either level.
+    unsafe { std::env::set_var(ragon_airgapped::ENV_VAR, "off") };
+    let get = |uri: &str| request("GET", uri).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let (status, _, body) = call(&server, get("/api/ask/file?thread=thr-cap&name=big.bin")).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    let (status, _, body) = call(&server, get("/api/ask/file?thread=thr-cap&name=small.md")).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "ok"));
+    let (status, _, body) = call(&server, get("/api/ask/files?thread=thr-cap&since=0")).await;
+    unsafe { std::env::remove_var(ragon_airgapped::ENV_VAR) };
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut names: Vec<String> = serde_json::from_str::<Value>(&body).unwrap()["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+    names.sort();
+    assert!(names.contains(&"small.md".to_string()), "{names:?}");
+}
+
 /// Desk work from a phone (DW6): a recorded desk thread's folder is the chosen one and its files go
 /// back through DW2's check only; the thread stops being served when the choice changes or goes, and
 /// at an air gap. A phone's upload never lands in it.
@@ -3261,4 +3290,43 @@ impl ragon_web_server::public::TurnSlots for FreeTurns {
     fn found(&self, _: &ragon_web_server::public::Place, _: &str) -> bool {
         false
     }
+}
+
+/// `GET /api/chat/settings` is what the Signal bridge, which cannot read the home folder, follows: the
+/// node's own files, read anew at every request.
+#[tokio::test]
+async fn the_chat_settings_route_answers_what_the_nodes_own_files_say() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path(), 3100, Vec::new());
+    let user = config.user_config.clone().unwrap();
+    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&config.codex_home).unwrap();
+    std::fs::write(
+        &user,
+        "[chat]\nnew_thread_after_hours = 2\nanswer_seconds = 90\ntool_calls = 7\ncommand_seconds = 0\n\
+         night_report_to = [\"Telegram\"]\nautomation_report_to = [\"matrix\"]\nsync_notices_to = []\n\
+         [features]\nmessenger_groups = true\n",
+    )
+    .unwrap();
+    std::fs::write(config.codex_home.join("config.toml"), "[features]\ndesk_work = true\n").unwrap();
+    let server = Server::new(config).unwrap();
+    let cookie = sign_in(&server).await;
+    let get = || request("GET", "/api/chat/settings").header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+
+    let (status, _, body) = call(&server, get()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({
+            "deskWork": true, "messengerGroups": true, "newThreadAfterSeconds": 7200, "answerSeconds": 90,
+            "toolCalls": 7, "commandSeconds": 0, "nightReportTo": ["telegram"],
+            "automationReportTo": ["matrix"], "syncNoticesTo": [],
+        })
+    );
+
+    // The user edits the file: the next request answers it, with no restart.
+    std::fs::write(&user, "[chat]\nanswer_seconds = 45\n").unwrap();
+    let (_, _, body) = call(&server, get()).await;
+    let now: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((now["answerSeconds"].as_u64(), now["toolCalls"].as_u64(), now["messengerGroups"].as_bool()), (Some(45), Some(25), Some(false)), "{body}");
 }
