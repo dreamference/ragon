@@ -646,6 +646,27 @@ def test_the_daily_renewal_fails_on_a_record_it_cannot_read(world, capsys):
     assert RemoteAccess.certificate_renew() == 0
 
 
+def test_off_closes_the_exposure_of_a_name_that_only_the_cleanup_record_still_has(world, capsys):
+    """#3904: what the failed renewal tells the owner to run must not call an open box closed."""
+    assert RemoteHooks.on() == 0
+    RemoteSettings.write({k: v for k, v in _record().items() if k != "hooks_name"})
+    world.box_fail_from = len(world.uploads)
+    assert RemoteHooks.off() == 1, "the box did not answer"
+    world.box_fail_from = None
+    world.uploads.clear()
+    assert RemoteHooks.off() == 0 and f"{HOOKS} is closed" in capsys.readouterr().out
+    assert "use_backend hooks" not in world.uploads[-1]["haproxy.cfg"].decode()
+    assert world.unit_hooks[-1] is False and _listener() is False
+    assert RemoteHooks.confirmed_closed()
+
+
+def test_off_changes_nothing_for_a_cleanup_record_it_cannot_read(world, capsys):
+    record = {"dns_name": BOX, "hooks_cleanup": "odd"}
+    RemoteSettings.write(record)
+    assert RemoteHooks.off() == 1 and _record() == record and world.events == []
+    assert "broken" in capsys.readouterr().out
+
+
 # -- the command --------------------------------------------------------------------------------------
 
 
