@@ -10,9 +10,12 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import socket
+import tempfile
 import threading
 import urllib.error
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -63,7 +66,11 @@ def certificate(folder):
 def gate(tmp_path):
     """A gate over an engine that notes what reaches it, and a way to call it from anywhere."""
     SEEN.clear()
-    state, folder = tmp_path / "state", tmp_path / "cluster-tls"
+    # The door socket lives under `state`: a short folder keeps it inside the 104 bytes macOS
+    # allows whatever TMPDIR and xdist make of tmp_path (#4145).
+    base = "/tmp" if os.name == "posix" and Path("/tmp").is_dir() else None
+    short = Path(tempfile.mkdtemp(prefix="gate-", dir=base))
+    state, folder = short / "state", tmp_path / "cluster-tls"
     (state / "runtime").mkdir(parents=True)
     loop = asyncio.new_event_loop()
 
@@ -110,6 +117,7 @@ def gate(tmp_path):
     loop.call_soon_threadsafe(loop.stop)
     thread.join(10)
     loop.close()
+    shutil.rmtree(short, ignore_errors=True)
 
 
 def ask(path, method="GET", *headers):
