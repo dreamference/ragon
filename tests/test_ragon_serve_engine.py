@@ -199,14 +199,14 @@ def test_the_served_id_names_the_default_entry():
 
 
 def test_sglang_serves_adapters_and_an_older_ragon_serve_none(monkeypatch):
-    from dreamference.vllm_server.adapter_serving import LIST_FILE, AdapterServing
+    from dreamference.vllm_server.adapter_serving import AdapterServing
 
     # Adapters are verified against the checkpoint whichever engine serves it.
     assert ModelMatrixRegistry.get_lora_recipe(DEFAULT_MODEL_ALIAS) is not None
     assert ModelMatrixRegistry.get_lora_recipe(DEFAULT_MODEL_ALIAS, ENGINE_RAGON) is None
     assert ModelMatrixRegistry.get_lora_recipe(DEFAULT_MODEL_ALIAS, ENGINE_SGLANG) is not None
 
-    listing = AdapterServing.gate_dir() / LIST_FILE
+    listing = AdapterServing.list_path(8000)
     listing.parent.mkdir(parents=True, exist_ok=True)
     listing.write_text('{"adapters": {"x": {}}}', encoding="utf-8")
     monkeypatch.setattr(
@@ -214,7 +214,10 @@ def test_sglang_serves_adapters_and_an_older_ragon_serve_none(monkeypatch):
     )
     monkeypatch.setattr(AdapterServing, "ragon_serves", classmethod(lambda cls, recipe: False))
     assert (
-        AdapterServing.prepare(DEFAULT_MODEL_ALIAS, QWEN38_RAGON_IMAGE, True, ENGINE_RAGON) is True
+        AdapterServing.prepare(
+            DEFAULT_MODEL_ALIAS, QWEN38_RAGON_IMAGE, True, ENGINE_RAGON, port=8000
+        )
+        is True
     )
     assert not listing.exists()
 

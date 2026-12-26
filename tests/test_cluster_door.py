@@ -1099,6 +1099,24 @@ def test_a_gate_that_read_no_adapter_list_is_replaced_by_one_that_reads_none(doc
     assert ("--base-only" in docker.gates[GATE]["args"]) is base_only
 
 
+def test_a_gate_with_a_list_of_its_own_is_replaced_by_one_that_reads_it(docker):
+    """ragon-tracker#2016: one from before the lists had ports goes on with the old one."""
+    docker.gates[GATE]["args"] = ["--adapter-list", f"adapters-{docker.port}.json"]
+    assert ClusterDoorSetup.close_model_port() == 0
+    args = docker.gates[GATE]["args"]
+    assert args[args.index("--adapter-list") + 1] == f"adapters-{docker.port}.json"
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_gate_from_before_keeps_its_old_list_or_stays(docker, known):
+    """ragon-tracker#2211: a list that cannot be read is not taken for none."""
+    Path(model_gate.GATE_DIR, "adapters.json").write_text('{"adapters": {}}' if known else "{")
+    assert ClusterDoorSetup.close_model_port() == (0 if known else 1)
+    args = docker.gates[GATE]["args"]
+    assert "--adapter-list" not in args and "--base-only" not in args
+    assert (args == ["--old"]) is not known and docker.answers()
+
+
 def test_closing_the_model_port_restarts_the_forge_that_asked_it(docker, monkeypatch):
     """Tracker #2463: the forge of this machine asks the issuer at an address fixed at its start."""
     from dreamference.forge.forge_service import ForgeService

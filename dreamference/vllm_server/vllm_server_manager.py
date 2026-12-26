@@ -957,9 +957,12 @@ class VLLMServerManager:
             adapter_args: list[str] = []
             library = None
             if gate and serve_adapters:
-                library = AdapterServing.library_for(serve_adapters)
+                library = AdapterServing.library_for(serve_adapters, port)
                 adapter_args = AdapterServing.ragon_args(
-                    model, recipe, AdapterServing.launch_adapters(model), library
+                    model,
+                    recipe,
+                    AdapterServing.adapters_for(model, port, serve_adapters),
+                    library,
                 )
             if adapter_args:
                 cmd.extend(AdapterServing.library_mounts(library))
@@ -989,7 +992,7 @@ class VLLMServerManager:
             from dreamference.vllm_server.adapter_serving import AdapterServing
 
             adapters = (
-                AdapterServing.launch_adapters(model)
+                AdapterServing.adapters_for(model, port, serve_adapters)
                 if gate and serve_adapters and not api_key
                 else []
             )
@@ -2724,7 +2727,9 @@ class VLLMServerManager:
         # gate's list. If the patch cannot be prepared, this start serves the base alone.
         from dreamference.vllm_server.adapter_serving import AdapterServing
 
-        serve_adapters = AdapterServing.prepare(model, docker_image, gate and not api_key, engine)
+        serve_adapters = AdapterServing.prepare(
+            model, docker_image, gate and not api_key, engine, port=port
+        )
         try:
             return self._start_prepared(launch, overrides, serve_adapters, gate, background)
         finally:

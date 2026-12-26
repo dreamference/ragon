@@ -11,6 +11,7 @@ import contextlib
 import http.client
 import json
 import os
+import secrets
 import shutil
 import socket
 import subprocess
@@ -27,6 +28,7 @@ from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
 from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.config.ports import ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET
+from dreamference.vllm_server.adapter_lists import AdapterLists
 from dreamference.vllm_server.adapter_serving import AdapterServing
 from dreamference.vllm_server.model_gate_door import FORGE_FILE, FORGE_GATEWAY
 from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
@@ -153,6 +155,7 @@ LOCAL_ONLY_SETTING: Final[str] = "model_port_local"
 
 # The engine has no adapters: the gate reads no list of them.
 BASE_ONLY_FLAG: Final[str] = "--base-only"
+ADAPTER_LIST_FLAG: Final[str] = "--adapter-list"
 GATE_MEMORY: Final[str] = "256m"
 GATE_CPUS: Final[str] = "2"
 DEFAULT_PAUSE_S: Final[int] = 3600
@@ -257,7 +260,8 @@ class ModelGate:
         Args:
             port: The public port.
             docker_image: The engine's image (it has a Python; nothing is pulled for the gate).
-            adapters: Whether the engine was given adapters; None goes by the adapter list.
+            adapters: Whether the engine was given adapters; None is a gate from before the lists
+                had ports, which goes by the old list.
 
         Returns:
             List[str]: The command.
@@ -309,6 +313,7 @@ class ModelGate:
             CONTAINER_STATE_DIR,
             *(["--local-only"] if cls.local_only() else []),
             *([BASE_ONLY_FLAG] if adapters is False else []),
+            *([ADAPTER_LIST_FLAG, AdapterLists.name_for(port)] if adapters else []),
             "--link",
             f"{PUBLIC_BIND_ADDRESS}:{cls.link_port(port)}",
             "--cluster-tls",
@@ -463,7 +468,8 @@ class ModelGate:
             port: The public port.
             docker_image: The engine's image.
             adapters: Whether the engine was given adapters. A gate of one that was not reads no
-                adapter list, whatever an earlier start left there; None goes by the list.
+                adapter list, whatever an earlier start left there; None is a gate from before
+                the lists had ports, which goes by the old list.
 
         Returns:
             bool: Whether the container started.
@@ -471,6 +477,11 @@ class ModelGate:
         Raises:
             SystemExit: The node's `config.toml` cannot be read; the gate that runs stays.
         """
+        try:
+            AdapterServing.gate_mounts(adapters)
+        except OSError as error:
+            print(f"⚠️  The model gate did not start: {error}")  # noqa: T201 - console output of server start
+            return False
         GATE_DIR.mkdir(parents=True, exist_ok=True)
         cls.write_auth_settings()  # First: it ends the start before anything else is changed.
         GateSettings(GATE_DIR).set_aside_legacy()
@@ -1005,10 +1016,7 @@ class ModelGate:
     @classmethod
     def write_node_info(cls) -> None:
         """Writes `node_info()` beside the gate's state, where the gate reads it per request."""
-        target = GATE_DIR / NODE_FILE
-        staging = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-        staging.write_text(json.dumps(cls.node_info()) + "\n")
-        staging.replace(target)
+        cls._replace(GATE_DIR / NODE_FILE, json.dumps(cls.node_info()) + "\n")
 
     @classmethod
     def write_served(cls, model: str, revision: str | None) -> None:
@@ -1330,7 +1338,18 @@ class ModelGate:
     @classmethod
     def _write(cls, path: Path, record: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text(json.dumps(record, indent=2) + "\n")
-        Path(staging).chmod(0o644)
-        Path(staging).replace(path)
+        cls._replace(path, json.dumps(record, indent=2) + "\n", 0o644)
+
+    @staticmethod
+    def _replace(path: Path, text: str, mode: int | None = None) -> None:
+        """Replaces a file whole, through a staging file of this call's own."""
+        staging = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+        staging.touch(exist_ok=False)  # Refused: what has that name is another writer's.
+        try:
+            staging.write_text(text)
+            if mode is not None:
+                staging.chmod(mode)
+            staging.replace(path)
+        except BaseException:
+            staging.unlink(missing_ok=True)
+            raise
