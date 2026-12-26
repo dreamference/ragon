@@ -3239,8 +3239,9 @@ async fn run(
     caller: &Caller,
     headers: &HeaderMap,
     bytes: &[u8],
-    submission: Option<&rest::Submission>,
+    checked_submission: Option<(&rest::Submission, AdminLists)>,
 ) -> Response {
+    let (submission, checked_lists) = checked_submission.unzip();
     let admin = &server.admin;
     let catalogue = &server.policy.admin_actions;
     let parts = admin.parts();
@@ -3292,9 +3293,15 @@ async fn run(
     }
     message.insert("type".to_string(), json!("admin/run"));
     let named = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or_default();
-    let Ok(lists) = lists_for_slashes(server, named("node"), named("action"), body.get("inputs").unwrap_or(&Value::Null), caller, headers, submission.is_some()).await else {
-        admin.write(caller, Record { node: "-", action: "admin/run", inputs: json!({}), risk: "read", step_up: false, result: "refused: key".into(), job: None });
-        return failure(StatusCode::FORBIDDEN, text::KEY_REFUSED, json!({}));
+    let lists = match checked_lists {
+        Some(lists) => lists,
+        None => match lists_for_slashes(server, named("node"), named("action"), body.get("inputs").unwrap_or(&Value::Null), caller, headers, false).await {
+            Ok(lists) => lists,
+            Err(()) => {
+                admin.write(caller, Record { node: "-", action: "admin/run", inputs: json!({}), risk: "read", step_up: false, result: "refused: key".into(), job: None });
+                return failure(StatusCode::FORBIDDEN, text::KEY_REFUSED, json!({}));
+            }
+        },
     };
     if let Err(why) = catalogue.vet_message(&Value::Object(message), &lists) {
         return bad("admin/run", "invalid_message", &why);
