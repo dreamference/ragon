@@ -2,7 +2,8 @@
 
 Compares ``README.md`` against the rendered English front page in six dimensions:
 section order, headings (including multi-column grid headers and FAQ questions),
-the text of every table heading and of every command block, numbers and button targets.
+the text of every table heading and of every command block or terminal panel, numbers and
+button targets.
 ``ALLOWLIST`` names the few front-page constructs that GitHub Markdown cannot carry
 directly, plus the repository's required tail sections.
 
@@ -24,6 +25,7 @@ from typing import Final
 
 SITE_URL: Final[str] = "https://ragon.dreamference.ai"
 H2_LEVEL: Final[int] = 2
+CODE_TAG: Final[str] = "code"
 MIN_REASON_WORDS: Final[int] = 4
 
 VOID_TAGS: Final[frozenset[str]] = frozenset(
@@ -109,6 +111,8 @@ class SectionData:
     table_headings: list[str] = field(default_factory=list)
     # The text of each command block: a ``<pre>`` on the front page, a fenced block in README.
     commands: list[str] = field(default_factory=list)
+    # The commands the front page's terminal panels hold in ``<code>``, one per panel.
+    terminal_commands: list[str] = field(default_factory=list)
     faq_questions: list[str] = field(default_factory=list)
     numbers: list[str] = field(default_factory=list)
     buttons: list[tuple[str, str]] = field(default_factory=list)
@@ -197,6 +201,7 @@ class _FrontPageParser(HTMLParser):
         self._button_parts: list[str] = []
         self._th_parts: list[str] | None = None
         self._pre_parts: list[str] | None = None
+        self._terminal_parts: list[str] | None = None
 
     def _is_active(self) -> bool:
         return self._skip_depth == 0 and (self._demo_depth == 0 or self._live_note_depth > 0)
@@ -262,6 +267,8 @@ class _FrontPageParser(HTMLParser):
             self._th_parts = []
         elif tag == "pre":
             self._pre_parts = []
+        elif tag == CODE_TAG and self._has_ancestor_class(frozenset({"terminal-panel"})):
+            self._terminal_parts = []
 
     def handle_data(self, data: str) -> None:
         if self._current is None or not self._is_active():
@@ -277,6 +284,8 @@ class _FrontPageParser(HTMLParser):
             self._th_parts.append(data)
         if self._pre_parts is not None:
             self._pre_parts.append(data)
+        if self._terminal_parts is not None:
+            self._terminal_parts.append(data)
 
     def handle_endtag(self, tag: str) -> None:
         if self._current is not None:
@@ -327,6 +336,9 @@ class _FrontPageParser(HTMLParser):
         elif tag == "pre" and self._pre_parts is not None:
             self._current.commands.append(_command_text("".join(self._pre_parts).split("\n")))
             self._pre_parts = None
+        elif tag == CODE_TAG and self._terminal_parts is not None:
+            self._current.terminal_commands.append(normalize_space("".join(self._terminal_parts)))
+            self._terminal_parts = None
 
 
 def parse_front_page(front_html: str, site_url: str = SITE_URL) -> list[SectionData]:
@@ -645,6 +657,28 @@ def _compares_commands(front: SectionData) -> bool:
     return bool(front.commands) or not front.has_demo
 
 
+def _command_lines(blocks: list[str]) -> list[str]:
+    """Return every line of ``blocks`` that is a command, not a shell comment."""
+    return [line for block in blocks for line in block.split("\n") if not line.startswith("#")]
+
+
+def _compare_commands(front: SectionData, readme: SectionData) -> list[str]:
+    """Compare the command blocks and terminal panels of one paired section."""
+    front_commands, readme_commands = front.commands, readme.commands
+    if front.terminal_commands:
+        # README shows the panels as one block, each command under a comment saying what it does.
+        front_commands = _command_lines(front.commands) + front.terminal_commands
+        readme_commands = _command_lines(readme.commands)
+    elif not _compares_commands(front):
+        return []
+    if readme_commands == front_commands:
+        return []
+    return [
+        f"{front.section_id}: commands differ: front page has {front_commands}, "
+        f"README has {readme_commands}"
+    ]
+
+
 def _compare_section(front: SectionData, readme: SectionData) -> list[str]:
     """Compare one paired front-page and README section: headings, commands, numbers, buttons."""
     sid = front.section_id
@@ -678,10 +712,7 @@ def _compare_section(front: SectionData, readme: SectionData) -> list[str]:
             f"{sid}: table headings differ: front page has {front.table_headings}, "
             f"README has {readme.table_headings}"
         )
-    if _compares_commands(front) and readme.commands != front.commands:
-        problems.append(
-            f"{sid}: commands differ: front page has {front.commands}, README has {readme.commands}"
-        )
+    problems.extend(_compare_commands(front, readme))
     if front.faq_questions and readme.faq_questions != front.faq_questions:
         problems.append(
             f"{sid}: FAQ headings differ: front page has {front.faq_questions}, "
