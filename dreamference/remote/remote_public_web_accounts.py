@@ -33,6 +33,7 @@ SERVED_CANNOT: Final[str] = (
     "here and must not be barred (`ragon-admin web public allow <user>`)."
 )
 NO_TERMINAL: Final[str] = "an account's password has to be checked first, at a terminal."
+NO_JSON: Final[object] = object()  # what `_json` answers for no file or no JSON; `null` is JSON
 UNREADABLE: Final[str] = "the node's accounts cannot be read, so nobody may be able to sign in."
 
 
@@ -56,20 +57,24 @@ class PublicWebAccounts:
 
     @staticmethod
     def _json(path: Path) -> object:
+        def refuse(constant: str) -> None:
+            raise ValueError(constant)  # NaN and Infinity, which are no JSON for `ragon web`
+
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            return json.loads(path.read_text(encoding="utf-8"), parse_constant=refuse)
         except (OSError, ValueError):
-            return None
+            return NO_JSON
 
     @classmethod
     def served_account(cls) -> str | None:
         """The id of the account `ragon web` serves here, read as `served_account_in` does.
 
         That is in ragon-rs/web/src/server.rs: `served-account.json`, else the active sign-in.
+        A file that parses decides alone, also when it names nobody.
         """
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".ragon")
         served = cls._json(home / "web" / "served-account.json")
-        if served is not None:
+        if served is not NO_JSON:
             found = served.get("user_id") if isinstance(served, dict) else None
         else:
             found = cls._json(home / "auth.json")
