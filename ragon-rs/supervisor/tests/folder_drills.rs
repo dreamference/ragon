@@ -998,6 +998,15 @@ fn what_the_private_folders_kept_is_shut_to_other_readers_by_an_install_and_an_u
     };
     // An update: the service is stopped, and only the sidecars' folders are prepared.
     let places = leave_open(&homes[1], &user);
+    // Folders that only SYSTEM opens, with something in them: they stay so, and the old ones go.
+    let sealed = homes.each_ref().map(|home| home.join("sealed"));
+    for folder in &sealed {
+        std::fs::create_dir_all(folder.join("deeper")).unwrap();
+        std::fs::write(folder.join("deeper").join("inside"), "kept").unwrap();
+        set_list(folder, "D:P(A;OICI;FA;;;SY)");
+    }
+    let of_the_sealed = || sealed.each_ref().map(|place| Listed::of(place).entries);
+    let before_both = of_the_sealed();
     let first = node.run(&["sidecar", "prepare"]);
     claims.that(
         "an update takes it over",
@@ -1005,6 +1014,12 @@ fn what_the_private_folders_kept_is_shut_to_other_readers_by_an_install_and_an_u
         &said(&first),
     );
     shut("after an update", &places);
+    let now = of_the_sealed();
+    claims.that(
+        "an update leaves a folder that only SYSTEM opens as it is",
+        now == before_both,
+        &format!("{now:?}"),
+    );
     let again = node.run(&["sidecar", "prepare"]);
     // What it says comes after what it does: an older version has other words.
     let says = "other accounts were let in here";
@@ -1036,6 +1051,12 @@ fn what_the_private_folders_kept_is_shut_to_other_readers_by_an_install_and_an_u
     claims.that(
         "nobody is let in to what was tight",
         now == before,
+        &format!("{now:?}"),
+    );
+    let now = of_the_sealed();
+    claims.that(
+        "an install leaves a folder that only SYSTEM opens as it is",
+        now == before_both,
         &format!("{now:?}"),
     );
     for place in places.iter().filter(|place| place.is_file()) {

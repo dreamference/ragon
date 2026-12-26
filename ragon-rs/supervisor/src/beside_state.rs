@@ -548,6 +548,18 @@ fn kept_in(folder: &Path, on: &impl Computer) -> Result<Vec<Kept>, String> {
     places(folder, true)?.into_iter().map(kept).collect()
 }
 
+/// Whether two lists say the same. Windows writes a generic right as the rights that it stands for.
+fn same_list(a: &List, b: &List) -> bool {
+    let spelled = |list: &List| {
+        let spelled = |e: &Entry| Entry {
+            mask: plain(e.mask),
+            ..e.clone()
+        };
+        sorted(&list.entries.iter().map(spelled).collect::<Vec<_>>())
+    };
+    a.protected == b.protected && spelled(a) == spelled(b)
+}
+
 /// Gives something that was just made its owner and list, and reads back what it has.
 fn admit(place: &Path, owner: &str, list: &List, on: &impl Computer) -> Result<(), String> {
     on.admit(place, owner, &sddl(list.protected, &list.entries))?;
@@ -555,7 +567,7 @@ fn admit(place: &Path, owner: &str, list: &List, on: &impl Computer) -> Result<(
     if has != owner {
         return Err(told(place, format!("it belongs to {has}, not to {owner}")));
     }
-    if now.protected != list.protected || sorted(&now.entries) != sorted(&list.entries) {
+    if !same_list(&now, list) {
         return Err(told(place, "its access list is not the one just set"));
     }
     Ok(())
@@ -808,7 +820,8 @@ pub fn renew_root(root: &Path, on: &impl Computer) -> Result<(), String> {
             ),
         }
     })?;
-    if on.which(root)? != anew || on.listed(root)? != (owner, list) {
+    let (has, now) = on.listed(root)?;
+    if on.which(root)? != anew || has != owner || !same_list(&now, &list) {
         return Err(told(
             root,
             format!(
@@ -863,6 +876,9 @@ mod on_windows {
     /// Windows' own account for its files: it owns `Program Files`, and may change all there.
     const SID_TRUSTED_INSTALLER: &str =
         "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+
+    /// The list of a folder that is about to be deleted: SYSTEM and the Administrators.
+    const TO_DELETE: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
     fn icacls(folder: &Path, args: &[&str]) -> Result<(), String> {
         let out = std::process::Command::new("icacls")
@@ -1064,6 +1080,13 @@ mod on_windows {
 
         fn remove(&self, place: &Path) -> Result<(), String> {
             let done = if place.is_dir() {
+                // A folder in it may admit SYSTEM alone: then nobody else sees what is to be deleted.
+                let mut next = vec![place.to_path_buf()];
+                while let Some(folder) = next.pop() {
+                    win::set_list(&folder, TO_DELETE)?;
+                    let inside = super::within(&folder)?.into_iter();
+                    next.extend(inside.filter(|(_, is_folder)| *is_folder).map(|(at, _)| at));
+                }
                 std::fs::remove_dir_all(place)
             } else {
                 std::fs::remove_file(place)
@@ -2053,6 +2076,20 @@ mod tests {
                 node.deaf = Some(place);
                 node.refuses(reach(), &["it belongs to"]);
             }
+        }
+    }
+
+    #[test]
+    fn a_generic_right_that_was_written_out_is_the_same_list_and_any_other_right_is_not() {
+        let list = |mask: u32, protected: bool| List {
+            protected,
+            entries: vec![entry(3, SERVICE, READ), entry(3, SID_SYSTEM, mask)],
+        };
+        let mut turned = list(FULL, true);
+        turned.entries.reverse();
+        assert!(same_list(&list(0x1000_0000, true), &turned));
+        for other in [list(MODIFY, true), list(FULL, false)] {
+            assert!(!same_list(&list(0x1000_0000, true), &other));
         }
     }
 
