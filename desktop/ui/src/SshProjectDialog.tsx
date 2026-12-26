@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { approvalScope, Asked, askedItem, mayAnswer, plainLine } from "./approval-scope";
+import { approvalScope, Asked, askedItem, changeLines, mayAnswer, plainLine } from "./approval-scope";
 import { sshProject } from "./bridge";
 import { ScopeLines, ScopeUnshown } from "./ScopeLines";
 import { RpcClient } from "./rpc";
@@ -21,6 +21,38 @@ function changeScope(grantRoot: string | null | undefined, files: readonly strin
   return [...(grantRoot ? [`Write anywhere under ${plainLine(grantRoot)} until this chat ends`] : []), ...files];
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * The lines of a list of changes where every entry the card cannot read names no operation, each such entry as
+ * a change of unknown kind (tracker #3967); null for any other list. It only shows them: such a request is still
+ * refused an approval, as every request whose changes cannot be read.
+ */
+function unknownKindLines(changes: unknown): string[] | null {
+  if (!Array.isArray(changes)) return null;
+  let unclear = false;
+  const lines = changes.map((change) => {
+    const [line] = changeLines([change]);
+    if (line) return line;
+    if (!isRecord(change) || typeof change.path !== "string" || !change.path.trim() || !Object.keys(change).every((key) => ["path", "kind", "diff"].includes(key))) return null;
+    // Only an entry that names no operation at all; one that names an operation not known here names no file.
+    if (change.kind != null) return null;
+    unclear = true;
+    return `Unknown change to ${plainLine(change.path)}`;
+  });
+  return unclear && lines.every((line) => line !== null) ? (lines as string[]) : null;
+}
+
+/** The changes each file-change item last named, as the host sent them: only to show an entry the card cannot read. */
+function toldChanges(message: unknown): [string, unknown][] {
+  if (!isRecord(message) || !isRecord(message.params)) return [];
+  const { method, params } = message;
+  if (method === "item/fileChange/patchUpdated") return typeof params.itemId === "string" ? [[params.itemId, params.changes]] : [];
+  if (method !== "item/started" && method !== "item/completed") return [];
+  const item = params.item;
+  return isRecord(item) && item.type === "fileChange" && typeof item.id === "string" ? [[item.id, item.changes]] : [];
+}
+
 export function SshProjectDialog({ onClose }: { onClose(): void }) {
   const client = useMemo(() => new RpcClient(sshProject.transport), []);
   const [host, setHost] = useState("");
@@ -39,6 +71,7 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
   // The approvals waiting, up to the last message that came, drawn or not; its version draws the cards again.
   const [asked] = useState(() => new Asked());
   const [, drawAsked] = useState(0);
+  const told = useRef(new Map<string, unknown>());
   const streamed = useRef("");
   const lifecycle = useRef(0);
 
@@ -52,6 +85,7 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
     setTurnId(null);
     setApprovals([]);
     asked.clear();
+    told.current.clear();
     setTranscript([]);
     setDraft("");
     setBusy(false);
@@ -80,6 +114,7 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
 
   client.onMessage = (message) => {
     const before = asked.version;
+    for (const [id, changes] of toldChanges(message)) told.current.set(id, changes);
     // One that a newer request took the place of has no card any more, whatever the newer one is.
     const ended = asked.take(message).map(({ id }) => id);
     if (ended.length) setApprovals((pending) => pending.filter((entry) => !ended.includes(entry.id)));
@@ -151,6 +186,9 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
       ? await client.request("thread/resume", { threadId })
       : await client.request("thread/start", {});
     if (!active()) return;
+    for (const item of answer.thread.turns.flatMap((turn) => turn.items)) {
+      if (item.type === "fileChange") told.current.set(item.id, item.changes);
+    }
     setThread(answer.thread);
     setTranscript(history(answer.thread));
   });
@@ -208,7 +246,9 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                   // What this card shows goes with its answer: the app's own process holds an approval to it.
                   const seen = asked.seen(approval.id);
                   const item = askedItem(seen);
-                  const scope = file ? changeScope(approval.params.grantRoot, item.files ?? []) : [];
+                  // An entry that names no operation is shown as a change of unknown kind, and only declined (tracker #3967).
+                  const unclear = file && !item.files?.length ? unknownKindLines(told.current.get(approval.params.itemId)) : null;
+                  const scope = file ? changeScope(approval.params.grantRoot, unclear ?? item.files ?? []) : [];
                   const scoped = approvalScope(approval.method, approval.params, item);
                   const may = (decision: "accept" | "decline") => mayAnswer(approval.method, approval.params, item, { decision });
                   return (
@@ -220,6 +260,7 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                           {scope.length
                             ? <ul>{scope.map((line) => <li key={line}><code>{line}</code></li>)}</ul>
                             : <p>The host did not say which files this changes, so it can only be declined.</p>}
+                          {unclear ? <p>The host did not say what it does to every file, so it can only be declined.</p> : null}
                         </>
                       ) : (
                         <>
@@ -231,10 +272,10 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                       <ScopeUnshown unshown={scoped.unshown} state={item.state} where="Answer it in Ragon on the SSH host." />
                       {scoped.unshown.length || item.state || may("accept") ? null : <p className="warn">This request cannot be approved from here. Answer it in Ragon on the SSH host.</p>}
                       {(["accept", "decline"] as const).map((decision) => (
-                        <button key={decision} disabled={busy || !may(decision)} onClick={() => void run(async (active) => {
+                        <button key={decision} disabled={busy || !may(decision) || (unclear !== null && decision === "accept")} onClick={() => void run(async (active) => {
                           // Its turn is over: nothing waits for this answer, and the card goes.
                           if (asked.seen(approval.id)) {
-                            if (!may(decision) || asked.refusal({ id: approval.id, result: { decision }, seen })) return;
+                            if (!may(decision) || (unclear !== null && decision === "accept") || asked.refusal({ id: approval.id, result: { decision }, seen })) return;
                             await client.respond(approval.id, { decision }, seen);
                           }
                           if (active()) setApprovals((entries) => entries.filter((entry) => entry.id !== approval.id));
