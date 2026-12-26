@@ -13,6 +13,7 @@ from typing import IO, Final
 
 from dreamference.advisor.link_binding import LINK_FILES
 from dreamference.advisor.own_stage import OwnStage
+from dreamference.advisor.registered_stage import RegisteredStage
 from dreamference.advisor.stage_stop_error import StageStopError
 from dreamference.advisor.stage_unproven_error import StageUnprovenError
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
@@ -49,6 +50,10 @@ LEFT_OVER: Final[str] = (
 )
 STOPPED: Final[str] = (
     " The Advisor stage on this node was stopped and its setup kept: run {how} to start it."
+)
+ACCESS_STAYS: Final[str] = (
+    "Another entry of the access list of {folder} still lets the service's account read it. This "
+    "setup did not record it as its own, so it was left as it is."
 )
 START: Final[str] = "`ragon-admin advisor start`"
 SETUP: Final[str] = "the Advisor setup"
@@ -331,7 +336,7 @@ class LinkAuthorization:
                 if stage.here or not stage.service:
                     stage.stop()
                 if stage.service:
-                    stage.service.uninstall(stage.recorded())
+                    cls._deregister(stage.service, stage.recorded())
         elif stage.left_over():
             sys.stderr.write(f"⚠️  {LEFT_OVER}\n")
         if not its:
@@ -350,6 +355,11 @@ class LinkAuthorization:
         others.desktop_again()
         if not wipe:
             others.turn_on_again()
+
+    @staticmethod
+    def _deregister(service: WindowsServiceManager, stage: RegisteredStage) -> None:
+        for folder in service.uninstall(stage):
+            sys.stderr.write(f"⚠️  {ACCESS_STAYS.format(folder=folder)}\n")
 
     @staticmethod
     @contextmanager
