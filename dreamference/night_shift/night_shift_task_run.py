@@ -550,7 +550,7 @@ class NightShiftTaskRun:
         # `System32\bash.exe` is the WSL launcher: with no Linux distribution it fails every
         # command, and a bare `bash` finds it first on Windows (CreateProcess looks in System32
         # before PATH). Git for Windows' own bash is used then, and by full path.
-        launcher = bool(found) and PureWindowsPath(found).parent.name.lower() in WSL_FOLDERS
+        launcher = found is not None and PureWindowsPath(found).parent.name.lower() in WSL_FOLDERS
         if found and not launcher:
             return found if os.name == WINDOWS_OS else "bash"
         git_exe = shutil.which("git")
