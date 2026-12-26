@@ -173,7 +173,9 @@ impl<M: Manager> Engine for NightService<M> {
                 return Err(waits(AIRGAPPED.to_string()));
             }
             Handed { host: host.clone(), airgapped: false }.write(queue)?;
-            hand_config(queue)
+            hand_config(queue)?;
+            if airgapped.load(Ordering::SeqCst) { return Err(waits(AIRGAPPED.to_string())); }
+            Ok(())
         });
         started.map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { waits(format!("{}: {e}", Work::Night.undone())) } else { e })
     }

@@ -351,12 +351,21 @@ impl<H: Opened> Held<H> {
         }
     }
 
+    fn check_open(&self, service: &H) -> io::Result<()> {
+        let registration = service.registration()?;
+        if is_ours(self.work, &self.service, &self.program, &self.rescue, &registration.line, &registration.account) {
+            Ok(())
+        } else {
+            Err(io::Error::new(io::ErrorKind::AlreadyExists, foreign(self.work, &self.service)))
+        }
+    }
+
     /// Record the PID only after checking the registration for the observation. A pending
     /// status supplies no identity and cannot replace a known PID.
     fn observe(&mut self, manager: &impl Manager) -> io::Result<Option<u32>> {
         self.own(manager)?;
         let now = manager.process(&self.name())?;
-        if now != self.seen && now.is_some_and(|pid| pid != 0) {
+        if (now != self.seen || self.created.is_none()) && now.is_some_and(|pid| pid != 0) {
             let created = manager.created(now.unwrap_or_default()).ok();
             self.own(manager)?;
             if manager.process(&self.name())? != now {
@@ -418,7 +427,7 @@ impl<H: Opened> Held<H> {
                 self.seen = None;
                 return Ok(true);
             };
-            let own = || self.own(manager);
+            let own = || self.check_open(&service);
             let prepare = || { own()?; recover() };
             let ended = stop_checked(&service, pid, &prepare, &own)?;
             // The worker is gone. What else the stop did is said, never taken for its end alone.
@@ -454,9 +463,11 @@ impl<H: Opened> Held<H> {
         if manager.process(&name)?.is_some() {
             return Err(waits(format!("{name} is still occupied")));
         }
+        let service = manager.open(&name)?.ok_or_else(|| waits(missing(self.work, &self.service)))?;
+        self.check_open(&service)?;
         prepare()?;
-        self.own(manager)?;
-        manager.start(&name)?;
+        self.check_open(&service)?;
+        service.start()?;
         // It may be running even if the first observation fails.
         self.created = None;
         self.seen = Some(0);

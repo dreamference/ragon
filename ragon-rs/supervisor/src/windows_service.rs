@@ -67,25 +67,78 @@ pub(super) fn worker_process(pid: u32, expected: Option<u64>) -> io::Result<u64>
     };
     let rights = PROCESS_QUERY_LIMITED_INFORMATION | if expected.is_some() { PROCESS_TERMINATE } else { 0 };
     let raw = unsafe { OpenProcess(rights, 0, pid) };
-    if raw.is_null() {
+    if raw == 0 {
         let e = io::Error::last_os_error();
         if e.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) && let Some(time) = expected {
             return Ok(time); // This PID has already exited.
         }
         return Err(e);
     }
-    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
-    let mut times = [FILETIME::default(); 4];
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw as _) };
+    let mut times: [FILETIME; 4] = unsafe { std::mem::zeroed() };
     let [born, exit, kernel, user] = &mut times;
-    if unsafe { GetProcessTimes(handle.as_raw_handle(), born, exit, kernel, user) } == 0 {
+    if unsafe { GetProcessTimes(handle.as_raw_handle() as HANDLE, born, exit, kernel, user) } == 0 {
         return Err(last_error("worker creation time unknown; process left alone"));
     }
     let time = (u64::from(born.dwHighDateTime) << 32) | u64::from(born.dwLowDateTime);
     if let Some(expected) = expected {
         if expected != time { return Err(io::Error::other("worker creation time changed; process left alone")); }
-        if unsafe { TerminateProcess(handle.as_raw_handle(), 0) } == 0 { return Err(last_error("stop observed worker")); }
+        if unsafe { TerminateProcess(handle.as_raw_handle() as HANDLE, 0) } == 0 { return Err(last_error("stop observed worker")); }
     }
     Ok(time)
+}
+
+/// Grant the node's service SID the two process rights needed for an identity-bound stop.
+fn allow_bound_stop(node: &str) -> io::Result<()> {
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Security::Authorization::{
+        EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo, SE_KERNEL_OBJECT, SetEntriesInAclW, SetSecurityInfo,
+        TRUSTEE_IS_NAME, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    };
+    use windows_sys::Win32::System::Threading::{PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE};
+    let process = unsafe { GetCurrentProcess() };
+    let mut existing = null_mut();
+    let mut descriptor = null_mut();
+    // SAFETY: the returned descriptor owns the old DACL until SetEntriesInAclW has copied it.
+    let rc = unsafe { GetSecurityInfo(process, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION,
+        null_mut(), null_mut(), &mut existing, null_mut(), &mut descriptor) };
+    if rc != NO_ERROR { return Err(io::Error::from_raw_os_error(rc as i32)); }
+    if existing.is_null() {
+        unsafe { LocalFree(descriptor as _) };
+        return Ok(());
+    }
+    let mut account = wide(format!(r"NT SERVICE\{node}"));
+    let entry = EXPLICIT_ACCESS_W {
+        grfAccessPermissions: PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+        grfAccessMode: GRANT_ACCESS,
+        grfInheritance: 0,
+        Trustee: TRUSTEE_W {
+            pMultipleTrustee: null_mut(), MultipleTrusteeOperation: 0,
+            TrusteeForm: TRUSTEE_IS_NAME, TrusteeType: TRUSTEE_IS_UNKNOWN, ptstrName: account.as_mut_ptr(),
+        },
+    };
+    let mut updated = null_mut();
+    let rc = unsafe { SetEntriesInAclW(1, &entry, existing, &mut updated) };
+    unsafe { LocalFree(descriptor as _) };
+    if rc != NO_ERROR { return Err(io::Error::from_raw_os_error(rc as i32)); }
+    let rc = unsafe { SetSecurityInfo(process, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION,
+        null_mut(), null_mut(), updated, null_mut()) };
+    unsafe { LocalFree(updated as _) };
+    if rc != NO_ERROR { return Err(io::Error::from_raw_os_error(rc as i32)); }
+    Ok(())
+}
+
+/// Dispatch an installed worker, granting its node access to this process before it accepts work.
+pub fn run_worker_as_service(name: &str, body: Body) -> io::Result<i32> {
+    let node = name.strip_suffix("-jobs").or_else(|| name.strip_suffix("-night"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected a worker service name"))?.to_owned();
+    run_as_service(name, Box::new(move |stop| match allow_bound_stop(&node) {
+        Ok(()) => body(stop),
+        Err(error) => {
+            eprintln!("cannot grant the node access to its worker process: {error}");
+            1
+        }
+    }))
 }
 
 /// A service-manager handle, closed on drop.

@@ -697,7 +697,7 @@ fn run_service(name: &str, places: Places) -> i32 {
     let body = Box::new(move |stop: std::sync::Arc<AtomicBool>| serve_queue(places, &own, &stop));
     // Before any thread or child: the end of the service ends the task that runs, whole.
     ragon_supervisor::windows_job::end_all_with_this_process()
-        .and_then(|()| ragon_supervisor::windows_service::run_as_service(name, body))
+        .and_then(|()| ragon_supervisor::windows_service::run_worker_as_service(name, body))
         .unwrap_or_else(|error| {
             eprintln!("night node --service: {error}");
             1
