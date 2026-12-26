@@ -171,7 +171,8 @@ async function open(keep: number, beforeStart: () => () => Promise<void> = () =>
   const whileConnecting = beforeStart();
   await act(async () => root.render(<App />));
   await whileConnecting();
-  await vi.waitFor(() => expect(titled(".project h2", repo), host.innerHTML.slice(0, 1500)).not.toBeNull(), { timeout: 10_000 });
+  // A window that was sent to Ask meanwhile lists no folders.
+  await vi.waitFor(() => expect(titled(".project h2", repo) ?? host.querySelector(".view-ask"), host.innerHTML.slice(0, 1500)).not.toBeNull(), { timeout: 10_000 });
 }
 const click = async (element: Element | null | undefined, what = "the control") => {
   expect(element, `${what} is on screen: ${host.textContent?.slice(0, 600)}`).toBeTruthy();
@@ -1335,10 +1336,11 @@ describe("worktrees", { timeout: 120_000 }, () => {
       },
     };
   }
-  /** Every message the server got: the words, the chat they went to and that chat's folder. */
+  /** Every message the server got: the words, the chat they went to, that chat's folder, and the pictures sent with them. */
   const told = () => requests.filter((request) => request.method === "turn/start").map((request) => ({
     text: String((request.params.input as { text?: string }[])[0]?.text), id: String(request.params.threadId),
     cwd: started.find((chat) => chat.id === request.params.threadId)?.cwd ?? repo,
+    files: (request.params.input as { type: string; path?: string }[]).filter((item) => item.type === "localImage").map((item) => item.path),
   }));
   /** Sends `text` from what is on screen; resolves with where it went. */
   async function goesTo(text: string) {
@@ -1723,6 +1725,9 @@ describe("worktrees", { timeout: 120_000 }, () => {
       await settle();
       expect(shown()).toBeNull();
       expect(composer()).not.toBeNull();
+      await click(folderHeader());
+      await placeIs("Local");
+      expect(await goesTo("for the repository")).toMatchObject({ cwd: repo, files: [] });
     });
     it.each(Object.keys(asks))("%s, is in front when nothing else was chosen", async (way) => {
       const answer = await asks[way]();
@@ -1917,6 +1922,367 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await click(host.querySelector(".new-thread-button"));
     await goesTo("in the project");
     expect(startedWith()).toEqual([{ cwd: path.join(dir, "made"), projectId: "made-1" }]);
+  });
+
+  /** A run of an automation that the app is launched for (a notification clicked with every window closed). */
+  function launchedForRun(): void {
+    appServer["config/read"] = () => ({ config: { features: { scheduled_view: true }, desktop: { "ragon-worktree-mode": "local" } } });
+    mainAnswers["work/target"] = () => ({ cwd: null, page: "night", automationRun: "run-1" });
+    mainAnswers["automations/request"] = (message) => (String(message.path).includes("runs") ? { runs: [{ run_id: "run-1", automation_id: "auto-1", thread_id: "thread-0", read: true }] } : { automations: [] });
+  }
+  describe("the automation's run the app was launched for (#3874)", () => {
+    it.each(["the launch target", "the runs"] as const)("does not take the place of a folder chosen while %s was read", async (what) => {
+      launchedForRun();
+      const chosen = folderNamed("chosen");
+      await open(4, () => {
+        const target = holdCreate("work/target");
+        const runs = holdCreate("automations/request");
+        return async () => {
+          await until(composer, "the window is ready");
+          if (what === "the launch target") await follow({ cwd: chosen });
+          await act(async () => target.make());
+          await until(() => sent.some((message) => message.type === "work/target"), "the target is read");
+          await settle();
+          if (what === "the runs") await follow({ cwd: chosen });
+          await settle();
+          await act(async () => runs.make());
+        };
+      });
+      await settle();
+      expect(await goesTo("for the folder")).toMatchObject({ cwd: chosen, id: "thread-1", files: [] });
+    });
+    it("is in front when nothing else was chosen", async () => {
+      launchedForRun();
+      await open(4);
+      await until(() => requests.some((request) => request.method === "thread/read"), "the run's chat is read");
+      await settle();
+      expect((await goesTo("in the run's chat")).id).toBe("thread-0");
+    });
+  });
+
+  describe("the address a browser window was opened with (#3874)", () => {
+    const opened = async (target: unknown, meanwhile: () => Promise<void>) => {
+      inBrowser = true;
+      const profiles = later();
+      slow["permissionProfile/list"] = profiles.promise;
+      await open(4, () => {
+        window.electronBridge!.openTarget = () => target as never;
+        return async () => {
+          await until(composer, "the window is ready");
+          await meanwhile();
+          await settle();
+          await profiles.make();
+        };
+      });
+      await settle();
+    };
+    it("does not close the chat that was opened while the window connected, for the repositories", async () => {
+      await opened({ kind: "repos", approval: false }, () => follow({ thread: "thread-0" }));
+      expect((await goesTo("in the open chat")).id).toBe("thread-0");
+    });
+    it("does not take the place of a question begun while the window connected, for a chat", async () => {
+      await opened({ kind: "thread", threadId: "thread-0", approval: false }, async () => { await follow({ cwd: folderNamed("chosen") }); await settle(); await follow({ page: "ask" }); });
+      expect(path.dirname((await goesTo("a question")).cwd)).toBe(path.join(dir, "ask"));
+    });
+    it("is followed when nothing else was chosen", async () => {
+      await opened({ kind: "thread", threadId: "thread-0", approval: false }, async () => {});
+      expect((await goesTo("in the chat it names")).id).toBe("thread-0");
+    });
+  });
+
+  /** The ways to the system's folder picker. */
+  const pickers: Record<string, () => Promise<void>> = {
+    "Open folder": () => press("o"),
+    "New task in a folder, Choose folder": async () => {
+      await click(host.querySelector(".new-thread-button"));
+      await click(host.querySelector(".project-chip"));
+      await click([...host.querySelectorAll('[role="menuitem"]')].find((element) => element.textContent?.startsWith("New task in a folder")), "New task in a folder");
+      await click([...host.querySelectorAll(".task-folder-dialog button")].find((element) => element.textContent?.includes("Choose folder")), "Choose folder");
+    },
+  };
+  describe.each(Object.keys(pickers))("the folder picker opened by %s (#3874)", (way) => {
+    async function picking() {
+      await open(4);
+      picked = folderNamed("picked");
+      const picker = holdCreate("dialog/open-folder");
+      await pickers[way]();
+      return picker;
+    }
+    it("does not replace a link's folder that was found while it was open", async () => {
+      const picker = await picking();
+      await follow({ cwd: folderNamed("linked") });
+      await settle();
+      await act(async () => picker.make());
+      await settle();
+      expect(await goesTo("for the link's folder")).toMatchObject({ cwd: folderNamed("linked"), files: [] });
+    });
+    it("does not leave a chat that was opened by a link while it was open", async () => {
+      const picker = await picking();
+      await follow({ thread: "thread-0" });
+      await settle();
+      await act(async () => picker.make());
+      await settle();
+      expect((await goesTo("in the linked chat")).id).toBe("thread-0");
+    });
+    it("is where the next message goes when nothing else was chosen, also when an earlier chat starts while it is open", async () => {
+      await open(4);
+      await click(folderHeader());
+      const start = heldAnswer("thread/start");
+      await sendNow("to the old place");
+      await start.asked();
+      picked = folderNamed("picked");
+      const picker = holdCreate("dialog/open-folder");
+      await pickers[way]();
+      await start.make();
+      await until(() => told().length === 1, "the first message is sent");
+      await settle();
+      await act(async () => picker.make());
+      await settle();
+      expect((await goesTo("for the folder")).cwd).toBe(picked);
+    });
+  });
+  it("a folder picker that is closed again leaves the chat that was being started in front (#3874)", async () => {
+    await open(4);
+    await click(folderHeader());
+    const start = heldAnswer("thread/start");
+    await sendNow("to the old place");
+    await start.asked();
+    mainAnswers["dialog/open-folder"] = () => null;
+    await press("o");
+    await settle();
+    await start.make();
+    await until(() => told().length === 1, "the first message is sent");
+    await settle();
+    expect((await goesTo("one more")).id).toBe(told()[0].id);
+  });
+
+  describe("the pictures of a message (#3795)", () => {
+    /** Pastes a picture, which has no path of its own: the main process writes it when it is sent. */
+    async function paste(name: string): Promise<void> {
+      const before = attached();
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: { files: [new File(["x"], name, { type: "image/png" })], getData: () => "" } });
+      await act(async () => { composer().dispatchEvent(event); });
+      expect(attached()).toEqual([...before, name]);
+    }
+    const listed = async () => { await click(titled(".project.permanent button", folderNamed("listed")), "the permanent worktree"); };
+    const prepared = async () => {
+      storedPrefs = { permanentWorktrees: [folderNamed("listed")], welcomed: true };
+      await open(4);
+      await click(folderHeader());
+    };
+
+    it.each(["Local", "Worktree"] as const)("go with it alone, in %s, when another is sent elsewhere while its chat is being started", async (mode) => {
+      await prepared();
+      await placeIs(mode);
+      await attach("secret.png");
+      const start = heldAnswer("thread/start");
+      await sendNow("look at this");
+      await start.asked();
+      await listed();
+      expect(await goesTo("in the worktree")).toMatchObject({ cwd: folderNamed("listed"), files: [] });
+      await start.make();
+      await until(() => told().length === 2, "the first message is sent too");
+      const first = told().find((entry) => entry.text === "look at this")!;
+      expect(first.files).toEqual(["/pictures/secret.png"]);
+      if (mode === "Local") expect(first.cwd).toBe(repo);
+      else expect(path.dirname(path.dirname(first.cwd))).toBe(checkouts);
+      expect(attached()).toEqual([]);
+    });
+
+    it.each(["a new chat", "an open chat"])("go with it alone from %s when another is sent elsewhere while they are written", async (from) => {
+      mainAnswers["work/attach"] = (message) => ({ path: `/written/${String(message.name)}` });
+      await prepared();
+      if (from === "an open chat") { await openChat(); await settle(); }
+      window.electronBridge!.pathForFile = () => "";
+      await paste("secret.png");
+      const writing = holdCreate("work/attach");
+      await sendNow("look at this");
+      await settle();
+      await listed();
+      expect(await goesTo("in the worktree")).toMatchObject({ cwd: folderNamed("listed"), files: [] });
+      await act(async () => writing.make());
+      await until(() => told().length === 2, "the first message is sent too");
+      const first = told().find((entry) => entry.text === "look at this")!;
+      expect(first).toMatchObject({ cwd: repo, files: ["/written/secret.png"] });
+      if (from === "an open chat") expect(first.id).toBe("thread-0");
+    });
+
+    it("added since are not sent with it, and wait where they were added", async () => {
+      await prepared();
+      await attach("first.png");
+      const start = heldAnswer("thread/start");
+      await sendNow("look at this");
+      await start.asked();
+      await attach("second.png");
+      await start.make();
+      await until(() => told().length === 1, "the message is sent");
+      expect(told()[0].files).toEqual(["/pictures/first.png"]);
+      expect(attached()).toEqual([]);
+      await click(folderHeader());
+      expect(attached()).toEqual(["second.png"]);
+      expect((await goesTo("and this")).files).toEqual(["/pictures/second.png"]);
+    });
+
+    it("are there again when its chat cannot be started", async () => {
+      await prepared();
+      await attach("secret.png");
+      const start = heldAnswer("thread/start");
+      await sendNow("look at this");
+      await start.asked();
+      await start.fail("no chat today");
+      await until(() => host.textContent?.includes("no chat today"), "the failure is said");
+      expect(attached()).toEqual(["secret.png"]);
+      expect(composer().value).toBe("look at this");
+      expect((await goesTo("look at this")).files).toEqual(["/pictures/secret.png"]);
+    });
+
+    it("are not in the message for a folder chosen meanwhile when its chat cannot be started", async () => {
+      await prepared();
+      await attach("secret.png");
+      const start = heldAnswer("thread/start");
+      await sendNow("look at this");
+      await start.asked();
+      await listed();
+      await start.fail("no chat today");
+      await until(() => host.textContent?.includes("no chat today"), "the failure is said");
+      expect(attached()).toEqual([]);
+      expect(await goesTo("in the worktree")).toMatchObject({ cwd: folderNamed("listed"), files: [] });
+    });
+
+    it("are there again when they cannot be written", async () => {
+      mainAnswers["work/attach"] = () => { throw new Error("the disk is full"); };
+      await prepared();
+      window.electronBridge!.pathForFile = () => "";
+      await paste("secret.png");
+      await sendNow("look at this");
+      await until(() => host.textContent?.includes("the disk is full"), "the failure is said");
+      expect(attached()).toEqual(["secret.png"]);
+      expect(told()).toEqual([]);
+    });
+
+    it("of a second message that is refused while the first one's chat is being started stay", async () => {
+      await prepared();
+      const start = heldAnswer("thread/start");
+      await sendNow("the first");
+      await start.asked();
+      await attach("second.png");
+      await sendNow("the second");
+      await settle();
+      expect(attached()).toEqual(["second.png"]);
+      await start.make();
+      await until(() => told().length === 1, "the first message is sent");
+      expect(told()[0]).toMatchObject({ text: "the first", files: [] });
+    });
+
+    it("wait with its words in its own chat when it fails after another place was chosen", async () => {
+      await prepared();
+      await attach("secret.png");
+      const turn = heldAnswer("turn/start");
+      await sendNow("look at this");
+      await turn.asked();
+      await listed();
+      await turn.fail("the model is not there");
+      await until(() => host.textContent?.includes("the model is not there"), "the failure is said");
+      expect(attached()).toEqual([]);
+      await follow({ thread: "thread-1" });
+      await settle();
+      expect(attached()).toEqual(["secret.png"]);
+      expect(composer().value).toBe("look at this");
+    });
+
+    it("added in a new chat are not sent from a chat that is opened instead", async () => {
+      await prepared();
+      await attach("secret.png");
+      await openChat();
+      await settle();
+      expect(attached()).toEqual([]);
+      expect(await goesTo("in the open chat")).toMatchObject({ id: "thread-0", files: [] });
+      await click(host.querySelector(".new-thread-button"));
+      expect(attached()).toEqual(["secret.png"]);
+    });
+
+    it("of a question go with it alone when another message is sent elsewhere while they are written", async () => {
+      mainAnswers["ask/upload"] = (message) => ({ path: `/written/${String(message.name)}` });
+      await open(4);
+      await follow({ page: "ask" });
+      await attach("secret.png");
+      const writing = holdCreate("ask/upload");
+      await sendNow("a question");
+      await until(() => started.length === 1, "the question is started");
+      await settle();
+      picked = folderNamed("chosen");
+      await press("o");
+      await settle();
+      await act(async () => writing.make());
+      await until(() => told().length === 1, "the question is sent");
+      expect(told()[0].files).toEqual(["/written/secret.png"]);
+      expect(await goesTo("for the folder")).toMatchObject({ cwd: picked, files: [] });
+    });
+  });
+
+  it("a side chat that opens late is not shown beside a folder chosen meanwhile, and is let go (#3874)", async () => {
+    await open(4);
+    await openChat();
+    const start = heldAnswer("thread/start");
+    await sendNow("/side");
+    await start.asked();
+    picked = folderNamed("chosen");
+    await press("o");
+    await start.make();
+    await until(() => started.length === 1, "the side chat is started");
+    await settle();
+    expect(host.querySelector(".side-chat")).toBeNull();
+    expect(requests.filter((request) => request.method === "thread/unsubscribe").map((request) => request.params.threadId)).toEqual([started[0].id]);
+    expect((await goesTo("for the folder")).cwd).toBe(picked);
+  });
+
+  it("words dictated for one chat are not put into the message of the chat opened meanwhile (#3874)", async () => {
+    vi.stubGlobal("isSecureContext", true);
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async () => ({ getTracks: () => [] }) } });
+    vi.stubGlobal("MediaRecorder", class {
+      mimeType = "audio/webm";
+      ondataavailable: ((event: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start() {}
+      stop() { this.ondataavailable?.({ data: new Blob(["x"]) }); this.onstop?.(); }
+    });
+    mainAnswers["voice/transcribe"] = () => ({ text: "spoken for the first" });
+    try {
+      await open(4);
+      await click(folderHeader());
+      const heard = holdCreate("voice/transcribe");
+      const dictate = () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "V", ctrlKey: true, shiftKey: true, bubbles: true })); });
+      await dictate();
+      await settle();
+      await dictate();
+      await openChat();
+      await act(async () => heard.make());
+      await settle();
+      expect(composer().value).toBe("");
+      await click(host.querySelector(".new-thread-button"));
+      expect(composer().value).toBe("spoken for the first");
+    } finally {
+      Reflect.deleteProperty(navigator, "mediaDevices");
+    }
+  });
+
+  it("a worktree brought back late leaves the note of the chat opened meanwhile (#3874)", async () => {
+    const link = (name: string) => ({ checkout: path.join(checkouts, name), cwd: path.join(checkouts, name), source: repo, sourceCwd: repo, location: "worktree", snapshot: null });
+    storedPrefs = { welcomed: true, worktreeThreads: { "thread-0": link("gone-0"), "thread-9": link("gone-9") } };
+    appServer["thread/list"] = () => ({ data: [thread("thread-0", repo), thread("thread-9", repo)], nextCursor: null });
+    await open(4);
+    await openChat();
+    await until(() => button("Restore"), "Restore is offered");
+    const creation = holdCreate();
+    await click(button("Restore"));
+    await follow({ thread: "thread-9" });
+    await until(() => button("Restore"), "Restore is offered for the other chat");
+    await act(async () => creation.make());
+    await until(() => grown().length === 1, "the worktree is there again");
+    await settle();
+    expect(button("Restore")).toBeTruthy();
+    expect((await goesTo("in the other chat")).id).toBe("thread-9");
   });
 
   it("with the keep count at two, the third worktree chat removes the oldest checkout and keeps the two newest (#3243)", async () => {
