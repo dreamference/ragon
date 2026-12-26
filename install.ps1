@@ -869,23 +869,20 @@ function Set-NodeTree($Path, $Tools, [string[]]$Grants) {
     Invoke-NodeTool $Tools.Icacls $Cmd | Out-Null
 }
 
-# Puts the Night Shift requests that wait in jobs\night-inbox in the queue, and removes that folder. Who
-# sent one is told by its owner alone (ragon-rs/src/night_node.rs), and both an uninstall that keeps the
-# data and an install give every file another owner: so ragon.exe takes those of the job account first,
-# and nothing it did not take is left to be given one. Exit 1: some could not be taken now, so nothing is
-# removed. Any other: a ragon.exe that does not know the command, or none, cannot tell whose they are.
+# Only a successful drain establishes that the remaining entries may be removed before
+# the installer changes ownership. A directory link can be removed without visiting its target.
 function Save-NodeNightRequests($Paths, $Tools) {
     $Inbox = Join-Path $Paths.Jobs "night-inbox"
-    if (-not (Test-Path -LiteralPath $Inbox)) { return }
-    $Code = 2
-    if (Test-Path -LiteralPath $Tools.Ragon) { $Code = Invoke-NodeNative $Tools.Ragon @("night", "node", "--take-requests", "--jobs-dir", $Paths.Jobs) }
-    if ($Code -eq 1) {
-        throw "Night Shift requests from other machines wait in $Inbox and could not be taken now ($($script:NodeNativeOutput -join ' ')). They were left as they are; run this again."
-    }
-    if ((Get-Item -Force -LiteralPath $Inbox).Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        Remove-NodeTree $Inbox
+    try { $Item = Get-Item -Force -LiteralPath $Inbox -ErrorAction Stop }
+    catch [System.Management.Automation.ItemNotFoundException] { return }
+    if ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        if ($Item.Attributes -band [IO.FileAttributes]::Directory) { [IO.Directory]::Delete($Inbox) } else { [IO.File]::Delete($Inbox) }
         Write-Host "Removed $Inbox, which was a link. What it points to was left as it is."
         return
+    }
+    if (-not (Test-Path -LiteralPath $Tools.Ragon -PathType Leaf) -or
+        (Invoke-NodeNative $Tools.Ragon @("night", "node", "--take-requests", "--jobs-dir", $Paths.Jobs)) -ne 0) {
+        throw "Night Shift requests in $Inbox could not be taken now. They were left as they are; run this again."
     }
     $Left = @(Get-ChildItem -Force -LiteralPath $Inbox).Count
     if ($Left -gt 0) { Write-Host "Removed $Left files in $Inbox that are not known to be requests of the job account. A task that another machine sent and that is not listed there any more has to be sent again." }
