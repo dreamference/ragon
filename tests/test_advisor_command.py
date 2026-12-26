@@ -2592,6 +2592,28 @@ def test_a_windows_stage_that_goes_on_serving_is_proved_by_its_own_report(
     assert windows_scm.instance == old and slept == [] and AdvisorState.read(env.root).installed
 
 
+def test_windows_status_says_that_it_runs_to_who_may_not_see_when_it_started(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    """#4052: the system refuses the time of the start; that is no reason to call the service gone."""
+    assert run(env, *windows_setup) == 0
+    asked = []
+
+    def command(args, **options):
+        done = windows_scm.run(args, **options)
+        if "Win32_Service" in args[-1]:
+            asked.append(args[-1])
+            done.stdout = done.stdout.split("-")[0] + "-\r\n"
+        return done
+
+    monkeypatch.setattr(subprocess, "run", command)
+    capsys.readouterr()
+    assert run(env, "status") == 1
+    said = capsys.readouterr().out
+    assert "Windows service: running." in said and "Stage 0 on this box: not running." in said
+    assert asked and all("try {" in script and "catch {" in script for script in asked)
+
+
 def test_windows_status_believes_no_report_of_an_ended_instance(
     env, windows_scm, windows_setup, capsys
 ):
