@@ -1689,32 +1689,118 @@ mod tests {
     }
 
     #[test]
-    fn rule_an_update_beside_a_running_service_closes_the_folder_itself_alone() {
-        let running = |state| crate::sidecar_run::reach_of_update("ragon-node", Ok(state)).unwrap();
+    fn rule_an_update_beside_a_service_at_work_is_refused_and_nothing_is_changed() {
         for state in [
-            Some("running"),
-            Some("start_pending"),
-            Some("stop_pending"),
-            Some("continue_pending"),
-            Some("pause_pending"),
-            Some("paused"),
+            "running",
+            "start_pending",
+            "stop_pending",
+            "continue_pending",
+            "pause_pending",
+            "paused",
         ] {
             let node = Drawn::new("rule-running");
-            let (home, file) = (node.home.clone(), node.home.join("file"));
-            let node = node
-                .owned(&home, PRIOR)
-                .lets(&home, false, entry(3 | INHERITED, USERS, READ))
-                .owned(&file, SOMEBODY)
-                .lets(&file, true, entry(0, USERS, READ));
-            let before = node.kept.borrow()[&file].clone();
-            node.prepare(running(state)).unwrap();
-            assert_eq!(node.owner(&home), SID_ADMINISTRATORS);
-            assert_eq!(node.who(&home), [SID_SYSTEM, SID_ADMINISTRATORS, SERVICE]);
-            assert_eq!(node.kept.borrow()[&file], before);
-            let node = Drawn::new("rule-running");
-            let node = node.owned(&home, SOMEBODY);
-            node.refuses(running(state), &[SOMEBODY]);
+            let before = node.kept.borrow().clone();
+            let ruled = Cell::new(false);
+            let done = node.prepare_by(
+                1,
+                |_| Ok(Some(state)),
+                |_, _| {
+                    ruled.set(true);
+                    Ok(())
+                },
+            );
+            let why = done.expect_err(state);
+            assert!(why.contains(state) && why.contains("server stop"), "{why}");
+            assert_eq!(*node.kept.borrow(), before, "{state}");
+            assert!(!ruled.get(), "{state}");
         }
+    }
+
+    /// The right was given, used to open something, and taken away again: no list tells of it, and no
+    /// question that Windows answers. The handles are real ones, on real files.
+    #[cfg(unix)]
+    #[test]
+    fn rule_what_somebody_opened_before_its_list_was_changed_is_not_in_use_afterwards() {
+        use std::os::unix::fs::{FileExt, MetadataExt};
+        for reach in BOTH {
+            let node = Drawn::new("rule-retained");
+            let open: Vec<std::fs::File> = EACH
+                .iter()
+                .map(|place| at(&node, place))
+                .map(|place| {
+                    let may_write = place.is_file();
+                    node.lets(&place, false, entry(0, SOMEBODY, FULL));
+                    let mut how = std::fs::OpenOptions::new();
+                    let file = how.read(true).write(may_write).open(&place).unwrap();
+                    node.kept
+                        .borrow_mut()
+                        .get_mut(&place)
+                        .unwrap()
+                        .1
+                        .entries
+                        .pop();
+                    file
+                })
+                .collect();
+            node.prepare(reach()).unwrap();
+            let theirs: Vec<u64> = open.iter().map(|f| f.metadata().unwrap().ino()).collect();
+            for place in EACH.iter().map(|place| at(&node, place)) {
+                let now = place.metadata().unwrap();
+                assert!(
+                    !theirs.contains(&now.ino()),
+                    "{} is the old one",
+                    place.display()
+                );
+            }
+            for file in open.iter().filter(|f| f.metadata().unwrap().is_file()) {
+                file.write_all_at(b"late", 0).unwrap();
+            }
+            for place in ["file", "sub/deep"] {
+                assert_eq!(std::fs::read_to_string(at(&node, place)).unwrap(), "kept");
+            }
+            let beside = std::fs::read_dir(&node.base).unwrap().count();
+            assert_eq!(beside, 2, "something is left beside the folder");
+        }
+    }
+
+    #[test]
+    fn rule_what_was_shut_or_taken_over_is_said_with_the_success_and_not_before() {
+        for reach in BOTH {
+            let node = Drawn::new("rule-said");
+            let (file, deep) = (node.home.join("file"), node.deep());
+            let node = node
+                .lets(&file, true, entry(0, USERS, READ))
+                .owned(&deep, PRIOR);
+            let said = node.prepare(reach()).unwrap().join("\n");
+            for says in ["other accounts were let in", PRIOR] {
+                assert_eq!(said.matches(says).count(), 1, "{said}");
+            }
+            let again = node.prepare(reach()).unwrap().join("\n");
+            assert!(
+                !again.contains("let in here") && !again.contains(PRIOR),
+                "{again}"
+            );
+        }
+    }
+
+    #[test]
+    fn rule_a_state_that_is_lost_after_one_folder_does_not_say_that_nothing_was_changed() {
+        let asked = Cell::new(0);
+        let node = Drawn::new("rule-second");
+        let state = |_: &str| {
+            asked.set(asked.get() + 1);
+            Ok(Some(if asked.get() < 3 { "stopped" } else { "odd" }))
+        };
+        let why = node.prepare_by(2, state, |_, _| Ok(())).unwrap_err();
+        assert!(
+            why.contains("standin") && !why.contains("nothing was changed"),
+            "{why}"
+        );
+        let node = Drawn::new("rule-second");
+        let why = node
+            .prepare_by(2, |_| Ok(Some("odd")), |_, _| Ok(()))
+            .unwrap_err();
+        assert!(why.contains("nothing was changed"), "{why}");
     }
 
     #[test]
