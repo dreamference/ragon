@@ -19,10 +19,11 @@ from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls
 # In the node's settings from the moment its ports closed until they opened again.
 CLOSED: Final[str] = "ports_closed"
 MODEL_PORT: Final[str] = "model port"
+SEARCH_HERE: Final[str] = "its web search (port {search}) accepts only this machine"
 WITH_SEARCH: Final[str] = "model port and its web search (port {search})"
 NOTICE: Final[str] = (
-    "🔒 This machine is a node of the cluster of {primary} now. Its {ports} accept only this "
-    "machine and the primary; other machines use {primary}.\n"
+    "🔒 This machine is a node of the cluster of {primary} now. Its model port accepts only "
+    "this machine and the primary{also}; other machines use {primary}.\n"
 )
 OPEN_AGAIN: Final[str] = (
     "🔓 This machine is not a node of a cluster any more. Its {ports} accept other machines again, "
@@ -108,7 +109,8 @@ class NodePrimaryOnly:
         ports = WITH_SEARCH.format(search=SEARXNG_HOST_PORT) if search else MODEL_PORT
         text = OPEN_AGAIN.format(ports=ports)
         if on:
-            text = NOTICE.format(primary=NodeSettings.primary_name(), ports=ports)
+            also = f", and {SEARCH_HERE.format(search=SEARXNG_HOST_PORT)}" if search else ""
+            text = NOTICE.format(primary=NodeSettings.primary_name(), also=also)
         sys.stderr.write(text if search else text.replace(" accept ", " accepts ", 1))
 
     @staticmethod
