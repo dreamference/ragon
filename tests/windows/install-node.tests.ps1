@@ -6,7 +6,7 @@
 # service manager, icacls and ragon are fake .cmd files that append their arguments to a log; the
 # accounts are scriptblocks that record. Nothing here touches a real service, account, firewall
 # rule or ACL. Plain PowerShell 5.1, no Pester (the box has 3.x).
-param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly)
+param([string]$Script = (Join-Path $PSScriptRoot "..\..\install.ps1"), [switch]$SshConsentOnly, [switch]$KindOnly, [switch]$ProcessesOnly)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -15,7 +15,7 @@ $Tree = [Management.Automation.Language.Parser]::ParseFile((Resolve-Path $Script
 if ($Errors.Count) { throw "install.ps1 does not parse: $($Errors[0].Message)" }
 $Pieces = @()
 foreach ($Statement in $Tree.EndBlock.Statements) {
-    if ($Statement -is [Management.Automation.Language.FunctionDefinitionAst] -and $Statement.Name -match '^(Get-Node|Test-Zip|Expand-Node|Invoke-Node|Set-Node|Remove-Node|Test-Node|Find-Node|Close-Node|Save-Node|New-Node|Install-RagonNode|Uninstall-RagonNode)') {
+    if ($Statement -is [Management.Automation.Language.FunctionDefinitionAst] -and $Statement.Name -match '^(Get-Node|Test-Zip|Expand-Node|Invoke-Node|Set-Node|Remove-Node|Test-Node|Find-Node|Stop-Node|Close-Node|Save-Node|New-Node|Install-RagonNode|Uninstall-RagonNode)') {
         $Pieces += $Statement.Extent.Text
     } elseif ($Statement -is [Management.Automation.Language.AssignmentStatementAst] -and $Statement.Left.Extent.Text -match '^\$Node(Service|Job|Sandbox|Sshd|Trusted)') {
         $Pieces += $Statement.Extent.Text
@@ -37,6 +37,59 @@ function Throws([string]$Name, [scriptblock]$Body, [string]$Pattern) {
         if ($_.Exception.Message -match $Pattern) { Write-Host "ok   $Name" }
         else { $script:Failures++; Write-Host "FAIL $Name`n   error: $($_.Exception.Message)" -ForegroundColor Red }
     }
+}
+
+# What runs from the node's folder is ended before anything is removed (#3742). The process list and
+# the end of a process are stood in for, so this runs on Linux PowerShell too.
+function Test-NodeProcesses {
+    $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon-node-processes-" + [Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $Temp | Out-Null
+    try {
+        $Paths = Get-NodePaths (Join-Path $Temp "pf") (Join-Path $Temp "pd") (Join-Path $Temp "link")
+        New-Item -ItemType Directory -Path $Paths.Root | Out-Null
+        $Exe = Join-Path $Paths.Root "current/bin/ragon.exe"
+        $Linked = Join-Path $Paths.LinkBin "ragon.exe"
+        $Events = New-Object Collections.Generic.List[string]
+        $Stubborn = New-Object Collections.Generic.List[int]
+        $List = @(
+            # The page, started by the Task Scheduler's service; and one started through the junction.
+            @{ Id = 5; Parent = 1; Path = (Join-Path $Temp "svchost.exe"); Start = "1"; User = "SYSTEM"; ServiceCommand = "C:\Windows\svchost.exe -k netsvcs" }
+            @{ Id = 10; Parent = 5; Path = $Exe; Start = "110"; User = "u" }
+            @{ Id = 11; Parent = 1; Path = $Linked; Start = "111"; User = "u" }
+            # The same name elsewhere, and a folder whose name only begins with the node's.
+            @{ Id = 12; Parent = 1; Path = (Join-Path $Temp "ragon.exe"); Start = "112"; User = "u" }
+            @{ Id = 13; Parent = 1; Path = "$($Paths.Root)X/ragon.exe"; Start = "113"; User = "u" }
+            # The node's service and what it started; a job account's session.
+            @{ Id = 20; Parent = 4; Path = $Exe; Start = "120"; User = "ragon-node"; ServiceCommand = "`"$Exe`" server run" }
+            @{ Id = 21; Parent = 20; Path = (Join-Path $Paths.Root "current/engine/ragon-serve.exe"); Start = "121"; User = "ragon-node" }
+            @{ Id = 22; Parent = 1; Path = $Exe; Start = "122"; User = $NodeJobAccount }
+        )
+        $Hooks = @{
+            Processes = { $List }.GetNewClosure()
+            EndProcess = {
+                param($Id, $Start, $Path)
+                if ($Stubborn.Contains($Id)) { throw "Access is denied" }
+                $Events.Add("end $Id $Start")
+            }.GetNewClosure()
+            WebTasks = { @{ Name = "Ragon web (PC u)"; Arguments = "--headless `"$Exe`" web serve --lan" }; @{ Name = "Ragon web (PC other)"; Arguments = "--headless C:\Users\o\ragon.exe web serve" } }.GetNewClosure()
+            RemoveTask = { param($Name) $Events.Add("removetask $Name") }.GetNewClosure()
+        }
+        Stop-NodeProcesses $Paths $Hooks
+        Check "only the node folder's programs that no service or job account runs are ended" ($Events -join "|") "end 10 110|end 11 111|removetask Ragon web (PC u)|end 10 110|end 11 111"
+
+        $Events.Clear()
+        $Stubborn.Add(10)
+        Throws "a process that does not end stops the uninstall" { Uninstall-RagonNode $Paths @{} $Hooks "" $true } "could not be ended: process 10 .*Access is denied.*ragon web stop.*Nothing was removed"
+        Check "and nothing was removed: the folder, the task" "$(Test-Path -LiteralPath $Paths.Root) $(@($Events | Where-Object { $_ -like 'removetask*' }).Count)" "True 0"
+    } finally {
+        Remove-Item -Recurse -Force $Temp -ErrorAction SilentlyContinue
+    }
+}
+if ($ProcessesOnly) {
+    Test-NodeProcesses
+    if ($Failures) { throw "$Failures of $Count node process checks failed" }
+    Write-Host "All $Count node process checks passed."
+    return
 }
 
 # The same consent path on Linux PowerShell and Windows PowerShell, with only
@@ -467,6 +520,7 @@ function Test-InstallKind {
         Check "the answer is one plain word" ([IO.File]::ReadAllText($File)) "join`n"
     } finally { Remove-Item -Recurse -Force -LiteralPath (Split-Path -Parent (Split-Path -Parent $File)) -ErrorAction SilentlyContinue }
 }
+Test-NodeProcesses
 Test-InstallKind
 if ($KindOnly) {
     if ($Failures) { throw "$Failures of $Count install question checks failed" }
@@ -521,6 +575,9 @@ try {
             else { @{ Protected = $true; Rules = @(@{ Sid = "S-1-5-18"; Account = "NT AUTHORITY\SYSTEM"; Rights = 0x1F01FF; Type = "Allow" }, @{ Sid = "S-1-5-32-544"; Account = "BUILTIN\Administrators"; Rights = 0x1F01FF; Type = "Allow" }, @{ Sid = "S-1-5-32-545"; Account = "BUILTIN\Users"; Rights = 0x1200A9; Type = "Allow" }) } } }.GetNewClosure()
         # Processes of the job and sandbox accounts: the names in $Running.
         Busy = { @($Running) }.GetNewClosure()
+        # Never the machine's own processes or tasks (Test-NodeProcesses has its own).
+        Processes = { @() }
+        WebTasks = { @() }
         OwnerSid = { param($Path) if (@($Foreign | Where-Object { $Path -like $_ }).Count) { "S-1-5-21-1-2-3-1001" } else { "S-1-5-32-544" } }.GetNewClosure()
     }
     function Read-Log { if (Test-Path $Log) { @(Get-Content $Log) } else { @() } }

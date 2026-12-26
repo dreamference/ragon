@@ -1308,9 +1308,61 @@ function Remove-NodeWatchdog($Paths, $Tools, $Hooks, [bool]$RemoveData) {
     return $Found
 }
 
+# Ends what runs from the node's folder besides its services, before anything of the node is removed:
+# above all the web page a user started with `ragon web start` (a program that runs cannot be deleted,
+# tracker #3742). A process is taken by the folder its program is in, never by its name, and ended only
+# when its number still names the process listed (start time and program). The node's services and what
+# they started are stopped by the uninstall's own steps; what the job and sandbox accounts run is left
+# to the check that asks for those sessions to be closed. The page's task goes too, or it would start
+# the page again. ragon-rs/src/node_processes.rs does the same for `ragon update`.
+function Stop-NodeProcesses($Paths, $Hooks) {
+    $Roots = @(@($Paths.Root, $Paths.LinkBin) | Where-Object { $_ } | ForEach-Object { $_.Replace("\", "/").TrimEnd("/") + "/" })
+    $Under = {
+        param([string]$Path)
+        $Plain = $Path.Replace("\", "/")
+        [bool]@($Roots | Where-Object { $Plain.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }).Count
+    }
+    $Accounts = @($NodeJobAccount) + $NodeSandboxAccounts
+    # The page's task may start it while the first pass runs, so there is a second after the tasks went.
+    foreach ($Pass in 1, 2) {
+        $All = @(& $Hooks.Processes)
+        $Kept = @{}
+        foreach ($One in $All) {
+            if ($One.ServiceCommand -and @($Roots | Where-Object { $One.ServiceCommand.Replace("\", "/").IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count) { $Kept[[int]$One.Id] = $true }
+        }
+        do {
+            $More = @($All | Where-Object { $Kept[[int]$_.Parent] -and -not $Kept[[int]$_.Id] })
+            foreach ($One in $More) { $Kept[[int]$One.Id] = $true }
+        } while ($More.Count)
+        # This script and what started it.
+        $Next = $PID
+        while ($Next -and -not $Kept[[int]$Next]) {
+            $Kept[[int]$Next] = $true
+            $Next = @($All | Where-Object { $_.Id -eq $Next } | ForEach-Object { $_.Parent })[0]
+        }
+        $Stuck = @()
+        foreach ($One in $All) {
+            if (-not $One.Path -or -not (& $Under $One.Path) -or $Kept[[int]$One.Id]) { continue }
+            if ($One.User -and @($Accounts | Where-Object { $One.User -eq $_ }).Count) { continue }
+            try { & $Hooks.EndProcess $One.Id $One.Start $One.Path }
+            catch { $Stuck += "process $($One.Id) ($($One.Path)): $($_.Exception.Message)" }
+        }
+        if ($Stuck.Count) {
+            throw "these run from the node's folder and could not be ended: $($Stuck -join '; '). End them (for the web page: ``ragon web stop`` as the user who started it), then run the uninstall again. Nothing was removed."
+        }
+        if ($Pass -eq 1) {
+            foreach ($Task in @(& $Hooks.WebTasks)) {
+                if (@($Roots | Where-Object { $Task.Arguments.Replace("\", "/").IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count) { & $Hooks.RemoveTask $Task.Name }
+            }
+        }
+    }
+}
+
 # $WithWatchdog: also remove the primary's watchdog. The clean-up of an install that failed leaves it: it
 # did not come with that install.
 function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]$RemoveData, [bool]$WithWatchdog = $false) {
+    # First: when a program of the folder cannot be ended, the node stays as it is.
+    Stop-NodeProcesses $Paths $Hooks
     Remove-NodeRollback $Paths $Tools
     # Before the services it watches: it would start them again.
     $NoWatchdog = $WithWatchdog -and (Remove-NodeWatchdog $Paths $Tools $Hooks $RemoveData)
@@ -1754,6 +1806,31 @@ try {
         $NodeHooks = @{
             Acl = { param($Path) Get-NodeAclShape $Path }
             Busy = { Get-NodeBusyProcesses }
+            Processes = {
+                $Services = @{}
+                foreach ($Service in @(Get-CimInstance Win32_Service -Filter "ProcessId>0")) { $Services[[int]$Service.ProcessId] = [string]$Service.PathName }
+                foreach ($Process in @(Get-CimInstance Win32_Process | Where-Object ExecutablePath)) {
+                    @{
+                        Id = [int]$Process.ProcessId; Parent = [int]$Process.ParentProcessId; Path = $Process.ExecutablePath
+                        Start = [string]$Process.CreationDate.ToFileTimeUtc(); ServiceCommand = $Services[[int]$Process.ProcessId]
+                        User = [string](Invoke-CimMethod -InputObject $Process -MethodName GetOwner -ErrorAction SilentlyContinue).User
+                    }
+                }
+            }
+            EndProcess = {
+                param($Id, $Start, $Path)
+                $Now = Get-CimInstance Win32_Process -Filter "ProcessId=$Id"
+                if (-not $Now -or [string]$Now.CreationDate.ToFileTimeUtc() -ne $Start -or $Now.ExecutablePath -ne $Path) { return }
+                $Process = Get-Process -Id $Id -ErrorAction Stop
+                $Process.Kill()
+                if (-not $Process.WaitForExit(10000)) { throw "it did not end" }
+            }
+            WebTasks = {
+                foreach ($Task in @(Get-ScheduledTask -TaskName "Ragon web (*" -ErrorAction SilentlyContinue)) {
+                    @{ Name = $Task.TaskName; Arguments = [string]$Task.Actions[0].Arguments }
+                }
+            }
+            RemoveTask = { param($Name) Unregister-ScheduledTask -TaskName $Name -Confirm:$false -ErrorAction SilentlyContinue }
             UserExists = { param($Name) [bool](Get-LocalUser -Name $Name -ErrorAction SilentlyContinue) }
             # A local account for the node's jobs: not an administrator, a long random password. The
             # first pairing (`ragon node add` on the primary) logs in with it once and authorises the
