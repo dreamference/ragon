@@ -81,7 +81,7 @@ describe("the automations", () => {
     const props = await show({ openCreate: true, projects: ["/work/app", "/work/lib"], defaultProject: "/work/app", permissions });
     const note = () => box.querySelector('[aria-label="Unattended permissions"]')!.textContent!;
     const toggle = (folder: string) => act(async () => {
-      [...box.querySelectorAll("label")].find((label) => label.textContent === folder || label.textContent!.trim() === folder)!.querySelector("input")!.click();
+      box.querySelector<HTMLInputElement>(`label[title="${folder}"] input`)!.click();
     });
     expect(asked.map((entry) => entry.cwd)).toEqual(["/work/app"]);
     expect(note()).toContain("not known yet");

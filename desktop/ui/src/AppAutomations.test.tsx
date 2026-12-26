@@ -136,8 +136,7 @@ describe("with scheduled_view on", () => {
       await start();
       replies[method] = reply;
       await link(null);
-      const said = note();
-      expect(said.includes("not known yet") || said.includes("will not fire"), `${method} ${JSON.stringify(reply)}: ${said}`).toBe(true);
+      expect(note(), `${method} ${JSON.stringify(reply)}`).toBe("Unattended permissions: not known yet");
       act(() => root.unmount());
       root = createRoot(box);
     }
