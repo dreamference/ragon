@@ -240,6 +240,29 @@ describe("saved folder choices under an 8.3 short name on Windows (#2561)", () =
   });
 });
 
+describe("an 8.3 short-name spelling is offered only within the same drive or share (#2561)", () => {
+  const offered = (cwd: string, name: string) => otherSpellings(cwd, { [name]: "files" }).length === 1;
+  it("offers the same share, the same drive and equal other segments", () => {
+    expect(offered("\\\\srv\\share\\Documents\\Ragon", "\\\\SRV\\Share\\DOCUME~1\\Ragon")).toBe(true);
+    expect(offered("C:\\w\\PROGRA~1\\ragon", "c:\\w\\Program Files\\ragon")).toBe(true);
+  });
+  it("never offers a network path for a local folder, nor the reverse", () => {
+    expect(offered("C:\\w\\PROGRA~1\\ragon\\app", "\\\\fileserver\\team\\project")).toBe(false);
+    expect(offered("C:\\w\\dev\\ragon\\app", "\\\\fileserver\\team\\DOCUME~1")).toBe(false);
+    expect(offered("C:\\w\\dev\\ragon\\app", "\\\\fileserver\\team\\DOCUME~1\\x")).toBe(false);
+    expect(offered("C:\\w\\PROGRA~1\\app", "\\\\fileserver\\team")).toBe(false);
+    expect(offered("\\\\fileserver\\team\\DOCUME~1", "C:\\w\\PROGRA~1\\app")).toBe(false);
+  });
+  it("never offers another server, share, drive or segment", () => {
+    expect(offered("\\\\srv1\\shareA\\DOCUME~1\\app", "\\\\srv2\\shareB\\Documents\\app")).toBe(false);
+    expect(offered("\\\\srv\\shareA\\DOCUME~1\\app", "\\\\srv\\shareB\\Documents\\app")).toBe(false);
+    expect(offered("C:\\w\\DOCUME~1\\app", "D:\\w\\Documents\\app")).toBe(false);
+    expect(offered("D:\\p\\Documents\\Ragon", "D:\\x\\DOCUME~1\\Other")).toBe(false);
+    expect(offered("D:\\p\\Documents\\Ragon", "D:\\p\\DOCUME~1\\Other")).toBe(false);
+    expect(offered("D:\\DOCUME~1", "D:\\")).toBe(false);
+  });
+});
+
 describe("folders on Windows that differ in case only, or have the verbatim prefix (#2803)", () => {
   it("keeps the choices of two folders apart, and moves one the disk knows as the same", () => {
     const saved = { "C:\\w\\App": "files" as const };
