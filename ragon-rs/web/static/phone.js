@@ -59,15 +59,33 @@
   function keysIn(v, known, at, unshown) {
     for (const [key, entry] of Object.entries(v)) if (!known.includes(key) && !absent(entry)) unshown.push(at + key);
   }
+  // A place a file permission names: what it is, as the protocol has it, and its words.
+  const aPath = (path) => [JSON.stringify(["path", path]), plainLine(path)];
   function place(path) {
     if (!isObject(path)) return null;
-    if (path.type === "path" && typeof path.path === "string" && path.path && onlyKeys(path, ["type", "path"])) return plainLine(path.path);
-    if (path.type === "glob_pattern" && typeof path.pattern === "string" && path.pattern && onlyKeys(path, ["type", "pattern"])) return plainLine(path.pattern) + " (pattern)";
+    if (path.type === "path" && typeof path.path === "string" && path.path && onlyKeys(path, ["type", "path"])) return aPath(path.path);
+    if (path.type === "glob_pattern" && typeof path.pattern === "string" && path.pattern && onlyKeys(path, ["type", "pattern"])) return [JSON.stringify(["glob_pattern", path.pattern]), plainLine(path.pattern) + " (pattern)"];
     if (path.type !== "special" || !isObject(path.value) || !onlyKeys(path, ["type", "value"])) return null;
     const { kind, subpath } = path.value;
     if (typeof kind !== "string" || !Object.hasOwn(SPECIAL, kind) || !onlyKeys(path.value, ["kind", "subpath"])) return null;
-    if (absent(subpath)) return SPECIAL[kind];
-    return kind === "project_roots" && typeof subpath === "string" ? SPECIAL[kind] + ", " + plainLine(subpath) : null;
+    const key = JSON.stringify(["special", kind, absent(subpath) ? null : subpath]);
+    if (absent(subpath)) return [key, SPECIAL[kind]];
+    return kind === "project_roots" && typeof subpath === "string" ? [key, SPECIAL[kind] + ", " + plainLine(subpath)] : null;
+  }
+  // What an eye reads of a text: blanks alike, nothing for what is not drawn, one form of an accented letter.
+  const DRAWN_AS_NOTHING = /[\p{Cf}\p{Cc}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\uffa0\ufe00-\ufe0f]/gu;
+  const reading = (text) => text.replace(DRAWN_AS_NOTHING, "").replace(/[\s\p{Z}]+/gu, " ").trim().normalize("NFC");
+  // One answer of a request's list, read whole: a plain answer, or for a command one of its lasting rules.
+  // A list with one that is not takes Approve away: what is offered cannot be told.
+  const ANSWERS = ["accept", "acceptForSession", "decline", "cancel"];
+  const lone = (v, field) => isObject(v) && onlyKeys(v, [field]) ? v[field] : undefined;
+  function answerRead(answer, command) {
+    if (typeof answer === "string") return ANSWERS.includes(answer);
+    if (!command) return false;
+    const words = lone(lone(answer, "acceptWithExecpolicyAmendment"), "execpolicy_amendment");
+    if (Array.isArray(words)) return words.length > 0 && words.every((word) => typeof word === "string");
+    const rule = lone(lone(answer, "applyNetworkPolicyAmendment"), "network_policy_amendment");
+    return isObject(rule) && onlyKeys(rule, ["host", "action"]) && typeof rule.host === "string" && rule.host.trim() !== "" && (rule.action === "allow" || rule.action === "deny");
   }
   function permissionLines(profile, at, unshown) {
     if (absent(profile)) return [];
@@ -80,13 +98,14 @@
       else if (!absent(network.enabled)) unshown.push(at + ".network.enabled");
     } else if (!absent(network)) unshown.push(at + ".network");
     if (isObject(fileSystem)) {
-      const files = at + ".fileSystem.", places = { read: [], write: [], deny: [] };
-      const add = (access, name) => { if (!places[access].includes(name)) places[access].push(name); };
+      // The same place can come in `entries` and in the older lists: it is said once.
+      const files = at + ".fileSystem.", places = { read: new Map(), write: new Map(), deny: new Map() };
+      const add = (access, [key, words]) => { places[access].set(key, words); };
       keysIn(fileSystem, ["read", "write", "entries", "globScanMaxDepth"], files, unshown);
       for (const access of ["read", "write"]) {
         const list = fileSystem[access];
         if (absent(list)) continue;
-        if (Array.isArray(list) && list.every((entry) => typeof entry === "string" && entry)) for (const entry of list) add(access, plainLine(entry));
+        if (Array.isArray(list) && list.every((entry) => typeof entry === "string" && entry)) for (const entry of list) add(access, aPath(entry));
         else unshown.push(files + access);
       }
       if (Array.isArray(fileSystem.entries)) {
@@ -97,7 +116,14 @@
           else if (!unshown.includes(files + "entries")) unshown.push(files + "entries");
         }
       } else if (!absent(fileSystem.entries)) unshown.push(files + "entries");
-      for (const access of ["read", "write", "deny"]) if (places[access].length) lines.push([ACCESS[access], places[access].join("\n")]);
+      // Two places that are not the same and read the same, whatever their access, cannot be told apart.
+      const read = new Map();
+      for (const [key, words] of Object.values(places).flatMap((named) => [...named])) {
+        const glance = reading(words);
+        if ((read.get(glance) ?? key) !== key && !unshown.includes(at + ".fileSystem")) unshown.push(at + ".fileSystem");
+        read.set(glance, read.get(glance) ?? key);
+      }
+      for (const access of ["read", "write", "deny"]) if (places[access].size) lines.push([ACCESS[access], [...places[access].values()].join("\n")]);
       if (typeof fileSystem.globScanMaxDepth === "number") lines.push(["Patterns reach", fileSystem.globScanMaxDepth + " folders deep"]);
       else if (!absent(fileSystem.globScanMaxDepth)) unshown.push(files + "globScanMaxDepth");
     } else if (!absent(fileSystem)) unshown.push(at + ".fileSystem");
@@ -126,7 +152,9 @@
     };
     const line = (label, value) => { if (value) lines.push([label, plainLine(value)]); };
     const reason = plainText(read("reason"));
-    if (!absent(p.availableDecisions) && !Array.isArray(p.availableDecisions)) unshown.push("availableDecisions");
+    // A list that is none, or holds one answer that is not read, says nothing of what is offered.
+    const offered = p.availableDecisions, ofCommand = method === "item/commandExecution/requestApproval";
+    if (!absent(offered) && !(Array.isArray(offered) && offered.every((answer) => answerRead(answer, ofCommand)))) unshown.push("availableDecisions");
     let command = "";
     if (method === "item/commandExecution/requestApproval") {
       command = read("command") || item.command || "";
