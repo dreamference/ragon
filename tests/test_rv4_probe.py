@@ -1,6 +1,5 @@
 """Reviewer probes for tracker #209 at bd61cdf9; also run on the kit of the second review (95741bfb)."""
 
-import fcntl
 import os
 import shutil
 import signal
@@ -12,6 +11,7 @@ import pytest
 import test_advisor_quality_run as rf
 import test_advisor_quality_spark as sf
 
+fcntl = pytest.importorskip("fcntl")
 pytestmark = rf.pytestmark
 kit, pair = rf.kit, sf.pair
 
