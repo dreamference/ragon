@@ -260,12 +260,19 @@ pub fn encoded(script: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
+/// The first statement of every script the uninstaller runs: the PowerShell's own modules, nothing else.
+const OWN_MODULES: &str = "$env:PSModulePath = Join-Path $PSHOME 'Modules'; ";
+
 /// The PowerShell of the system folder `system`, about to run `script`, with its own modules. A name alone
 /// is looked up beside ragon.exe and in the user's `Path`, where the user can put another.
+///
+/// Windows PowerShell 5.1 puts `%ProgramFiles%\WindowsPowerShell\Modules` in front of the inherited
+/// `PSModulePath` when it starts (folders a plain user cannot write to, but the list is no longer ours), so the
+/// script sets the variable itself as its first statement, as the raised one does: only `$PSHOME\Modules` is searched.
 pub fn system_powershell(system: &Path, script: &str) -> std::process::Command {
     let home = system.join("WindowsPowerShell").join("v1.0");
     let mut shell = std::process::Command::new(home.join("powershell.exe"));
-    shell.args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded(script)]).env("PSModulePath", home.join("Modules"));
+    shell.args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded(&format!("{OWN_MODULES}{script}"))]).env("PSModulePath", home.join("Modules"));
     shell
 }
 
@@ -1749,7 +1756,7 @@ mod tests {
         let modules = home.join("Modules");
         assert_eq!(shell.get_envs().collect::<Vec<_>>(), [(std::ffi::OsStr::new("PSModulePath"), Some(modules.as_os_str()))]);
         let arguments: Vec<_> = shell.get_args().collect();
-        assert_eq!(arguments, ["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded("Remove-Thing")]);
+        assert_eq!(arguments, ["-NoProfile", "-NonInteractive", "-EncodedCommand", &encoded("$env:PSModulePath = Join-Path $PSHOME 'Modules'; Remove-Thing")]);
     }
 
     /// The same on Windows, as the uninstaller starts it, from a process whose variables name other modules.
