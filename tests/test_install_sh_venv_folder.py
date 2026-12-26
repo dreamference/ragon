@@ -382,3 +382,39 @@ def test_our_own_broken_virtualenv_is_made_whole_again(install, tmp_path, monkey
     assert not (venv / "bin/python").is_symlink()
     assert (venv / "notes.txt").read_text() == "mine"
     assert logged(install.home, "admin.log")
+
+
+# As the real `python3 -m venv`: a `bin/python` that is already there is kept, and it is the one
+# asked to put pip in.
+KEEPS_PYTHON = r"""
+if [ "$1 $2" = "-m venv" ] && [ -e "$3/bin/python" ]; then
+    "$3/bin/python" -Im ensurepip --upgrade --default-pip || exit 1
+    exit 0
+fi
+"""
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_a_virtualenv_whose_python_is_there_but_unusable_is_made_whole(
+    install, tmp_path, monkeypatch, linked
+):
+    old = tmp_path / "old-python3"
+    old.write_text('#!/bin/sh\necho "No module named ensurepip" >&2\nexit 1\n')
+    old.chmod(0o755)
+    venv = tmp_path / "venv"
+    venv.mkdir()
+    our_venv(venv)
+    (venv / "bin/python").unlink()
+    if linked:
+        (venv / "bin/python").symlink_to(old)
+    else:
+        shutil.copy(old, venv / "bin/python")
+    (venv / "bin/python3.98").symlink_to("python")
+    (venv / "bin/python-config").write_text("mine")
+    monkeypatch.setitem(base.FAKE_TOOLS, "python3", KEEPS_PYTHON + WORKING_PYTHON3)
+    result = install(venv)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert logged(install.home, "admin.log")
+    # The interpreter behind the link is not written to.
+    assert old.read_text().startswith('#!/bin/sh\necho "No module named ensurepip"')
+    assert (venv / "bin/python-config").read_text() == "mine"

@@ -1855,12 +1855,13 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         python3 -m venv "$WORK/venv.try" >> "$WORK/venv.log" 2>&1 || return 1
         rm -rf "$WORK/venv.try"
     }
-    # `python3 -m venv` in a new folder or our own. It keeps links to a python that is gone, and then
-    # fails on them, so those go first. What a failure leaves stays: the next run makes it whole.
+    # `python3 -m venv` in a new folder or our own. It keeps a `bin/python` that is there, and then
+    # fails on one that cannot put pip in (gone, or an interpreter without ensurepip), so the
+    # interpreter's own names go first. What a failure leaves stays: the next run makes it whole.
     make_venv() {
-        local link
-        for link in "$VENV_DIR"/bin/python*; do
-            if [ -L "$link" ] && [ ! -e "$link" ]; then rm -f "$link"; fi
+        local name
+        for name in "$VENV_DIR"/bin/python "$VENV_DIR"/bin/python3 "$VENV_DIR"/bin/python3.*[0-9]; do
+            if [ -L "$name" ] || [ -f "$name" ]; then rm -f "$name"; fi
         done
         python3 -m venv "$VENV_DIR" >> "$WORK/venv.log" 2>&1
     }
