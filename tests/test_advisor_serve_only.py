@@ -6,12 +6,14 @@ executable with state, `ragon-admin` one that notes what it was asked for, and s
 remembers the forge's unit; the commands are the shipped ones.
 """
 
+import contextlib
 import io
 import json
 import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -25,6 +27,7 @@ from conftest import (
     REAL_SPEECH_START,
 )
 from test_advisor_command import FakeKeys, FakeProbe, FakeSource, FakeSystem, pinned, run
+from test_model_gate import _quiet_start
 
 from dreamference.advisor import AdvisorEnv, AdvisorState, StubAdvisorEngine
 from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
@@ -53,6 +56,7 @@ from dreamference.node.node_role_provisioner import NodeRoleProvisioner
 from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.vllm_server import psi_watchdog
+from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 from tests.fake_docker import FakeDocker
@@ -115,10 +119,19 @@ class Box:
         monkeypatch.setattr(SystemdHost, "set_default_target", target)
         self.launched = 0  # how often `server start` came as far as the model server
         self.launch_fails = False
+        self.answers = True  # whether the model server it launched, or one that runs, answers
+        self.loading = SimpleNamespace(
+            start=Mock(), stop=Mock(), fatal=None, server_ready=False, get_status=Mock()
+        )
+        monkeypatch.setattr(VLLMServerManager, "check_health", lambda *a, **k: self.answers)
         monkeypatch.setattr(Cli, "_launch_model_server", self.launch)
-        monkeypatch.setattr(Cli, "_wait_for_model_server", Mock(side_effect=SystemExit(0)))
+        monkeypatch.setattr(Cli, "_wait_for_model_server", self.wait)
+        monkeypatch.setattr(Cli, "_after_server_ready", Mock(side_effect=SystemExit(0)))
+        monkeypatch.setattr(Cli, "_may_fall_back", lambda *a: False)
         monkeypatch.setattr(Cli, "_refuse_during_night_run", lambda what: None)
-        monkeypatch.setattr(controller, "create_model_loading_monitor", Mock())
+        monkeypatch.setattr(
+            controller, "create_model_loading_monitor", lambda *a, **k: self.loading
+        )
         self.asked = tmp_path / "asked"
         program = Path.home() / ".local/bin/ragon-admin"
         program.parent.mkdir(parents=True, exist_ok=True)
@@ -133,6 +146,10 @@ class Box:
         self.launched += 1
         if self.launch_fails:
             raise SystemExit(1)
+
+    def wait(self, *_) -> None:
+        self.loading.server_ready = self.answers
+        self.loading.fatal = None if self.answers else "the weights do not fit"
 
     def started_servers(self, wait_s: float = 10) -> list[str]:
         """What `ragon-admin` was asked for in the background, once it was asked at all.
@@ -425,10 +442,26 @@ def test_a_setup_that_cannot_see_whether_a_model_server_runs_loads_nothing(
     assert "whether a model server runs" in capsys.readouterr().out
 
 
-def test_a_setup_on_a_machine_without_docker_loads_the_model(box, monkeypatch, tmp_path):
-    """No docker program means no model server in it, so there is nothing to refuse."""
+@pytest.fixture
+def no_docker(tmp_path, monkeypatch):
+    """No `docker` on PATH, as in a session or a unit with a short one."""
     (empty := tmp_path / "no-programs").mkdir()
     monkeypatch.setenv("PATH", str(empty))
+
+
+def test_a_setup_without_the_docker_client_loads_nothing(box, monkeypatch, no_docker, capsys):
+    """The client is missing, which says nothing about the servers that run (#4012)."""
+    box.set_containers({SERVER: "running"})
+    monkeypatch.setattr(box.engine, "load", load := Mock())
+    assert box.setup() == 1
+    load.assert_not_called()
+    assert "whether a model server runs" in capsys.readouterr().out
+    assert not AdvisorServeOnly.on()
+
+
+def test_a_mac_without_docker_loads_its_stage(box, monkeypatch, no_docker):
+    """No model server of a Mac is a container, so a missing Docker leaves nothing unknown."""
+    monkeypatch.setattr("sys.platform", "darwin")
     monkeypatch.setattr(box.engine, "load", load := Mock())
     assert box.setup() == 0
     load.assert_called_once()
@@ -457,7 +490,7 @@ def test_a_setup_that_fails_brings_the_model_server_back(box, monkeypatch, capsy
     assert box.setup() == 1
     assert box.started_servers() == [SERVER_START]
     assert "emergency-restart.log" in capsys.readouterr().out
-    assert AdvisorState.read(box.root).services_off == [SERVER]  # until that command launched it
+    assert AdvisorState.read(box.root).services_off == [SERVER]  # until that one answers
     assert box.server_start() == 0
     assert AdvisorState.read(box.root).services_off == []
 
@@ -633,6 +666,63 @@ def test_server_stop_leaves_a_server_that_still_runs_its_guard(box, guard, monke
     assert box.states()[stuck] == "running" and guard.watches == stuck
 
 
+@pytest.mark.parametrize("why", [KeyboardInterrupt, FileNotFoundError])
+def test_a_server_stop_that_does_not_finish_leaves_the_guard(box, guard, monkeypatch, why):
+    """Cut off, or without a docker to ask: the server may run on, so its guard stays (#4015)."""
+    box.set_containers({SERVER: "running"})
+    guard.watches = SERVER
+    docker = subprocess.run
+
+    def cut(argv, *args, **kwargs):
+        if argv[:2] == ["docker", "stop"]:
+            raise why
+        return docker(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", cut)
+    with pytest.raises(why):
+        VLLMServerManager(host="http://localhost:8000").stop_server(port=8000)
+    assert box.states()[SERVER] == "running" and guard.watches == SERVER
+
+
+def test_the_guard_stays_when_docker_does_not_say_what_runs(box, guard):
+    guard.watches = SERVER
+    (box.docker.root / "state.json").write_text("not json")
+    VLLMServerManager(host="http://localhost:8000").stop_server(port=8000)
+    assert guard.watches == SERVER
+
+
+def test_a_server_that_stopped_needs_no_guard(box, guard):
+    guard.watches = SERVER
+    box.set_containers({SERVER: "running"})
+    VLLMServerManager(host="http://localhost:8000").stop_server(port=8000)
+    assert box.states() == {SERVER: "exited"} and guard.watches is None
+
+
+def test_a_setup_guards_every_server_until_the_last_one_stopped(box, guard, monkeypatch):
+    """A kill between two stops must not leave the second one without a guard."""
+    guard.watches = OTHER_PORT
+    box.set_containers(dict.fromkeys((SERVER, OTHER_PORT), "running"))
+    docker, seen = AdvisorServeOnly._docker, []
+
+    def command(*arguments: str) -> str:
+        if arguments[0] == "stop":
+            seen.append(guard.watches)
+        return docker(*arguments)
+
+    monkeypatch.setattr(AdvisorServeOnly, "_docker", staticmethod(command))
+    assert box.setup() == 0
+    assert seen == [OTHER_PORT, OTHER_PORT] and guard.watches is None
+
+
+@pytest.mark.parametrize("runs", [SERVER, OTHER_PORT])
+def test_a_launch_that_was_cut_off_leaves_what_runs_its_guard(box, guard, runs):
+    """`docker run` may have started the container before it was cut off."""
+    guard.watches = runs
+    box.set_containers({runs: "running"})
+    VLLMServerManager(host="http://localhost:8000")._abandon_launch(8000)
+    assert guard.watches == runs
+
+
 # -- model servers that wait on record --------------------------------------------------------------------
 
 
@@ -675,6 +765,241 @@ def test_a_server_start_in_the_background_that_launches_nothing_can_be_tried_aga
     box.asked.unlink()
     assert run(box.env, "remove") == 0
     assert box.started_servers() == [SERVER_START]
+
+
+def test_a_replacement_that_failed_after_the_old_container_was_gone_is_tried_again(box):
+    """`server start` removes the old container before it creates the new one (#4014)."""
+    box.set_containers({SERVER: "running"})
+    assert box.setup() == 0
+    assert run(box.env, "remove") == 0
+    assert box.started_servers() == [SERVER_START]
+    VLLMServerManager(host="http://localhost:8000")._remove_old_engine(SERVER, 8000)
+    assert SERVER not in box.states()
+    box.asked.unlink()
+    assert run(box.env, "remove") == 0
+    assert SERVER in AdvisorState.read(box.root).services_off
+    assert box.started_servers() == [SERVER_START]
+
+
+def test_a_server_that_never_answered_stays_on_record(waiting, capsys):
+    """Its launch worked and its load did not, which leaves the machine without a server."""
+    waiting.answers = False
+    assert waiting.server_start() == 1 and waiting.launched == 1
+    assert sorted(AdvisorState.read(waiting.root).services_off) == [SERVER, OTHER_PORT]
+
+
+def test_a_remove_while_the_server_loads_keeps_it_on_record(waiting):
+    waiting.set_containers({SERVER: "running", OTHER_PORT: "running"})
+    waiting.answers = False
+    assert run(waiting.env, "remove") == 0
+    assert sorted(AdvisorState.read(waiting.root).services_off) == [SERVER, OTHER_PORT]
+    assert waiting.started_servers(wait_s=0.5) == []  # it is loading: no second one
+    waiting.answers = True
+    assert run(waiting.env, "remove") == 0
+    assert AdvisorState.read(waiting.root).services_off == []
+
+
+def test_server_remove_takes_its_server_off_the_record(waiting, monkeypatch):
+    """The way to say that it is not to come back; a container that is gone does not say so."""
+    monkeypatch.setattr(Cli, "_end_node_sidecars", lambda *a, **k: None)
+    with contextlib.suppress(SystemExit):
+        Cli.run_cli(["server", "remove", "--port", "8011"])
+    assert AdvisorState.read(waiting.root).services_off == [SERVER]
+
+
+def test_the_model_server_comes_back_with_the_program_beside_the_interpreter(
+    box, tmp_path, monkeypatch
+):
+    """An install without `~/.local/bin/ragon-admin`, and a PATH that does not name it (#4016)."""
+    box.set_containers({SERVER: "running"})
+    assert box.setup() == 0
+    programs = tmp_path / "venv" / "bin"
+    programs.mkdir(parents=True)
+    (Path.home() / ".local/bin/ragon-admin").rename(programs / "ragon-admin")
+    monkeypatch.setattr(sys, "executable", str(programs / "python"))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(box.docker.root / "bin"), "/usr/bin", "/bin"]))
+    assert run(box.env, "remove") == 0
+    assert box.started_servers() == [SERVER_START]
+
+
+def test_status_after_a_remove_that_was_cut_off_names_the_way_back(box, monkeypatch, capsys):
+    box.set_containers({SERVER: "running"})
+    assert box.setup() == 0
+    with monkeypatch.context() as patched:
+        patched.setattr(AdvisorServeOnly, "turn_on_again", Mock(side_effect=KeyboardInterrupt))
+        with pytest.raises(KeyboardInterrupt):
+            run(box.env, "remove")
+    capsys.readouterr()
+    assert run(box.env, "status") == 3
+    out = capsys.readouterr().out
+    assert "the model server" in out and "`ragon-admin advisor remove`" in out
+    assert run(box.env, "remove") == 0
+    assert box.started_servers() == [SERVER_START]
+
+
+# -- a server start and a setup at the same time ----------------------------------------------------------
+
+
+def test_a_server_start_that_a_setup_overtook_starts_no_model_server(box, monkeypatch):
+    """It had passed its first check for a half before the setup began (#3887)."""
+    box.set_containers({})
+    prepare = Cli._prepare_model_load
+
+    def overtaken(*args):
+        prepared = prepare(*args)
+        assert box.setup() == 0
+        return prepared
+
+    monkeypatch.setattr(Cli, "_prepare_model_load", staticmethod(overtaken))
+    assert box.server_start() == 1
+    assert box.launched == 0 and AdvisorState.read(box.root).installed
+
+
+def launch_for_real(monkeypatch, at_the_gate=lambda: None) -> None:
+    """`VLLMServerManager.start_server` with the host's checks stood in, on the stand-in docker.
+
+    Args:
+        monkeypatch: The pytest fixture.
+        at_the_gate: Runs after the old container was removed and before the new one is created.
+    """
+    real = subprocess.run
+    manager = VLLMServerManager(host="http://localhost:8000")
+    _quiet_start(monkeypatch, manager, gate_starts=True)
+
+    def docker_only(argv, *args, **kwargs):
+        if argv[0] == "docker":
+            return real(argv, *args, **kwargs)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", docker_only)
+    monkeypatch.setattr(ModelGate, "stop", lambda *a: None)
+    monkeypatch.setattr(
+        manager,
+        "build_launch_command",
+        lambda **_: ["docker", "run", "--name", SERVER, "image"],
+    )
+    monkeypatch.setattr(ModelGate, "start", lambda *a: at_the_gate() or True)
+    monkeypatch.setattr(manager.streamer, "start_streaming", lambda stream: None)
+    manager.start_server(port=8000)
+    manager.process.wait(timeout=30)
+
+
+def test_a_setup_waits_until_a_server_start_has_its_container_and_stops_it(box, monkeypatch):
+    """In between neither the half nor the container is there for the other one to see (#3887)."""
+    box.set_containers({SERVER: "exited"})
+    beside = []
+    monkeypatch.setattr(box.engine, "load", lambda *a: beside.append(box.states()[SERVER]))
+    setup = threading.Thread(target=box.setup)
+
+    def at_the_gate() -> None:
+        setup.start()
+        setup.join(timeout=1.5)
+
+    launch_for_real(monkeypatch, at_the_gate)
+    setup.join(timeout=60)
+    assert beside == ["exited"] and box.states()[SERVER] == "exited"
+    assert SERVER in AdvisorState.read(box.root).services_off
+
+
+def test_a_launch_on_a_machine_with_a_half_removes_and_creates_nothing(advisor, monkeypatch):
+    advisor.set_containers({SERVER: "exited"})
+    with pytest.raises(SystemExit):
+        launch_for_real(monkeypatch)
+    assert advisor.states() == {SERVER: "exited"}
+
+
+@pytest.fixture
+def held(box):
+    """Another command that holds the advisor's lock, until the event is set."""
+    ready, done = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with LinkAuthorization.lock(box.root):
+            ready.set()
+            done.wait(60)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert ready.wait(30)
+    yield done
+    done.set()
+    holder.join(timeout=30)
+
+
+def test_a_launch_waits_for_the_remove_that_asked_for_it(box, held, monkeypatch):
+    """`advisor remove` starts the server while it still holds the lock."""
+    box.set_containers({})
+    threading.Timer(1.5, held.set).start()
+    launch_for_real(monkeypatch)
+    assert box.states() == {SERVER: "running"}
+
+
+def test_a_launch_that_waits_too_long_refuses_and_creates_nothing(box, held, monkeypatch):
+    box.set_containers({SERVER: "exited"})
+    monkeypatch.setattr("dreamference.advisor.serve_only.ADMISSION_WAIT_S", 0.3)
+    with pytest.raises(SystemExit) as end:
+        launch_for_real(monkeypatch)
+    assert "Another command" in str(end.value)
+    assert box.states() == {SERVER: "exited"}
+
+
+def test_a_server_that_a_setup_stopped_while_it_loaded_stays_on_record(box, monkeypatch):
+    """Its start saw it answer just before the setup stopped it."""
+    box.set_containers({})
+
+    def answers_and_is_stopped(*_) -> None:
+        box.set_containers({SERVER: "running"})
+        assert box.setup() == 0
+        box.loading.server_ready = True
+
+    monkeypatch.setattr(Cli, "_wait_for_model_server", answers_and_is_stopped)
+    box.server_start()
+    assert SERVER in AdvisorState.read(box.root).services_off
+
+
+def test_a_server_that_a_setup_stopped_hands_over_to_no_other_engine(box, monkeypatch):
+    """The hand-over would take the gate down, where a primary signs its clients in."""
+    box.set_containers({GATE: "running"})
+
+    def stopped(*_) -> None:
+        assert box.setup() == 0
+
+    monkeypatch.setattr(Cli, "_wait_for_model_server", stopped)
+    monkeypatch.setattr(Cli, "_may_fall_back", lambda *a: True)
+    monkeypatch.setattr(VLLMServerManager, "stop_server", stop := Mock())
+    monkeypatch.setattr(Cli, "run_cli", again := Mock())
+    assert box.server_start() == 1
+    stop.assert_not_called()
+    again.assert_not_called()
+
+
+# -- what cannot be told ----------------------------------------------------------------------------------
+
+
+def test_a_record_that_cannot_be_read_admits_no_model_server(advisor, capsys):
+    """It may name a half. Nothing is stopped or written, so that `advisor remove` finds all of it."""
+    record = advisor.root / "state.json"
+    record.write_text("{")
+    advisor.set_containers({SEARCH: "running"})
+    assert advisor.server_start() == 1 and advisor.launched == 0
+    assert "`ragon-admin advisor remove`" in capsys.readouterr().out
+    assert record.read_text() == "{" and advisor.states() == {SEARCH: "running"}
+    assert advisor.env.system.default_target() == "multi-user.target"
+    assert run(advisor.env, "text-only", "off") == 1 and record.read_text() == "{"
+    assert run(advisor.env, "remove") == 0
+    assert advisor.server_start() == 0
+
+
+def test_a_failed_second_setup_loads_no_half_beside_a_model_server(box, monkeypatch, capsys):
+    assert box.setup() == 0
+    box.set_containers({SERVER: "running"})
+    monkeypatch.setenv("FAKE_DOCKER_STOP_FAILS", SERVER)
+    monkeypatch.setattr(box.engine, "load", load := Mock())
+    assert box.setup() == 1
+    load.assert_not_called()
+    assert AdvisorServeOnly.on()
+    out = capsys.readouterr().out
+    assert "Not everything could be put back" in out and "as they were before" not in out
 
 
 # -- a setup that is cut off ------------------------------------------------------------------------------
