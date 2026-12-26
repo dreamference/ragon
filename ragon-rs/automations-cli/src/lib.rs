@@ -123,17 +123,7 @@ impl Environment {
             .ok()
             .map(|raw| raw.split_whitespace().map(str::to_string).collect::<Vec<_>>())
             .filter(|parts| !parts.is_empty());
-        let system_requirements_path = match std::env::var("RAGON_REQUIREMENTS_TOML") {
-            Ok(val) if val.trim().is_empty() => None,
-            Ok(val) => Some(PathBuf::from(val)),
-            Err(_) => {
-                #[cfg(windows)]
-                let default_path = PathBuf::from(r"C:\requirements.toml");
-                #[cfg(not(windows))]
-                let default_path = PathBuf::from("/etc/codex/requirements.toml");
-                Some(default_path)
-            }
-        };
+        let system_requirements_path = ragon_automations_sched::host::system_requirements_path();
         let airgapped = ragon_airgapped::resolve_in(
             &[],
             std::env::var(ragon_airgapped::ENV_VAR).ok(),
