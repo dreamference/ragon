@@ -184,7 +184,7 @@ def test_the_release_build_runs_the_docs_egress_audit_on_the_built_ragon_docs():
         "apt-get update",
         "strace",
         "bubblewrap",
-        "kernel.apparmor_restrict_unprivileged_userns=0",
+        "profile ragon-bwrap /usr/bin/bwrap",
         "systemd-run --user --scope",
         "bwrap --unshare-net",
         'execve\\("[^"]*/bwrap"',
@@ -200,12 +200,13 @@ def test_the_release_build_runs_the_docs_egress_audit_on_the_built_ragon_docs():
 def _write_host_stubs(stubs: pathlib.Path, built_bin: pathlib.Path, stub_workers: bool) -> None:
     stubs.mkdir(parents=True, exist_ok=True)
     plain = "#!/bin/sh\nexit 0\n"
-    for name in ("apt-get", "sysctl", "loginctl"):
+    for name in ("apt-get", "loginctl"):
         (stubs / name).write_text(plain)
     (stubs / "sudo").write_text(
         "#!/bin/sh\n"
         'case "$1" in\n'
-        "  apt-get|sysctl|loginctl|systemctl) exit 0 ;;\n"
+        "  apt-get|apparmor_parser|loginctl|systemctl) exit 0 ;;\n"
+        "  tee) exec cat ;;\n"
         '  *) exec "$@" ;;\n'
         "esac\n"
     )
