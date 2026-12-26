@@ -676,7 +676,9 @@ class AdapterServing:
                 start = AdapterStart(tuple(adapters), record=record)
         except OSError as error:
             say(f"⚠️  Adapters are not served at this start: {error}.")
-            cls._withdraw_list(own, before)
+            # A refused list read also rules out withdrawing that list during this start.
+            if not isinstance(error, UnknownListError):
+                cls._withdraw_list(own, before)
             return AdapterStart(refused=True)
         say(f"🧩 Adapters served behind the gate: {', '.join(str(e['name']) for e in adapters)}")
         return replace(start, key=key)
