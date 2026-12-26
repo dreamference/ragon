@@ -169,7 +169,7 @@ def test_a_damaged_opt_in_switch_leaves_the_built_ragon_running(account):
 def _offers_the_browser(account, value: str) -> bool:
     """Whether one `ragon app-server` start offers the composer the browser.
 
-    The evidence is the file it leaves for the desktop app, with `browser_use` off so that only
+    The evidence is the record it leaves for the desktop app, with `browser_use` off so that only
     `browser_composer` can ask for it.
     """
     model = Model([], lambda n: 100)
@@ -188,15 +188,19 @@ def _offers_the_browser(account, value: str) -> bool:
         "NO_COLOR": "1",
     }
     try:
-        done = subprocess.run(
-            [RAGON, "app-server"], cwd=account / "work", env=env, capture_output=True, text=True,
-            timeout=170, stdin=subprocess.DEVNULL,
+        server = subprocess.Popen(
+            [RAGON, "app-server"], cwd=account / "work", env=env, text=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )  # fmt: skip
+        try:
+            said = "".join(server.communicate(timeout=170))
+        finally:
+            server.kill()
     finally:
         model.shutdown()
         model.server_close()
-    assert done.returncode == 0, (done.stdout + done.stderr)[-3000:]
-    return (home / "browser" / "switchable.json").exists()
+    assert server.returncode == 0, said[-3000:]
+    return (home / "browser" / f"app-server.{server.pid}.json").exists()
 
 
 @pytest.mark.installed_binary

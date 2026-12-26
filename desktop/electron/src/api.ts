@@ -60,6 +60,7 @@ export type FromView =
   | { type: "work/airgapped"; thread: string | null }
   /** The session's Advisor line (`ragon advise --status`) and `/advisor <question>` (`ragon advise "<question>"`), advisor.ts. */
   | { type: "work/advisor-status"; cwd: string | null; thread: string | null }
+  | { type: "work/browser-status" }
   | { type: "work/advise"; question: string; cwd: string | null; thread: string | null }
   /** `/airgapped default <level>` from the composer: the level new threads start at. */
   | { type: "work/airgapped-default"; level: "off" | "on" }
@@ -323,6 +324,16 @@ export interface Started {
 }
 
 /** The Advisor line: on (a node resolves and the level is not off), off, or unknown (the launcher did not answer). */
+/** Browser use in Work's composer, as the running server's own record (ask.ts) and this app's sends have it. */
+export interface BrowserStatus {
+  /** `@Browser` may turn browser use on for one new chat; false where it is on already or held off; null: the composer offers nothing. */
+  switchable: boolean | null;
+  /** The first-run message, as the launcher wrote it, where browser use is on. */
+  firstRun: unknown;
+  /** The chats that were started with browser use switched on, on this server. */
+  chats: string[];
+}
+
 export interface AdvisorStatus { state: "on" | "off" | "unknown"; node: string | null; level: "auto" | "verdict" | "off" | null }
 /** What `/advisor <question>` came to: the advice, or the one line that says why there is none. */
 export type AdvisorAnswer = { ok: true; text: string } | { ok: false; reason: string };

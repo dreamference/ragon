@@ -40,6 +40,9 @@ let kept: Record<string, unknown>;
 let files: Record<string, string>;
 /** The chat the window is opened on, if any. */
 let opened: string | null;
+/** What the main process says of browser use, by the record of the server it started. */
+let browserStatus: { switchable: boolean | null; firstRun: unknown; chats: string[] };
+let browserAsks: number;
 let host: HTMLDivElement;
 let root: Root;
 
@@ -65,6 +68,11 @@ function installBridge(): void {
       if (message.type === "prefs/write") return { ...Object.assign(kept, message.values) };
       if (message.type === "mcpb/list") return [];
       if (message.type === "env/list") return { found: [], problems: [] };
+      if (message.type === "work/airgapped") return { level: "off", source: "the test" };
+      if (message.type === "work/browser-status") {
+        browserAsks++;
+        return structuredClone(browserStatus);
+      }
       if (message.type !== "work/send") return null;
       const request = message.message as Request;
       if (request.id === undefined || !request.method) return undefined;
@@ -94,6 +102,7 @@ async function reopen(): Promise<void> {
   act(() => root.unmount());
   localStorage.clear();
   requests = [];
+  browserAsks = 0;
   await openWindow();
 }
 
@@ -110,6 +119,8 @@ beforeEach(() => {
   kept = {};
   files = {};
   opened = null;
+  browserStatus = { switchable: null, firstRun: null, chats: [] };
+  browserAsks = 0;
   vi.stubGlobal("fetch", async () => new Response("{}", { status: 404 }));
   host = document.body.appendChild(document.createElement("div"));
   installBridge();
@@ -128,10 +139,9 @@ describe("the browser's first-run card in Work (#3433)", () => {
   const card = () => host.querySelector('section[aria-label="Browser use is on"]');
   /** The note the launcher writes at an app start, for one browser and system. */
   const note = (key: string) => {
-    files[`${CODEX_HOME}/browser/switchable.json`] = btoa(JSON.stringify({ switchable: false }));
-    files[`${CODEX_HOME}/browser/first-run.json`] = btoa(JSON.stringify({ key, title: "Browser use is on", lines: ["Ragon found Chrome.", "It works in its own window."] }));
+    browserStatus = { switchable: false, firstRun: { key, title: "Browser use is on", lines: ["Ragon found Chrome.", "It works in its own window."] }, chats: [] };
   };
-  const noteRead = () => vi.waitFor(() => expect(requests.filter((each) => each.method === "fs/readFile" && String(each.params.path).endsWith("first-run.json"))).toHaveLength(1));
+  const noteRead = () => vi.waitFor(() => expect(browserAsks).toBe(1));
 
   it("stays away after Got it when the app starts again, and comes back for another browser", async () => {
     note("chrome-linux");
@@ -159,6 +169,42 @@ describe("the browser's first-run card in Work (#3433)", () => {
     await vi.waitFor(() => expect(card()).not.toBeNull());
     await reopen();
     await vi.waitFor(() => expect(card()).not.toBeNull());
+  });
+});
+
+describe("the browser mention in Work (#4235)", () => {
+  const chip = () => host.querySelector(".browser-chip")?.textContent ?? null;
+  const type = (text: string) => act(async () => {
+    const textarea = host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, text);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  /** Sends a first message that names the browser; `after` is what the app says once the chat was started. */
+  const sendMention = async (after: typeof browserStatus) => {
+    browserStatus = { switchable: true, firstRun: null, chats: [] };
+    await openWindow();
+    await type("@Browser look around");
+    await vi.waitFor(() => expect(chip()).toContain("Sending this message turns it on for this chat only"));
+    browserStatus = after;
+    await press(host.querySelector('.composer button[aria-label="Send"]')!);
+    await vi.waitFor(() => expect(requests.map((each) => each.method)).toContain("turn/start"));
+    expect(requests.find((each) => each.method === "thread/start")!.params).toMatchObject({ browserUse: true });
+    await type("@Browser once more");
+  };
+
+  it("says the browser is on for a chat the app really started with it", async () => {
+    await sendMention({ switchable: true, firstRun: null, chats: ["thread-2"] });
+    expect(chip()).toContain("Browser use is on for this chat");
+  });
+
+  it("does not say so for a chat the app started without it", async () => {
+    await sendMention({ switchable: true, firstRun: null, chats: [] });
+    expect(chip()).toContain("this chat was started without it");
+  });
+
+  it("says nothing once the server's record is gone", async () => {
+    await sendMention({ switchable: null, firstRun: null, chats: [] });
+    expect(chip()).toBeNull();
   });
 });
 

@@ -107,6 +107,8 @@ export const folderExists = (dir: string) => (host() === "electron" ? send<boole
 export const originOf = (dir: string) => send<string | null>({ type: "git/origin", dir });
 
 /** The Advisor line's state, and what `/advisor <question>` came to (electron/src/advisor.ts). */
+/** Browser use in Work's composer (`BrowserStatus`, desktop/electron/src/api.ts): `switchable` null offers nothing; `chats` have the browser. */
+export interface BrowserStatus { switchable: boolean | null; firstRun: unknown; chats: string[] }
 export interface AdvisorStatus { state: "on" | "off" | "unknown"; node: string | null; level: "auto" | "verdict" | "off" | null }
 export type AdvisorAnswer = { ok: true; text: string } | { ok: false; reason: string };
 
@@ -304,6 +306,8 @@ export const startServer = async (): Promise<Started> => {
 export const stopServer = () => send<void>({ type: "work/stop" });
 export const workTarget = () => send<LinkTarget | null>({ type: "work/target" });
 export const advisorStatus = (cwd: string | null, thread: string | null) => send<AdvisorStatus>({ type: "work/advisor-status", cwd, thread });
+/** Browser use on the server this window talks to: that server's own word, never another's in the same home. */
+export const browserStatus = () => send<BrowserStatus>({ type: "work/browser-status" });
 export const advise = (question: string, cwd: string | null, thread: string | null) => send<AdvisorAnswer>({ type: "work/advise", question, cwd, thread });
 export const airgapped = (thread: string | null) => send<Airgapped>({ type: "work/airgapped", thread });
 /** `ragon airgapped default <level>`: the level new threads start at; resolves with what it printed. */

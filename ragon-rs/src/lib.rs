@@ -1534,7 +1534,7 @@ async fn with_browser_server(
         return args;
     }
     if app_server {
-        // Clear previous launch state even when a caller supplies its own browser declaration.
+        // Clear what ended servers left even when a caller supplies its own browser declaration.
         browser_first_run::withdraw(codex_home);
     }
     let cli_args: Vec<String> = args
@@ -1563,9 +1563,11 @@ async fn with_browser_server(
     let composer = composer && can_drive;
     let binary = std::env::current_exe().ok();
     let binary = binary.as_deref().and_then(Path::to_str);
-    // Only the desktop launcher publishes app state. A terminal in the same home must leave it alone.
+    let probe = || browser_first_run::Probe::real(airgapped::resolve(None).level == airgapped::Level::On);
+    // Only an app-server publishes app state, and only its own. A terminal in the same home must leave it alone.
     if app_server && composer && binary.is_some() {
-        browser_first_run::mark_composer(codex_home, state == BrowserUse::OffBySettings);
+        let first_run = (state == BrowserUse::On).then(|| probe().first_run());
+        browser_first_run::publish(codex_home, state == BrowserUse::OffBySettings, first_run.as_ref());
     }
     let Some(binary) = binary else { return args };
     // Every call of a declared tool would fail on a machine that cannot drive a browser (#2960).
@@ -1584,9 +1586,8 @@ async fn with_browser_server(
             args
         };
     }
-    if composer {
-        let probe = browser_first_run::Probe::real(airgapped::resolve(None).level == airgapped::Level::On);
-        browser_first_run::announce(codex_home, tui, &probe, &|text| {
+    if composer && tui {
+        browser_first_run::announce(codex_home, &probe(), &|text| {
             notice::say(text);
             notice::publish(codex_home, tui);
         });
@@ -2900,6 +2901,15 @@ mod tests {
         Ok(())
     }
 
+    /// The record this process published for the desktop app, if any.
+    fn own_record(home: &Path) -> anyhow::Result<Option<serde_json::Value>> {
+        match std::fs::read(browser_first_run::server_record(home, std::process::id())) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// Runs the browser step for a home with `browser_composer` on, on a machine that can or cannot drive a browser.
     async fn composer_launch(home: &Path, browser_use: bool, tui: bool, can_drive: bool) -> Vec<OsString> {
         use codex_config::LoaderOverrides;
@@ -2927,7 +2937,7 @@ mod tests {
     async fn a_machine_that_cannot_drive_a_browser_gets_no_first_run_card() -> anyhow::Result<()> {
         let home = tempfile::tempdir()?;
         composer_launch(home.path(), true, false, false).await;
-        assert!(!home.path().join("browser/first-run.json").exists());
+        assert_eq!(own_record(home.path())?, None);
         Ok(())
     }
 
@@ -2936,7 +2946,7 @@ mod tests {
         for browser_use in [true, false] {
             let home = tempfile::tempdir()?;
             composer_launch(home.path(), browser_use, false, false).await;
-            assert!(!home.path().join("browser/switchable.json").exists(), "browser_use = {browser_use}");
+            assert_eq!(own_record(home.path())?, None, "browser_use = {browser_use}");
         }
         Ok(())
     }
@@ -2963,8 +2973,9 @@ mod tests {
         let home = tempfile::tempdir()?;
         composer_launch(home.path(), true, false, ragon_browser::can_drive_browser()).await;
         let offered = cfg!(any(target_os = "linux", target_os = "macos"));
-        assert_eq!(home.path().join("browser/switchable.json").exists(), offered);
-        assert_eq!(home.path().join("browser/first-run.json").exists(), offered);
+        let record = own_record(home.path())?;
+        assert_eq!(record.is_some(), offered);
+        assert_eq!(record.is_some_and(|record| record["firstRun"]["key"].is_string()), offered);
         Ok(())
     }
 
@@ -3067,26 +3078,24 @@ mod tests {
 
         std::fs::write(&config, "[features]\nbrowser_use = false\n")?;
         assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
-        let marker = home.path().join("browser/switchable.json");
-        let note = home.path().join("browser/first-run.json");
-        assert!(!marker.exists());
-        assert!(!note.exists());
+        let record = || own_record(home.path()).expect("a readable record");
+        let switchable_now = || record().map(|record| record["switchable"].clone());
+        assert_eq!(record(), None);
         std::fs::write(&config, "[features]\nbrowser_use = false\nbrowser_composer = true\n")?;
         let switchable = declare(&app, false, true).await;
         assert_eq!(switchable[2], command.as_str());
         assert!(switchable.contains(&OsString::from("mcp_servers.ragon_browser.enabled=false")));
         assert!(switchable.contains(&OsString::from(grace.as_str())), "a chat switched on has its tools at once");
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], true);
+        assert_eq!(switchable_now(), Some(json!(true)));
         assert_eq!(declare(&[], true, false).await, ["ragon"]);
-        assert!(marker.exists(), "a terminal leaves the desktop state alone");
+        assert!(record().is_some(), "a terminal leaves the desktop state alone");
         assert_eq!(declare(&["--disable", "browser_use", "app-server"], false, true).await, ["ragon", "--disable", "browser_use", "app-server"]);
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], false);
+        assert_eq!(switchable_now(), Some(json!(false)));
         assert_eq!(declare(&["--enable", "browser_use", "app-server"], false, true).await[2], command.as_str());
-        assert!(note.exists());
+        assert!(record().is_some_and(|record| record["firstRun"]["key"].is_string()));
         std::fs::write(&config, "[features]\nbrowser_use = false\nbrowser_composer = false\n")?;
         assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
-        assert!(!marker.exists());
-        assert!(!note.exists());
+        assert_eq!(record(), None);
         assert_eq!(
             declare(&["--enable", "browser_use", "exec"], false, false).await,
             ["ragon", "--enable", "browser_use", "exec"],
@@ -3116,16 +3125,15 @@ mod tests {
         assert_eq!(declare(&app, false, true).await[2], command.as_str());
         std::fs::write(&config, "[features]\nbrowser_use = false\n")?;
         assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
-        assert!(!marker.exists());
-        assert!(!note.exists());
+        assert_eq!(record(), None);
 
         std::fs::write(&config, "[features]\nbrowser_use = false\nbrowser_composer = true\n")?;
         assert!(declare(&app, false, true).await.contains(&OsString::from("mcp_servers.ragon_browser.enabled=false")));
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], true);
+        assert_eq!(switchable_now(), Some(json!(true)));
 
         std::fs::write(&requirements, "allow_browser_and_computer_use = true\n[features]\nbrowser_use = false\n")?;
         assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], false);
+        assert_eq!(switchable_now(), Some(json!(false)));
         assert_eq!(
             declare(&["--enable", "browser_use", "app-server"], false, true).await,
             ["ragon", "--enable", "browser_use", "app-server"],

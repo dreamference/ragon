@@ -17,14 +17,14 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
-import { MessagePrompts, askRoot, browserSwitchableIn, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
+import { MessagePrompts, askRoot, browserStatusIn, browserSwitchableIn, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type Upload } from "./ask";
 import { deskShellPath, openerFolder } from "./desk-path";
 import { ApprovalPolicies } from "./approval-policies";
 import { BusyTracker, HeartbeatTurns, approvalReviewConfig, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
 import { ChildProcess } from "../../shared/server";
 import { Producer, TurnTraces, endpoint, telemetryDir, telemetryOn } from "./telemetry";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
-import type { ForView, Started } from "./api";
+import type { BrowserStatus, ForView, Started } from "./api";
 import type { RemoteHostAction } from "../../shared/remote-sessions";
 import { remoteHostRequest, remoteSessionsEnabled, remoteSessionsRequest } from "./remote-sessions";
 import { parseToml } from "./toml";
@@ -60,6 +60,11 @@ export function updateNoticeEnabled(home: string | null): boolean {
   }
 }
 
+/** Whether a thread's config, as sent, switches browser use on for it (`browserThreadConfig`, policy.json). */
+const turnsBrowserOn = (config: unknown): boolean =>
+  typeof config === "object" && config !== null
+  && Object.entries(POLICY.browserThreadConfig).every(([key, value]) => (config as Record<string, unknown>)[key] === value);
+
 export class AppServer {
   private updateVersion: string | null = null;
   private child: ChildProcess | null = null;
@@ -72,6 +77,9 @@ export class AppServer {
   private heartbeatTurns = new HeartbeatTurns();
   /** Thread openers whose new thread works in an Ask folder, by request id: answered, the folder is named after the thread. */
   private readonly openers = new Map<string, string>();
+  /** Thread openers sent with browser use switched on, by request id, and the chats they became (`browserStatus`). */
+  private readonly browserOpeners = new Set<string>();
+  private readonly browserChats = new Set<string>();
   /** The folder each thread works in, as the server named it (`threadPlace`): a thread's air-gap level is read there too. */
   private readonly places = new Map<string, string>();
   /** The working folder the server named for this thread. */
@@ -166,6 +174,8 @@ export class AppServer {
     this.hostFollowing = null;
     this.pending.clear();
     this.openers.clear();
+    this.browserOpeners.clear();
+    this.browserChats.clear();
     this.places.clear();
     this.initialized = false;
     this.lastExit = null;
@@ -353,6 +363,7 @@ export class AppServer {
         const folder = this.openers.get(key);
         this.openers.delete(key);
         const thread = (value as { result?: { thread?: { id?: unknown } } }).result?.thread?.id;
+        if (this.browserOpeners.delete(key) && typeof thread === "string") this.browserChats.add(thread);
         const home = codexHome();
         if (folder && home && typeof thread === "string") {
           try {
@@ -383,6 +394,8 @@ export class AppServer {
     this.initialized = false;
     this.pending.clear();
     this.openers.clear();
+    this.browserOpeners.clear();
+    this.browserChats.clear();
     this.own.clear();
     this.places.clear();
     this.busy = new BusyTracker();
@@ -429,7 +442,7 @@ export class AppServer {
     const opener = openerFolder(message, POLICY.threadOpeners);
     const desk = opener ? await deskShellPath(launch.ragon, opener.cwd, opener.view, launch.env) : null;
     const deskPaths = new Map<string, string>(opener && desk ? [[opener.cwd, desk]] : []);
-    const prompts = new MessagePrompts(root, prompt, on, deskPaths, home ? browserSwitchableIn(home, this.child.pid) : false);
+    const prompts = new MessagePrompts(root, prompt, on, deskPaths, home ? browserSwitchableIn(home, this.child?.pid) : false);
     const vetted = vetOutgoing(message, this.pending, prompts);
     const child = this.child;
     if (!child || !child.running) throw new Error("the agent's server is not running");
@@ -460,6 +473,8 @@ export class AppServer {
     if (method && POLICY.threadOpeners.has(method) && "id" in vetted && typeof cwd === "string" && isFolder(root, cwd)) {
       this.openers.set(JSON.stringify(vetted.id), cwd);
     }
+    // What was really sent, not what the page asked: only such a chat may be called one with the browser.
+    if ("id" in vetted && turnsBrowserOn(params?.config)) this.browserOpeners.add(JSON.stringify(vetted.id));
     // A trace the page named is never taken: this process gives the turn its own (OBSERVABILITY O2).
     delete vetted.trace;
     this.traces?.begin(vetted, waitedMs);
@@ -468,6 +483,12 @@ export class AppServer {
       throw new Error("the agent's server is not running");
     }
     if (method === "initialized" && !("id" in vetted)) this.initialized = true;
+  }
+
+  /** Browser use as this server has it: its own record, and the chats it was switched on for. */
+  browserStatus(): BrowserStatus {
+    const home = codexHome();
+    return { ...browserStatusIn(home ?? "", home ? this.child?.pid : undefined), chats: [...this.browserChats] };
   }
 
   /** Writes an attachment into an Ask thread's folder; answers where it landed. */
