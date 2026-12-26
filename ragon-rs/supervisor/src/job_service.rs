@@ -224,6 +224,7 @@ mod windows {
     use super::{Removal, Work, command_line, foreign, is_ours, missing, name, node_of, pause, refuse_queued, split_command_line};
     use crate::jobs::Store;
     use crate::model_inbox::service_sid;
+    use crate::night_inbox;
     use crate::night_service::refuse_link;
     use crate::windows_service as services;
 
@@ -318,6 +319,12 @@ mod windows {
             let dir = jobs_dir.join(name);
             folder(&dir)?;
             icacls(&dir, &["/grant", &format!("*{sid}:(OI)(CI)M")])?;
+        }
+        // The jobs folder's own entries stop before the requests (#4139). The node's service keeps its
+        // right: a version before this one works the queue itself.
+        let job = night_inbox::sid(night_inbox::JOB_ACCOUNT);
+        for args in night_inbox::access(&[sid, node], job.as_deref()) {
+            icacls(&jobs_dir.join("night-inbox"), &args.iter().map(String::as_str).collect::<Vec<_>>())?;
         }
         // The folder itself, for a path that is followed through it; not what is in it.
         icacls(jobs_dir, &["/grant", &format!("*{sid}:RX")])

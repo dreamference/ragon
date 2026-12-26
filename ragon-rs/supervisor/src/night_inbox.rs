@@ -1,8 +1,11 @@
 //! Whose files the worker of a Windows node's Night Shift takes (tracker #4139). The requests of
 //! `jobs\night-inbox` come from the account a primary logs in as ([`JOB_ACCOUNT`]), but the jobs
-//! folder around it is written by the jobs, their sandbox and the services beside the node too. So each
-//! file is opened once ([`open`]), and what was opened is asked: a plain file with one name, owned by
-//! the account that writes such files. Its name and its text say nothing about that.
+//! folder around it is written by the jobs, their sandbox and the services beside the node too. So:
+//!
+//! - The folder's access list names SYSTEM, the administrators, the node's services and that account
+//!   ([`access`]), and nothing comes down to it from the jobs folder.
+//! - Each file is opened once ([`open`]), and what was opened is asked: a plain file with one name,
+//!   owned by the account that writes such files. Its name and its text say nothing about that.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -38,6 +41,19 @@ pub fn own() -> io::Result<Vec<String>> {
 pub fn sid(account: &str) -> Option<String> {
     let named = if account.contains('\\') { account.to_string() } else { format!(r"{}\{account}", std::env::var("COMPUTERNAME").ok()?) };
     crate::sidecar_run::account_sid(&named).ok()
+}
+
+/// The icacls arguments, one call each, that give the folder of the requests to the administrators and
+/// close it to every account but SYSTEM, them, `services` and `job`: SIDs, `job` none where a node has
+/// no such account. `/L`: a link put in its place meanwhile is changed itself.
+pub fn access(services: &[&str], job: Option<&str>) -> Vec<Vec<String>> {
+    let words = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
+    let mut closed = words(&["/inheritance:r"]);
+    for (sid, rights) in [("S-1-5-18", "F"), ("S-1-5-32-544", "F")].into_iter().chain(services.iter().copied().chain(job).map(|sid| (sid, "M"))) {
+        closed.extend(["/grant:r".to_string(), format!("*{sid}:(OI)(CI){rights}")]);
+    }
+    // First the owner, who could change the list again; then every entry somebody wrote in it.
+    vec![words(&["/setowner", "*S-1-5-32-544"]), words(&["/reset"]), closed]
 }
 
 #[cfg(unix)]
@@ -206,5 +222,50 @@ mod tests {
         assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
         refused(&pipe, &own);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The access list on Windows itself: what the jobs folder hands down does not reach the requests.
+    #[cfg(windows)]
+    #[test]
+    fn the_folder_of_the_requests_takes_nothing_from_the_jobs_folder() {
+        let jobs = folder("access");
+        let inbox = jobs.join("night-inbox");
+        std::fs::create_dir(&inbox).unwrap();
+        let icacls = |path: &Path, args: &[String]| {
+            let out = std::process::Command::new("icacls").arg(path).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stdout));
+        };
+        // Everyone stands for the accounts of the jobs' sandbox.
+        icacls(&jobs, &["/grant".into(), "*S-1-1-0:(OI)(CI)M".into()]);
+        icacls(&inbox, &["/grant".into(), "*S-1-1-0:(OI)(CI)M".into()]);
+        let me = crate::windows_service::current_user_sid().unwrap();
+        for args in access(&["S-1-5-80-1-2-3-4-5"], Some(&me)) {
+            // Only an elevated shell gives a file to the administrators.
+            if args[0] != "/setowner" {
+                icacls(&inbox, &args);
+            }
+        }
+        let request = inbox.join("request");
+        std::fs::write(&request, "text").unwrap();
+        for path in [&inbox, &request] {
+            let (_, mut sids) = crate::sidecar_run::dacl(path).unwrap();
+            sids.sort();
+            let mut expected = [me.as_str(), "S-1-5-18", "S-1-5-32-544", "S-1-5-80-1-2-3-4-5"].map(|sid| (0u8, sid.to_string())).to_vec();
+            expected.sort();
+            assert_eq!(sids, expected, "{}", path.display());
+        }
+        let _ = std::fs::remove_dir_all(jobs);
+    }
+
+    #[test]
+    fn the_folder_of_the_requests_is_closed_to_all_but_the_accounts_that_use_it() {
+        let calls = access(&["S-night", "S-node"], Some("S-job"));
+        let last = calls.last().unwrap().join(" ");
+        assert_eq!(
+            last,
+            "/inheritance:r /grant:r *S-1-5-18:(OI)(CI)F /grant:r *S-1-5-32-544:(OI)(CI)F /grant:r *S-night:(OI)(CI)M /grant:r *S-node:(OI)(CI)M /grant:r *S-job:(OI)(CI)M"
+        );
+        assert_eq!(calls[..2], [vec!["/setowner".to_string(), "*S-1-5-32-544".into()], vec!["/reset".to_string()]]);
+        assert!(!access(&["S-night"], None).concat().join(" ").contains("S-job"));
     }
 }

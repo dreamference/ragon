@@ -745,11 +745,18 @@ mod registered {
             std::fs::write(path(file), "secret").unwrap();
         }
         assert!(sc(&["delete", &setup.name]).status.success());
+        // Everyone stands for the accounts of the jobs' sandbox, which may change the jobs folder.
+        icacls(&[&path("jobs"), "/grant", "*S-1-1-0:(OI)(CI)(M)"]);
         let mut words = setup.words("install", true);
         let engine_at = words.iter().position(|w| w == "--").unwrap();
         words.splice(engine_at..engine_at, ["--jobs-dir".to_string(), path("jobs")]);
         let install = Command::new(setup.supervisor()).args(&words).output().unwrap();
         assert!(install.status.success(), "{}", String::from_utf8_lossy(&install.stderr));
+        // Tracker #4139: the requests are closed to them, the repositories beside are not.
+        for (dir, open) in [(r"jobs\night-inbox", false), (r"jobs\repos", true)] {
+            let found = Command::new("icacls").args([&path(dir), "/findsid", "*S-1-1-0"]).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&found.stdout).contains(&path(dir)), open, "{dir}");
+        }
         // Whether the service's account may read a file, asked under that account: the exit code of the
         // stand-in, as a service's cmd.exe hands its children no output.
         let asked = |file: &str| {

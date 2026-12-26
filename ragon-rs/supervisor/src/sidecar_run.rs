@@ -401,6 +401,8 @@ pub fn listener_on(rows: &[(u32, u32)], port: u16) -> Option<u32> {
 
 #[cfg(windows)]
 pub use win::account_sid;
+#[cfg(all(windows, test))]
+pub use win::dacl;
 
 #[cfg(windows)]
 mod win {
