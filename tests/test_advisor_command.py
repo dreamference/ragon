@@ -1108,7 +1108,7 @@ def _purged_as_named(env, monkeypatch, then: Callable[[], object]) -> list[int]:
     def purged(store):
         if store.dir.is_dir() and env.source.served and not removed:
             stored = store.dir / "half0/w.bin"
-            if stored.is_file() and stored.read_bytes() == env.source.blobs["half0/w.bin"]:
+            if stored.is_file() and stored.stat().st_size == len(env.source.blobs["half0/w.bin"]):
                 with monkeypatch.context() as patch:
                     patch.setattr(shutil, "rmtree", lambda *a, **k: None)
                     removed.append(run(env, "remove", "--purge"))
@@ -1915,8 +1915,9 @@ def test_the_private_folder_that_a_clean_up_leaves_is_only_called_empty_when_it_
 
 
 def test_a_setup_that_a_purge_ended_names_what_stays(env, monkeypatch, capsys):
-    _purged_as_named(env, monkeypatch, lambda: None)
+    removed = _purged_as_named(env, monkeypatch, lambda: None)
     assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert removed == [1]
     last = capsys.readouterr().out.splitlines()[-1]
     assert f" in {env.root}: " in last
     assert all(name in last for name in _what_is_there(env))
