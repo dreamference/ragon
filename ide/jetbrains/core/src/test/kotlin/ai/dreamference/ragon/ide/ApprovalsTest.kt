@@ -33,11 +33,12 @@ class ApprovalsTest {
             "type" to "fileChange", "id" to id, "status" to status,
             "changes" to listOf(mapOf("path" to path, "kind" to mapOf("type" to "update"), "diff" to diff)))))
     private fun request(rid: Any = 7, item: String = "i1", method: String = "item/fileChange/requestApproval"): Map<String, Any?> =
-        mapOf("id" to rid, "method" to method, "params" to mapOf("threadId" to "th", "turnId" to "t1", "itemId" to item, "command" to "ls", "cwd" to "/work/p"))
+        mapOf("id" to rid, "method" to method, "params" to mapOf("threadId" to "th", "turnId" to "t1", "itemId" to item) +
+            if (method == "item/commandExecution/requestApproval") mapOf("command" to "ls", "cwd" to "/work/p") else emptyMap())
     private fun patchUpdated(path: String, patch: String = diff) = mapOf(
         "method" to "item/fileChange/patchUpdated",
         "params" to mapOf("threadId" to "th", "turnId" to "t1", "itemId" to "i1",
-            "changes" to listOf(mapOf("path" to path, "kind" to "update", "diff" to patch))),
+            "changes" to listOf(mapOf("path" to path, "kind" to mapOf("type" to "update"), "diff" to patch))),
     )
 
     private fun withApprovalDetails(message: Map<String, Any?>, vararg details: Pair<String, Any?>) =
@@ -45,6 +46,8 @@ class ApprovalsTest {
 
     private class Rig(val host: Host = Host(), val buffers: Buffers = Buffers(), val disk: Disk = Disk(mutableMapOf("/work/p/f.txt" to "a\nb\n"))) {
         val c = ApprovalCoordinator(host, buffers, { listOf("/work/p") }, disk)
+        // The server says where a thread works when it starts.
+        init { c.handleServerMessage(mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to "th", "cwd" to "/work/p")))) }
         fun card(id: Any = 7) = c.pendingFileApprovals().single { it.requestId == id }
     }
 
@@ -52,7 +55,7 @@ class ApprovalsTest {
         val r = Rig(); r.c.handleServerMessage(change()); r.c.handleServerMessage(request())
         val card = r.card()
         assertEquals(listOf("f.txt"), card.files)
-        val first = r.c.answerFromDiff("th", "i1", "accept", 7, r.c.revisionOf("th", "i1")!!)
+        val first = r.c.answerFromDiff(r.c.preview("th", "t1", "i1")!!, "accept")
         assertTrue(first is AnswerResult.Won)
         assertEquals(listOf<Pair<Any, Any>>(7 to "accept"), r.host.sent)
         val second = r.c.answerFileChange(card, "decline")
@@ -73,7 +76,7 @@ class ApprovalsTest {
         val view = r.c.pendingFileApprovals().single()
         assertFalse(view.acceptDisabled); assertEquals("Save or revert f.txt first", view.dirtyMessage)
         for (d in listOf("accept", "acceptForSession")) {
-            val lost = r.c.answerFromDiff("th", "i1", d, 7, r.c.revisionOf("th", "i1")!!) as AnswerResult.Lost
+            val lost = r.c.answerFromDiff(r.c.preview("th", "t1", "i1")!!, d) as AnswerResult.Lost
             assertEquals("dirtyBuffer", lost.reason); assertEquals(listOf("f.txt"), lost.dirtyFiles)
         }
         assertTrue(r.host.sent.isEmpty())
@@ -86,7 +89,7 @@ class ApprovalsTest {
     @Test fun aMoveTargetCountsForTheDirtyGuard() {
         val r = Rig(); r.disk.files["/work/p/g.txt"] = "x"
         r.c.handleServerMessage(mapOf("method" to "item/started", "params" to mapOf("threadId" to "th", "turnId" to "t1", "item" to mapOf(
-            "type" to "fileChange", "id" to "i1", "changes" to listOf(mapOf("path" to "f.txt", "kind" to mapOf("type" to "update", "move_path" to "g.txt"), "diff" to diff))))))
+            "type" to "fileChange", "id" to "i1", "status" to "inProgress", "changes" to listOf(mapOf("path" to "f.txt", "kind" to mapOf("type" to "update", "move_path" to "g.txt"), "diff" to diff))))))
         r.c.handleServerMessage(request()); r.buffers.dirty.add("/work/p/g.txt")
         assertEquals(listOf("f.txt", "g.txt"), r.card().files)
         assertEquals("dirtyBuffer", (r.c.answerFileChange(r.card(), "accept") as AnswerResult.Lost).reason)
@@ -112,8 +115,8 @@ class ApprovalsTest {
         val r = Rig(); r.c.handleServerMessage(request(9, "c1", "item/commandExecution/requestApproval"))
         val p = r.c.pendingCommandApprovals().single()
         assertEquals("ls", p.command); assertEquals("/work/p", p.cwd)
-        assertEquals("alreadyResolved", (r.c.answerFromDiff("th", "c1", "accept", 9, 1) as AnswerResult.Lost).reason)
-        assertTrue(r.c.answerCommand(ApprovalIdentity(9, "th", "t1", "c1"), "decline") is AnswerResult.Won)
+        assertNull(r.c.preview("th", "t1", "c1"))   // no window, and so no answer from one
+        assertTrue(r.c.answerCommand(p, "decline") is AnswerResult.Won)
         assertEquals(listOf<Pair<Any, Any>>(9 to "decline"), r.host.sent)
     }
 
@@ -135,7 +138,7 @@ class ApprovalsTest {
         val refreshed = r.card()
         assertEquals(listOf("f.txt"), original.files)
         assertEquals(listOf("other.txt"), refreshed.files)
-        assertEquals(listOf("Ragon wants to change other.txt"), ApprovalText.cardLines(refreshed))
+        assertEquals(listOf("Not shown whole, so it cannot be accepted here: changes", "Ragon wants to change files", "Change: other.txt"), cardLines(refreshed))
         assertEquals(refreshed, r.host.events.filterIsInstance<ApprovalEvent.Updated>().last().approval)
     }
 
@@ -148,9 +151,12 @@ class ApprovalsTest {
         for (decision in listOf("accept", "acceptForSession", "decline")) {
             assertEquals("staleCard", (r.c.answerFileChange(original, decision) as AnswerResult.Lost).reason)
         }
+        // Nor does the new card accept what was not asked; a new question about the new text does.
+        assertTrue(r.c.answerFileChange(r.card(), "accept") is AnswerResult.Lost)
         assertTrue(r.host.sent.isEmpty())
-        assertTrue(r.c.answerFileChange(r.card(), "accept") is AnswerResult.Won)
-        assertEquals(listOf<Pair<Any, Any>>(7 to "accept"), r.host.sent)
+        r.c.handleServerMessage(request(8))
+        assertTrue(r.c.answerFileChange(r.card(8), "accept") is AnswerResult.Won)
+        assertEquals(listOf<Pair<Any, Any>>(8 to "accept"), r.host.sent)
     }
 
     @Test fun patchUpdateDuringTheBufferCheckInvalidatesThePanelAnswer() {
@@ -182,8 +188,8 @@ class ApprovalsTest {
         val r = Rig()
         r.c.handleServerMessage(change())
         r.c.handleServerMessage(withApprovalDetails(request(), "reason" to "Regenerate sources", "grantRoot" to "/work/p/generated"))
-        assertEquals(listOf("Ragon wants to change f.txt", "Reason: Regenerate sources", "Grant write access to: /work/p/generated"),
-            ApprovalText.cardLines(r.card()))
+        assertEquals(listOf("Ragon wants to change files", "Change: f.txt", "Reason: Regenerate sources", "Grant write access to: /work/p/generated"),
+            cardLines(r.card()))
     }
 
     @Test fun networkCardShowsHostAndReasonWithoutAnEmptyCommand() {
@@ -196,19 +202,19 @@ class ApprovalsTest {
         val card = r.c.pendingCommandApprovals().single()
         assertEquals(ApprovalKind.COMMAND, card.kind)
         assertEquals(listOf("Ragon requests network access to packages.example.test:443 (https)", "Reason: Fetch dependencies"),
-            ApprovalText.cardLines(card))
-        assertTrue(r.c.answerCommand(ApprovalIdentity(9, "th", "t1", "c1"), "accept") is AnswerResult.Won)
+            cardLines(card))
+        assertTrue(r.c.answerCommand(card, "accept") is AnswerResult.Won)
     }
 
     @Test fun proposedAndBeforeViews() {
         val r = Rig(); r.c.handleServerMessage(change())
-        val v = (r.c.diffView("th", "i1") as ApprovalCoordinator.DiffView.Files).files.single()
+        val v = (r.c.diffView("th", "t1", "i1") as ApprovalCoordinator.DiffView.Files).files.single()
         assertEquals("a\nb\n", v.left); assertEquals("a\nB\n", v.right)
         r.disk.files["/work/p/f.txt"] = "a\nB\n"; r.c.handleServerMessage(change("completed").let { it + ("method" to "item/completed") })
-        val after = (r.c.diffView("th", "i1") as ApprovalCoordinator.DiffView.Files).files.single()
+        val after = (r.c.diffView("th", "t1", "i1") as ApprovalCoordinator.DiffView.Files).files.single()
         assertEquals("a\nb\n", after.left); assertEquals("a\nB\n", after.right)
         r.disk.files["/work/p/f.txt"] = "changed again\n"
-        assertTrue(r.c.diffView("th", "i1") is ApprovalCoordinator.DiffView.TextOnly)
+        assertTrue(r.c.diffView("th", "t1", "i1") is ApprovalCoordinator.DiffView.TextOnly)
     }
 
     @Test fun anUnappliedEditOnADirtyBufferWarns() {
@@ -287,6 +293,7 @@ class ApprovalsTest {
             "invalidDecision" to "approvalInvalidDecision",
             "sendFailed" to "approvalSendFailed",
             "dirtyBuffer" to "approvalUnsavedEdits",
+            "diffNotWhole" to "diffNotWhole",
             "<unknown>" to "approvalRefused",
         )
         for ((reason, key) in expected) {
@@ -311,7 +318,7 @@ class ApprovalsTest {
     @Test fun overflowingThePendingQueueRefusesDelivery() {
         val r = Rig()
         r.c.handleServerMessage(change())
-        for (i in 0..256) r.c.handleServerMessage(request(i))
+        for (i in 0..256) r.c.handleServerMessage(request(i, "i$i"))
         assertEquals(256, r.c.pendingFileApprovals().size)
         assertTrue(r.c.pendingFileApprovals().all { it.acceptDisabled })
         assertTrue(r.c.answerFileChange(r.card(1), "accept") is AnswerResult.Lost)
@@ -338,8 +345,8 @@ class ApprovalsTest {
     @Test fun malformedEntryInvalidatesTheEntireBatch() {
         val r = Rig()
         r.c.handleServerMessage(request())
-        val valid = mapOf("path" to "f.txt", "kind" to "update", "diff" to diff)
-        for (invalid in listOf(null, mapOf("path" to "x", "kind" to "update"), valid + ("kind" to mapOf("type" to "update", "movePath" to 9)))) {
+        val valid = mapOf("path" to "f.txt", "kind" to mapOf("type" to "update"), "diff" to diff)
+        for (invalid in listOf(null, mapOf("path" to "x", "kind" to mapOf("type" to "update")), valid + ("kind" to mapOf("type" to "update", "movePath" to 9)))) {
             r.c.handleServerMessage(mapOf("method" to "item/fileChange/patchUpdated", "params" to
                 mapOf("threadId" to "th", "turnId" to "t1", "itemId" to "i1", "changes" to listOf(valid, invalid))))
             assertTrue(r.c.pendingFileApprovals().single().acceptDisabled)
@@ -355,7 +362,7 @@ class ApprovalsTest {
             r.disk.onRead = null
             r.c.handleServerMessage(change(path = "new.txt"))
         }
-        val preview = r.c.preview("th", "i1")!!
+        val preview = r.c.preview("th", "t1", "i1")!!
         assertEquals("f.txt", (preview.view as ApprovalCoordinator.DiffView.Files).files.single().displayPath)
         assertTrue(r.c.answerFromDiff(preview, "accept") is AnswerResult.Lost)
         assertTrue(r.host.sent.isEmpty())
@@ -364,7 +371,7 @@ class ApprovalsTest {
     @Test fun updateWhileCheckingBuffersCannotConsumeTheChangedRequest() {
         val r = Rig()
         r.c.handleServerMessage(change()); r.c.handleServerMessage(request())
-        val preview = r.c.preview("th", "i1")!!
+        val preview = r.c.preview("th", "t1", "i1")!!
         r.buffers.onCheck = {
             r.buffers.onCheck = null
             r.c.handleServerMessage(change(path = "new.txt"))
@@ -398,10 +405,13 @@ class ApprovalsTest {
         assertTrue(r.c.answerFileChange(r.card(), "decline") is AnswerResult.Won)   // refusing never needs details
     }
 
-    @Test fun detailsThatArriveLaterEnableAcceptAndIncompleteOnesDoNot() {
+    @Test fun detailsThatArriveLaterDoNotEnableAccept() {
+        // The server tells the item before it asks, so what comes later is not what was asked.
         val r = Rig(); r.c.handleServerMessage(request())
         r.c.handleServerMessage(change())
-        assertTrue(!r.c.pendingFileApprovals().single().acceptDisabled)
+        assertTrue(r.c.pendingFileApprovals().single().acceptDisabled)
+        val before = Rig(); before.c.handleServerMessage(change()); before.c.handleServerMessage(request())
+        assertTrue(!before.c.pendingFileApprovals().single().acceptDisabled)
         // an empty list, another turn's record, and a path outside the project are not checkable
         val e = Rig(); e.c.handleServerMessage(request())
         e.c.handleServerMessage(mapOf("method" to "item/started", "params" to mapOf("threadId" to "th", "turnId" to "t1", "item" to mapOf("type" to "fileChange", "id" to "i1", "changes" to emptyList<Any>()))))
@@ -412,33 +422,34 @@ class ApprovalsTest {
         assertTrue(x.c.pendingFileApprovals().single().acceptDisabled)
         assertEquals("noChangeDetails", (x.c.answerFileChange(x.card(), "accept") as AnswerResult.Lost).reason)
         assertTrue(x.host.sent.isEmpty())
-        assertNull(x.c.preview("th", "i1"))
+        assertNull(x.c.preview("th", "t1", "i1"))
     }
 
     @Test fun aDiffToolbarIsBoundToItsRequestAndRevision() {
         val r = Rig(); r.c.handleServerMessage(change()); r.c.handleServerMessage(request())
-        val rev = r.c.revisionOf("th", "i1")!!
+        val before = r.c.preview("th", "t1", "i1")!!
+        val rev = r.card().revision!!
         // the patch changes after the view opened: the old toolbar loses and sends nothing
         r.c.handleServerMessage(mapOf("method" to "item/fileChange/patchUpdated", "params" to mapOf("threadId" to "th", "turnId" to "t1", "itemId" to "i1",
             "changes" to listOf(mapOf("path" to "f.txt", "kind" to mapOf("type" to "update"), "diff" to "@@ -1,2 +1,2 @@\n a\n-b\n+C\n")))))
-        assertEquals("staleDiff", (r.c.answerFromDiff("th", "i1", "accept", 7, rev) as AnswerResult.Lost).reason)
+        assertEquals("staleDiff", (r.c.answerFromDiff(before, "accept") as AnswerResult.Lost).reason)
         assertTrue(r.host.sent.isEmpty())
         // an identical re-send does not move the revision
-        val rev2 = r.c.revisionOf("th", "i1")!!
-        assertTrue(rev2 > rev)
+        assertTrue(r.card().revision!! > rev)
+        val after = r.c.preview("th", "t1", "i1")!!
         // a request resolved and replaced by a later one with another id: the old toolbar cannot answer the new one
         r.c.handleServerMessage(mapOf("method" to "serverRequest/resolved", "params" to mapOf("requestId" to 7)))
         r.c.handleServerMessage(request(8))
-        assertEquals("alreadyResolved", (r.c.answerFromDiff("th", "i1", "accept", 7, rev2) as AnswerResult.Lost).reason)
+        assertEquals("alreadyResolved", (r.c.answerFromDiff(after, "accept") as AnswerResult.Lost).reason)
         assertTrue(r.host.sent.isEmpty())
-        assertTrue(r.c.answerFromDiff("th", "i1", "accept", 8, rev2) is AnswerResult.Won)
+        assertTrue(r.c.answerFromDiff(r.c.preview("th", "t1", "i1")!!, "accept") is AnswerResult.Won)
         assertEquals(listOf<Pair<Any, Any>>(8 to "accept"), r.host.sent)
     }
 
     @Test fun anUnchangedPatchKeepsTheRevision() {
-        val r = Rig(); r.c.handleServerMessage(change()); val rev = r.c.revisionOf("th", "i1")
+        val r = Rig(); r.c.handleServerMessage(change()); r.c.handleServerMessage(request()); val rev = assertNotNull(r.card().revision)
         r.c.handleServerMessage(change("completed").let { it + ("method" to "item/completed") })
-        assertEquals(rev, r.c.revisionOf("th", "i1"))
+        assertEquals(rev, r.card().revision)
     }
 
     @Test fun aCompletedItemStaysReviewableAndRawPatchesSurface() {
@@ -447,13 +458,13 @@ class ApprovalsTest {
         assertEquals(listOf("i1"), r.c.reviewableItems("th").map { it.id })
         // the file changed since: only the raw patch can be shown, and it is offered
         r.disk.files["/work/p/f.txt"] = "changed again\n"
-        val v = r.c.diffView("th", "i1")!!
+        val v = r.c.diffView("th", "t1", "i1")!!
         assertEquals(listOf("f.txt" to diff), r.c.rawPatches(v))
         // a mixed item: one file rebuilt, one not
         val m = Rig(); m.disk.files["/work/p/g.txt"] = "zzz\n"
         m.c.handleServerMessage(mapOf("method" to "item/started", "params" to mapOf("threadId" to "th", "turnId" to "t1", "item" to mapOf("type" to "fileChange", "id" to "i1", "changes" to listOf(
             mapOf("path" to "f.txt", "kind" to mapOf("type" to "update"), "diff" to diff), mapOf("path" to "g.txt", "kind" to mapOf("type" to "update"), "diff" to diff))))))
-        val mv = m.c.diffView("th", "i1") as ApprovalCoordinator.DiffView.Files
+        val mv = m.c.diffView("th", "t1", "i1") as ApprovalCoordinator.DiffView.Files
         assertEquals(1, mv.files.size); assertEquals(listOf("g.txt" to diff), m.c.rawPatches(mv))
     }
 

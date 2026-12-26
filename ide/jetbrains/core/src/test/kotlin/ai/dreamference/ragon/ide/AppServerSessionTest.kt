@@ -55,6 +55,8 @@ class AppServerSessionTest {
         open()
         awaitUntil("the answer to initialize") { reconnects.isNotEmpty() }
         assertEquals("ragon_jetbrains", Json.asObject(reconnects.first()["result"])!!["echoedClient"])
+        // Without it the app-server leaves a command approval's `additionalPermissions` out.
+        assertEquals(mapOf("experimentalApi" to true), Json.asObject(reconnects.first()["result"])!!["echoedCapabilities"])
         awaitUntil("the initialized notification") { messages.any { it["method"] == "stand-in/initialized-seen" } }
     }
 
