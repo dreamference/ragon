@@ -670,7 +670,12 @@ mod tests {
     /// A connection on which a request of this method waits under id 7; without a method it is none.
     fn waiting_for(method: Option<&str>) -> Asked {
         let about = json!({ "threadId": "t1", "turnId": "u1", "itemId": "i1", "command": "ls", "permissions": { "network": { "enabled": true } } });
-        let item = json!({ "type": "fileChange", "id": "i1", "status": "inProgress", "changes": [{ "path": "a.ts", "kind": { "type": "add" }, "diff": "" }] });
+        // The item it is about: a command for a command, else a change.
+        let item = if method == Some(COMMAND) {
+            json!({ "type": "commandExecution", "id": "i1", "status": "inProgress", "command": "ls" })
+        } else {
+            json!({ "type": "fileChange", "id": "i1", "status": "inProgress", "changes": [{ "path": "a.ts", "kind": { "type": "add" }, "diff": "" }] })
+        };
         let mut request = json!({ "id": 7, "params": about });
         if let Some(method) = method {
             request["method"] = json!(method);
