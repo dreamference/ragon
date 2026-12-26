@@ -545,6 +545,14 @@ class NodeProvisioner:
         )
         if self.options.get("no_forge"):
             arguments.append("--no-forge")
+        else:
+            # Which machine holds the forge of record: a new one never decides that alone.
+            from dreamference.forge.forge_service import ForgeService
+
+            arguments += [
+                part.replace("--record", "--forge-record", 1) if part.startswith("--") else part
+                for part in ForgeService.record_arguments()
+            ]
         enabled = session.run_admin(arguments, docker=True)
         if enabled.returncode != 0:
             return self._fail(

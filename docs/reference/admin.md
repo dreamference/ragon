@@ -1060,6 +1060,8 @@ Advertise the node and publish the web UI and web search to the local network.
 | `--no-web` | Keep the web UI on this machine; clients get ragon and web search only. |
 | `--yes` | Never wait for input: root through `sudo -n` only, with no terminal needed (what install.sh runs) |
 | `--no-forge` | Do not set up the node's forge (Forgejo); `forge on` does it later. |
+| `--forge-record` | The node id of the forge of record, or `unknown` (provisioning passes it) |
+| `--forge-record-name` | The forge of record's host name. |
 
 #### `ragon-admin node disable`
 
@@ -1328,6 +1330,11 @@ Role, repositories, mirror freshness, last backup, GitHub mirror, storage.
 #### `ragon-admin forge on`
 
 Turn the forge on (and set it up).
+
+| Option | Description |
+|---|---|
+| `--record` | The node id of the forge of record, `here` for this node, or `unknown` (provisioning passes it) |
+| `--record-name` | The forge of record's host name. |
 
 #### `ragon-admin forge off`
 

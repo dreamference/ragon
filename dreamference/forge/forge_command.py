@@ -56,7 +56,14 @@ class ForgeCommand:
             "status",
             help="Role, repositories, mirror freshness, last backup, GitHub mirror, storage",
         )
-        commands.add_parser("on", help="Turn the forge on (and set it up)")
+        on = commands.add_parser("on", help="Turn the forge on (and set it up)")
+        on.add_argument(
+            "--record",
+            metavar="NODE",
+            help="The node id of the forge of record, `here` for this node, or `unknown` "
+            "(provisioning passes it)",
+        )
+        on.add_argument("--record-name", default="", help="The forge of record's host name")
         commands.add_parser("off", help="Stop the forge and its advertisement; the data is kept")
         move = commands.add_parser("move", help="Hand the forge of record to another (paired) node")
         move.add_argument(
@@ -206,13 +213,15 @@ class ForgeCommand:
         """Turn the forge on and set it up.
 
         Args:
-            args: The parsed arguments (unused).
+            args: The parsed arguments (`record`, `record_name`).
 
         Returns:
             int: The exit code.
         """
         from dreamference.forge.forge_service import ForgeService
 
+        if getattr(args, "record", None):
+            return ForgeService.on(record=(args.record, args.record_name))
         return ForgeService.on()
 
     @classmethod

@@ -819,7 +819,7 @@ def test_web_is_off_unless_asked(fleet):
     FakeSession.machines = {"spark-1": StandIn()}
     provision(["spark-1"], web=True)
     commands = FakeSession.machines["spark-1"].commands
-    assert any(c.endswith("node enable") for c in commands)
+    assert any(c.split(" --forge-record")[0].endswith("node enable") for c in commands)
     # The web UI is `ragon web`, which `node enable` puts on the LAN; nothing else is installed (ASK §19).
     assert not any(
         word in c for c in commands for word in ("chat start", "configure", "ragon start")

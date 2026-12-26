@@ -3034,6 +3034,14 @@ class DreamferenceCLIController:
             action="store_true",
             help="Do not set up the node's forge (Forgejo); `forge on` does it later",
         )
+        node_enable_parser.add_argument(
+            "--forge-record",
+            metavar="NODE",
+            help="The node id of the forge of record, or `unknown` (provisioning passes it)",
+        )
+        node_enable_parser.add_argument(
+            "--forge-record-name", default="", help="The forge of record's host name"
+        )
         node_subparsers.add_parser(
             "disable",
             help="Stop advertising and put the web UI and web search back on this machine only",
@@ -6343,7 +6351,10 @@ class DreamferenceCLIController:
                     # failure is reported and does not fail the enable.
                     from dreamference.forge.forge_service import ForgeService
 
-                    ForgeService.setup()
+                    told = getattr(args, "forge_record", None)
+                    ForgeService.setup(
+                        **({"record": (told, args.forge_record_name)} if told else {})
+                    )
                 if enabled:
                     # On by default on every node (MONITORING O11); a failure does not fail the enable.
                     _start_node_monitor()
