@@ -11,12 +11,18 @@ import sys
 from pathlib import Path
 from typing import Any, Final
 
-from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
+from dreamference.config.config_file_storage_manager import (
+    PRIVATE_MODE,
+    ConfigFileStorageManager,
+)
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.dreamference_config import DEFAULT_AGENT_RUNNER, NETWORK_KEYS
 
-# The key of the access token; a new file that holds it is readable by its owner only.
+# The key of the access token; a file that holds it is readable by its owner only.
 TOKEN_KEY: Final[str] = "hf_token"
+
+# The rights of everybody but the owner.
+OTHERS_RIGHTS: Final[int] = 0o077
 
 
 def generate_default_init_config(
@@ -37,7 +43,8 @@ def generate_default_init_config(
         Path: The path to the written (or kept) configuration file.
 
     Raises:
-        ValueError: An existing file cannot be read.
+        ValueError: An existing file cannot be read, or it holds the token and belongs to
+            another account.
     """
     target = Path(target_path)
     here = dict(given or {})
@@ -46,6 +53,8 @@ def generate_default_init_config(
     if user:
         plans.append((ConfigPathResolver.user_path(), user))
     existing = [_read(path) for path, _ in plans]
+    for (path, settings), found in zip(plans, existing, strict=True):
+        _refuse_another_owner(path, settings, found)
     for (path, settings), found in zip(plans, existing, strict=True):
         _write(path, settings, found)
     return target_path
@@ -65,33 +74,59 @@ def _read(path: Path) -> dict[str, Any] | None:
         raise ValueError(f"{path} could not be read, so it was not changed: {error}") from error
 
 
+def _holds_token(settings: dict[str, Any], found: dict[str, Any] | None) -> bool:
+    """Whether the file holds the token now or will after `settings`."""
+    return TOKEN_KEY in settings or TOKEN_KEY in (found or {})
+
+
+def _refuse_another_owner(
+    path: Path, settings: dict[str, Any], found: dict[str, Any] | None
+) -> None:
+    """Refuses a token file of another account: rewriting it would hand it to this one.
+
+    Raises:
+        ValueError: The file holds or is to hold the token, would be rewritten or narrowed,
+            and belongs to another account.
+    """
+    if found is None or not _holds_token(settings, found) or not hasattr(os, "geteuid"):
+        return
+    status = path.stat()
+    unchanged = all(found.get(key) == value for key, value in settings.items())
+    if status.st_uid != os.geteuid() and not (unchanged and not status.st_mode & OTHERS_RIGHTS):
+        raise ValueError(
+            f"{path} holds the access token and belongs to another account, so nothing was "
+            "changed. Run this as its owner."
+        )
+
+
 def _write(path: Path, settings: dict[str, Any], found: dict[str, Any] | None) -> None:
     """Puts `settings` into the file, saying what happened to one that was there."""
+    private = _holds_token(settings, found)
     if found is None:
-        new = not path.exists()
         ConfigFileStorageManager.save_config_dict(
-            path, {"agent_runner": DEFAULT_AGENT_RUNNER, **settings}
+            path, {"agent_runner": DEFAULT_AGENT_RUNNER, **settings}, private=private
         )
-        if new and TOKEN_KEY in settings:
-            path.chmod(0o600)
         return
     changed = sorted(key for key, value in settings.items() if found.get(key) != value)
     if not changed:
+        if private and hasattr(os, "geteuid") and path.stat().st_mode & OTHERS_RIGHTS:
+            path.chmod(PRIVATE_MODE)
+            sys.stdout.write(f"📝 {path} holds the access token and is now its owner's alone.\n")
         sys.stdout.write(f"📝 {path} exists and was kept as it is.\n")
         return
-    copy = _copy_beside(path)
-    ConfigFileStorageManager.save_config_dict(path, settings)
+    copy = _copy_beside(path, private=TOKEN_KEY in found)
+    ConfigFileStorageManager.save_config_dict(path, settings, private=private)
     keys = ", ".join(changed)
     sys.stdout.write(f"📝 Changed {keys} in {path}; the file as it was is in {copy}\n")
 
 
-def _copy_beside(path: Path) -> Path:
-    """Copies the file to the first free `<name>.bak`, `<name>.bak.1`, …, with the same rights.
+def _copy_beside(path: Path, private: bool) -> Path:
+    """Copies the file to the first free `<name>.bak`, `<name>.bak.1`, ….
 
-    An earlier copy is never written over.
+    The copy has the file's rights, or is its owner's alone when `private`. An earlier copy is never written over.
     """
     content = path.read_bytes()
-    mode = path.stat().st_mode & 0o777
+    mode = PRIVATE_MODE if private else path.stat().st_mode & 0o777
     for number in itertools.count():
         copy = path.with_name(f"{path.name}.bak.{number}" if number else f"{path.name}.bak")
         if _create(copy, content, mode):
