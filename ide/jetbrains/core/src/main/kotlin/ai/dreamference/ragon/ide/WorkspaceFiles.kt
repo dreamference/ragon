@@ -102,7 +102,7 @@ object WorkspaceFiles {
     }
 
     /**
-     * `cwd`: the folder a relative path starts from; null when none was ever named, which is the first of `roots`. One
+     * `cwd`: the folder a relative path starts from; null when the path is of no thread: then the first of `roots`. One
      * that was named and is not a folder of the project has no stand-in: a relative path is refused then.
      */
     fun resolve(rawPath: String, roots: List<String>, cwd: String? = null, fs: FileSystemReader = NioFileSystemReader): ResolvedFile? {
