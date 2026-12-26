@@ -87,7 +87,7 @@ class ApprovalsTest {
     @Test fun aMoveTargetCountsForTheDirtyGuard() {
         val r = Rig(); r.disk.files["/work/p/g.txt"] = "x"
         r.c.handleServerMessage(mapOf("method" to "item/started", "params" to mapOf("threadId" to "th", "turnId" to "t1", "item" to mapOf(
-            "type" to "fileChange", "id" to "i1", "changes" to listOf(mapOf("path" to "f.txt", "kind" to mapOf("type" to "update", "move_path" to "g.txt"), "diff" to diff))))))
+            "type" to "fileChange", "id" to "i1", "status" to "inProgress", "changes" to listOf(mapOf("path" to "f.txt", "kind" to mapOf("type" to "update", "move_path" to "g.txt"), "diff" to diff))))))
         r.c.handleServerMessage(request()); r.buffers.dirty.add("/work/p/g.txt")
         assertEquals(listOf("f.txt", "g.txt"), r.card().files)
         assertEquals("dirtyBuffer", (r.c.answerFileChange(r.card(), "accept") as AnswerResult.Lost).reason)
@@ -136,7 +136,7 @@ class ApprovalsTest {
         val refreshed = r.card()
         assertEquals(listOf("f.txt"), original.files)
         assertEquals(listOf("other.txt"), refreshed.files)
-        assertEquals(listOf("Ragon wants to change files", "Change: other.txt"), cardLines(refreshed))
+        assertEquals(listOf("Not shown whole, so it cannot be accepted here: changes", "Ragon wants to change files", "Change: other.txt"), cardLines(refreshed))
         assertEquals(refreshed, r.host.events.filterIsInstance<ApprovalEvent.Updated>().last().approval)
     }
 
@@ -149,9 +149,12 @@ class ApprovalsTest {
         for (decision in listOf("accept", "acceptForSession", "decline")) {
             assertEquals("staleCard", (r.c.answerFileChange(original, decision) as AnswerResult.Lost).reason)
         }
+        // Nor does the new card accept what was not asked; a new question about the new text does.
+        assertTrue(r.c.answerFileChange(r.card(), "accept") is AnswerResult.Lost)
         assertTrue(r.host.sent.isEmpty())
-        assertTrue(r.c.answerFileChange(r.card(), "accept") is AnswerResult.Won)
-        assertEquals(listOf<Pair<Any, Any>>(7 to "accept"), r.host.sent)
+        r.c.handleServerMessage(request(8))
+        assertTrue(r.c.answerFileChange(r.card(8), "accept") is AnswerResult.Won)
+        assertEquals(listOf<Pair<Any, Any>>(8 to "accept"), r.host.sent)
     }
 
     @Test fun patchUpdateDuringTheBufferCheckInvalidatesThePanelAnswer() {
@@ -313,7 +316,7 @@ class ApprovalsTest {
     @Test fun overflowingThePendingQueueRefusesDelivery() {
         val r = Rig()
         r.c.handleServerMessage(change())
-        for (i in 0..256) r.c.handleServerMessage(request(i))
+        for (i in 0..256) r.c.handleServerMessage(request(i, "i$i"))
         assertEquals(256, r.c.pendingFileApprovals().size)
         assertTrue(r.c.pendingFileApprovals().all { it.acceptDisabled })
         assertTrue(r.c.answerFileChange(r.card(1), "accept") is AnswerResult.Lost)
@@ -400,10 +403,13 @@ class ApprovalsTest {
         assertTrue(r.c.answerFileChange(r.card(), "decline") is AnswerResult.Won)   // refusing never needs details
     }
 
-    @Test fun detailsThatArriveLaterEnableAcceptAndIncompleteOnesDoNot() {
+    @Test fun detailsThatArriveLaterDoNotEnableAccept() {
+        // The server tells the item before it asks, so what comes later is not what was asked.
         val r = Rig(); r.c.handleServerMessage(request())
         r.c.handleServerMessage(change())
-        assertTrue(!r.c.pendingFileApprovals().single().acceptDisabled)
+        assertTrue(r.c.pendingFileApprovals().single().acceptDisabled)
+        val before = Rig(); before.c.handleServerMessage(change()); before.c.handleServerMessage(request())
+        assertTrue(!before.c.pendingFileApprovals().single().acceptDisabled)
         // an empty list, another turn's record, and a path outside the project are not checkable
         val e = Rig(); e.c.handleServerMessage(request())
         e.c.handleServerMessage(mapOf("method" to "item/started", "params" to mapOf("threadId" to "th", "turnId" to "t1", "item" to mapOf("type" to "fileChange", "id" to "i1", "changes" to emptyList<Any>()))))
