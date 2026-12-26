@@ -11,7 +11,6 @@ from typing import Final
 
 from dreamference.advisor.registered_stage import RegisteredStage
 from dreamference.advisor.windows_access_list import WindowsAccessList
-from dreamference.advisor.windows_model_access import WindowsModelAccess
 
 SERVICE_NAME: Final = "RagonAdvisor"
 DISPLAY_NAME: Final = "Ragon Advisor stage"
@@ -238,18 +237,19 @@ class WindowsServiceManager:
     def grant_model_access(self, model_dir: Path) -> None:
         """Lets the service's account read the model folder, beside every entry that is there."""
         try:
-            WindowsModelAccess(self.machine_folder(), self.sid()).give(model_dir)
+            WindowsAccessList.grant_read(model_dir, self.sid())
         except OSError as error:
             raise OSError(f"Could not grant model access to {SERVICE_NAME}: {error}") from error
 
-    def _revoke_model_access(self, model_dir: Path) -> list[Path]:
+    def _revoke_model_access(self, model_dir: Path) -> Path | None:
         """Takes back what setup granted, also when the service is gone.
 
         Returns:
-            list[Path]: The model folders that somebody else's entry still lets the account read.
+            Path | None: The model folder, if another entry of it still allows the account something.
         """
         try:
-            return WindowsModelAccess(self.machine_path(), self.sid()).take_back(model_dir)
+            stays = model_dir.is_dir() and WindowsAccessList.revoke_read(model_dir, self.sid())
+            return model_dir if stays else None
         except OSError as error:
             raise OSError(f"Could not revoke model access from {SERVICE_NAME}: {error}") from error
 
@@ -295,30 +295,34 @@ class WindowsServiceManager:
         self.stop()
         self.start()
 
-    def uninstall(self, setup: RegisteredStage) -> list[Path]:
+    def lost(self) -> bool:
+        """Whether a stage was set up on this box whose service somebody else deleted since."""
+        return not self.exists() and (self.machine_path() / LINK_FOLDER).is_dir()
+
+    def uninstall(self, setup: RegisteredStage) -> Path | None:
         """Stop the stage, revoke its model grant, and confirm the registration is gone.
 
         Args:
             setup: The registration that ends. One that another setup made since is left alone.
 
         Returns:
-            list[Path]: The model folders that somebody else's entry still lets the account read.
+            Path | None: The model folder, if another entry of it still allows the account something.
         """
         if self.exists():
             found = self.configuration()
             own = bool(setup.setup_id) and found.setup_id == setup.setup_id
             if setup.setup_id is not None and not own:
-                return []
+                return None
             self.stop()
-            readable = self._revoke_model_access(found.model)
+            stays = self._revoke_model_access(found.model)
             self._run("remove", "sc.exe", "delete", SERVICE_NAME, missing_ok=True)
         else:
-            readable = self._revoke_model_access(setup.model)
+            stays = self._revoke_model_access(setup.model)
         if self.exists():
             raise OSError(f"Windows service {SERVICE_NAME} still exists. Retry removal.")
         self.close_link_port()
         self.withdraw(_FOLDERS)
-        return readable
+        return stays
 
     def withdraw(self, folders: tuple[str, ...] = (PAIR_FOLDER,)) -> None:
         """Deletes the pair's files of this box; without the offer it answers no node about the Advisor.

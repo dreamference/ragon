@@ -3,6 +3,7 @@
 `icacls` replaces or removes all that an account is allowed, and looks the account up first, which
 fails once its service is gone. .NET joins neighbouring entries of one account when it reads a list.
 So the list is read and written in the words Windows keeps it in, where every entry stays apart.
+Windows keeps only one of two equal entries, so what must be told apart must differ.
 """
 
 import re
@@ -14,6 +15,10 @@ from dreamference.node.service_key import NULL_DACL_TOKEN, set_windows_dacl, win
 READS: Final = "0x1200a9"  # read and execute
 CHANGES: Final = "0x1301bf"  # read, write, execute and delete
 READS_AND_WRITES: Final = "0x12019f"
+# `READS` in two parts, for a folder that is the user's. Windows adds up what the entries of an account
+# allow. Neither part is a right that a tool writes (read is 0x120089, execute 0x1200a0), so the two
+# show by themselves that setup made them.
+_READS_IN_TWO: Final = ("0x120081", "0x1200a8")
 # Of each kind there is one for all rights, one for one property (O) and one on a condition (X, Z).
 _DENIES: Final = ("D", "OD", "XD")
 _ALLOWS: Final = ("A", "OA", "XA", "ZA")
@@ -21,11 +26,12 @@ _MARKS: Final = re.compile(r"\"[^\"]*(?:\"|$)|[()]")  # a quoted text as a whole
 _DEEPER: Final = {"(": 1, ")": -1}
 _INHERITED: Final = "ID"
 _ALL_IN_IT: Final = "OICI"
+_WHO: Final = 5  # the field of an entry that names the account
 _ADMINISTRATORS: Final = ("SY", "BA")
 
 
 class WindowsAccessList:
-    """Changes one entry of an access list and leaves everybody else's as they are."""
+    """Changes the Advisor's own entries of an access list and leaves everybody else's as they are."""
 
     @staticmethod
     def _entry(rights: str, sid: str, flags: str = _ALL_IN_IT) -> str:
@@ -61,22 +67,18 @@ class WindowsAccessList:
         return kind, _INHERITED in flags
 
     @classmethod
-    def lets_read(cls, folder: Path, sid: str) -> bool:
-        """Whether the list has the entry that `grant_read` adds, whoever made it.
-
-        Raises:
-            OSError: The list could not be read.
-        """
-        return cls._entry(READS, sid) in cls._read(folder)[1]
+    def _own(cls, sid: str) -> list[str]:
+        """The two entries that let `sid` read a folder that is not the Advisor's."""
+        return [cls._entry(rights, sid) for rights in _READS_IN_TWO]
 
     @classmethod
     def grant_read(cls, folder: Path, sid: str) -> None:
-        """Lets `sid` read the folder and all in it.
+        """Lets `sid` read the folder and all in it, also where another entry does so already.
 
         Raises:
             OSError: The list could not be read or written, or the folder has none.
         """
-        cls._add(folder, cls._entry(READS, sid))
+        cls._add(folder, cls._own(sid))
 
     @classmethod
     def grant_file(cls, path: Path, sid: str) -> None:
@@ -85,31 +87,48 @@ class WindowsAccessList:
         Raises:
             OSError: The list could not be read or written, or the file has none.
         """
-        cls._add(path, cls._entry(READS_AND_WRITES, sid, flags=""))
+        cls._add(path, [cls._entry(READS_AND_WRITES, sid, flags="")])
 
     @classmethod
-    def _add(cls, path: Path, entry: str) -> None:
+    def _add(cls, path: Path, own: list[str]) -> None:
+        """Adds those of `own` that are not there, in one change."""
         says, entries = cls._read(path)
         if NULL_DACL_TOKEN in says:  # open to all: a first entry would shut everyone else out
             raise OSError(f"{path} has no access list.")
-        if entry in entries:
+        missing = [each for each in own if each not in entries]
+        if not missing:
             return
         # Windows wants its own entries before the inherited ones.
         inherited = [at for at, each in enumerate(entries) if cls._kind(each)[1]]
-        entries.insert(inherited[0] if inherited else len(entries), entry)
+        at = inherited[0] if inherited else len(entries)
+        entries[at:at] = missing
         set_windows_dacl(path, says + "".join(entries))
 
     @classmethod
-    def revoke_read(cls, folder: Path, sid: str) -> None:
-        """Takes one such entry away, also when no account has `sid` any more.
+    def revoke_read(cls, folder: Path, sid: str) -> bool:
+        """Takes the two entries of `grant_read` away, also when no account has `sid` any more.
+
+        It is one change, and without both of them there is none: what a tool joined them into
+        could be somebody else's.
+
+        Returns:
+            bool: Whether an entry that was made on this folder still allows `sid` something.
 
         Raises:
             OSError: The list could not be read or written.
         """
         says, entries = cls._read(folder)
-        if cls._entry(READS, sid) in entries:
-            entries.remove(cls._entry(READS, sid))
+        own = cls._own(sid)
+        if all(each in entries for each in own):
+            for each in own:
+                entries.remove(each)
             set_windows_dacl(folder, says + "".join(entries))
+        return any(cls._allows(each, sid) for each in entries)
+
+    @classmethod
+    def _allows(cls, entry: str, sid: str) -> bool:
+        kind, inherited = cls._kind(entry)
+        return kind in _ALLOWS and not inherited and entry.strip("()").split(";")[_WHO] == sid
 
     @classmethod
     def close(cls, folder: Path, sid: str = "", rights: str = "") -> None:
