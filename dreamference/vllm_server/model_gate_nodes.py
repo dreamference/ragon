@@ -403,6 +403,7 @@ class ModelGateNodes:
         if tap is not None and subject is not None:
             tap["user"] = user
         tap = tap or {"carry": b"", "usage": None}  # the routing log counts every request's tokens
+        tap["routed"] = True  # that line is the account's count: `end_tap` writes none
         meter = tap.get("meter")
         client = self.module("tapped_client").TappedClient(
             writer,

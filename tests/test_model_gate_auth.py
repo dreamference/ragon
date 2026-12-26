@@ -58,6 +58,7 @@ class Engine(BaseHTTPRequestHandler):
     targets: list[str] = []  # noqa: RUF012 - as sent; `path` has leading slashes folded
     scopes: list[str | None] = []  # noqa: RUF012
     release = threading.Event()
+    tail = b""  # sent after the two chunks: a test's `usage` event
 
     def log_message(self, *args):
         pass
@@ -74,7 +75,7 @@ class Engine(BaseHTTPRequestHandler):
         self.wfile.write(b"data: one\n\n")
         self.wfile.flush()
         Engine.release.wait(10)
-        self.wfile.write(b"data: two\n\n")
+        self.wfile.write(b"data: two\n\n" + Engine.tail)
 
     do_GET = do_POST  # noqa: N815 - the handler's own name
 
@@ -89,6 +90,7 @@ def live(tmp_path, monkeypatch):
     Engine.targets = []
     Engine.scopes = []
     Engine.release = threading.Event()
+    Engine.tail = b""
     engine = ThreadingHTTPServer(("127.0.0.1", 0), Engine)
     threading.Thread(target=engine.serve_forever, daemon=True).start()
     store = AccountsStore(tmp_path / "a" / "accounts.db", primary_name="box", audit_sink=[].append)
@@ -952,3 +954,24 @@ def test_oversized_accounts_reply_cannot_admit_or_cache_a_bearer(tmp_path, monke
     assert outcome["status"] == 401 and outcome["user"] is None
     assert not gate.cache
     writer.close.assert_called_once()
+
+
+def test_a_primary_without_nodes_counts_each_accounts_tokens(live):
+    """#2247: with no FrontDoor nothing wrote the counts Admin's usage adds up."""
+    from dreamference.node.group_endpoint.routing_log import RoutingLog
+
+    Engine.tail = b'data: {"usage":{"prompt_tokens":11,"completion_tokens":4}}\n\n'
+    (live["state"] / "runtime").mkdir()  # as the gate's start makes it
+    tokens = sign_in(live)
+    bearer = {"Authorization": f"Bearer {tokens['access_token']}"}
+    assert call(live, bearer)[0] == 200
+    assert call(live, bearer)[0] == 200
+    assert call(live)[0] == 200  # no account: counted for nobody
+    user_id = live["store"].user_by_name("t-alice")["user_id"]
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:  # a thread of its own writes the lines
+        if RoutingLog.tokens(live["state"], day, day)[(day, user_id)] == 30:
+            break
+        time.sleep(0.05)
+    assert dict(RoutingLog.tokens(live["state"], day, day)) == {(day, user_id): 30}

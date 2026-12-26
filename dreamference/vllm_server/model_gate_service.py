@@ -162,6 +162,10 @@ CALLER_KEY: Final[contextvars.ContextVar[str | None]] = contextvars.ContextVar(
 )
 # What reads that key's usage from the answer of a generation request (`ModelGateKeyMeter`).
 KEY_METER: Final[contextvars.ContextVar[Any]] = contextvars.ContextVar("key_meter", default=None)
+# The account a connection's request came from, for its count of tokens (`end_tap`).
+CALLER_SUBJECT: Final[contextvars.ContextVar[str | None]] = contextvars.ContextVar(
+    "caller_subject", default=None
+)
 CLAUDE_PATHS: Final[tuple[str, ...]] = ("/v1/messages", "/v1/models")
 CLAUDE_HEADER: Final[bytes] = b"anthropic-version"
 # The routes that this node's own services answer while the same switch is on
@@ -496,6 +500,7 @@ class ModelGateService:
         self.api_services: Any = None  # the services' routes, loaded so too
         self.stopping: asyncio.Future[None] | None = None  # the last write of those counts
         self.key_usage: Any = None  # what each API key used, loaded with the first count
+        self.account_usage: Any = None  # the tokens of accounts' requests no node answered
         self.ids: list[str] = []
         self.listed: Any = None  # the model list the ids came from
         self.ids_at = 0.0
@@ -2078,7 +2083,7 @@ class ModelGateService:
         headers: list[tuple[bytes, bytes]],
         body: bytes | None = None,
     ) -> dict[str, Any] | None:
-        """What reads the usage of an answer: for a request that names its job or came with a key.
+        """What reads the usage of an answer: for a request with a job, a key or an account.
 
         Args:
             method: The request's method.
@@ -2090,6 +2095,9 @@ class ModelGateService:
             dict | None: The tap for `feed_usage` and `end_tap`; None when nothing is counted.
         """
         tap = self.usage_tap(method, path, headers)
+        account = CALLER_SUBJECT.get()
+        if account is not None and method == POST and path in gate_adapters.GENERATION_PATHS:
+            tap = {"carry": b"", "usage": None, **(tap or {}), "account": account}
         key = CALLER_KEY.get()
         if (
             key is None
@@ -2122,6 +2130,8 @@ class ModelGateService:
             tap["usage"] = meter.usage
         if tap.get("job"):
             self.log_usage(tap)
+        if tap.get("account") and not tap.get("routed"):
+            self.count_for_account(tap)
         if tap.get("key"):
             if self.key_usage is None:
                 counts = self.load_key_usage().ModelGateKeyUsage
@@ -2131,6 +2141,17 @@ class ModelGateService:
             if used is None and meter is not None:
                 used = meter.used(tap.get("status"), left=left)
             self.key_usage.add(tap["key"], used, tap["requests"])
+
+    def count_for_account(self, tap: dict[str, Any]) -> None:
+        """Writes an account's tokens where Admin's usage adds them up.
+
+        Only for requests the FrontDoor did not place: it writes a line for each of its own.
+        """
+        if self.account_usage is None:
+            nodes = self.load_key_usage("model_gate_nodes").ModelGateNodes
+            logs = nodes.imported("dreamference.node.group_endpoint.routing_log")
+            self.account_usage = logs.RoutingLog(Path(self.state_dir), name=logs.DIRECT_NAME)
+        self.account_usage.count(tap["account"], tap)
 
     def write_when_stopped(self) -> None:
         """Has the keys' counts written at `docker stop`, whose signal does to the gate what it did."""
@@ -3234,6 +3255,7 @@ class ModelGateService:
             self.log(f"request user={user} kind={kind} {method} {path}")
             key = outcome.get("key")
             CALLER_KEY.set(key if isinstance(key, str) else None)
+            CALLER_SUBJECT.set(outcome["sub"])
         return str(user), outcome["sub"] if credentialed else None
 
     async def divert(

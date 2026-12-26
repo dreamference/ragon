@@ -8,6 +8,9 @@ A line holds routing facts and nothing a client or a node wrote: no prompt, answ
 model or tool name, error text or address. A request without an account has no user: what the
 FrontDoor knows it by is made from its address.
 
+`runtime/direct.jsonl` beside it holds what the gate counts itself: an account's tokens of a
+request that the FrontDoor did not place, as of a primary without nodes.
+
 A thread of its own writes, so a slow or full disk or a missing folder loses lines and never
 delays or stops a request.
 """
@@ -29,6 +32,8 @@ from dreamference.node.group_endpoint.forward_result import ForwardResult
 # The folder of the gate's state that its container may write (`model_gate.RUNTIME_DIR`).
 RUNTIME_DIR: Final[str] = "runtime"
 FILE_NAME: Final[str] = "routing.jsonl"
+# The gate's own lines: an account's tokens of a request that the FrontDoor did not place.
+DIRECT_NAME: Final[str] = "direct.jsonl"
 LIMIT_BYTES: Final[int] = 16 << 20
 # Lines that wait for the disk; more are dropped.
 WAITING: Final[int] = 1000
@@ -40,14 +45,15 @@ TIME_FORMAT: Final[str] = "%Y-%m-%dT%H:%M:%SZ"
 class RoutingLog:
     """Writes the lines of a primary's finished requests."""
 
-    def __init__(self, state_dir: Path, limit: int = LIMIT_BYTES) -> None:
+    def __init__(self, state_dir: Path, limit: int = LIMIT_BYTES, name: str = FILE_NAME) -> None:
         """Set up; nothing is opened or started before the first line.
 
         Args:
             state_dir: The gate's state.
             limit: The size at which the file is rotated.
+            name: The file's name.
         """
-        self.path = state_dir / RUNTIME_DIR / FILE_NAME
+        self.path = state_dir / RUNTIME_DIR / name
         self._limit = limit
         self._lines: queue.Queue[bytes | None] = queue.Queue(WAITING)
         self._writer: threading.Thread | None = None
@@ -81,6 +87,26 @@ class RoutingLog:
             "error": result.code or None,
             "retries": result.retries,
         }
+        self._put(record)
+
+    def count(self, user: str, tap: Mapping[str, Any]) -> None:
+        """Hand the tokens of an account's request to the writer; it never waits.
+
+        Args:
+            user: The account's subject.
+            tap: The gate's usage tap, whose `usage` is the answer's.
+        """
+        usage = tap.get("usage") or {}
+        self._put(
+            {
+                "time": time.strftime(TIME_FORMAT, time.gmtime()),
+                "user": user,
+                "tokens_in": self._count(usage, "input_tokens", "prompt_tokens"),
+                "tokens_out": self._count(usage, "output_tokens", "completion_tokens"),
+            }
+        )
+
+    def _put(self, record: Mapping[str, Any]) -> None:
         try:
             if self._writer is None or not self._writer.is_alive():
                 self._writer = threading.Thread(target=self._write, daemon=True)
@@ -102,7 +128,8 @@ class RoutingLog:
     def tokens(state_dir: Path, start: str, end: str) -> Counter[tuple[str, str]]:
         """Tokens in and out per day and account, of the days `start` to `end` (UTC, included).
 
-        Only what the two files still hold is counted. Requests without an account, and lines that
+        Both logs are read, the FrontDoor's and the gate's own. Only what their files still hold is
+        counted. Requests without an account, and lines that
         do not read, are left out.
 
         Args:
@@ -118,10 +145,11 @@ class RoutingLog:
             OSError: When a file is there and cannot be read.
         """
         found: Counter[tuple[str, str]] = Counter()
-        for line in RoutingLog._lines_of(state_dir / RUNTIME_DIR / FILE_NAME):
-            row = RoutingLog._used(line)
-            if row is not None and start <= row[0] <= end:
-                found[row[:2]] += row[2]
+        for name in (FILE_NAME, DIRECT_NAME):
+            for line in RoutingLog._lines_of(state_dir / RUNTIME_DIR / name):
+                row = RoutingLog._used(line)
+                if row is not None and start <= row[0] <= end:
+                    found[row[:2]] += row[2]
         return found
 
     @staticmethod
@@ -137,15 +165,17 @@ class RoutingLog:
         Raises:
             OSError: When a file is there and cannot be read.
         """
-        path = state_dir / RUNTIME_DIR / FILE_NAME
-        if not Path(f"{path}.1").exists():
-            return None
-        for line in RoutingLog._lines_of(path):
-            with contextlib.suppress(ValueError, RecursionError, TypeError, KeyError):
-                return time.strftime(
-                    TIME_FORMAT, time.strptime(json.loads(line)["time"], TIME_FORMAT)
-                )
-        return None
+        cut: list[str] = []
+        for name in (FILE_NAME, DIRECT_NAME):
+            path = state_dir / RUNTIME_DIR / name
+            if not Path(f"{path}.1").exists():
+                continue
+            for line in RoutingLog._lines_of(path):
+                with contextlib.suppress(ValueError, RecursionError, TypeError, KeyError):
+                    oldest = time.strptime(json.loads(line)["time"], TIME_FORMAT)
+                    cut.append(time.strftime(TIME_FORMAT, oldest))
+                    break
+        return max(cut, default=None)  # counted whole only from where both logs are
 
     @staticmethod
     def _lines_of(path: Path) -> Iterator[bytes]:
