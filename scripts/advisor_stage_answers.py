@@ -6,12 +6,15 @@
 `--ckpt` names the folder of each stage; one whole checkpoint is named three times. The stages are three
 processes of the shipped program, joined over this Mac's own loopback address, so an answer has every
 field that the gate compares. Three Macs that are not set up yet are asked by the same script: start
-their stages 2 and 1 by hand and name stage 1 with `--peer`, `--link-key` and `--link-peers`.
+their stages 2 and 1 by hand and name stage 1 with `--peer`, `--link-key` and `--link-peers`. Before each block,
+hash the folders of stages 1 and 2 on their Macs with `advisor_answer_record.py`, which also lies beside this script.
 
 Each of the 60 questions is asked at low and at high effort, one run of stage 0 for each answer. After
-`--minutes` no further question starts, and the same command goes on where it stopped: the program
-itself refuses a file with answers of another program, model or stop set. SIGTERM ends the stages too and
-loses only the question that was being answered. Needs Python 3.9 and nothing else.
+`--minutes`, which count the hashing too, no further question starts, and the same command goes on where it
+stopped. The program itself refuses a file with answers of another program, config, index or stop set. This
+script refuses one whose questions or weight files changed, before any stage starts: each block hashes every
+weight file. SIGTERM ends the stages too and loses only the question that was being answered. Needs Python 3.9
+and nothing else.
 
 Exit code: 0 all 120 answers are there, 2 not yet.
 """
@@ -19,7 +22,6 @@ Exit code: 0 all 120 answers are there, 2 not yet.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import signal
@@ -29,7 +31,17 @@ import tempfile
 import time
 from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
+
+from advisor_answer_record import (
+    AnswerRecord,
+    Key,
+    hash_folders,
+    read_answers,
+    read_questions,
+    take_list,
+    the_run,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -41,22 +53,6 @@ STOP_S = 60
 STOP_TOKENS = "generation_config.json"
 ENDED = "stop"  # how the program calls an answer that ended by itself
 SWITCH = {"RAGON_ADVISOR_MAC_CHAIN": "1"}
-Key = tuple[str, str]
-Row = dict[str, Any]
-
-
-def read_answers(path: Path) -> dict[Key, Row]:
-    """The answers in `path` by question and effort; none when it is not there."""
-    if not path.exists():
-        return {}
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-    return {(row["prompt_id"], row["effort"]): row for row in rows}
-
-
-def read_questions(path: Path) -> dict[str, str]:
-    """The line of each question by its id."""
-    lines = path.read_text(encoding="utf-8").splitlines()
-    return {json.loads(line)["id"]: line for line in lines if line.strip()}
 
 
 def end_when_told() -> None:
@@ -72,18 +68,25 @@ def end_when_told() -> None:
 
 def ask(
     questions: dict[Key, str],
-    out: Path,
+    record: AnswerRecord,
     command: Callable[[Path, Key], list[str]],
-    minutes: float | None = None,
+    until: float | None = None,
 ) -> bool:
-    """Asks what `out` does not hold yet, one run of stage 0 for each answer; whether all are there.
+    """Asks what the record's file does not hold yet, one run of stage 0 for each answer; whether all are there.
 
-    `command` makes stage 0's command from a file with one question and its key. Every call asks at
-    least once, also when nothing is left: the program compares the file's answers with its own run.
+    `command` makes stage 0's command from a file with one question and its key; `until` is the monotonic
+    time after which no further question starts. Every call asks at least once, also when nothing is left:
+    the program compares the file's answers with its own run.
+
+    Raises:
+        ValueError: The file has an answer to something else.
     """
     end_when_told()
-    until = None if minutes is None else time.monotonic() + minutes * 60
+    out = record.answers
     given = read_answers(out)
+    the_run(out, given)
+    if other := [key for key in given if key not in questions]:
+        raise ValueError(f"{out} has an answer that was not asked: {' '.join(other[0])}")
     left = [key for key in questions if key not in given]
     for at, key in enumerate(left or list(questions)[-1:]):
         if at and until is not None and time.monotonic() >= until:
@@ -97,6 +100,7 @@ def ask(
         if code != 0:
             print(f"The stage program ended with exit code {code}.")
             return False
+        record.write()
     return True
 
 
@@ -188,8 +192,8 @@ def summary(out: Path, wanted: int) -> str:
     )
 
 
-def record(args: argparse.Namespace) -> int:
-    """Starts the stages that are to run here, asks, and ends them again."""
+def run(args: argparse.Namespace) -> int:
+    """Hashes the folders, starts the stages that are to run here, asks, and ends them again."""
     lines = read_questions(args.prompts)
     if len(lines) != QUESTIONS:
         raise ValueError(f"there are {len(lines)} questions, not {QUESTIONS}")
@@ -200,10 +204,14 @@ def record(args: argparse.Namespace) -> int:
         raise ValueError(
             f"{folders[0]} has no {STOP_TOKENS}: answers would not end at the end of a turn"
         )
+    until = None if args.minutes is None else time.monotonic() + args.minutes * 60
+    end_when_told()
+    others = [take_list(args.out, stage) for stage in (1, 2)] if args.peer else []
+    record = AnswerRecord(args.out, lines, hash_folders(folders) + others)
+    record.open()
     questions = {(name, effort): line for effort in EFFORTS for name, line in lines.items()}
     with tempfile.TemporaryDirectory(prefix="advisor-stages-") as scratch:
         stages: LocalStages | None = None
-        end_when_told()
         peer, key, peers = args.peer, args.link_key, args.link_peers
         try:
             if not peer:
@@ -218,7 +226,7 @@ def record(args: argparse.Namespace) -> int:
             def command(asked: Path, which: Key) -> list[str]:
                 return [*first, "--prompts", str(asked), "--efforts", which[1]]
 
-            whole = ask(questions, args.out, command, args.minutes)
+            whole = ask(questions, record, command, until)
         finally:
             if stages:
                 stages.stop()
@@ -244,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
     if bool(args.peer) != bool(args.link_key) or bool(args.peer) != bool(args.link_peers):
         parser.error("--peer, --link-key and --link-peers go together")
     try:
-        return record(args)
+        return run(args)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError) as error:
         print(error)
         return 2

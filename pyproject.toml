@@ -63,6 +63,7 @@ convention = "google"
 # §3.9: print is the CLI's output channel.
 "dreamference/cli/**" = ["T201"]
 "scripts/advisor_answer_gate.py" = ["T201"]
+"scripts/advisor_answer_record.py" = ["T201"]
 "scripts/advisor_gate_prompts.py" = ["T201"]
 "scripts/advisor_stage_answers.py" = ["T201"]
 # §3.9: `ragon-admin remote`'s commands are console-facing, like the CLI that calls them (decided).
