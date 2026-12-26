@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+WORKFLOWS = ROOT / ".github" / "workflows"
 JETBRAINS = ROOT / ".github" / "workflows" / "jetbrains-plugin.yml"
 BUILD_TOOLS = re.compile(
     r"gradlew|gradle |npm (ci|install|run)|pip install|cargo (build|test)|mvn "
@@ -25,7 +25,7 @@ def load(path: Path) -> dict:
 
 
 def all_steps():
-    for path in WORKFLOWS:
+    for path in sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")]):
         for name, job in (load(path).get("jobs") or {}).items():
             for index, step in enumerate(job.get("steps") or []):
                 yield path.name, name, index, step
@@ -37,6 +37,21 @@ def secret_steps():
         env = " ".join(str(v) for v in (step.get("env") or {}).values())
         if re.search(r"secrets\.\w*(PRIVATE_KEY|P12|P8|SIGN)", env):
             yield workflow, job, index, step
+
+
+@pytest.mark.parametrize("ending", ["yml", "yaml"])
+def test_d2_reads_workflows_with_either_ending(tmp_path, monkeypatch, ending):
+    """Tracker #3903: a signing job in a .yaml workflow runs like one in a .yml file."""
+    (tmp_path / f"new-signing.{ending}").write_text(
+        "jobs:\n"
+        "  sign:\n"
+        "    steps:\n"
+        "      - env:\n"
+        "          KEY: ${{ secrets.NEW_SIGNING_KEY }}\n"
+        "        run: pip install cryptography\n"
+    )
+    monkeypatch.setitem(globals(), "WORKFLOWS", tmp_path)
+    assert list(secret_steps())
 
 
 def test_d2_no_step_holding_a_signing_secret_runs_a_dependency_resolving_build():

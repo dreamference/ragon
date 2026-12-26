@@ -26,9 +26,14 @@ REPO = "dreamference/ragon"
 REPO_ID = 1
 
 
+def workflow_files() -> list[Path]:
+    """Every workflow GitHub runs: it reads both endings."""
+    return sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
+
+
 def test_every_action_is_pinned_to_a_commit_with_its_tag_in_a_comment() -> None:
     unpinned = []
-    for path in sorted(WORKFLOWS.glob("*.yml")):
+    for path in workflow_files():
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             match = re.match(r"\s*(?:-\s+)?uses:\s*(\S+)(.*)$", line)
             if not match or match.group(1).startswith("./"):
@@ -93,12 +98,38 @@ def commands(job: dict[str, object]) -> list[str]:
 def test_a_job_that_can_sign_or_write_installs_only_locked_packages() -> None:
     """Tracker #3903, #3902: package index code beside a signing identity can use it."""
     found = set()
-    for path in sorted(WORKFLOWS.glob("*.yml")):
+    for path in workflow_files():
         workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
         for name, job in workflow["jobs"].items():
             if privileged(workflow, job):
                 found |= {(path.name, name, line) for line in commands(job) if not locked(line)}
     assert sorted(found - OWED) == []
+
+
+@pytest.mark.parametrize("ending", ["yml", "yaml"])
+@pytest.mark.parametrize(
+    "check",
+    [
+        test_every_action_is_pinned_to_a_commit_with_its_tag_in_a_comment,
+        test_a_job_that_can_sign_or_write_installs_only_locked_packages,
+    ],
+)
+def test_the_checks_read_workflows_with_either_ending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, check, ending: str
+) -> None:
+    """Tracker #3903: GitHub runs .yml and .yaml alike, so a new signing job may be either."""
+    (tmp_path / f"new-signing.{ending}").write_text(
+        "jobs:\n"
+        "  sign:\n"
+        "    environment: release\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@v4\n"
+        "      - run: pip install cryptography\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(globals(), "WORKFLOWS", tmp_path)
+    with pytest.raises(AssertionError, match=f"new-signing.{ending}"):
+        check()
 
 
 def another_run_step() -> str:
