@@ -86,42 +86,79 @@ data class ApprovalScope(
         private const val MAX_RAW = 500
         private const val MAX_NAME = 80
 
-        /** Characters that are not seen, or that reorder the text around them. */
-        private val UNSEEN = Regex("[\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff]")
+        /** Characters that are not seen, that reorder the text around them, that a font has no letter for, or that look like a space. */
+        private const val UNSEEN = "[\\p{C}\\u034f\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u2800\\u3164\\uffa0\\ufe00-\\ufe0f\\x{e0100}-\\x{e01ef}]|[\\p{Z}&&[^ ]]"
 
-        private fun escaped(c: Char) = when (c) {
-            '\n' -> "\\n"
-            '\t' -> "\\t"
-            else -> "\\u{${c.code.toString(16)}}"
+        /** What is written out in a line: also a space nobody sees or counts, and a backslash that would begin what is written. */
+        private val IN_A_LINE = Regex("$UNSEEN|\\A |(?<= ) | \\z|\\\\(?=[nt]|u\\{)")
+
+        /** The same in a text that keeps its own lines and whose letters are all of one width. */
+        private val IN_LINES = Regex("(?!\\n)(?:$UNSEEN)|\\A | (?=\\n|\\z)|\\\\(?=u\\{)")
+
+        /** What may join the letter before it into one that has a form of its own. */
+        private val JOINS = Regex("[\\p{M}\\u1100-\\u11ff]")
+        private val NOT_ASCII = Regex("[^\\x00-\\x7f]")
+
+        private fun code(c: String) = "\\u{${c.codePointAt(0).toString(16)}}"
+
+        private fun usual(text: String) = Normalizer.isNormalized(text, Normalizer.Form.NFC)
+
+        /** `escape` leaves only ASCII, so the second step, for letters that are not in their usual form, takes nothing twice. */
+        private fun written(value: String, what: Regex, escape: (String) -> String): String {
+            val shown = what.replace(value) { escape(it.value) }
+            return if (usual(value)) shown
+            else NOT_ASCII.replace(shown) { if (JOINS.matches(it.value) || !usual(it.value)) code(it.value) else it.value }
         }
-
-        /** A value on one line, with every unseen character written out. */
-        fun plainLine(value: String): String = UNSEEN.replace(value) { escaped(it.value[0]) }
-
-        /** A backslash that would begin what [escaped] writes. */
-        private val LOOKS_ESCAPED = Regex("\\\\(?=u\\{)")
 
         /**
-         * A text that keeps its own lines, with every other unseen character written out. What is written out can be told
-         * from the same characters in the text itself: there the backslash is written out too.
+         * A value on one line of the card or in a title. Every value that is shown goes through this or [plainText], and
+         * what is shown can be read back: two values never look the same, in one request or in two. Only letters of two
+         * alphabets that a font draws alike stay as they are.
          */
-        fun plainText(value: String): String = UNSEEN.replace(LOOKS_ESCAPED.replace(value) { escaped('\\') }) {
-            val c = it.value[0]
-            if (c == '\n' || c == '\t') it.value else escaped(c)
+        fun plainLine(value: String): String = written(value, IN_A_LINE) {
+            when (it) {
+                "\n" -> "\\n"
+                "\t" -> "\\t"
+                else -> code(it)
+            }
         }
 
-        /** Characters that a font draws as nothing and [UNSEEN] leaves. */
+        /** The same for a text that keeps its own lines. A tab is written as its code there: `\t` is common in a command. */
+        fun plainText(value: String): String = written(value, IN_LINES, ::code)
+
+        /** The value with its first or last character written out, so that it does not read as words of the card's own. */
+        private fun marked(shown: String, last: Boolean): String {
+            val at = if (last) shown.offsetByCodePoints(shown.length, -1) else 0
+            val end = shown.offsetByCodePoints(at, 1)
+            return shown.substring(0, at) + code(shown.substring(at, end)) + shown.substring(end)
+        }
+
+        private val CONTROLS = Regex("[\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff]")
+
+        /**
+         * A value as someone reads it who does not know what the card writes out: a line break and the letters `\n` are
+         * one. Two different things of one request that read the same this way are refused, though the card tells them apart.
+         */
+        fun atAGlance(value: String): String = CONTROLS.replace(value) {
+            when (it.value) {
+                "\n" -> "\\n"
+                "\t" -> "\\t"
+                else -> code(it.value)
+            }
+        }
+
+        /** Characters that a font draws as nothing and [CONTROLS] leaves. */
         private val DRAWN_AS_NOTHING = Regex("[\\p{Cf}\\p{Cc}\\u034f\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f\\u3164\\uffa0\\ufe00-\\ufe0f]")
         private val BLANKS = Regex("[\\s\\p{Z}]+")
 
-        /** What an eye reads of a shown text: blanks alike, nothing for what is not drawn, one form of an accented letter. */
-        private fun reading(shown: String): String = Normalizer.normalize(
-            BLANKS.replace(DRAWN_AS_NOTHING.replace(shown, ""), " ").trim(), Normalizer.Form.NFC,
+        /** What an eye reads of a text: blanks alike, nothing for what is not drawn, one form of an accented letter. */
+        private fun reading(text: String): String = Normalizer.normalize(
+            BLANKS.replace(DRAWN_AS_NOTHING.replace(text, ""), " ").trim(), Normalizer.Form.NFC,
         )
 
-        /** Whether two different things of a request would read the same on its card. `shown`: each one, and its text there. */
-        fun <T> readsTheSame(shown: Collection<Pair<T, String>>): Boolean =
-            shown.distinctBy { it.first }.groupBy { reading(it.second) }.any { it.value.size > 1 }
+        /** Whether two different things of a request read the same. Each one with its text [atAGlance]. */
+        fun <T> readsTheSame(things: Collection<Pair<T, String>>): Boolean =
+            things.distinctBy { it.first }.groupBy { reading(it.second) }.any { it.value.size > 1 }
 
         private fun cut(text: String, max: Int) =
             if (text.length <= max) text else text.take(max) + Messages.text("cardCut")
@@ -131,8 +168,8 @@ data class ApprovalScope(
             Reader().read(method, params, command)
     }
 
-    /** A place a file permission names, as the protocol has it, and its words. Two are one place only when the first three are the same. */
-    private data class Place(val type: String, val value: String, val subpath: String?, val words: String)
+    /** A place a file permission names, as the protocol has it, its words, and these at a glance. Two are one place only when the first three are the same. */
+    private data class Place(val type: String, val value: String, val subpath: String?, val words: String, val glance: String)
 
     private class Reader {
         val lines = ArrayList<String>()
@@ -261,7 +298,7 @@ data class ApprovalScope(
                     ) access.add(place) else raw(at + "entries", entries)
                 }
             }
-            if (readsTheSame(places.values.flatten().map { it to it.words })) raw(at.dropLast(1), files)
+            if (readsTheSame(places.values.flatten().map { it to it.glance })) raw(at.dropLast(1), files)
             for ((access, key) in listOf("read" to "cardMayRead", "write" to "cardMayWrite", "deny" to "cardMayNotOpen")) {
                 val named = places.getValue(access)
                 if (named.isNotEmpty()) lines.add(Messages.text(key, "places" to named.joinToString("\n") { it.words }))
@@ -273,7 +310,21 @@ data class ApprovalScope(
             }
         }
 
-        private fun path(value: String) = Place("path", value, null, plainLine(value))
+        /** The words before and after a pattern. */
+        private val aroundPattern = Messages.text("cardPattern", "pattern" to "\u0000").split('\u0000')
+
+        /** What is no pattern does not read as one. */
+        private fun noPattern(shown: String): String {
+            val (before, after) = aroundPattern
+            return if (shown.startsWith(before) && shown.endsWith(after)) marked(shown, last = after.isNotEmpty()) else shown
+        }
+
+        private fun path(value: String): Place {
+            val shown = noPattern(plainLine(value))
+            val projects = Messages.text("placeProjects")
+            val own = shown.startsWith("$projects, ") || shown in setOf(projects, Messages.text("placeRoot"), Messages.text("placeMinimal"), Messages.text("placeTmpdir"))
+            return Place("path", value, null, if (own) marked(shown, last = false) else shown, atAGlance(value))
+        }
 
         /** A place a file permission names; null for one that cannot be put into words. */
         private fun place(value: Any?): Place? {
@@ -283,7 +334,9 @@ data class ApprovalScope(
             return when (path["type"]) {
                 "path" -> named("path")?.takeIf { only("type", "path") }?.let(::path)
                 "glob_pattern" -> named("pattern")?.takeIf { only("type", "pattern") }
-                    ?.let { Place("glob_pattern", it, null, Messages.text("cardPattern", "pattern" to plainLine(it))) }
+                    ?.let {
+                        Place("glob_pattern", it, null, Messages.text("cardPattern", "pattern" to plainLine(it)), Messages.text("cardPattern", "pattern" to atAGlance(it)))
+                    }
                 "special" -> Json.asObject(path["value"])?.takeIf { only("type", "value") }?.let(::special)
                 else -> null
             }
@@ -300,9 +353,9 @@ data class ApprovalScope(
                 "slash_tmp" -> "/tmp"
                 else -> return null
             }
-            val subpath = value["subpath"] ?: return Place("special", kind, null, name)
+            val subpath = value["subpath"] ?: return Place("special", kind, null, name, name)
             if (kind != "project_roots" || subpath !is String || subpath.isBlank()) return null
-            return Place("special", kind, subpath, "$name, ${plainLine(subpath)}")
+            return Place("special", kind, subpath, noPattern("$name, ${plainLine(subpath)}"), "$name, ${atAGlance(subpath)}")
         }
     }
 }

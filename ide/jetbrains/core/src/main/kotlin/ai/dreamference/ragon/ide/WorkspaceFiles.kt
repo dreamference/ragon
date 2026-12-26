@@ -65,7 +65,8 @@ object NioFileSystemReader : FileSystemReader {
     override fun isSymlink(path: String): Boolean = try { Files.isSymbolicLink(Paths.get(path)) } catch (_: Exception) { false }
 }
 
-data class ResolvedFile(val fsPath: String, val displayPath: String, val rootPath: String)
+/** `realPath`: where the file is on the disk once every link on the way to it is followed; it may not exist yet. */
+data class ResolvedFile(val fsPath: String, val displayPath: String, val rootPath: String, val realPath: String)
 
 /** A path from the server, resolved inside the project's folders or refused (the port of `resolveWorkspaceFile`). */
 object WorkspaceFiles {
@@ -128,16 +129,18 @@ object WorkspaceFiles {
         }
         // The nearest existing ancestor must also stay inside (a dangling or new path below a link).
         var ancestor: Path? = candidate
+        var target = candidate
         while (ancestor != null && ancestor.startsWith(root)) {
             val real = fs.realpath(ancestor.toString())
             if (real != null) {
                 val realPath = pathOrNull(real) ?: return null
                 if ((!inside(realRoot, realPath) && !(ancestor == root && realPath == realRoot)) ||
                     touchesGit(realPath.toString())) return null
+                target = realPath.resolve(ancestor.relativize(candidate))
                 break
             }
             ancestor = ancestor.parent
         }
-        return ResolvedFile(candidate.toString(), lexicalRel.replace(File.separatorChar, '/'), root.toString())
+        return ResolvedFile(candidate.toString(), lexicalRel.replace(File.separatorChar, '/'), root.toString(), target.toString())
     }
 }
