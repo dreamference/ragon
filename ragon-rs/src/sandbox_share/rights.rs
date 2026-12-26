@@ -367,8 +367,29 @@ mod tests {
             // Only trusted principals appear on this empty file.
             let descriptor = format!("D:P(D;{flags};FW;;;SY)(A;;FA;;;{account})(A;;FA;;;BA)");
             windows::set_rights(&file, &descriptor).unwrap();
-            assert_eq!(rules.check(&file, &account).is_ok(), effective, "{flags}");
+            let result = rules.check(&file, &account);
+            if effective {
+                result.unwrap();
+            } else {
+                let err = result.expect_err("the held descriptor must retain the inherit-only deny");
+                assert!(err.to_string().contains("unsupported file access entry"), "{err}");
+            }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an elevated session with a standard local user profile"]
+    fn files_created_by_elevated_setup_in_a_real_profile_pass() {
+        let rules = Rules::system();
+        let profile = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
+        let account = rules.account_of(&profile).unwrap();
+        let dir = tempfile::tempdir_in(&profile).unwrap();
+        // Keep the profile's inherited entries and the creating token's default owner.
+        let empty = File::create(dir.path().join("empty")).unwrap();
+        drop(empty);
+        let file = File::open(dir.path().join("empty")).unwrap();
+        rules.check(&file, &account).unwrap();
     }
 
     #[test]
