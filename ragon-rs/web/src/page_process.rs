@@ -196,8 +196,15 @@ impl Record {
         if machine.move_aside(&path, &taken).is_err() {
             return Ok(());
         }
-        if !mine(&taken) {
-            let _ = machine.put_back(&taken, &path);
+        if !mine(&taken)
+            && let Err(err) = machine.put_back(&taken, &path)
+        {
+            let (file, kept) = (path.display(), taken.display());
+            return Err(if err.kind() == io::ErrorKind::AlreadyExists {
+                format!("two other web servers of this home wrote {file} meanwhile. The later one's is there; the earlier one's is kept as {kept}. Look with `ragon web status`, and delete {kept} when only one runs")
+            } else {
+                format!("another web server of this home wrote {file} meanwhile, and that file could not be put back ({err}). It is kept as {kept}: rename it to server.json, or `ragon web stop` does not find that server")
+            });
         }
         let _ = std::fs::remove_file(&taken);
         Ok(())
@@ -253,7 +260,7 @@ fn look(held: &dyn Held, machine: &dyn Machine) -> io::Result<Facts> {
 
 /// The real place of a program, or why it is unknown.
 fn place(image: &Path, machine: &dyn Machine) -> Result<PathBuf, String> {
-    Ok(machine.resolved(image).unwrap_or_else(|_| image.to_path_buf()))
+    machine.resolved(image).map_err(|err| format!("the real place of {} cannot be read: {err}", image.display()))
 }
 
 /// What the record of a home leads to.
@@ -485,7 +492,7 @@ const UNREAD: &str = "an account that cannot be read";
 /// look at is among them, unless the list names a program that the folder does not have, and so is every one
 /// whose program has a path that leads nobody knows where.
 pub fn others(root: &Path, known: &[u32], services: &dyn Fn() -> io::Result<Vec<u32>>, own: u32, machine: &dyn Machine) -> io::Result<Vec<Other>> {
-    let (root, account) = (machine.resolved(root).unwrap_or_else(|_| root.to_path_buf()), machine.account()?);
+    let (root, account) = (machine.resolved(root)?, machine.account()?);
     // Held together, so that no number changes hands between the looks at them.
     let mut all: Vec<Seen> = Vec::new();
     let mut unread = Vec::new();
@@ -604,7 +611,8 @@ $j=ConvertTo-Json -Compress -InputObject @{ name=$t.Name; owner=$u; execute=$e; 
         let program = Path::new(words.next()?);
         let ragon = match machine.resolved(program) {
             Ok(real) => Some(real),
-            Err(_) => Some(program.to_path_buf()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => return None,
         };
         if !is_ragon(ragon.as_deref().unwrap_or(program)) || words.next() != Some("web") || words.next() != Some("serve") {
             return None;

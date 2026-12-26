@@ -53,7 +53,7 @@ const ENDING: usize = 5;
 impl Node<'_> {
     /// The real place of the node's folder.
     fn place(&self) -> Result<PathBuf, String> {
-        Ok(self.machine.resolved(self.root).unwrap_or_else(|_| self.root.to_path_buf()))
+        self.machine.resolved(self.root).map_err(|err| format!("the real place of the node's folder {} cannot be read: {err}", self.root.display()))
     }
 
     /// This account's page when it runs from the node's folder. An error when anything else does, or may.
