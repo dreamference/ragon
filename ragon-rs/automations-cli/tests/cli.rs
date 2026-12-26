@@ -1825,4 +1825,16 @@ fn doctor_names_a_requirements_file_it_cannot_read() {
     let json: Value = serde_json::from_str(&out.stdout).unwrap();
     assert_eq!(json["automations_enabled"], false, "{json}");
     assert!(json["issues"].as_array().unwrap().iter().any(|issue| issue.as_str().unwrap().contains("could not be read")), "{json}");
+    // What such a file may forbid counts as forbidden, in the report and on the screen.
+    assert_eq!(json["approval_never_allowed"], false, "{json}");
+    let text = h.run(&["doctor"]).stdout;
+    assert!(text.contains("Approvals: requirements.toml forbids approval_policy"), "{text}");
+}
+
+/// Bug #3877: the doctor and the scheduler read the same administrator's file (red on Windows only,
+/// where the doctor read one at the root of the drive).
+#[test]
+fn doctor_reads_the_administrators_requirements_file_the_scheduler_reads() {
+    let env = Environment::from_process().unwrap();
+    assert_eq!(env.system_requirements_path, ragon_automations_sched::host::system_requirements_path());
 }
