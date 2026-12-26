@@ -53,7 +53,7 @@ jobs:
           }
           case "$PART" in
             folders)
-              counted "7 passed; 0 failed; 0 ignored" --test folder_drills -- --include-ignored --nocapture --test-threads=1
+              counted "8 passed; 0 failed; 0 ignored" --test folder_drills -- --include-ignored --nocapture --test-threads=1
               ;;
             units)
               counted "" --lib
