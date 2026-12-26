@@ -1444,6 +1444,18 @@ def test_a_model_folder_that_a_member_cannot_read_is_no_empty_list(member_runner
         assert f"~/{folder}" in answer["summary"] and "Permission denied" in answer["summary"]
 
 
+@pytest.mark.parametrize("folder", [".local/share/dreamference/models", ".cache/huggingface/hub"])
+def test_a_file_in_place_of_member_inventory_refuses_the_read(member_runner, folder):
+    """Both the choices and the page must report the member's unreadable inventory."""
+    models = Path.home() / folder
+    models.parent.mkdir(parents=True, exist_ok=True)
+    models.write_text("not a directory", encoding="utf-8")
+    for action, inputs in (("choices", {"list": "model.list"}), ("model.list", {})):
+        answer = _answer(_envelope(action, inputs, nonce=action))
+        assert answer["ok"] is False and not answer["fields"], answer
+        assert folder in answer["summary"]
+
+
 def test_a_forge_that_does_not_answer_a_member_is_no_empty_list(member_runner):
     """A node without a Forge has no repositories; one whose Forge is silent says so (#4273)."""
     from dreamference.forge.forge_settings import ROLE_RECORD, ForgeSettings
