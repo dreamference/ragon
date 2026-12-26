@@ -300,6 +300,31 @@ fn sanitize_last_audit(raw: Option<&serde_json::Value>) -> serde_json::Value {
     })
 }
 
+/// Why the telemetry export did not confirm an air gap that is set to on, as the node words it
+/// (`telemetry-export`, `admin/telemetry_export.rs`). The export passes on what the system told it too,
+/// paths included, so any other reason is not repeated.
+const UNCONFIRMED: &[&str] = &[
+    "an environment value keeps the export on",
+    "an environment value keeps the export on: DREAMFERENCE_RAGON_AIRGAPPED says off where the \
+     telemetry export runs, and it overrides this setting; remove it there, restart Ragon and set the \
+     air gap to on again",
+    "the telemetry export still reads the air gap as off",
+    "the export has not ended",
+    "no telemetry export has answered that it reads the air gap as on",
+    "no telemetry export has answered yet",
+    "the note about it cannot be read",
+    "the answer cannot be read",
+];
+const UNCONFIRMED_OTHER: &str = "the telemetry export on the node gives the reason";
+
+/// The sentence for the page (#1700): with the node's reason if it is a known one.
+fn unconfirmed_sentence(said: Option<&serde_json::Value>) -> String {
+    let sentence = |why: &str| format!("Air-gap is set to on for this node, but not confirmed: {why}.");
+    let said = said.and_then(serde_json::Value::as_str);
+    let known = UNCONFIRMED.iter().find(|why| said == Some(sentence(why).as_str()));
+    sentence(known.unwrap_or(&UNCONFIRMED_OTHER))
+}
+
 /// Enforces fail-closed non-secret field projection for Admin sidecar and air-gap actions.
 pub fn sanitize_admin_sidecar_response(action: &str, response: &mut serde_json::Value) {
     if response.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
@@ -332,13 +357,16 @@ pub fn sanitize_admin_sidecar_response(action: &str, response: &mut serde_json::
                 .map_or(serde_json::Value::Null, |val| serde_json::Value::String(val.to_string()));
             let config_writable = fields
                 .get("configWritable")
+                .or_else(|| fields.get("writable")) // a node of an older release
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
-            let unconfirmed = fields
-                .get("unconfirmed")
-                .and_then(serde_json::Value::as_str)
-                .filter(|val| val.len() <= 500)
-                .map(str::to_string);
+            // Only where the node itself says both: a set answer has no `configured`.
+            let says = |name: &str, level: &str| {
+                fields.get(name).and_then(serde_json::Value::as_str) == Some(level)
+            };
+            let unconfirmed = (says("level", "off") && says("configured", "on"))
+                .then(|| unconfirmed_sentence(fields.get("unconfirmed")));
+            let summary = unconfirmed.clone().unwrap_or(format!("Air-gap is {level} for this node."));
             let last_audit = sanitize_last_audit(fields.get("lastAudit"));
             let items: Vec<serde_json::Value> = fields
                 .get("items")
@@ -356,6 +384,10 @@ pub fn sanitize_admin_sidecar_response(action: &str, response: &mut serde_json::
             });
             if let Some(sentence) = unconfirmed {
                 fields["unconfirmed"] = serde_json::Value::String(sentence);
+            }
+            // The node's own summary has the same reason in it.
+            if action == "airgap.status" {
+                response["result"]["summary"] = serde_json::Value::String(summary);
             }
         }
         "searxng.status" | "google.status" | "images.status" | "voice.status" | "desktop.status" => {

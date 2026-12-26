@@ -1221,6 +1221,116 @@ fn action_sidecar_status(home: &Path, action: &str) -> Value {
     ok_answer(format!("Sidecar {id} status."), card)
 }
 
+/// Check the rights needed to preserve the contents and replace the directory entry.
+#[cfg(target_os = "macos")]
+fn policy_entry_replaceable(path: &Path, _: &std::fs::Metadata) -> bool {
+    use rustix::fs::{Access, AtFlags, CWD, accessat};
+    // Darwin's extended faccessat modes (_READ_OK | _DELETE_OK, <sys/unistd.h>).
+    // For deletion the kernel consults the parent as well, including ACLs and sticky ownership.
+    let rights = Access::from_bits_retain((1 << 9) | (1 << 12));
+    accessat(
+        CWD,
+        path,
+        rights,
+        AtFlags::EACCESS | AtFlags::SYMLINK_NOFOLLOW,
+    )
+    .is_ok()
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn policy_entry_replaceable(path: &Path, file: &std::fs::Metadata) -> bool {
+    use rustix::fs::{Access, AtFlags, CWD, accessat};
+    use std::os::unix::fs::MetadataExt;
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    let Ok(parent) = dir.metadata() else {
+        return false;
+    };
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{StatxAttributes as Attr, StatxFlags, statx};
+        // An immutable/append-only inode or a mounted file cannot be renamed over.
+        let permits = |entry: &Path, blocked| {
+            statx(CWD, entry, AtFlags::empty(), StatxFlags::empty()).is_ok_and(|info| {
+                info.stx_attributes_mask.contains(blocked)
+                    && !info.stx_attributes.intersects(blocked)
+            })
+        };
+        let protected = Attr::IMMUTABLE | Attr::APPEND;
+        if !permits(path, protected | Attr::MOUNT_ROOT) || !permits(dir, protected) {
+            return false;
+        }
+    }
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let owns_sticky_entry = parent.mode() & 0o1000 == 0 || parent.uid() == uid || file.uid() == uid;
+    owns_sticky_entry && accessat(CWD, path, Access::READ_OK, AtFlags::EACCESS).is_ok()
+}
+
+#[cfg(windows)]
+fn policy_entry_replaceable(path: &Path, file: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_READ_DATA};
+    !file.permissions().readonly()
+        && std::fs::OpenOptions::new()
+            .access_mode(DELETE | FILE_READ_DATA)
+            .open(path)
+            .is_ok()
+}
+
+/// The writer needs a sibling in this directory (or permission to create the missing directories).
+fn can_replace_policy(path: &Path) -> bool {
+    use std::io::ErrorKind::NotFound;
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() && policy_entry_replaceable(path, &meta) => {}
+        Err(why) if why.kind() == NotFound => {}
+        _ => return false,
+    }
+    for dir in path.ancestors().skip(1) {
+        match dir.metadata() {
+            Err(why)
+                if why.kind() == NotFound
+                    && dir.symlink_metadata().is_err_and(|e| e.kind() == NotFound) =>
+            {
+                continue;
+            }
+            Ok(meta) if meta.is_dir() => {
+                #[cfg(unix)]
+                {
+                    use rustix::fs::{Access, AtFlags, CWD, accessat};
+                    return accessat(
+                        CWD,
+                        dir,
+                        Access::WRITE_OK | Access::EXEC_OK,
+                        AtFlags::EACCESS,
+                    )
+                    .is_ok();
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    use windows_sys::Win32::Storage::FileSystem::{
+                        FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
+                    };
+                    let access = if Some(dir) == path.parent() {
+                        FILE_ADD_FILE
+                    } else {
+                        FILE_ADD_SUBDIRECTORY
+                    };
+                    return std::fs::OpenOptions::new()
+                        .access_mode(access)
+                        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                        .open(dir)
+                        .is_ok();
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn action_airgap_status(home: &Path) -> Value {
     air_gap_status(home, telemetry_export::not_confirmed)
 }
@@ -1253,9 +1363,7 @@ fn air_gap_status(home: &Path, not_confirmed: impl Fn(&Path) -> Option<String>) 
             "configured": configured,
             "tier": if env_held { "env" } else { "user" },
             "overrideTier": if env_held { Value::String("env".into()) } else { Value::Null },
-            "writable": true,
-            // The name the sidecars page reads (`sanitize_admin_sidecar_response`).
-            "configWritable": true,
+            "writable": can_replace_policy(&user_config_path(home)),
             "lastAudit": null,
             "items": items,
         }),
@@ -1308,6 +1416,9 @@ fn set_air_gap(
         return refusal;
     }
     let path = user_config_path(home);
+    if !can_replace_policy(&path) {
+        return refused("Could not update the node air-gap configuration file.", "config_unwritable");
+    }
     let mut table = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| t.parse::<toml::Table>().ok())
