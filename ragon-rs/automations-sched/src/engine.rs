@@ -950,7 +950,7 @@ impl Scheduler {
     /// # Errors
     /// The history could not be read: nobody knows which skip this is.
     fn judge(&self, record: &mut RunRecord) -> Result<()> {
-        if self.skip_streak(record)? == SKIP_STREAK - 1 {
+        if self.is_third_skip(record)? {
             record.archived = false;
             record.error = Some(format!("skipped {SKIP_STREAK} times in a row; the last reason: {}", record.skip_reason.as_deref().unwrap_or_default()));
         }
@@ -964,16 +964,16 @@ impl Scheduler {
         self.save_result(machine, automation.file.as_ref(), &mut note)
     }
 
-    /// How many skipped records directly precede `record` in the automation's history.
-    /// The skips that still wait for their records count too.
-    fn skip_streak(&self, record: &RunRecord) -> Result<usize> {
+    /// Whether skipped records, one less than [`SKIP_STREAK`], directly precede `record` in the automation's history.
+    /// The skips that still wait for their records count too. A damaged record stays damaged, so no skip can
+    /// wait for it: it was a skip or it ended the skips, and the answer is yes when either makes `record` the third.
+    fn is_third_skip(&self, record: &RunRecord) -> Result<bool> {
         if record.skip_reason.as_deref().is_some_and(not_a_skip) {
-            return Ok(0);
+            return Ok(false);
         }
         let id = record.automation_id.as_str();
         let (mut history, unread) = self.store.list_runs_and_unread(Some(id))?;
-        // A damaged record stays damaged: it is left out, or no skip could ever be written again.
-        if let Some(run) = unread.into_iter().find(|run| run.run_id != record.run_id && matches!(run.error, AutomationError::Io(_))) {
+        if let Some(run) = unread.iter().find(|run| run.run_id != record.run_id && matches!(run.error, AutomationError::Io(_))) {
             return Err(AutomationError::Io(format!("the record of {} could not be read: {}", run.run_id, run.error)));
         }
         for waiting in self.endings.iter().filter_map(|pending| pending.ending.as_deref()).filter(|run| run.automation_id == id) {
@@ -981,13 +981,17 @@ impl Scheduler {
             history.retain(|run| run.run_id != waiting.run_id);
             history.push(waiting.clone());
         }
-        history.sort_by(|a, b| (a.scheduled_at_ms, &a.run_id).cmp(&(b.scheduled_at_ms, &b.run_id)));
         history.retain(|other| {
             other.run_id != record.run_id
                 && other.scheduled_at_ms <= record.scheduled_at_ms
                 && !other.skip_reason.as_deref().is_some_and(not_a_skip)
         });
-        Ok(history.iter().rev().take_while(|other| other.state == RunState::Skipped).count())
+        // `None` is the state of a damaged one; its id tells its time.
+        let damaged = unread.iter().filter(|run| run.run_id != record.run_id).map(|run| (made_ms(&run.run_id), run.run_id.as_str(), None));
+        let mut history: Vec<_> = history.iter().map(|run| (run.scheduled_at_ms, run.run_id.as_str(), Some(run.state))).chain(damaged).collect();
+        history.sort_by_key(|(time, run_id, _)| (*time, *run_id));
+        let skips: Vec<_> = history.iter().rev().map(|(_, _, state)| *state).take_while(|state| matches!(state, None | Some(RunState::Skipped))).collect();
+        Ok(skips.len() == SKIP_STREAK - 1 || skips.get(SKIP_STREAK - 1) == Some(&None))
     }
 
     fn decide(&self, machine: &dyn Machine, automation: &LoadedAutomation, file: &AutomationFile, pending: &Pending, now_ms: i64) -> Decision {
@@ -1245,6 +1249,11 @@ fn not_a_skip(reason: &str) -> bool {
 /// Whether a run skipped for a benchmark is caught up after it; a heartbeat is stale by then.
 fn is_cron(automation: &LoadedAutomation) -> bool {
     automation.file.as_ref().is_some_and(|file| file.kind == AutomationKind::Cron)
+}
+
+/// The time in an id of `make_run_id`; an id of another form counts as the newest.
+fn made_ms(run_id: &str) -> i64 {
+    run_id.strip_prefix("run-").and_then(|rest| rest.split('-').next()).and_then(|stamp| stamp.parse().ok()).unwrap_or(i64::MAX)
 }
 
 /// A run that has ended and whose record could not be written.
