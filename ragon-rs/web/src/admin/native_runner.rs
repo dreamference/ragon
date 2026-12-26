@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::policy::{AdminCatalogue, AdminLists, POLICY_JSON, Policy};
-use super::telemetry_export;
+use super::{job_process, telemetry_export};
 
 const MAX_REQUEST_BYTES: usize = 1_048_576;
 const READ_WORKER_GREETING: &str = "{\"ready\":true,\"mode\":\"read-only\"}\n";
@@ -2622,13 +2622,7 @@ fn spawn_detached_job(home: &Path, job_id: &str) {
         cmd.env("USERPROFILE", home);
         if let Ok(child) = cmd.spawn() {
             let pid_path = jobs_dir(home).join(format!("{job_id}.pid"));
-            // The start time with the number names one process: a cancel ends no other one.
-            let pid = child.id();
-            let written = match process_state(pid) {
-                ProcessState::Since(started) => format!("{pid} {started}"),
-                ProcessState::Gone | ProcessState::Unknown => pid.to_string(),
-            };
-            let _ = atomic_write_bytes(&pid_path, written.as_bytes());
+            let _ = atomic_write_bytes(&pid_path, job_process::record_of(child.id()).as_bytes());
             return;
         }
     }
@@ -2733,6 +2727,11 @@ fn job_status_op(home: &Path, request: &Value) -> Value {
 }
 
 fn job_cancel_op(home: &Path, request: &Value) -> Value {
+    job_cancel_with(home, request, job_process::Held::end)
+}
+
+/// `job.cancel`, with `end` for what ends the job's process once it is known to be that.
+fn job_cancel_with(home: &Path, request: &Value, end: impl FnOnce(&job_process::Held)) -> Value {
     let Some(id) = request
         .get("job")
         .and_then(Value::as_str)
@@ -2748,13 +2747,9 @@ fn job_cancel_op(home: &Path, request: &Value) -> Value {
         rec.get("state").and_then(Value::as_str),
         Some("queued" | "running")
     ) {
-        if let Ok(pid_txt) = std::fs::read_to_string(jobs_dir(home).join(format!("{id}.pid"))) {
-            let mut words = pid_txt.split_whitespace();
-            if let Some(pid) = words.next().and_then(|word| word.parse::<u32>().ok())
-                && let Err(why) = stop_process(pid, words.next().and_then(|word| word.parse().ok()))
-            {
-                return refused(why, "not_stopped");
-            }
+        let process = std::fs::read_to_string(jobs_dir(home).join(format!("{id}.pid"))).ok();
+        if let Err(why) = job_process::stop(process.as_deref(), end) {
+            return refused(why, "not_stopped");
         }
         rec["state"] = json!("cancelled");
         rec["ended"] = json!(now_iso_utc());
@@ -2762,113 +2757,6 @@ fn job_cancel_op(home: &Path, request: &Value) -> Value {
         let _ = upsert_index_entry(home, &rec);
     }
     json!({ "ok": true, "local": true, "record": scrub_job_record(rec) })
-}
-
-/// What the system says of a process number.
-enum ProcessState {
-    /// Nothing runs under it (an ended process still waiting for its parent included).
-    Gone,
-    /// The process under it started then, in the platform's own unit.
-    Since(u64),
-    /// Something is there and its start cannot be read.
-    Unknown,
-}
-
-#[cfg(target_os = "linux")]
-fn process_state(pid: u32) -> ProcessState {
-    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(stat) => {
-            // After the name in parentheses: the state, then the start time as the twentieth field.
-            let mut fields = stat.rfind(')').and_then(|end| stat.get(end + 2..)).unwrap_or_default().split(' ');
-            match fields.next() {
-                Some("Z" | "X") => ProcessState::Gone,
-                _ => fields.nth(18).and_then(|field| field.parse().ok()).map_or(ProcessState::Unknown, ProcessState::Since),
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => ProcessState::Gone,
-        Err(_) => ProcessState::Unknown,
-    }
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-fn process_state(pid: u32) -> ProcessState {
-    use ragon_supervisor::footprint::{Footprint, SystemFootprint};
-    let Ok(pid) = i32::try_from(pid) else { return ProcessState::Gone };
-    match SystemFootprint.started(pid) {
-        Some(started) => ProcessState::Since(started),
-        // SAFETY: signal 0 only asks whether the process is there.
-        None if unsafe { libc::kill(pid, 0) } != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) => ProcessState::Gone,
-        None => ProcessState::Unknown,
-    }
-}
-
-#[cfg(windows)]
-fn process_state(pid: u32) -> ProcessState {
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, GetLastError, STILL_ACTIVE};
-    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-    // SAFETY: the handle is this function's own, closed before it returns; every pointer is to a local.
-    unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if handle == 0 {
-            return if GetLastError() == ERROR_INVALID_PARAMETER { ProcessState::Gone } else { ProcessState::Unknown };
-        }
-        let mut code = 0;
-        let empty = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
-        let (mut created, mut ended, mut kernel, mut user) = (empty, empty, empty, empty);
-        let state = if GetExitCodeProcess(handle, &mut code) != 0 && code != STILL_ACTIVE as u32 {
-            ProcessState::Gone
-        } else if GetProcessTimes(handle, &mut created, &mut ended, &mut kernel, &mut user) != 0 {
-            ProcessState::Since(u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
-        } else {
-            ProcessState::Unknown
-        };
-        CloseHandle(handle);
-        state
-    }
-}
-
-/// Ends the job's process: the one with this number that started at `started`, and no other.
-/// `Ok` once it runs no more; `Err` says why it may still run.
-fn stop_process(pid: u32, started: Option<u64>) -> Result<(), &'static str> {
-    const UNKNOWN: &str = "The job was not cancelled: Ragon cannot tell whether that process is still this job, so it did not stop it.";
-    match process_state(pid) {
-        ProcessState::Gone => return Ok(()),
-        ProcessState::Unknown => return Err(UNKNOWN),
-        ProcessState::Since(now) => match started {
-            None => return Err(UNKNOWN),
-            // The number went to another process: the job's own has ended.
-            Some(started) if started != now => return Ok(()),
-            Some(_) => {}
-        },
-    }
-    terminate_pid(pid);
-    let asked = std::time::Instant::now();
-    loop {
-        match process_state(pid) {
-            ProcessState::Gone => return Ok(()),
-            ProcessState::Since(now) if Some(now) != started => return Ok(()),
-            _ if asked.elapsed() >= std::time::Duration::from_secs(5) => return Err("The job was not cancelled: its process is still running."),
-            _ => std::thread::sleep(std::time::Duration::from_millis(50)),
-        }
-    }
-}
-
-fn terminate_pid(pid: u32) {
-    #[cfg(unix)]
-    if let Ok(ip) = i32::try_from(pid) && ip > 1 {
-        unsafe {
-            let _ = libc::kill(ip, libc::SIGTERM);
-        }
-    }
-    #[cfg(windows)]
-    {
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
 }
 
 fn job_log_op(home: &Path, request: &Value) -> Value {
@@ -2983,6 +2871,7 @@ mod tests {
     }
 
     use super::*;
+    use job_process::tests::Running;
 
     #[test]
     fn a_file_that_admin_does_not_write_holds_the_air_gap_and_says_so() {
@@ -3335,78 +3224,72 @@ mod tests {
         }
     }
 
-    /// A running job's record and its pid file, as `spawn_detached_job` leaves them.
-    #[cfg(target_os = "linux")]
-    fn running_job(home: &Path, pid_file: &str) -> Value {
-        let id = "00112233445566aa";
+    const JOB: &str = "00112233445566aa";
+
+    /// A running job's record and its pid file (`None`: there is none), as `spawn_detached_job` leaves them.
+    fn running_job(home: &Path, pid_file: Option<&str>) -> Value {
         std::fs::create_dir_all(jobs_dir(home)).unwrap();
-        atomic_write_json(&jobs_dir(home).join(format!("{id}.json")), &json!({ "id": id, "node": "n1", "action": "diag.bundle", "state": "running" })).unwrap();
-        std::fs::write(jobs_dir(home).join(format!("{id}.pid")), pid_file).unwrap();
-        json!({ "job": id })
+        atomic_write_json(&jobs_dir(home).join(format!("{JOB}.json")), &json!({ "id": JOB, "node": "n1", "action": "diag.bundle", "state": "running" })).unwrap();
+        let path = jobs_dir(home).join(format!("{JOB}.pid"));
+        let _ = std::fs::remove_file(&path);
+        if let Some(text) = pid_file {
+            std::fs::write(path, text).unwrap();
+        }
+        json!({ "job": JOB })
     }
 
-    #[cfg(target_os = "linux")]
-    fn start_of(pid: u32) -> String {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-        stat[stat.rfind(')').unwrap() + 2..].split(' ').nth(19).unwrap().to_string()
-    }
-
-    #[cfg(target_os = "linux")]
     fn state_of(home: &Path) -> Value {
-        read_json_file(&jobs_dir(home).join("00112233445566aa.json")).unwrap()["state"].clone()
+        read_json_file(&jobs_dir(home).join(format!("{JOB}.json"))).unwrap()["state"].clone()
     }
 
-    /// A process started for one test, reaped as soon as it ends, killed when the test is done.
-    #[cfg(target_os = "linux")]
-    fn process(script: &str) -> (u32, std::sync::mpsc::Receiver<std::process::ExitStatus>) {
-        let mut child = Command::new("sh").args(["-c", script]).stdout(Stdio::piped()).spawn().unwrap();
-        // It says when it is ready, so a signal cannot arrive before its trap is set.
-        std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut [0u8; 1]).unwrap();
-        let pid = child.id();
-        let (ended, end) = std::sync::mpsc::channel();
-        std::thread::spawn(move || ended.send(child.wait().unwrap()));
-        (pid, end)
+    fn assert_not_stopped(home: &Path, answer: &Value, case: &str) {
+        assert_eq!((answer["ok"].as_bool(), answer["refused"].as_str()), (Some(false), Some("not_stopped")), "{case}: {answer}");
+        assert_eq!(state_of(home), "running", "{case}");
     }
 
-    #[cfg(target_os = "linux")]
-    fn alive(end: &std::sync::mpsc::Receiver<std::process::ExitStatus>) -> bool {
-        end.recv_timeout(std::time::Duration::from_millis(300)).is_err()
-    }
-
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_cancel_ends_only_the_process_the_job_recorded() {
         let dir = tempfile::tempdir().unwrap();
-        let (pid, end) = process("echo; exec sleep 30");
+        let mut process = Running::start(false);
+        let pid = process.0.id();
+        let record = job_process::record_of(pid);
+        assert_eq!(record.split(' ').count(), 2, "{record}");
         // Another start time: the number went to another process, so the job itself is over.
-        let request = running_job(dir.path(), &format!("{pid} 1"));
+        let request = running_job(dir.path(), Some(&format!("{pid} 1")));
         assert_eq!(job_cancel_op(dir.path(), &request)["ok"], true);
-        assert!(alive(&end), "a process that is not the job's was ended");
+        assert!(process.alive(), "a process that is not the job's was ended");
         assert_eq!(state_of(dir.path()), "cancelled");
         // No start time (an older pid file): nothing says the process is the job's.
-        let request = running_job(dir.path(), &pid.to_string());
-        let answer = job_cancel_op(dir.path(), &request);
-        assert_eq!((answer["ok"].as_bool(), answer["refused"].as_str()), (Some(false), Some("not_stopped")), "{answer}");
-        assert!(alive(&end), "an unidentified process was ended");
-        assert_eq!(state_of(dir.path()), "running");
-        let request = running_job(dir.path(), &format!("{pid} {}", start_of(pid)));
+        let request = running_job(dir.path(), Some(&pid.to_string()));
+        assert_not_stopped(dir.path(), &job_cancel_op(dir.path(), &request), "no start time");
+        assert!(process.alive(), "an unidentified process was ended");
+        let request = running_job(dir.path(), Some(&record));
         assert_eq!(job_cancel_op(dir.path(), &request)["ok"], true);
-        assert!(!alive(&end), "the job's process goes on");
+        assert!(!process.alive(), "the job's process goes on");
         assert_eq!(state_of(dir.path()), "cancelled");
     }
 
-    #[cfg(target_os = "linux")]
+    /// No record of the process, or none that can be read, says nothing of whether the job runs.
+    #[test]
+    fn a_cancel_without_a_readable_process_record_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut process = Running::start(false);
+        let pid = process.0.id();
+        let start = job_process::record_of(pid);
+        for text in [None, Some(String::new()), Some("job 1".into()), Some(format!("{pid} soon")), Some(format!("{start} 7")), Some("0 1".into())] {
+            let request = running_job(dir.path(), text.as_deref());
+            assert_not_stopped(dir.path(), &job_cancel_op(dir.path(), &request), &format!("{text:?}"));
+        }
+        assert!(process.alive());
+    }
+
     #[test]
     fn a_cancel_that_did_not_end_the_job_says_so() {
         let dir = tempfile::tempdir().unwrap();
-        let (pid, end) = process("trap '' TERM; echo; exec sleep 30");
-        let request = running_job(dir.path(), &format!("{pid} {}", start_of(pid)));
-        let answer = job_cancel_op(dir.path(), &request);
-        assert_eq!((answer["ok"].as_bool(), answer["refused"].as_str()), (Some(false), Some("not_stopped")), "{answer}");
-        assert_eq!(state_of(dir.path()), "running");
-        assert!(alive(&end));
-        unsafe {
-            let _ = libc::kill(pid as i32, libc::SIGKILL);
-        }
+        let mut process = Running::start(true);
+        let request = running_job(dir.path(), Some(&job_process::record_of(process.0.id())));
+        let answer = job_cancel_with(dir.path(), &request, job_process::tests::end_in_vain);
+        assert_not_stopped(dir.path(), &answer, "still running");
+        assert!(process.alive());
     }
 }

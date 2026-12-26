@@ -485,6 +485,7 @@
 /ragon-rs/web/src/admin/emergency.rs              @dreamference/security @dreamference/web
 /ragon-rs/web/src/admin/ratelimit.rs            @dreamference/web
 /ragon-rs/web/src/admin/native_runner.rs          @dreamference/web
+/ragon-rs/web/src/admin/job_process.rs            @dreamference/web
 /sidecars/voice/ARCHIVE.md                      @dreamference/web
 /sidecars/voice/checks/Cargo.toml               @dreamference/web
 /sidecars/voice/checks/admission.rs             @dreamference/web

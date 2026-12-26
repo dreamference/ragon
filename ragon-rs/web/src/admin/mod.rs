@@ -24,6 +24,7 @@ pub mod ask_pages;
 mod audit;
 pub mod emergency;
 pub mod hop;
+mod job_process;
 pub mod jobs;
 pub mod key_actions;
 pub mod keys;
