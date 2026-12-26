@@ -66,6 +66,7 @@
   "admin.shell.en.nameCheck": "Onaylamak için {node} yazın.",
   "admin.shell.en.disconnect": "{node} bağlantınız kesilecek. Düğüm geri geldiğinde sayfa yeniden bağlanır.",
   "admin.shell.en.failed": "Eylem tamamlanamadı.",
+  "admin.shell.en.noLinkAddress": "Bağlantı oluşturulmadı. Kişi bu bağlantıyla parola belirler; bu yüzden başka bir makineden HTTPS ile açılması gerekir, ancak bu düğümün böyle bir adresi yok. Admin'i düğümün HTTPS adresinde açın veya ağ için web sayfasını etkinleştirin, ardından yeniden deneyin.",
   "admin.shell.en.noJobs": "Bu düğüm için iş yok.",
   "admin.shell.en.running": "Çalışıyor",
   "admin.shell.en.cancelled": "İptal edildi",

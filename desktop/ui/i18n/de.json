@@ -66,6 +66,7 @@
   "admin.shell.en.nameCheck": "Gib {node} zur Bestätigung ein.",
   "admin.shell.en.disconnect": "Die Verbindung zu {node} wird getrennt. Die Seite verbindet sich neu, wenn der Knoten wieder erreichbar ist.",
   "admin.shell.en.failed": "Die Aktion konnte nicht abgeschlossen werden.",
+  "admin.shell.en.noLinkAddress": "Es wurde kein Link erstellt. Die Person legt darüber ein Passwort fest, daher muss er sich von einem anderen Rechner über HTTPS öffnen lassen, und dieser Knoten hat keine solche Adresse. Öffnen Sie Admin unter der HTTPS-Adresse des Knotens oder schalten Sie die Webseite für das Netzwerk ein und versuchen Sie es erneut.",
   "admin.shell.en.noJobs": "Keine Aufträge für diesen Knoten.",
   "admin.shell.en.running": "Läuft",
   "admin.shell.en.cancelled": "Abgebrochen",

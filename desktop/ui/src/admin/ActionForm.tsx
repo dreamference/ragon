@@ -76,6 +76,11 @@ export class StepUpRefused extends Error {
   constructor(readonly reason: Refusal) { super(en.failed); }
 }
 
+/** What a failed action says. The primary's own reason is worded here, in the admin's language. */
+export function failure(error: unknown): string {
+  return error instanceof AdminAnswerError && error.refused === "no_link_address" ? en.noLinkAddress : en.failed;
+}
+
 function refusal(error: unknown, exchange: boolean): Refusal | undefined {
   const answer = error instanceof AdminAnswerError ? error : undefined;
   // A plain-http page on a LAN address has no Web Crypto: the proof is never built, so say why instead of "try again".
@@ -513,7 +518,7 @@ function RunnableForm({ action, node, session, transport, openJob, unanchored, f
         setPending(request);
         return;
       }
-      setSummary(en.failed);
+      setSummary(failure(error));
       setNotDone(true);
     }
     finally { if (active.current) setBusy(false); }
