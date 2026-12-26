@@ -157,16 +157,23 @@ impl Service {
 #[test]
 fn the_back_listens_until_a_stop_and_starts_again() {
     let node = TestBox::new("back", &format!("echo '{{\"state\":\"loading\"}}'; echo '{{\"state\":\"listening\",\"port\":7611}}'; echo trouble >&2; {WAITS}"));
+    let mut instances = Vec::new();
     for times in 1..=2 {
         let service = node.start(1, None);
         node.wait_for("listening");
         let told = node.told().unwrap();
         let field = |name: &str| told.get(name).and_then(Value::as_str).unwrap().to_string();
+        instances.push(field("instance"));
         assert_eq!((told.get("half").and_then(Value::as_u64), field("manifest"), field("split")), (Some(1), "m1".into(), "24".into()));
         assert_eq!(service.stop(), 0);
         assert_eq!(node.state(), ("stopped".into(), String::new()));
+        let last = node.told().unwrap();
+        assert_eq!(last.get("instance").and_then(Value::as_str), instances.last().map(String::as_str), "one start, one instance");
         assert_eq!(node.read("heard"), "closed\n".repeat(times), "the engine ended by itself, its input closed");
     }
+    let own = format!("{}-", std::process::id());
+    assert!(instances.iter().all(|instance| instance.starts_with(&own) && instance.len() > own.len()), "{instances:?}");
+    assert_ne!(instances[0], instances[1], "each start has an instance of its own");
     let link = node.root.join(LINK);
     let line = format!(
         "1 --mode serve --stage 1 --stage-cuts 24 --manifest-sha256 m1 --ckpt /models/a half --listen :7611 --link-key {0}/link.key --link-peers {0}/link.peers\n",
