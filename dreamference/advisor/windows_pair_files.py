@@ -129,6 +129,16 @@ class WindowsPairFiles:
             return "", ""
         return (said, why) if kept or said == STOPPED else ("", "")
 
+    def forget_health(self) -> None:
+        """Empties what the service last said, while it does not run; it stays the service's file.
+
+        Raises:
+            OSError: The file could not be written.
+        """
+        path = self._manager.machine_path() / PAIR_FOLDER / STATE_NAME
+        if path.exists():
+            path.write_text("", encoding="utf-8")
+
     @staticmethod
     def _field(path: Path, name: str) -> str:
         try:
