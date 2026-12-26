@@ -42,7 +42,7 @@ mod rest;
 pub mod runtime;
 mod seams;
 mod telemetry_export;
-mod text;
+pub(crate) mod text;
 mod traces;
 pub mod warm_worker;
 mod wire_json;
@@ -288,12 +288,15 @@ fn shows_link(action: &str, inputs: &Value) -> bool {
 /// whose pages open without a sign-in: the one the admin's own page is on, or `lan`, this server's on
 /// its network. The internet page asks for a sign-in first, so it always gives way to `lan`. An admin at
 /// a loopback address without `lan` gets a link that is good on this machine only.
-fn invite_base_origin(headers: &HeaderMap, public: bool, front: bool, lan: Option<String>) -> Option<String> {
+///
+/// `proxied`: whether a proxy in front says that it was reached over HTTPS, None without one. The page is
+/// refused through a proxy that does not say so (invite.rs), so its address is not given out.
+fn invite_base_origin(headers: &HeaderMap, public: bool, front: bool, proxied: Option<bool>, lan: Option<String>) -> Option<String> {
     if public {
         return lan;
     }
     let origin = header_str(headers, header::ORIGIN).map(|origin| origin.trim().trim_end_matches('/')).unwrap_or_default();
-    if let Some(host) = origin.strip_prefix("https://").filter(|host| !loopback_host(host)) {
+    if let Some(host) = origin.strip_prefix("https://").filter(|host| proxied != Some(false) && !loopback_host(host)) {
         return Some(format!("https://{host}"));
     }
     if lan.is_some() {
@@ -303,7 +306,7 @@ fn invite_base_origin(headers: &HeaderMap, public: bool, front: bool, lan: Optio
     // The desktop app's own origin is no address: what it asks is in `Host`, behind an HTTPS `front` or here.
     let host = header_str(headers, header::HOST).map(|host| host.trim().trim_end_matches('/')).unwrap_or_default();
     let (scheme, host) = page.unwrap_or((if front { "https" } else { "http" }, host));
-    (!host.is_empty() && (loopback_host(host) || (page.is_none() && front))).then(|| format!("{scheme}://{host}"))
+    (!host.is_empty() && (loopback_host(host) || (page.is_none() && front && proxied == Some(true)))).then(|| format!("{scheme}://{host}"))
 }
 
 /// Whether a `Host` (with or without a port) names the machine it is read on.
@@ -734,6 +737,8 @@ pub(super) struct Caller {
     key_hash: String,
     client: &'static str,
     reach: Reach,
+    /// Whether the request's own connection was TLS.
+    tls: bool,
     /// Accounts are off: the node's own session, confirmed by the node's name.
     owner: bool,
     /// The screened words when the Ask Ragon box prepared the request (§18.2).
@@ -1246,7 +1251,7 @@ impl Admin {
 async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &str) -> Result<Caller, Response> {
     let refused = |caller: Option<(&str, &str, Option<&str>)>, why: &str| {
         if let Some((user_id, username, key)) = caller {
-            let who = Caller { user_id: user_id.to_string(), username: username.to_string(), key: key.map(str::to_string), key_hash: String::new(), client: client_kind(headers, key.is_some()), reach, owner: false, ask: None };
+            let who = Caller { user_id: user_id.to_string(), username: username.to_string(), key: key.map(str::to_string), key_hash: String::new(), client: client_kind(headers, key.is_some()), reach, tls: false, owner: false, ask: None };
             server.admin.write(&who, Record { node: "-", action: path, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {why}"), job: None });
         }
         not_found()
@@ -1263,7 +1268,7 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
         // No users and no roles: only someone at the node itself, with the node's own session.
         // The owner token file is no credential: a sandboxed command can read it.
         if reach == Reach::Node && server.owner_session(headers) {
-            return Ok(Caller { user_id: "owner".to_string(), username: "owner".to_string(), key: None, key_hash: String::new(), client: client_kind(headers, false), reach, owner: true, ask: None });
+            return Ok(Caller { user_id: "owner".to_string(), username: "owner".to_string(), key: None, key_hash: String::new(), client: client_kind(headers, false), reach, tls: false, owner: true, ask: None });
         }
         return Err(refused(None, "accounts off"));
     }
@@ -1304,7 +1309,7 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
     let key = profile.key_name.is_some();
     server.admin.parts().step_up.note_password(&profile.user_id, profile.has_password);
     let key_hash = if key { crate::auth::sha256_hex(token) } else { String::new() };
-    Ok(Caller { user_id: profile.user_id, username: profile.username, key: profile.key_name, key_hash, client: client_kind(headers, key), reach, owner: false, ask: None })
+    Ok(Caller { user_id: profile.user_id, username: profile.username, key: profile.key_name, key_hash, client: client_kind(headers, key), reach, tls: false, owner: false, ask: None })
 }
 
 /// The credential a rate-limit bucket belongs to: a key's hash, or the hash of the session's bearer token
@@ -1421,7 +1426,7 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
         return not_found();
     }
     let caller = match admit(&server, &head.headers, reach, audit_action).await {
-        Ok(caller) => caller,
+        Ok(caller) => Caller { tls: head.extensions.get::<crate::tls::Encrypted>().is_some_and(|connection| connection.0), ..caller },
         Err(hidden) => return hidden,
     };
     let (method, headers) = (head.method.clone(), head.headers.clone());
@@ -3581,9 +3586,18 @@ async fn run(
     // shown the link, so there is nothing to refuse for it.
     let shown_link = shows_link(&action, &inputs) && (submission.is_none() || caller.key.is_none());
     let front = server.public_host(header_str(headers, header::HOST));
-    let link_base = invite_base_origin(headers, caller.reach == Reach::Public, front, server.lan_https());
+    let public = caller.reach == Reach::Public;
+    let proxied = if caller.tls { None } else { server.proxied_over_https(headers) };
+    let link_base = invite_base_origin(headers, public, front, proxied, server.lan_https());
     if shown_link && link_base.is_none() {
-        return refuse(StatusCode::CONFLICT, text::NO_LINK_ADDRESS, "no link address", json!({ "refused": "no_link_address" }));
+        let key = if !public && proxied == Some(false) { text::NO_LINK_PROXY } else { server.no_lan_https() };
+        let code = match key {
+            text::NO_LINK_PROXY => "no_link_proxy",
+            text::NO_LINK_CERTIFICATE => "no_link_certificate",
+            text::NO_LINK_NAME => "no_link_name",
+            _ => "no_link_address",
+        };
+        return refuse(StatusCode::CONFLICT, key, "no link address", json!({ "refused": code }));
     }
     if legacy_checked.is_err() {
         return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "invalid_confirmation", json!({ "code": "invalid_confirmation" }));
@@ -4280,10 +4294,11 @@ mod tests {
             ("https://node.example.org", "node.example.org", true, true, lan, None),
         ] {
             let headers = from(&[(header::ORIGIN, origin), (header::HOST, host)]);
-            assert_eq!(invite_base_origin(&headers, public, front, Some(lan.to_string())).as_deref(), Some(with_lan), "{origin} {host}");
-            assert_eq!(invite_base_origin(&headers, public, front, None).as_deref(), without, "{origin} {host}");
+            let proxied = front.then_some(true);
+            assert_eq!(invite_base_origin(&headers, public, front, proxied, Some(lan.to_string())).as_deref(), Some(with_lan), "{origin} {host}");
+            assert_eq!(invite_base_origin(&headers, public, front, proxied, None).as_deref(), without, "{origin} {host}");
         }
-        assert_eq!(invite_base_origin(&HeaderMap::new(), false, false, None), None);
+        assert_eq!(invite_base_origin(&HeaderMap::new(), false, false, None, None), None);
     }
 
     #[test]
