@@ -789,6 +789,14 @@ jobs:
           ragon-admin cloud image \
             --base docker.io/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
           python -m pytest -q -rs tests/test_cloud_task_real.py
+      # Trackers #878, #879, #895, #3201, #3209, #3222 and #3231: the built client's own `cloud exec`,
+      # `status`, `diff` and `apply` against the loopback gates. Under the release gate none may skip.
+      - name: Cloud commands through the built client
+        env:
+          RAGON_RELEASE_GATE: "1"
+        run: |
+          python -m pip install pytest
+          python -m pytest -q -rs tests/test_ragon_cloud_attempts.py
       - name: Check app-server daemon lifecycle
         run: |
           python -m pip install pytest

@@ -543,6 +543,7 @@
 /scripts/search_eval/                             @dreamference/web
 /dreamference/chat/                             @dreamference/web
 /dreamference/chat/sidecar_http_server.py       @dreamference/web
+/dreamference/chat/sidecar_request_handler.py   @dreamference/web
 /dreamference/chat/api_sidecars.py              @dreamference/nodes
 /dreamference/chat/api_sidecar.py               @dreamference/nodes
 /dreamference/chat/embedding/                   @dreamference/nodes
@@ -564,6 +565,7 @@
 /ragon-rs/src/images.rs                          @dreamference/web
 
 /desktop/ui/src/admin/AdminPassword.test.tsx      @dreamference/desktop
+/desktop/ui/src/admin/pages/jobs/jobsEscape.test.tsx  @dreamference/desktop
 /desktop/ui/src/titletips.ts                     @dreamference/desktop
 /desktop/ui/src/titletips.test.ts                @dreamference/desktop
 /desktop/ui/src/ReviewPaneGit.test.tsx          @dreamference/desktop

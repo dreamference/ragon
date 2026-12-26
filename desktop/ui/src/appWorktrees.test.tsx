@@ -171,6 +171,14 @@ const archived = async (threadId: string) => {
 const longAgo = (folder: string, year: number) => fs.utimesSync(folder, new Date(Date.UTC(year, 0, 1)), new Date(Date.UTC(year, 0, 1)));
 
 describe("worktrees", { timeout: 120_000 }, () => {
+  it("finds an element by a title that is a Windows path (tracker #3794)", () => {
+    // On every system, so that a [title="..."] selector, which reads the backslashes as escapes, is not only seen on Windows.
+    const windowsPath = String.raw`C:\Users\user\0c4f\project`;
+    const button = host.appendChild(document.createElement("button"));
+    button.title = windowsPath;
+    expect(titled("button", windowsPath)).toBe(button);
+  });
+
   it("the project's New permanent worktree button makes a checkout that archiving and the clean-up leave alone (#3411)", async () => {
     await open(1);
     await click(host.querySelector(".project h2"));
