@@ -2010,3 +2010,41 @@ fn a_run_that_waits_behind_another_run_leaves_no_note() {
     assert!(inbox_reasons(&rig).is_empty());
     assert_eq!(rig.tick(T0 + HOUR + 40 * MIN).skipped[0].1, "node busy");
 }
+
+/// A file where the run records go: every `save_run` fails until [`unblock`] takes it away.
+fn block(rig: &Rig) {
+    let runs = rig.store.runs_dir("watch");
+    let _ = std::fs::remove_dir_all(&runs);
+    std::fs::create_dir_all(runs.parent().unwrap()).unwrap();
+    std::fs::write(&runs, "in the way").unwrap();
+}
+
+fn unblock(rig: &Rig) {
+    std::fs::remove_file(rig.store.runs_dir("watch")).unwrap();
+}
+
+// Bug #2682: a store that fails for a moment loses neither a due run nor a queued one.
+#[test]
+fn a_due_run_whose_record_cannot_be_written_starts_on_the_next_tick() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    block(&rig);
+    let _ = rig.scheduler.tick(&mut rig.machine, &rig.control, T0 + HOUR + 30_000);
+    assert!(rig.machine.started.is_empty());
+    unblock(&rig);
+    rig.tick(T0 + HOUR + 40_000);
+    assert_eq!(rig.machine.started.len(), 1);
+    assert_eq!(rig.records()[0].scheduled_at_ms, T0 + HOUR);
+}
+
+#[test]
+fn a_missed_record_that_cannot_be_written_is_written_on_the_next_tick_and_the_catch_up_runs() {
+    let mut rig = rig(HOURLY);
+    rig.tick(T0 + 10 * MIN);
+    block(&rig);
+    let _ = rig.scheduler.tick(&mut rig.machine, &rig.control, T0 + 5 * HOUR + 30 * MIN);
+    unblock(&rig);
+    rig.tick(T0 + 5 * HOUR + 30 * MIN + 10_000);
+    assert_eq!(rig.machine.started.len(), 1);
+    assert_eq!(rig.count(RunState::Missed), 4);
+}
