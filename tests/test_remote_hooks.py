@@ -635,6 +635,8 @@ NESTED = {
     "without-its-content": {k: v for k, v in SAVED.items() if k != "content"},
     "content-a-number": {**SAVED, "content": 7},
     "data-a-string": {**SAVED_CAA, "data": "odd"},
+    "data-flags-alone": {**SAVED_CAA, "data": {"flags": 0}},
+    "data-without-its-value": {**SAVED_CAA, "data": {"flags": 0, "tag": "issue"}},
     "empty": {},
 }
 # What each cleanup record says: closed (or never opened), open, or nothing that can be trusted.
@@ -879,6 +881,9 @@ UNUSABLE = {
     "without-the-box": json.dumps({"hooks_name": HOOKS}),
     "box-a-list": json.dumps({"dns_name": [BOX]}),
     "a-folder": None,
+    **{
+        f"extra-{t}": f'{{"dns_name": "{BOX}", "x": {t}}}' for t in ("NaN", "Infinity", "-Infinity")
+    },
 }
 # Every command that reads the record, and what it answers without one.
 RECORD_COMMANDS = {
@@ -1013,28 +1018,38 @@ def test_setup_never_takes_a_malformed_cleanup_record_for_none(setup_world, caps
             assert "remote hooks off" in out and _record() == before and setup_world.boxes == {}
 
 
+@pytest.mark.parametrize("name", ["no-name", "name"])
 @pytest.mark.parametrize("cleanup", CLEANUPS)
 def test_a_switch_to_another_box_never_drops_a_malformed_cleanup_record(
-    setup_world, capsys, cleanup
+    setup_world, capsys, name, cleanup
 ):
-    """#4144: it was read as absent, and the new record was written without it."""
-    RemoteSettings.write(_shape(ABSENT, CLEANUPS[cleanup][0]))
-    whole = CLEANUPS[cleanup][1] != "malformed" or cleanup.startswith("state-")
+    """#4144: it was read as absent, or its odd `active` was written over; the switch then went on."""
+    RemoteSettings.write(_shape(NAMES[name], CLEANUPS[cleanup][0]))
+    before, whole = _record(), CLEANUPS[cleanup][1] != "malformed"
     assert RemoteAccess.setup(OTHER_BOX, yes=True) == (0 if whole else 1)
     assert (OTHER_BOX in setup_world.boxes) is whole
-    assert ("hooks_cleanup" in _record()) is not whole
-    assert ("malformed" in capsys.readouterr().out) is not whole
+    out = capsys.readouterr().out
+    assert ("malformed" in out) is not whole and ("remote hooks off" in out) is not whole
+    if whole:
+        assert "hooks_cleanup" not in _record()
+    else:
+        assert _record() == before and setup_world.events == []
 
 
+@pytest.mark.parametrize("name", ["no-name", "name"])
 @pytest.mark.parametrize("cleanup", CLEANUPS)
-def test_remove_says_a_malformed_cleanup_record(setup_world, removals, capsys, cleanup):
-    """#4144: the box and the tunnel go all the same, but nothing calls that a whole removal."""
-    RemoteSettings.write(_shape(ABSENT, CLEANUPS[cleanup][0]))
-    whole = CLEANUPS[cleanup][1] != "malformed" or cleanup.startswith("state-")
+def test_remove_says_a_malformed_cleanup_record(setup_world, removals, capsys, name, cleanup):
+    """#4144: nothing goes, or `hooks off`, which it names, would find no box to close."""
+    RemoteSettings.write(_shape(NAMES[name], CLEANUPS[cleanup][0]))
+    before, whole = _record(), CLEANUPS[cleanup][1] != "malformed"
     assert RemoteAccess.remove(yes=True) == (0 if whole else 1)
     out = capsys.readouterr().out
     assert ("malformed" in out) is not whole and ("✅ The box" in out) is whole
-    assert removals == ["remove", "remove"], "the box, then the tunnel"
+    if whole:
+        assert removals == ["remove", "remove"], "the box, then the tunnel"
+    else:
+        assert removals == [] and _record() == before and setup_world.events == []
+        assert "remote hooks off" in out
 
 
 @pytest.mark.parametrize("staging", [False, True])
@@ -1755,7 +1770,9 @@ def test_a_certificate_command_never_brings_back_a_hooks_name_closed_meanwhile(
 @pytest.fixture
 def dropped(world):
     """An open hooks name whose cleanup record a 0.9.11 `remote setup` left out."""
-    world.add({"type": "CAA", "name": HOOKS, "content": '0 iodef "mailto:a@example.org"'})
+    data = {"flags": 0, "tag": "iodef", "value": "mailto:a@example.org"}
+    content = '0 iodef "mailto:a@example.org"'  # the provider's own rendering of the data
+    world.add({"type": "CAA", "name": HOOKS, "content": content, "data": data})
     assert RemoteHooks.on() == 0
     RemoteSettings.write({k: v for k, v in _record().items() if k != "hooks_cleanup"})
     return world
