@@ -101,7 +101,7 @@ pub use seams::Runner;
 pub use seams::StepUp;
 pub use seams::StepUpFail;
 
-use crate::policy::AdminLists;
+use crate::policy::{AdminCatalogue, AdminLists};
 use crate::server::Server;
 use crate::server::header_str;
 use crate::web_login;
@@ -179,6 +179,33 @@ fn authoritative_primary(fleet: &dyn Fleet) -> Option<String> {
 fn picker_choice_ok(value: &str) -> bool {
     (1..=256).contains(&value.chars().count())
         && !value.chars().any(|ch| matches!(ch as u32, 0x00..=0x1f | 0x7f..=0x9f))
+}
+
+/// The node's own lists for the picked values of a request that carry a `/`: the catalogue passes
+/// such a value only when its list holds exactly it. Every other value needs no list here (the
+/// node checks it), and a list that does not come leaves the value refused.
+async fn lists_for_slashes(catalogue: &AdminCatalogue, parts: &Parts, node: &str, action: &str, inputs: &Value) -> AdminLists {
+    let mut lists = AdminLists::new();
+    let (Some(entry), Some(inputs)) = (catalogue.actions().get(action), inputs.as_object()) else { return lists };
+    if !parts.fleet.nodes().iter().any(|known| known.id == node) {
+        return lists;
+    }
+    for (field, value) in inputs {
+        let slashed = |item: &Value| item.as_str().is_some_and(|text| text.contains('/'));
+        if !slashed(value) && !value.as_array().is_some_and(|items| items.iter().any(slashed)) {
+            continue;
+        }
+        let kind = entry["inputs"][field].as_str().unwrap_or_default().trim_end_matches('?');
+        let Some(list) = kind.strip_prefix("list:").unwrap_or(kind).strip_prefix("pick:") else { continue };
+        // The web server answers these itself, and no value of theirs has a `/`.
+        if matches!(list, "node.list" | "cert.list" | "admin.keys") || is_accounts_pick(list) || lists.contains_key(list) {
+            continue;
+        }
+        if let Some(items) = parts.runner.choices(node.to_string(), list.to_string()).await {
+            lists.insert(list.to_string(), items.into_iter().filter(|item| picker_choice_ok(item)).collect());
+        }
+    }
+    lists
 }
 
 fn valid_pick_item(value: &str) -> bool {
@@ -3231,7 +3258,8 @@ async fn run(
         message.remove("confirm");
     }
     message.insert("type".to_string(), json!("admin/run"));
-    let lists = AdminLists::new();
+    let named = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or_default();
+    let lists = lists_for_slashes(catalogue, &parts, named("node"), named("action"), body.get("inputs").unwrap_or(&Value::Null)).await;
     if let Err(why) = catalogue.vet_message(&Value::Object(message), &lists) {
         return bad("admin/run", "invalid_message", &why);
     }

@@ -75,6 +75,7 @@ TEXT: Final[dict[str, str]] = {
     "done": "Done.",
     "secret_output": "This action prints a secret; it comes with the one-time result work.",
     "argv_secret": "`{field}` would reach the engine's argument list; it comes with a safer hand-over.",
+    "no_folder": "The folder picked for `{field}` is no longer on this node.",
     "no_list": "`{field}` has no list this node can check it against yet.",
     "not_choice": "`{field}` is not one of the choices.",
     "unplaceable": "`{field}` cannot be placed on this command.",
@@ -246,6 +247,7 @@ AUDIT_EGRESS: Final[str] = "audit.egress"
 ALWAYS_ON: Final[dict[str, tuple[str, ...]]] = {
     AUDIT_EGRESS: ("json",),
     "node.remove": ("yes",),
+    "matrix.remove": ("yes",),
 }
 AUDIT_SURFACE_FIELD: Final[str] = "surface"
 COMPAT_FIELD: Final[str] = "compat"
@@ -874,6 +876,7 @@ class AdminRunner:
             option = cls._option(parser, cls._dest(action, field))
             if option is None:
                 raise AdminRefusalError(f"`{action}`: {cls._text('not_wired')} (`{field}`)")
+            value = cls._picked(action, field, value)
             if value is False and option.nargs != 0 and OFF not in (option.choices or ()):
                 continue  # an unset switch on an option that takes a value keeps its default
             setattr(namespace, option.dest, cls._coerce(option, value, action, field))
@@ -882,6 +885,26 @@ class AdminRunner:
             needed = item.required if item.option_strings else item.nargs in (None, "+")
             if needed and item.dest not in given and not isinstance(item, argparse._HelpAction):
                 raise AdminRefusalError(f"`{action}`: {cls._text('not_wired')} (`{item.dest}`)")
+
+    @classmethod
+    def _picked(cls, action: str, field: str, value: object) -> object:
+        """What the command takes for a value whose list shows a name in its place.
+
+        Raises:
+            AdminRefusalError: The picked folder is not there any more.
+        """
+        if (action, field) == ("index", "dir") and isinstance(value, str):
+            from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
+
+            folder = AdminClusterIndexActions.index_folder(value)
+            if folder is None:
+                raise AdminRefusalError(f"`{action}`: {cls._text('no_folder', field=field)}")
+            return str(folder)
+        if (action, field) == ("node.power-config.plug", "host"):
+            from dreamference.node.node_power_settings import NodePowerSettings
+
+            return NodePowerSettings.load()["plugs"].get(str(value), {}).get("host", value)
+        return value
 
     @classmethod
     def _fill_lists(
@@ -1131,7 +1154,7 @@ class AdminRunner:
             section = catalogue.load_catalogue()
             if action not in section["actions"]:
                 return cls._unlisted(action, inputs, op)
-            picker_lists = cls._picker_lists(action, lists)
+            picker_lists = cls._picker_lists(action, lists, inputs)
             try:
                 catalogue.vet_action_inputs(action, inputs, picker_lists, section)
             except AdminRefusalError as error:
@@ -1314,8 +1337,18 @@ class AdminRunner:
             return busy or cls._execute(action, inputs, spec)
 
     @classmethod
-    def _picker_lists(cls, action: str, lists: Mapping[str, Any] | None) -> dict[str, Any]:
-        """Builds the picker lists for an action, adding local defaults when absent."""
+    def _picker_lists(
+        cls,
+        action: str,
+        lists: Mapping[str, Any] | None,
+        inputs: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Builds the picker lists for an action, adding local defaults when absent.
+
+        A request brings no lists, so each picked field in `inputs` is checked against the list
+        that this node offers for it now. A list that cannot be read stays absent, and the pick is
+        refused.
+        """
         resolved = (
             {**AdminBackups().lists(), **dict(lists or {})}
             if action.startswith(BACKUP_PREFIX)
@@ -1360,7 +1393,22 @@ class AdminRunner:
             for key, items in cls._swe_bench_lists().items():
                 resolved.setdefault(key, items)
         cls._apply_cluster_index_lists(action, lists, resolved)
+        if lists is None and inputs:
+            cls._offer_lists(action, inputs, resolved)
         return resolved
+
+    @staticmethod
+    def _offer_lists(action: str, inputs: Mapping[str, Any], resolved: dict[str, Any]) -> None:
+        """Adds this node's own list for each picked field that has none yet."""
+        spec = catalogue.load_catalogue()["actions"][action]["inputs"]
+        kinds = (str(spec.get(field, "")) for field in inputs)
+        names = {kind.split(PICK, 1)[1].rstrip("?") for kind in kinds if PICK in kind}
+        for name in sorted(names - resolved.keys()):
+            offered = None
+            with contextlib.suppress(Exception), contextlib.redirect_stdout(sys.stderr):
+                offered = AdminLocalReads.offered(name)
+            if offered is not None:
+                resolved[name] = offered
 
     @staticmethod
     def _record_changing(record: Mapping[str, Any]) -> bool:
@@ -1512,7 +1560,7 @@ class AdminRunner:
             return cls._refused(cls._text("not_long"), refused="not_long")
         if effective["root"] != NO_ROOT and action != HOST_SETUP:
             return cls._refused(cls._text("root_unavailable"), refused="root_unavailable")
-        picker_lists = cls._picker_lists(action, lists)
+        picker_lists = cls._picker_lists(action, lists, inputs)
         try:
             catalogue.vet_action_inputs(action, inputs, picker_lists, section)
         except AdminRefusalError as error:
