@@ -880,6 +880,8 @@
 /dreamference/accounts/                          @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_parallel_server.py        @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_enterprise_enforcement.py  @dreamference/nodes @dreamference/security
+/dreamference/accounts/accounts_scim.py                       @dreamference/nodes @dreamference/security
+/dreamference/accounts/accounts_scim_store.py                 @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_enterprise_preview.py      @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_enterprise_mode_change.py  @dreamference/nodes @dreamference/security
 /dreamference/accounts/accounts_enterprise_mode_admin.py   @dreamference/nodes @dreamference/security

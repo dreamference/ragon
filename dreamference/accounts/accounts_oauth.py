@@ -59,6 +59,8 @@ from dreamference.accounts.accounts_remote_policy import (
     UPDATE_PATH,
     AccountsRemotePolicy,
 )
+from dreamference.accounts.accounts_scim import ROOT as SCIM_ROOT
+from dreamference.accounts.accounts_scim import AccountsScim
 from dreamference.accounts.accounts_source import (
     LOCAL_HEADER,
     LOCAL_MARK,
@@ -281,6 +283,7 @@ class AccountsOauth:
             step_up=self.step_up,
         )
         self.enterprise.limiter = EnterpriseRate(self.limiter)
+        self.scim = AccountsScim(self.enterprise.state)
         self.routes[FIRST_PATH] = ((POST,), self.enterprise_route(self.enterprise.first_route))
         self.home = AccountsEnterpriseHome(self.enterprise, self.device)
         self.routes[HOME_START_PATH] = ((POST,), self.enterprise_route(self.home.start_route))
@@ -426,14 +429,17 @@ class AccountsOauth:
         Returns:
             Answer: Status, extra headers and the JSON body.
         """
-        route = urllib.parse.urlsplit(path).path.rstrip("/") or "/"
+        target = urllib.parse.urlsplit(path)
+        route = target.path.rstrip("/") or "/"
+        if route == SCIM_ROOT or route.startswith(SCIM_ROOT + "/"):
+            return self.scim.handle(method, target, headers.get("authorization", ""), body)
         if self.query_has_secret(path):
             return self.unauthorized()
         # Pseudo-headers (as HTTP/2 has them, so no real header collides) carry what a route needs.
         headers = {
             **headers,
             ":method": method,
-            ":query": urllib.parse.urlsplit(path).query,
+            ":query": target.query,
             ":path": route,
         }
         headers[":source"] = AccountsSource.of(headers, self.limits.member_key)
@@ -446,9 +452,11 @@ class AccountsOauth:
             )
         if route == ME_PATH or route.startswith(ME_PATH + "/"):
             return self.me(method, route, headers, body)
-        if AccountsPluginMirror.handles(route):
-            return self.plugins.handle(method, route, headers)
-        return self.api_error(404, "unknown_url", f"Unknown path {route}.")
+        return (
+            self.plugins.handle(method, route, headers)
+            if AccountsPluginMirror.handles(route)
+            else self.api_error(404, "unknown_url", f"Unknown path {route}.")
+        )
 
     def _answer_fixed(
         self,
