@@ -31,14 +31,17 @@ GUARDED_CONTAINER: Final[re.Pattern[str]] = re.compile(
 )
 UNGUARDED: Final[str] = (
     "⚠️  The running model server has no memory guard, at the latest from the guard's next start: "
-    "{why}. If memory runs out then, this machine can freeze. To guard it again, run "
-    "`{command}`, which restarts the server."
+    "{why}. If memory runs out then, this machine can freeze. To guard it again, first see with "
+    "`docker ps -a --filter name={name}` whether that container is your model server. If it is not, "
+    "give it another name with `docker rename {name} other-name`, and stop the model server under the "
+    "name it has now. Only then run `{command}`: it removes the container '{name}' and starts the "
+    "model server with its guard."
 )
 NO_RECORD: Final[str] = (
     "there is no usable record of the container '{name}', as after a start by an older version"
 )
 NOT_RECORDED: Final[str] = (
-    "'{name}' is not the container that the last `ragon-admin server start` made"
+    "'{name}' is not the container that the last server start made ({recorded:.12})"
 )
 
 
@@ -161,9 +164,11 @@ class PsiGuardUnit:
 
         The guard acts only on the container whose ID the server start wrote down, and a start by an
         older version wrote none (tracker #4260). Docker's answer about the name is only compared.
+        The start that repairs it removes whatever container has the name, and nothing here can tell
+        whose that is, so the line has the operator look first (tracker #4389).
 
         Returns:
-            str | None: One line with the command that repairs it; None if there is nothing to tell.
+            str | None: One line with the commands that repair it; None if there is nothing to tell.
         """
         # Not at the top, for the reason given in start_server.
         from dreamference.vllm_server.psi_watchdog import read_memory_pressure_full
@@ -175,12 +180,12 @@ class PsiGuardUnit:
         if recorded is None:
             why = NO_RECORD.format(name=name)
         elif cls._running_id(name) not in (None, recorded):
-            why = NOT_RECORDED.format(name=name)
+            why = NOT_RECORDED.format(name=name, recorded=recorded)
         else:
             return None
         port = name.rpartition("-")[2]
         other = f" --port {port}" if port.isdecimal() and int(port) != DEFAULT_MODEL_PORT else ""
-        return UNGUARDED.format(why=why, command=f"ragon-admin server start{other}")
+        return UNGUARDED.format(why=why, name=name, command=f"ragon-admin server start{other}")
 
     @classmethod
     def tell(cls) -> None:

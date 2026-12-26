@@ -416,7 +416,8 @@ class MemoryPressureWatchdog:
         return (
             f"there is no usable record of the container that the server start made as "
             f"'{self.container_name}' ({ContainerRecord.path(self.container_name)}), as after a start by "
-            f"an older version or by hand; `ragon-admin server start` writes one"
+            f"an older version or by hand; `ragon-admin server guard` says what to look at before "
+            f"`ragon-admin server start` writes one"
         )
 
     def _note(self, line: str) -> bool:
