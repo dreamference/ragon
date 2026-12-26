@@ -8,7 +8,7 @@ import { spawn, spawnSync, type ChildProcessWithoutNullStreams, type ExecFileExc
 import readline from "node:readline";
 import { StringDecoder } from "node:string_decoder";
 
-import { lead, type Outcome } from "./leader";
+import { lead, NOT_HELD, type Outcome } from "./leader";
 
 /** How to start the file: the desktop app wraps a `.cmd` for Windows; the default runs it as it is. */
 export type Launcher = (file: string, args: string[]) => { file: string; args: string[]; shell: boolean };
@@ -95,15 +95,14 @@ export interface TimedOptions {
  * holds its output. Node's own `timeout` ends only the first process, and waits for the others.
  * A run past the limit always answers with an error that has `killed` set; a run that ends in time leaves
  * what it started alone. A program that left the group (`setsid`) or had a service start another is not
- * reached. Where Windows will not hold the program in a job, only a launcher that still runs is ended,
- * with what is below it: what an ended one left cannot be told from another's.
+ * reached. Where Windows will not hold the program in a job, it is not started: the error has the code
+ * `ERR_NOT_HELD` and says what to do. Nothing is ever started a second time.
  */
 export function execTimed(
   file: string,
   args: readonly string[],
   options: TimedOptions,
   callback: (error: ExecFileException | null, stdout: string, stderr: string) => void,
-  killTree?: (pid: number) => boolean,
 ): void {
   const { timeout, maxBuffer = 1 << 20, stdin = "pipe", shell, windowsHide, cwd, env } = options;
   const out = { stdout: "", stderr: "" };
@@ -129,61 +128,60 @@ export function execTimed(
   };
   const timer = setTimeout(() => giveUp(Object.assign(new Error(`no answer within ${timeout} ms`), { killed: true })), timeout);
   const notStarted = (code: string) => answer(Object.assign(new Error(`spawn ${file} ${code}`), { code, syscall: `spawn ${file}`, path: file }));
-  const ended = ({ code, signal, failed }: Outcome) => {
+  const notHeld = (message: string) => answer(Object.assign(new Error(message), { code: "ERR_NOT_HELD", path: file }));
+  const ended = ({ code, signal, failed, unheld }: Outcome) => {
+    if (unheld) return notHeld(unheld);
     if (failed) return notStarted(failed);
     if (code === 0 && signal === null) return answer(null);
     const command = [file, ...args].join(" ");
     answer(Object.assign(new Error(`Command failed: ${command}\n${out.stderr}`), { cmd: command, code: code ?? undefined, signal: signal ?? undefined, killed: false }));
   };
 
-  const start = (held: boolean) => {
-    const led = held ? lead(file, args, { shell, windowsHide, cwd, env, stdin }) : null;
-    if (held && !led) return void setImmediate(notStarted, "ENOENT");
-    const child = led?.child ?? spawn(file, args, { shell, windowsHide, cwd, env, stdio: [stdin, "pipe", "pipe"] });
-    const outputs = led ?? { stdout: child.stdout!, stderr: child.stderr! };
-    running = true;
-    endAll = () => {
-      if (led) led.end();
-      else if (child.exitCode === null && child.signalCode === null) endChild(child, true, killTree);
-      // As Node does at its own limit: nothing that still holds a pipe delays the answer.
-      outputs.stdout.destroy();
-      outputs.stderr.destroy();
-    };
-    let open = 2;
-    for (const name of ["stdout", "stderr"] as const) {
-      let bytes = 0;
-      outputs[name].setEncoding("utf8").on("data", (chunk: string) => {
-        const room = maxBuffer - bytes;
-        bytes += Buffer.byteLength(chunk);
-        if (bytes <= maxBuffer) return void (out[name] += chunk);
-        // Without the part of a character that the cut leaves.
-        out[name] += new StringDecoder("utf8").write(Buffer.from(chunk).subarray(0, room));
-        giveUp(Object.assign(new RangeError(`${name} maxBuffer length exceeded`), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }));
-      }).on("end", () => {
-        if (--open === 0 && !failure) led?.release();
-      });
-    }
-    let unheld = false;
-    child.once("error", (error: ExecFileException) => {
-      running = false;
-      if (failure) return answer(failure);
-      // The program is known to be there: it is the leader that Windows does not start.
-      if (led && process.platform === "win32") {
-        unheld = true;
-        return start(false);
-      }
-      answer(error);
-    });
-    child.once("close", (code, signal) => {
-      if (unheld) return;
-      running = false;
-      if (failure) return answer(failure);
-      const outcome = led ? led.outcome(code, signal) : { code, signal };
-      if (outcome.unheld) start(false);
-      else ended(outcome);
-    });
+  const windows = process.platform === "win32";
+  let led: ReturnType<typeof lead>;
+  try {
+    led = lead(file, args, { shell, windowsHide, cwd, env, stdin });
+  } catch (error) {
+    // Node throws where the system's refusal has no name of its own, such as a policy's.
+    const refused = windows && (error as NodeJS.ErrnoException).code !== "ERR_INVALID_ARG_VALUE";
+    return void setImmediate(() => (refused ? notHeld(NOT_HELD) : answer(error as ExecFileException)));
+  }
+  if (!led) return void setImmediate(notStarted, "ENOENT");
+  const { child, release, end, outcome } = led;
+  const outputs = { stdout: led.stdout, stderr: led.stderr };
+  running = true;
+  endAll = () => {
+    end();
+    // As Node does at its own limit: nothing that still holds a pipe delays the answer.
+    outputs.stdout.destroy();
+    outputs.stderr.destroy();
   };
-  start(true);
+  let open = 2;
+  for (const name of ["stdout", "stderr"] as const) {
+    let bytes = 0;
+    outputs[name].setEncoding("utf8").on("data", (chunk: string) => {
+      const room = maxBuffer - bytes;
+      bytes += Buffer.byteLength(chunk);
+      if (bytes <= maxBuffer) return void (out[name] += chunk);
+      // Without the part of a character that the cut leaves.
+      out[name] += new StringDecoder("utf8").write(Buffer.from(chunk).subarray(0, room));
+      giveUp(Object.assign(new RangeError(`${name} maxBuffer length exceeded`), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }));
+    }).on("end", () => {
+      if (--open === 0 && !failure) release();
+    });
+  }
+  child.once("error", (error: ExecFileException) => {
+    running = false;
+    if (failure) return answer(failure);
+    // The program is known to be there: it is the leader that Windows does not start.
+    if (windows) return notHeld(NOT_HELD);
+    answer(error);
+  });
+  child.once("close", (code, signal) => {
+    running = false;
+    if (failure) return answer(failure);
+    ended(outcome(code, signal));
+  });
 }
 
 export class ChildProcess {

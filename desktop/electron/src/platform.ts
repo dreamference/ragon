@@ -31,10 +31,14 @@ export function pathKey(place: string, platform: NodeJS.Platform = process.platf
   return windows(platform) ? real.toLowerCase() : real;
 }
 
-/** One argument quoted for cmd.exe, for running a `.cmd`/`.bat` file (Node runs those only through a shell). */
+/**
+ * One argument quoted for cmd.exe, for running a `.cmd`/`.bat` file (Node runs those only through a shell).
+ * cmd.exe puts in the value of `%NAME%` between quotes too, and has no sign that prevents it: each `%` is
+ * followed by an empty part of `%cd%`, so that no name stands between two of them (as Rust's library does).
+ */
 function quoteForCmd(arg: string): string {
   if (/^[\w./:=@,+-]+$/.test(arg)) return arg;
-  return `"${arg.replace(/"/g, '""')}"`;
+  return `"${arg.replace(/"/g, '""').replace(/%/g, "%%cd:~,%")}"`;
 }
 
 /**

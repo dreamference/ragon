@@ -259,6 +259,8 @@ export interface FindRagonOptions {
  * The `ragon` executable: `$RAGON_BIN`, then the one bundled beside the app (`resourcesPath`,
  * then the unpacked asar), then (unless `options.bundledOnly`) `ragon` on PATH, then `~/.local/bin/ragon`.
  * Never a bare `codex`: the launcher is what brings Ragon's model server, prompt and home (§4.3).
+ * The answer is an absolute path, also for a relative setting: it is run in other folders than this
+ * process's. A relative PATH entry names no folder of its own and is passed over, as in `programOnPath`.
  */
 export function findRagon(
   resourcesPath: string | null,
@@ -267,37 +269,38 @@ export function findRagon(
   options: FindRagonOptions = {},
 ): string | null {
   if (env.RAGON_BIN) {
-    if (isFile(env.RAGON_BIN)) return env.RAGON_BIN;
+    const chosen = path.resolve(env.RAGON_BIN);
+    if (isFile(chosen)) return chosen;
     if (options.bundledOnly) return null;
   }
   // On Windows `ragon.exe`, and where install.ps1 puts it rather than ~/.local/bin (DESKTOP_PARITY Phase 3 item 12).
   const windows = platform === "win32";
   const name = windows ? "ragon.exe" : "ragon";
   if (resourcesPath) {
-    for (const candidate of [path.join(resourcesPath, name), path.join(resourcesPath, "app.asar.unpacked", name)]) {
+    for (const candidate of [path.resolve(resourcesPath, name), path.resolve(resourcesPath, "app.asar.unpacked", name)]) {
       if (isFile(candidate)) return candidate;
     }
   }
   if (options.bundledOnly) return null;
-  for (const dir of (env.PATH ?? env.Path ?? "").split(windows ? ";" : path.delimiter).filter(Boolean)) {
-    const candidate = path.join(dir, name);
+  for (const dir of (env.PATH ?? env.Path ?? "").split(windows ? ";" : path.delimiter).filter((folder) => path.isAbsolute(folder))) {
+    const candidate = path.resolve(dir, name);
     if (isFile(candidate)) return candidate;
   }
   const local = windows
     ? (env.RAGON_INSTALL_DIR || (env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, "Programs", "Ragon", "bin") : null))
     : env.HOME ? path.join(env.HOME, ".local", "bin") : null;
-  return local && isFile(path.join(local, name)) ? path.join(local, name) : null;
+  return local && isFile(path.resolve(local, name)) ? path.resolve(local, name) : null;
 }
 
 /**
  * `ragon-admin` for the Scheduled view: `$RAGON_ADMIN`, then `onPath` (PATH), then
  * `~/.local/bin/ragon-admin`: an app opened from `ragon.desktop` or the Start Menu carries no shell
- * PATH, so the installer's own directory is looked in as `findRagon` does.
+ * PATH, so the installer's own directory is looked in as `findRagon` does. Absolute, as there.
  */
 export function findAdminTool(env: NodeJS.ProcessEnv, onPath: (name: string) => string | null): string | null {
-  if (env.RAGON_ADMIN) return env.RAGON_ADMIN;
+  if (env.RAGON_ADMIN) return path.resolve(env.RAGON_ADMIN);
   const found = onPath("ragon-admin");
-  if (found) return found;
-  const local = env.HOME ? path.join(env.HOME, ".local", "bin", "ragon-admin") : null;
+  if (found) return path.resolve(found);
+  const local = env.HOME ? path.resolve(env.HOME, ".local", "bin", "ragon-admin") : null;
   return local && isFile(local) ? local : null;
 }

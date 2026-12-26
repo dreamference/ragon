@@ -73,7 +73,7 @@ async function run(ragon: string, folder: string, args: string[], env: NodeJS.Pr
     const started = command(ragon, args);
     execTimed(started.file, started.args, { cwd: folder, env, timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
       const said = String(stderr).trim() || String(stdout).trim();
-      if (error) return reject(new Error(said.split("\n")[0] || "Undo did not work"));
+      if (error) return reject(new Error(said.split("\n")[0] || (error.code as unknown === "ERR_NOT_HELD" ? error.message : "Undo did not work")));
       resolve(String(stdout));
     });
   });

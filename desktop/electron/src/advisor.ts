@@ -42,7 +42,8 @@ export const run: AdviseRunner = (ragon, args, { cwd, thread }, limitMs) =>
       (error, stdout, stderr) => {
         const killed = error !== null && (error as { killed?: boolean }).killed === true;
         const code = error === null ? 0 : typeof (error as { code?: unknown }).code === "number" && !killed ? ((error as { code: number }).code) : null;
-        resolve({ stdout: String(stdout), stderr: String(stderr), status: code, timedOut: killed });
+        const notHeld = (error as { code?: unknown } | null)?.code === "ERR_NOT_HELD";
+        resolve({ stdout: String(stdout), stderr: notHeld ? error!.message : String(stderr), status: code, timedOut: killed });
       },
     );
   });

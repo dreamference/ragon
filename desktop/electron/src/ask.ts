@@ -405,7 +405,7 @@ export function ideVersionCheckEnabled(codexHome: string): boolean {
  * The system prompt a session under `name` receives: `ragon prompt show <name> --composed`, run in
  * the Ask root with the app-server's own environment, as `ragon web` runs it.
  */
-export function composePrompt(ragon: string, name: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs = COMPOSE_TIMEOUT_MS, killTree?: (pid: number) => boolean): Promise<string> {
+export function composePrompt(ragon: string, name: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs = COMPOSE_TIMEOUT_MS): Promise<string> {
   privateDir(cwd);
   return new Promise((resolve, reject) => {
     const run = command(ragon, ["prompt", "show", name, "--composed"]);
@@ -415,7 +415,7 @@ export function composePrompt(ragon: string, name: string, cwd: string, env: Nod
       else if (typeof error?.code === "string") reject(new Error(`could not run ${ragon}: ${error.message}`));
       else if (error || stdout.trim() === "") reject(new Error(`the ${name} prompt could not be composed: ${stderr.trim()}`));
       else resolve(stdout);
-    }, killTree);
+    });
   });
 }
 

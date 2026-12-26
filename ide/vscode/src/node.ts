@@ -83,21 +83,24 @@ export function findRagon(input: FinderInput = {}): Found | null {
   const isFile = input.isFile ?? ((candidate) => runnableFile(candidate, platform));
   const windows = platform === "win32";
   const absolute = windows ? path.win32.isAbsolute : path.posix.isAbsolute;
+  // `\tools` is absolute to Node, but it is on the drive of whoever reads it: the drive is settled here.
+  const settled = (place: string) => (process.platform === "win32" ? path.resolve(place) : place);
   const setting = input.setting?.trim();
   if (setting) {
     if (!absolute(setting)) return null;
-    return isFile(setting) ? { path: setting, via: "setting" } : null;
+    const chosen = settled(setting);
+    return isFile(chosen) ? { path: chosen, via: "setting" } : null;
   }
   const name = windows ? "ragon.exe" : "ragon";
   const join = windows ? path.win32.join : path.posix.join;
   // Only absolute entries: an empty or relative one would be read against the workspace folder.
   for (const dir of (env.PATH ?? env.Path ?? "").split(windows ? ";" : ":").filter(Boolean)) {
     if (!absolute(dir)) continue;
-    const candidate = join(dir, name);
+    const candidate = settled(join(dir, name));
     if (isFile(candidate)) return { path: candidate, via: "path" };
   }
   const home = input.home ?? env.HOME ?? env.USERPROFILE ?? "";
-  for (const candidate of installLocations(platform, env, home)) {
+  for (const candidate of installLocations(platform, env, home).map(settled)) {
     if (isFile(candidate)) return { path: candidate, via: "install" };
   }
   return null;
