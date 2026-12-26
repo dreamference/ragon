@@ -1557,6 +1557,7 @@ mod tests {
                     argv.push(format!("--download-url={primary}{PRIMARY_INSTALLERS}{installer}"));
                 }
 
+                assert_eq!(may_fetch(&argv).is_ok(), case == "open", "{os}, {case}");
                 let code = machine.run(&argv).await;
                 if case == "open" {
                     assert_eq!(code, 0, "{os}");
