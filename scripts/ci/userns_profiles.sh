@@ -31,8 +31,8 @@ read_label() {
     fi
     sleep 0.05
   done
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
+  # An image profile may refuse the signal; waiting for the held program would then never end.
+  if kill "$pid" 2>/dev/null; then wait "$pid" 2>/dev/null || true; fi
   exec 3>&-
   [[ -n $label ]] || die "cannot read which AppArmor profile confines $name"
 }
