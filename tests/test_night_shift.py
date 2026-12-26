@@ -1589,15 +1589,11 @@ def test_the_desktop_apps_bundled_ragon_is_recognised_as_an_app_server(tmp_path)
     busy.mkdir(parents=True)
     # Two commands, so bash cannot exec `sleep` in its own place: with one it often did, and the
     # process's exe became /usr/bin/sleep, so the copy was never seen (about 1 run in 3).
-    server = subprocess.Popen([str(bundled), "-c", "sleep 30; true", "app-server"])
-    other = subprocess.Popen([str(bundled), "-c", "sleep 30; true", "exec"])
+    server = _spawn(bundled, "sleep 30; true", "app-server")
+    other = _spawn(bundled, "sleep 30; true", "exec")
     try:
         for process in (server, other):
             (busy / str(process.pid)).write_text('{"threads": ["t1"]}', encoding="utf-8")
-        for _ in range(50):  # until both have exec'd the copy
-            if all(os.path.realpath(f"/proc/{p.pid}/exe") == str(bundled) for p in (server, other)):
-                break
-            time.sleep(0.05)
         assert NightShiftHost.busy_app_server_pids(installed, str(tmp_path / "home")) == [
             server.pid
         ]
@@ -1619,10 +1615,9 @@ def test_a_ragon_web_that_is_not_the_installed_ragon_keeps_its_marker(tmp_path):
     installed = str(tmp_path / "installed" / "ragon")
     busy = tmp_path / "home" / "night" / "busy"
     busy.mkdir(parents=True)
-    server = subprocess.Popen([str(other_build), "-c", "sleep 30; true", "web", "serve"])
+    server = _spawn(other_build, "sleep 30; true", "web", "serve")
     try:
         (busy / str(server.pid)).write_text('{"threads": ["t1"]}', encoding="utf-8")
-        _wait_for_exe(server, other_build)
         assert NightShiftHost.busy_app_server_pids(installed, str(tmp_path / "home")) == [
             server.pid
         ]
@@ -1631,12 +1626,19 @@ def test_a_ragon_web_that_is_not_the_installed_ragon_keeps_its_marker(tmp_path):
         server.wait()
 
 
-def _wait_for_exe(process, path):
-    for _ in range(50):  # until it has exec'd the program
-        if os.path.realpath(f"/proc/{process.pid}/exe") == str(path):
-            return
-        time.sleep(0.05)
-    raise AssertionError(f"{process.pid} never ran {path}")
+def _spawn(path, script, *args):
+    """Starts a copy of bash and returns once it runs `script`, on its own word, not after a delay.
+
+    `Popen` returns when the exec has begun; the kernel fills in `/proc/<pid>/cmdline` a moment
+    later, so a reader that comes in between sees an empty command line (bug #3762, a loaded
+    machine). The script's first act is to say it is running.
+    """
+    process = subprocess.Popen(
+        [str(path), "-c", f"echo ready; {script}", *args], stdout=subprocess.PIPE, text=True
+    )
+    assert process.stdout.readline() == "ready\n"
+    assert os.path.realpath(f"/proc/{process.pid}/exe") == str(path)
+    return process
 
 
 def test_a_ragon_replaced_by_a_rebuild_still_counts(tmp_path):
@@ -1651,11 +1653,9 @@ def test_a_ragon_replaced_by_a_rebuild_still_counts(tmp_path):
     busy = tmp_path / "home" / "night" / "busy"
     busy.mkdir(parents=True)
     # `sleep 30; :` keeps bash itself running: a lone command would be exec'd in its place.
-    server = subprocess.Popen([str(installed), "-c", "sleep 30; :", "app-server"])
-    tui = subprocess.Popen([str(installed), "-c", "sleep 30; :"])
+    server = _spawn(installed, "sleep 30; :", "app-server")
+    tui = _spawn(installed, "sleep 30; :")
     try:
-        for process in (server, tui):
-            _wait_for_exe(process, installed)
         (busy / str(server.pid)).write_text('{"threads": ["t1"]}', encoding="utf-8")
         installed.unlink()
         shutil.copy("/bin/bash", installed)

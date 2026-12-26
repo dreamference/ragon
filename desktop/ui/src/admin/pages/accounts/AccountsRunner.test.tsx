@@ -38,11 +38,11 @@ describe.skipIf(!python)("accounts page controls change the person's account", (
     await act(async () => root.render(<AccountsPage node={node} session={session} transport={admin.transport}
       openJob={() => {}} initialSelectedUser="ana" />));
     await until(() => host.querySelector('[data-admin-control="accounts.person-keys"]'), "ana's details");
-  });
+  }, 60_000);
   afterEach(async () => {
     await act(async () => root.unmount());
     document.body.innerHTML = "";
-    admin.stop();
+    await admin.stop();
   });
 
   const settled = () => until(() => !host.querySelector("dialog form"), "the change");

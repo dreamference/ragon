@@ -6,9 +6,11 @@ pairing through `NodePairing.run`/`find`, both replaced.
 
 import json
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
+from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.node import (
     NodePairing,
     NodePowerCycle,
@@ -256,3 +258,59 @@ def test_node_power_cycle_plug_neighbour_reply_unreadable_is_oserror(monkeypatch
     monkeypatch.setattr(NodePairing, "run", classmethod(run))
     with pytest.raises(OSError, match="unreadable"):
         NodePowerCycle._plug("house-1", "p1", "house-2", "status")
+
+
+@pytest.mark.parametrize("answers_after", [30, None])
+def test_the_command_line_flags_set_the_cut_the_wait_and_the_force(
+    monkeypatch, capsys, tmp_path, answers_after
+):
+    """The flags of `node power-cycle` reach the cut; only plug, pairing and clock are replaced."""
+    clock = SimpleNamespace(now=0.0, slept=[])
+
+    def sleep(seconds):
+        clock.slept.append(seconds)
+        clock.now += seconds
+
+    monkeypatch.setattr(
+        node_power_cycle, "time", SimpleNamespace(sleep=sleep, monotonic=lambda: clock.now)
+    )
+    plug, cut_at = FakePlug(2), []
+
+    def get(cls, url):
+        if "on=false" in url:
+            cut_at.append(clock.now)
+        return plug(url)
+
+    def answers(name):
+        """The node answers until its power is cut, then again `answers_after` seconds later."""
+        if not cut_at:
+            return True
+        return answers_after is not None and clock.now >= cut_at[0] + 7 + answers_after
+
+    _paired(monkeypatch, answers)
+    monkeypatch.setattr(NodeShellyPlug, "_get", classmethod(get))
+    NodePowerSettings.set_plug("p1", "p1.local")
+    NodePowerSettings.set_node("house-1", "p1")
+
+    def cycle(*flags):
+        arguments = ["--config", str(tmp_path / "d.toml"), "node", "power-cycle", "house-1", *flags]
+        with pytest.raises(SystemExit) as ended:
+            DreamferenceCLIController.run_cli(arguments)
+        return ended.value.code
+
+    assert cycle("--off-seconds", "7", "--wait-minutes", "1") == 1
+    assert "use --force" in capsys.readouterr().out
+    assert plug.urls == [] and clock.slept == []  # it answers: nothing is cut without --force
+
+    code = cycle("--off-seconds", "7", "--wait-minutes", "1", "--force")
+    out = capsys.readouterr().out
+    assert plug.on and len(cut_at) == 1
+    assert "Cutting the power for 7 s" in out
+    if answers_after is None:
+        assert code == 1
+        assert clock.slept == [7] + [10] * 6
+        assert "did not answer in 1 min" in out
+    else:
+        assert code == 0
+        assert clock.slept == [7] + [10] * 3
+        assert "house-1 answers again" in out

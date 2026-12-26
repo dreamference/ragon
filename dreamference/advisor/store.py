@@ -196,6 +196,13 @@ class ModelStore:
         """Bytes stored."""
         return sum(p.stat().st_size for p in self.dir.rglob("*") if p.is_file())
 
-    def purge(self) -> None:
-        """Deletes the stored model."""
+    def purge(self) -> bool:
+        """Deletes the stored model, as far as the system lets it.
+
+        Windows deletes no file that a program has open. One refusal does not stop the rest.
+
+        Returns:
+            bool: True once nothing of it is left.
+        """
         shutil.rmtree(self.dir, ignore_errors=True)
+        return not os.path.lexists(self.dir)

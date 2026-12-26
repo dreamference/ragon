@@ -1550,6 +1550,95 @@ fn pdf_search_returns_six_passages_unless_asked_and_never_more_than_twelve() {
 }
 
 /// `ragon-docs status` counts the PDFs `pdf_search` keeps, apart from the collections.
+/// `docs_pdf_wait_s` is how long `pdf_search` waits for the embedding run before it answers from
+/// what is written. The run is held open here (the real worker, whose process then stays until
+/// the test lets it go), so only the setting can bring the answer back.
+#[cfg(unix)]
+#[test]
+fn pdf_search_waits_for_the_embedding_no_longer_than_docs_pdf_wait_s() {
+    let Some(_) = lib_dir() else {
+        eprintln!("skipped: RAGON_DOCS_LIB_DIR does not name PDFium");
+        return;
+    };
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    static HOST: std::sync::OnceLock<ragon_docs::host::RlimitHost> = std::sync::OnceLock::new();
+    for wait_s in [0u64, 3] {
+        let (_dir, home) = scratch_home();
+        std::fs::write(
+            home.join("long.pdf"),
+            pdf_pages(&[&["marker one"], &["marker two"], &["marker three"]], None),
+        )
+        .unwrap();
+        let (release, ended) = (home.join("release"), home.join("ended"));
+        let worker = home.join("held-worker");
+        std::fs::write(
+            &worker,
+            format!(
+                "#!/bin/sh\n{exe:?} \"$@\"\nrc=$?\n\
+                 if [ \"$1\" = index-worker ]; then\n\
+                 n=0; while [ ! -e {release:?} ] && [ $n -lt 900 ]; do sleep 0.1; n=$((n+1)); done\n\
+                 : > {ended:?}\nfi\nexit $rc\n",
+                exe = exe(),
+            ),
+        )
+        .unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let config = home.join("dreamference.toml");
+        std::fs::write(&config, format!("docs_pdf_wait_s = {wait_s}\n")).unwrap();
+        // SAFETY: as in `scratch_home`.
+        unsafe { std::env::set_var("DREAMFERENCE_CONFIG_PATH", &config) };
+        let settings = Settings::load();
+        unsafe { std::env::remove_var("DREAMFERENCE_CONFIG_PATH") };
+        let env_for = |settings: &Settings| {
+            let host = HOST.get_or_init(ragon_docs::host::RlimitHost::in_temp);
+            let mut env = ragon_docs::index::Env::real(host)?;
+            env.settings = settings.clone();
+            env.exe = worker.clone();
+            env.lib_dir = lib_dir().unwrap();
+            env.sandbox = false;
+            env.worker_args = vec!["--test-embedder".into()];
+            env.poll = Duration::from_millis(20);
+            Ok(env)
+        };
+        let embedder = HashEmbedder { dim: 64 };
+        let mut pdf = ragon_docs::pdf_search::PdfSearch::default();
+        let started = std::time::Instant::now();
+        let answer = pdf
+            .call(
+                &serde_json::json!({ "source": "long.pdf", "query": "marker" }),
+                &home,
+                std::process::id(),
+                &[],
+                &settings,
+                &env_for,
+                Some(&embedder),
+            )
+            .unwrap();
+        let waited = started.elapsed();
+        // The answer came while the run was still going: it was not waited out.
+        assert!(
+            !ended.exists(),
+            "docs_pdf_wait_s = {wait_s}: answered only after the run ended ({waited:?})"
+        );
+        assert!(
+            waited >= Duration::from_secs(wait_s) && waited < Duration::from_secs(wait_s + 30),
+            "docs_pdf_wait_s = {wait_s}: answered after {waited:?}"
+        );
+        assert!(answer.contains("marker three"), "{answer}");
+        // Let the run end before its folder goes.
+        std::fs::write(&release, b"").unwrap();
+        let patience = std::time::Instant::now();
+        while !ended.exists() && patience.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(ended.exists(), "the held run did not end");
+        pdf.stop();
+    }
+}
+
 #[test]
 fn status_names_the_pdf_search_cache() {
     let dir = tempfile::tempdir().unwrap();
@@ -1825,6 +1914,41 @@ fn docs_command(
         command.env("DREAMFERENCE_RAGON_DOCS", value);
     }
     command.output().unwrap()
+}
+
+#[test]
+fn list_and_status_say_how_to_add_a_folder_when_there_are_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let user = root.join("user");
+    for folder in ["Documents", "Downloads"] {
+        std::fs::create_dir_all(user.join(folder)).unwrap();
+    }
+    let agent = user.join(".ragon");
+    std::fs::create_dir_all(&agent).unwrap();
+    let run = |args: &[&str]| {
+        let output = docs_command(args, &user, &agent, &root, None);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let hint = "No collections. Add one with `ragon docs add <folder>`.\n";
+
+    // With the default folders added there is nothing to hint at.
+    for command in ["list", "status"] {
+        let out = run(&[command]);
+        assert!(out.contains("documents"), "{command}: {out}");
+        assert!(!out.contains("No collections"), "{command}: {out}");
+    }
+    // Removed, they stay removed, and both commands say what to do.
+    run(&["remove", "documents"]);
+    run(&["remove", "downloads"]);
+    assert_eq!(run(&["list"]), hint);
+    let status = run(&["status"]);
+    assert!(status.starts_with(hint), "{status}");
 }
 
 /// What happened: a check ran `ragon` with a scratch `CODEX_HOME` beside the real

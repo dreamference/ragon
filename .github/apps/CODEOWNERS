@@ -303,6 +303,7 @@
 /scripts/engine_host_ctest.sh                   @dreamference/engine @dreamference/release
 /tests/test_engine_chat_workflow.py             @dreamference/release @dreamference/engine
 /tests/test_engine_host_ctest.py                @dreamference/release @dreamference/engine
+/scripts/sglang_disconnect/                      @dreamference/models
 /scripts/engine_hand_run.py                     @dreamference/engine @dreamference/release
 /scripts/engine_hand_run_plugin/                @dreamference/engine @dreamference/release
 /scripts/engine_server_build.sh                 @dreamference/engine @dreamference/release
@@ -471,6 +472,8 @@
 /codex-patches/0067-advisor-skip-key.patch @dreamference/agent
 /codex-patches/0065-failed-write-delta.patch     @dreamference/agent
 /codex-patches/0069-feature-switch-values.patch    @dreamference/agent
+/codex-patches/0076-hook-after-a-shell-patch.patch @dreamference/agent
+/codex-patches/0077-failed-copy-keeps-the-file.patch @dreamference/agent
 /ragon-rs/tests/direct_executor.rs @dreamference/agent
 /ragon-rs/web/src/app_session.rs                  @dreamference/web @dreamference/security
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
@@ -540,6 +543,7 @@
 /scripts/search_eval/                             @dreamference/web
 /dreamference/chat/                             @dreamference/web
 /dreamference/chat/sidecar_http_server.py       @dreamference/web
+/dreamference/chat/sidecar_request_handler.py   @dreamference/web
 /dreamference/chat/api_sidecars.py              @dreamference/nodes
 /dreamference/chat/api_sidecar.py               @dreamference/nodes
 /dreamference/chat/embedding/                   @dreamference/nodes
@@ -561,13 +565,18 @@
 /ragon-rs/src/images.rs                          @dreamference/web
 
 /desktop/ui/src/admin/AdminPassword.test.tsx      @dreamference/desktop
+/desktop/ui/src/admin/pages/jobs/jobsEscape.test.tsx  @dreamference/desktop
 /desktop/ui/src/titletips.ts                     @dreamference/desktop
 /desktop/ui/src/titletips.test.ts                @dreamference/desktop
+/desktop/ui/src/ReviewPaneGit.test.tsx          @dreamference/desktop
+/desktop/ui/src/prsbuttons.test.ts               @dreamference/desktop
+/desktop/ui/src/ReviewPaneStage.test.tsx        @dreamference/desktop
 /desktop/ui/src/ReviewPane.test.tsx             @dreamference/desktop
 /desktop/ui/src/adminPrompt.window.test.tsx       @dreamference/desktop
 /desktop/ui/src/admin/restRequest.ts             @dreamference/desktop
 /desktop/ui/src/admin/pageControls.ts             @dreamference/desktop
 /desktop/ui/src/admin/pythonAdmin.ts              @dreamference/desktop
+/desktop/ui/src/admin/pythonAdmin.test.ts         @dreamference/desktop
 /desktop/ui/src/admin/restRequest.test.ts        @dreamference/desktop
 /desktop/ui/src/admin/restRequestEdges.test.ts    @dreamference/desktop
 /desktop/ui/src/admin/v1Send.ts                  @dreamference/desktop
@@ -595,7 +604,7 @@
 /desktop/ui/src/releaseSwitches.ts              @dreamference/desktop
 /desktop/ui/src/admin/pages/labs/LabsPage.tsx     @dreamference/desktop
 /desktop/ui/src/admin/pages/signin/answers.test.tsx @dreamference/desktop
-/desktop/ui/src/admin/pages/fakeNode.ts       @dreamference/desktop
+/desktop/ui/src/admin/pages/fakeNode.testkit.ts @dreamference/desktop
 /desktop/ui/src/admin/pages/labs/labs.test.ts     @dreamference/desktop
 /desktop/ui/src/admin/pages/labs/labsSource.ts    @dreamference/desktop
 /desktop/ui/src/admin/pages/storage/nodeSwitch.test.tsx @dreamference/desktop
@@ -614,6 +623,7 @@
 
 # Desktop
 /desktop/electron/e2e/mcp-oauth.ts               @dreamference/desktop
+/desktop/electron/e2e/pet-window.e2e.ts          @dreamference/desktop
 /desktop/electron/e2e/mcp-signin.e2e.ts          @dreamference/desktop
 /desktop/electron/e2e/pet-picture-edit.e2e.ts     @dreamference/desktop
 /desktop/electron/src/mcp-signin.ts             @dreamference/desktop

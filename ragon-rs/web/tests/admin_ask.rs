@@ -2820,9 +2820,24 @@ async fn replayed_model(replies: Vec<String>) -> (String, Arc<std::sync::atomic:
     (addr, asked)
 }
 
+/// The password typed again on the page's step-up route, for the request `ticket` reviewed: the token.
+async fn step_up_token(env: &Env, action: &str, inputs: &Value, ticket: &str) -> String {
+    let hash = auth::sha256_hex(&inputs.to_string());
+    let mut spec = Spec::post(
+        "v1/session/step-ups",
+        json!({ "action": action, "node": N1, "inputsHash": hash, "password": "pw" }),
+    );
+    spec.headers.push(("admin-review", ticket.to_string()));
+    let (status, body) = send(env, &spec).await;
+    assert_eq!(status, StatusCode::OK, "{action}: {body}");
+    json_of(&body)["token"].as_str().unwrap().to_string()
+}
+
 // Question, the served model's answer, its parsing, the review the conversation holds, the ticket, the
 // typed confirmation, step-up where asked, one run of the reviewed action. Nothing is seeded: the review
-// names only what the answer gave back.
+// names only what the answer gave back, and the step-up token is minted and spent by the server's own
+// store. The same road with the real accounts service and `ragon-admin`, and from Admin's page in a
+// browser, is in browser_e2e.rs.
 #[tokio::test]
 async fn a_served_model_s_recorded_answer_is_reviewed_confirmed_and_run() {
     let recorded: Value = serde_json::from_str(include_str!("fixtures/ask_served_road.json")).unwrap();
@@ -2831,7 +2846,11 @@ async fn a_served_model_s_recorded_answer_is_reviewed_confirmed_and_run() {
         let env = env(&format!("served-road-{n}"), true).await;
         let replies = case["replies"].as_array().unwrap().iter().map(|reply| reply.as_str().unwrap().to_string()).collect();
         let (model, asked) = replayed_model(replies).await;
-        env.server.admin.set_parts(move |parts| parts.ask_model = model);
+        let step_ups = Arc::new(auth::StepUps::new(env.server.admin.clock.clone()));
+        env.server.admin.set_parts(move |parts| {
+            parts.ask_model = model;
+            parts.step_up = step_ups;
+        });
         let (words, action) = (text("question"), text("action"));
         let question = Spec::post("v1/assistant/answers", json!({ "node": N1, "page": text("page"), "question": words }));
         let (status, body) = send(&env, &question).await;
@@ -2847,14 +2866,50 @@ async fn a_served_model_s_recorded_answer_is_reviewed_confirmed_and_run() {
         assert_eq!(changes(), 0, "{action}: a review runs nothing");
         let phrase = card["confirm"]["phrase"].as_str();
         // Without the typed phrase the reviewed change does not run.
-        let untyped = ask_run(N1, action, proposal["inputs"].clone(), 8540 + n as u32, &ticket(&card), None).with_step_up("good");
+        let untyped = ask_run(
+            N1,
+            action,
+            proposal["inputs"].clone(),
+            8540 + n as u32,
+            &ticket(&card),
+            None,
+        );
         let (status, body) = send(&env, &untyped).await;
-        assert_eq!((status, changes()), (StatusCode::PRECONDITION_REQUIRED, 0), "{action}: {body}");
-        let mut run = ask_run(N1, action, proposal["inputs"].clone(), 8540 + n as u32, &ticket(&card), phrase);
+        assert_eq!(
+            (status, refused(&body).as_str(), changes()),
+            (StatusCode::PRECONDITION_REQUIRED, "ask_confirm", 0),
+            "{action}: {body}"
+        );
+        let mut run = ask_run(
+            N1,
+            action,
+            proposal["inputs"].clone(),
+            8540 + n as u32,
+            &ticket(&card),
+            phrase,
+        );
         if card["stepUp"].as_bool() == Some(true) {
             let (status, body) = send(&env, &run).await;
-            assert_eq!((status, changes()), (StatusCode::PRECONDITION_REQUIRED, 0), "{action}: {body}");
-            run = run.with_step_up("good");
+            assert_eq!(
+                (status, changes()),
+                (StatusCode::PRECONDITION_REQUIRED, 0),
+                "{action}: {body}"
+            );
+            // A token serves only the action and the inputs it was minted for.
+            for (minted_for, inputs) in [
+                (action, json!({ "name": "somebody-else" })),
+                ("node.user.purge", proposal["inputs"].clone()),
+            ] {
+                let other = step_up_token(&env, minted_for, &inputs, &ticket(&card)).await;
+                let (status, body) = send(&env, &run.clone().with_step_up(&other)).await;
+                assert_eq!(
+                    (status, refused(&body).as_str(), changes()),
+                    (StatusCode::FORBIDDEN, "step_up", 0),
+                    "{minted_for} {inputs}: {body}"
+                );
+            }
+            let token = step_up_token(&env, action, &proposal["inputs"], &ticket(&card)).await;
+            run = run.with_step_up(&token);
         }
         let (status, body) = send(&env, &run).await;
         assert_eq!(status, StatusCode::OK, "{action}: {body}");

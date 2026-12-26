@@ -2,7 +2,8 @@
 // home with real account stores and answers each read and change through `AdminRunner.run`, the same
 // call `ragon web` hands a page's request to. Only the web server between them is left out: its
 // password step-up is the check in `transport` below. Needs a Python that can import `dreamference`
-// (RAGON_PYTHON, the checkout's .venv, or python3); the tests are skipped without one.
+// (RAGON_PYTHON, the checkout's .venv, or python3/python); the tests are skipped without one,
+// unless RAGON_REQUIRE_REAL=1 (release-build.yml), where a missing one fails the run.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -45,10 +46,69 @@ for line in sys.stdin:
     print("\\x1e" + json.dumps(reply), flush=True)
 `;
 
-export function findPython(): string | undefined {
-  const names = [process.env.RAGON_PYTHON, path.join(REPO, ".venv/bin/python"), "python3"];
-  return names.find((name): name is string => !!name && spawnSync(name, ["-c", "import dreamference.admin.runner"],
-    { env: { ...process.env, PYTHONPATH: REPO } }).status === 0);
+/** The interpreters findPython tries, in order: the checkout's venv (Windows lays it out as Scripts/python.exe), then PATH. */
+export function pythonCandidates(
+  env: NodeJS.ProcessEnv, repo: string, platform: NodeJS.Platform = process.platform,
+): string[] {
+  const named = env.RAGON_PYTHON?.trim();
+  if (named) return [named];
+  const posix = path.join(repo, ".venv", "bin", "python");
+  const windows = path.join(repo, ".venv", "Scripts", "python.exe");
+  return [...(platform === "win32" ? [windows, posix] : [posix, windows]), "python3", "python"];
+}
+
+const canImportRunner = (name: string, env: NodeJS.ProcessEnv, repo: string): boolean =>
+  spawnSync(name, ["-c", "import dreamference.admin.runner"], { env: { ...env, PYTHONPATH: repo } }).status === 0;
+
+export function findPython(
+  env: NodeJS.ProcessEnv = process.env,
+  repo: string = REPO,
+  probe: (name: string, env: NodeJS.ProcessEnv, repo: string) => boolean = canImportRunner,
+  platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  const found = pythonCandidates(env, repo, platform).find((name) => probe(name, env, repo));
+  if (!found && env.RAGON_REQUIRE_REAL === "1") {
+    throw new Error(
+      "RAGON_REQUIRE_REAL=1 but no Python can import dreamference.admin.runner (RAGON_PYTHON, .venv, or PATH)",
+    );
+  }
+  return found;
+}
+
+/** The few variables Windows needs to start a program, copied by name; nothing else of the person's environment. */
+const WINDOWS_NEEDS = ["SystemRoot", "windir", "ComSpec", "PATHEXT"];
+
+export function runnerEnv(
+  source: NodeJS.ProcessEnv, home: string, platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  const env: Record<string, string> = {
+    PATH: source.PATH ?? "", HOME: home, USERPROFILE: home, PYTHONPATH: REPO, PYTHONUTF8: "1",
+  };
+  if (platform === "win32") {
+    // Windows names are case-insensitive: the copy keeps the source's own spelling.
+    for (const want of WINDOWS_NEEDS) {
+      const key = Object.keys(source).find((have) => have.toLowerCase() === want.toLowerCase());
+      if (key && source[key] !== undefined) env[key] = source[key]!;
+    }
+    env.TEMP = home;
+    env.TMP = home;
+  }
+  return env;
+}
+
+/** Ends `child` and runs `remove` once it has exited (Windows cannot delete a folder a process still holds);
+ * after `limitMs` the child is killed hard and `remove` runs anyway. */
+export async function stopChild(child: ChildProcess, remove: () => void, limitMs = 5000): Promise<void> {
+  if (child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    child.kill();
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<void>((resolve) => { timer = setTimeout(resolve, limitMs); });
+    await Promise.race([exited, late]);
+    clearTimeout(timer);
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
+  remove();
 }
 
 interface Spec { inputs: Record<string, string>; risk: Action["risk"]; }
@@ -60,14 +120,15 @@ export interface PythonAdmin {
   sent: Request[];
   /** Runs Python in the runner's process (`store` is its accounts store) and returns `value`. */
   python<T = unknown>(code: string): Promise<T>;
-  stop(): void;
+  /** Ends the runner, waits (within a limit) for it to exit, then removes its scratch home. */
+  stop(): Promise<void>;
 }
 
 export function startPythonAdmin(python: string): PythonAdmin {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-admin-page-")));
   const child: ChildProcess = spawn(python, ["-c", DRIVER], {
     cwd: home,
-    env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, PYTHONPATH: REPO, PYTHONUTF8: "1" },
+    env: runnerEnv(process.env, home),
     stdio: ["pipe", "pipe", "inherit"],
   });
   const waiting: ((reply: { value?: unknown; error?: string }) => void)[] = [];
@@ -112,9 +173,6 @@ export function startPythonAdmin(python: string): PythonAdmin {
     transport,
     sent,
     python: code => ask({ code }),
-    stop() {
-      child.kill();
-      fs.rmSync(home, { recursive: true, force: true });
-    },
+    stop: () => stopChild(child, () => fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })),
   };
 }
