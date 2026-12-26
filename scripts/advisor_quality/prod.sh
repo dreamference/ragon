@@ -72,10 +72,19 @@ stop)
  printf '{}\n' > hold.tmp && mv hold.tmp hold.json || exit 1
  [ ! -f off.before ] || exit 0
  say stop; "$A" server stop >> prod.log 2>&1 9>&-
+ # A dead client can leave a daemon request pending or miss the second container.
+ # Wait for its exit; after 30 seconds finish the same stop if it was never delivered.
+ for c in "$V" "$G"; do
+  while [ "$(docker inspect -f '{{.State.Running}}' "$c")" != false ]; do
+   say "waiting for $c to stop; keeping the hold"
+   timeout 30 docker wait "$c" >> prod.log 2>&1 || docker stop "$c" >> prod.log 2>&1
+   sleep 1
+  done
+ done
+ exec 9>&-
  for i in $(seq 30); do
   gpu=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader) || exit 1
-  running=$(docker inspect -f '{{.State.Running}}' "$V") || exit 1
-  [ -z "$gpu" ] && [ "$running" = false ] && exit 0
+  [ -z "$gpu" ] && exit 0
   sleep 1
  done; exit 1 ;;
 restore) if [ -e off.before ]; then off && echo 'no server ran before, left as found' || exit 1; exit 0; fi
