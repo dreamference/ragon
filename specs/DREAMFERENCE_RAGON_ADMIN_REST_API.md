@@ -128,7 +128,7 @@ IDs refer to the 71 captured screen sets. Screens 01–13 cover access and node 
 | 39,40 | Backups | H | backup.set | R(backup.set; every, at) | A |
 | 39,40 | Backups | H | backup.now | R(backup.now; nodes) | A |
 | 39,40 | Backups | H | backup.restore | R(backup.restore; backup, passphrase) | A |
-| 39,40 | Backups | N | Choose backup, verify passphrase, this node/all nodes, dismiss restore dialog | Client validation, chosen node list passed to backup.now; no arbitrary filename. | UI / local prerequisite |
+| 39,40 | Backups | N | Choose backup, verify passphrase, this node/all nodes, dismiss restore dialog | Client validation, chosen node list passed to backup.now; no arbitrary filename. All nodes is offered only when the node names which node is the primary. | UI / local prerequisite |
 | 41,42,61,69 | Sidecars | P | airgap.status | R(airgap.status; ∅) · aggregate card states and most recent egress audit | A |
 | 41,42,61,69 | Sidecars | H | searxng.status | R(searxng.status; ∅) | A |
 | 41,42,61,69 | Sidecars | H | airgap.set | R(airgap.set; level) | A |
