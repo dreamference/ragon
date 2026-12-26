@@ -2235,3 +2235,38 @@ async fn bug_3729_a_request_that_the_messenger_did_not_show_is_declined() {
         assert_eq!(rig.answered().await.len(), 1, "{messenger}: answered once");
     }
 }
+
+#[tokio::test]
+async fn bug_3729_typed_form_replies_follow_the_displayed_positions() {
+    for bound in [false, true] {
+        for (word, answer) in [("1", Some("Portrait")), ("2", Some("Landscape")), ("3", None), ("NO", None)] {
+            let mut rig = direct("matrix").await;
+            let question = json!({ "id": "q", "question": "Page orientation?", "options": [{ "label": "Portrait" }, { "label": "Landscape" }] });
+            rig.hub.on_event(json!({ "id": 4, "method": "item/tool/requestUserInput", "params": { "threadId": "th1", "questions": [question] } })).await;
+            let card = rig.shown();
+            let [Outbound::Approval { options, id, .. }] = card.as_slice() else { panic!("expected a question") };
+            assert_eq!(options, &["Portrait", "Landscape", "Decline"]);
+            let typed = |word: &str| Inbound::Text {
+                chat: "matrix:7".into(),
+                text: if bound { format!("{word} {}", &id[..8]) } else { word.to_string() },
+            };
+            // A caption is data. The instructions on this card ask for a position.
+            rig.hub.on_inbound(typed("Landscape")).await;
+            assert!(rig.answered().await.is_empty());
+            rig.hub.on_inbound(typed(word)).await;
+            let answers: Vec<&str> = answer.into_iter().collect();
+            assert_eq!(rig.answered().await, [(json!(4), json!({ "answers": { "q": { "answers": answers } } }))]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn bug_3729_a_question_needs_its_whole_option_list() {
+    for options in [json!([{ "label": "Portrait" }, {}]), json!([{ "label": false }]), json!("Portrait")] {
+        let mut rig = direct("matrix").await;
+        let question = json!({ "id": "q", "question": "Page orientation?", "options": options });
+        rig.hub.on_event(json!({ "id": 4, "method": "item/tool/requestUserInput", "params": { "threadId": "th1", "questions": [question] } })).await;
+        assert!(matches!(rig.shown().as_slice(), [Outbound::Notice { text, .. }] if text.contains("declined")));
+        assert_eq!(rig.answered().await, [(json!(4), json!({ "answers": {} }))]);
+    }
+}
