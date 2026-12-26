@@ -26,10 +26,24 @@ from conftest import (
     REAL_IMAGE_SEARCH_START,
     REAL_SPEECH_START,
 )
-from test_advisor_command import FakeKeys, FakeProbe, FakeSource, FakeSystem, pinned, run
+from test_advisor_command import (
+    MACHINE_FOLDER,
+    FakeKeys,
+    FakeProbe,
+    FakeSource,
+    FakeSystem,
+    FakeWindowsSCM,
+    pinned,
+    run,
+)
 from test_model_gate import _quiet_start
 
-from dreamference.advisor import AdvisorEnv, AdvisorState, StubAdvisorEngine
+from dreamference.advisor import (
+    AdvisorEnv,
+    AdvisorState,
+    StubAdvisorEngine,
+    windows_access_list,
+)
 from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
 from dreamference.advisor.serve_only import AdvisorServeOnly
 from dreamference.advisor.systemd_host import SystemdHost
@@ -922,6 +936,44 @@ def test_a_launch_on_a_machine_with_a_half_removes_and_creates_nothing(advisor, 
     with pytest.raises(SystemExit):
         launch_for_real(monkeypatch)
     assert advisor.states() == {SERVER: "exited"}
+
+
+@pytest.fixture(params=["no folder", "a folder"])
+def plain_windows(request, box, monkeypatch, tmp_path):
+    """A Windows machine without an Advisor stage; gives all that is seen of the box's Advisor folder."""
+    scm, folder = FakeWindowsSCM(), tmp_path / "RagonAdvisor"
+    if request.param == "a folder":
+        folder.mkdir()
+    monkeypatch.setattr(windows_access_list, "windows_dacl", scm.dacl)
+    monkeypatch.setattr(windows_access_list, "set_windows_dacl", scm.set_dacl)
+    monkeypatch.setattr(WindowsServiceManager, "here", staticmethod(lambda: True))
+    monkeypatch.setattr(WindowsServiceManager, "exists", lambda self: False)
+    monkeypatch.setattr(WindowsServiceManager, "machine_path", staticmethod(lambda: folder))
+    monkeypatch.setattr(WindowsServiceManager, "machine_folder", MACHINE_FOLDER)
+    return lambda: (folder.exists(), sorted(folder.glob("*")), list(scm.commands))
+
+
+@pytest.mark.usefixtures("airgap_off", "guard")
+@pytest.mark.parametrize("command", ["start", "stop", "stop and start", "remove"])
+def test_a_model_server_leaves_the_box_folder_of_a_windows_machine_without_the_advisor(
+    box, plain_windows, monkeypatch, command
+):
+    """Only a setup makes that folder, its lock file or its access list (#4326)."""
+    box.set_containers({SERVER: "exited" if command == "start" else "running"})
+    before = plain_windows()
+    for name in ("stop", "remove", "stop_accounts", "stop_web"):
+        monkeypatch.setattr(ModelGate, name, lambda *a: None)
+    manager = VLLMServerManager(host="http://localhost:8000")
+    if command.startswith("stop"):
+        manager.stop_server(port=8000)
+        assert box.states() == {SERVER: "exited"} and plain_windows() == before
+    if command.endswith("start"):
+        launch_for_real(monkeypatch)
+        assert box.states() == {SERVER: "running"}
+    if command == "remove":
+        manager.remove_server(port=8000)
+        assert box.states() == {}
+    assert plain_windows() == before
 
 
 @pytest.fixture

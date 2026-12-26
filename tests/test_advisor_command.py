@@ -1917,6 +1917,72 @@ def test_a_server_start_refuses_while_a_windows_setup_still_holds_the_box(
     assert not admitted and held
 
 
+@pytest.fixture
+def no_box_folder(windows_box):
+    """The box's Advisor folder, which no setup has made yet."""
+    folder = WindowsServiceManager.machine_path()
+    shutil.rmtree(folder)
+    return folder
+
+
+@pytest.mark.parametrize("profile", ["the same profile", "another profile"])
+def test_a_server_start_sees_a_first_windows_setup_that_began_after_its_look(
+    env, no_box_folder, monkeypatch, tmp_path, profile, capsys
+):
+    """The start finds no lock of the box, and before it has its own locks a setup makes and takes one."""
+    ready, done = threading.Event(), threading.Event()
+    own_gate, other = LinkAuthorization._gate, tmp_path / "other profile"
+    other.mkdir()
+    same = profile == "the same profile"
+
+    def setup() -> None:
+        with LinkAuthorization.lock(env.root if same else other, installing=True):
+            ready.set()
+            done.wait(60)
+
+    holder = threading.Thread(target=setup)
+
+    def gate():
+        if threading.current_thread() is holder:
+            return own_gate() if same else (other / "gate").open("a+b")
+        if not ready.is_set():
+            assert not no_box_folder.exists()
+            holder.start()
+            assert ready.wait(30)
+        return own_gate()
+
+    monkeypatch.setattr(LinkAuthorization, "_gate", staticmethod(gate))
+    monkeypatch.setattr(serve_only, "ADMISSION_WAIT_S", 0.0)
+    try:
+        assert not _admits_a_server()
+        assert link_authorization.BUSY in capsys.readouterr().out
+    finally:
+        done.set()
+        if holder.ident:
+            holder.join(30)
+    assert _admits_a_server()
+
+
+def test_a_first_windows_setup_waits_for_a_server_start_that_made_no_box_folder(env, no_box_folder):
+    refused = []
+
+    def setup() -> None:
+        try:
+            with LinkAuthorization.lock(env.root, installing=True, wait_s=0.2):
+                refused.append("")
+        except StageStopError as error:
+            refused.append(str(error))
+
+    with AdvisorServeOnly.admission():
+        assert not no_box_folder.exists()
+        for _ in range(2):  # the first of them has made the folder, and the next finds it
+            holder = threading.Thread(target=setup)
+            holder.start()
+            holder.join(30)
+    setup()
+    assert refused == [link_authorization.BUSY, link_authorization.BUSY, ""]
+
+
 @LONE
 def test_windows_lone_entry_outlives_a_setup_with_another_model_folder(
     env, windows_scm, windows_setup, lone
