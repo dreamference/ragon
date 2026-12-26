@@ -8,6 +8,8 @@ import argparse
 import hashlib
 import io
 import json
+import os
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -21,9 +23,11 @@ from dreamference.admin.runner import AdminRunner
 from dreamference.cli.dreamference_cli_controller import main
 from dreamference.context_engine import ContextEngine
 from dreamference.forge.forge_repositories import ForgeRepositories
+from dreamference.forge.forge_settings import ForgeSettings
 from dreamference.hardware.adapter_catalog import AdapterCatalog
 from dreamference.hardware.adapter_store import AdapterStore
-from dreamference.hardware.adapter_train_run import AdapterTrainRun
+from dreamference.hardware.adapter_train_run import CONFIG_FILE, AdapterTrainRun
+from dreamference.hardware.adapter_verifier import AdapterVerifier
 from dreamference.node.node_job_sender import NodeJobSender
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_power_settings import NodePowerSettings
@@ -219,6 +223,76 @@ def test_a_plug_that_another_node_reaches_is_named(node):
     answer = _send("node.power-config.node", {**given, "via": PEER})
     assert answer["ok"] is True, answer
     assert NodePowerSettings.load()["nodes"] == {PEER: {"plug": "cellar", "via": PEER}}
+
+
+def _git(folder: Path, *arguments: str) -> str:
+    who = {
+        f"GIT_{role}_{part}": "dev@example.org"
+        for role in ("AUTHOR", "COMMITTER")
+        for part in ("NAME", "EMAIL")
+    }
+    done = subprocess.run(
+        ["git", "-C", str(folder), *arguments],
+        check=True, capture_output=True, text=True, env={**os.environ, **who},
+    )  # fmt: skip
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def forge_repository(node, monkeypatch) -> Path:
+    """The picked repository as this node's Forge serves it; only its address is replaced."""
+    source = node / "source"
+    source.mkdir()
+    _git(source, "init", "-q", "-b", "main")
+    for number in range(60):  # training refuses a history of fewer than 50 usable commits
+        (source / f"mod{number}.py").write_text(
+            f"def f():\n    return {number}\n", encoding="utf-8"
+        )
+        (source / f"test_mod{number}.py").write_text("def test():\n    pass\n", encoding="utf-8")
+        _git(source, "add", "-A")
+        _git(source, "commit", "-q", "-m", f"Add function number {number} with its test")
+    monkeypatch.setattr(
+        ForgeRepositories, "forge_url", lambda name: str(source) if name == "team/app" else "/gone"
+    )
+    ForgeSettings.write_secret("admin-token", "t" * 40)
+    monkeypatch.setattr(AdapterVerifier, "served_id", lambda _host: None)  # no model server runs
+    return source
+
+
+def test_the_picked_forge_repository_is_trained_on(forge_repository, node):
+    """The list holds `owner/name`; the command said it "is not a git repository" (#4271)."""
+    inputs = {**NEEDED["adapter.train"], "name": "fresh", "stage": "data", "resume": False}
+    assert set(AdminLocalReads.choices("forge.local-repos")) == {"team/app"}
+    answer = _send("adapter.train", inputs)
+    assert answer["ok"] is True, answer
+    trained = Path(
+        json.loads((AdapterTrainRun("fresh").directory / CONFIG_FILE).read_text())["repo"]
+    )
+    assert trained != forge_repository
+    assert _git(trained, "rev-parse", "HEAD") == _git(forge_repository, "rev-parse", "HEAD")
+    assert "t" * 40 not in (trained / ".git/config").read_text(encoding="utf-8")
+
+    # What was pushed since is in the next run, and the repository itself is never written.
+    (forge_repository / "late.py").write_text("x = 1\n", encoding="utf-8")
+    _git(forge_repository, "add", "-A")
+    _git(forge_repository, "commit", "-q", "-m", "Add a late module to the application")
+    assert _send("adapter.train", {**inputs, "name": "later"})["ok"] is True
+    assert _git(trained, "rev-parse", "HEAD") == _git(forge_repository, "rev-parse", "HEAD")
+    assert (trained / "late.py").is_file()
+    assert _git(forge_repository, "status", "--porcelain") == ""
+
+
+def test_a_picked_repository_that_cannot_be_copied_starts_no_run(forge_repository, monkeypatch):
+    monkeypatch.setattr(ForgeRepositories, "forge_url", lambda _name: "/gone")
+    answer = _send("adapter.train", {**NEEDED["adapter.train"], "name": "fresh", "stage": "data"})
+    assert answer["ok"] is False
+    assert "team/app" in json.dumps(answer), answer
+    assert not AdapterTrainRun("fresh").directory.exists()
+
+
+def test_the_shown_training_command_names_the_forge(monkeypatch):
+    shown = AdminRunner.show_command("adapter.train", {"name": "tidy", "repo": "team/app"})
+    assert shown == "ragon-admin adapter train --repo forge:team/app tidy"
 
 
 def test_a_list_that_cannot_be_read_refuses_the_pick(node, reached, monkeypatch):

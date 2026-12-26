@@ -1606,7 +1606,7 @@ Train a LoRA adapter on a repository's own history (stages; --dry-run changes no
 | Option | Description |
 |---|---|
 | `name` | The adapter's name (the run's folder name) |
-| `--repo` | The git repository to learn from. |
+| `--repo` | The git repository to learn from: a folder, or forge:OWNER/NAME on this node's Forge. |
 | `--test-cmd` | The repository's test command. |
 | `--language` | The repository's main language. |
 | `--trainer` | Train on this host instead of locally: ssh://HOST (sends data off the node) |

@@ -250,7 +250,7 @@ COMMANDS: list[tuple[str, str, dict[str, Any], dict[str, Any], list[str]]] = [
             "train",
             "tidy",
             "--repo",
-            "app",
+            "forge:app",
             "--language",
             "rust",
             "--trainer",
