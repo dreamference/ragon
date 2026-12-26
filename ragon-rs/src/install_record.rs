@@ -118,6 +118,12 @@ impl Record {
 /// Puts a record, or `VERSION` beside it, in place, whole or not at all, through a new file whose name nothing
 /// has: the folder may be shared, and what is in it is not Ragon's to write over.
 pub fn put(file: &Path, text: &str) -> std::io::Result<()> {
+    put_with_rights_of(file, text, None)
+}
+
+/// [`put`], with the mode, owner and group of the file it replaces, exactly: a private record stays private,
+/// and one that the uninstaller refuses, since others can write it, is not made to look trusted.
+fn put_with_rights_of(file: &Path, text: &str, old: Option<&std::fs::Metadata>) -> std::io::Result<()> {
     let (Some(dir), Some(name)) = (file.parent(), file.file_name()) else {
         return Err(std::io::ErrorKind::InvalidInput.into());
     };
@@ -125,9 +131,20 @@ pub fn put(file: &Path, text: &str) -> std::io::Result<()> {
     prefix.push(".");
     let mut new = tempfile::Builder::new().prefix(&prefix).tempfile_in(dir)?;
     new.write_all(text.as_bytes())?;
-    // Whatever the umask: the uninstaller reads it, and refuses a record that others can write.
     #[cfg(unix)]
-    new.as_file().set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let made = new.as_file().metadata()?;
+        // The new file is its maker's alone until the mode is set, which is after the owner is.
+        if let Some(old) = old.filter(|old| (old.uid(), old.gid()) != (made.uid(), made.gid())) {
+            std::os::unix::fs::fchown(new.as_file(), Some(old.uid()), Some(old.gid()))?;
+        }
+        // Whatever the umask: the uninstaller reads it, and refuses a record that others can write.
+        let mode = old.map_or(0o644, |old| old.mode() & 0o7777);
+        new.as_file().set_permissions(std::fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    let _ = old;
     new.persist(file).map(drop).map_err(|error| error.error)
 }
 
@@ -151,13 +168,14 @@ pub fn note(record: &Path, lines: &[(&str, String, String)]) -> std::io::Result<
 }
 
 /// [`begin`] and [`note`] in one step: the record has all of these lines afterwards, or it is as it was, or
-/// not there, when this fails.
+/// not there, when this fails. One that is there keeps its mode, owner and group.
 pub fn begin_and_note(record: &Path, first: &[(&str, String, String)], lines: &[(&str, String, String)]) -> std::io::Result<()> {
-    if matches!(std::fs::symlink_metadata(record), Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
-        return begin(record, &[first, lines].concat());
-    }
+    let old = match std::fs::symlink_metadata(record) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return begin(record, &[first, lines].concat()),
+        old => old?,
+    };
     match noted(record, lines)? {
-        Some((text, add)) => put(record, &(text + &add)),
+        Some((text, add)) => put_with_rights_of(record, &(text + &add), Some(&old)),
         None => Ok(()),
     }
 }
