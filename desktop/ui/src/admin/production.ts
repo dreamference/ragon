@@ -1165,11 +1165,12 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   // A message kept by the lock was addressed before it: one for a node that is gone, or for the whole fleet when the
   // primary is another one or none now, is not sent.
   const keptRefusal = ({ message, primary }: LockedWaiter): string | null => {
-    const { type, action, node, ask, inputs } = message as ObjectValue;
+    const { action, node, ask, inputs } = message as ObjectValue;
     if (typeof node !== "string") return null;
     if (!nodes.some(item => item.id === node)) return en.failed;
-    if ((type !== "admin/run" && type !== "admin/stepUp") || typeof action !== "string" || ask !== undefined) return null;
-    if (!fleetWide(action, node, type === "admin/run" ? object(inputs) : { nodes: [node] })) return null;
+    if (typeof action !== "string" || ask !== undefined) return null;
+    // A step-up carries no inputs, so its action alone decides; the run that follows it is asked again.
+    if (!fleetWide(action, node, inputs === undefined ? { nodes: [node] } : object(inputs))) return null;
     const named = namedPrimary();
     return named === null ? en.primaryUnknown : named === primary ? null : en.failed;
   };
