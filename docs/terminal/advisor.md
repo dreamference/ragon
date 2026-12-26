@@ -13,7 +13,7 @@ The advisor is a second, larger model that you can ask for advice when a task is
 
 Two native Windows nodes can be the pair instead, as a preview of its own: see [Two Windows nodes](#two-windows-nodes-preview). A Windows node and a DGX Spark cannot share one advisor.
 
-While an advisor is set up, it may use nearly all of each node's memory, and those two nodes serve the advisor only: search, image search, speech-to-text, mail, the code forge and the desktop session are off there until you remove the advisor.
+While an advisor is set up, it may use nearly all of each node's memory, and those two nodes serve the advisor only: the normal model server, search, image search, speech-to-text, mail, the code forge and the desktop session are off there until you remove the advisor.
 
 ## Ask for advice
 

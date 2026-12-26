@@ -6,6 +6,8 @@ import subprocess
 
 import pytest
 
+from dreamference.advisor.serve_only import AdvisorServeOnly
+from dreamference.advisor.state import AdvisorState
 from dreamference.config import DreamferenceConfig
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
 from dreamference.node import NodeServe
@@ -98,6 +100,14 @@ def test_an_assignment_and_a_run_are_left_alone(host, capsys, monkeypatch):
     monkeypatch.delenv("DREAMFERENCE_MODEL")
     monkeypatch.setattr(NightShiftQueue, "runner_holder", classmethod(lambda cls: "a run"))
     refused(host, capsys, "a run holds it")
+
+
+@pytest.mark.parametrize("installed", [False, True])
+def test_a_machine_with_a_half_of_the_advisor_is_left_alone(host, capsys, installed):
+    """From the start of its setup on, when no server runs there and no model is assigned."""
+    AdvisorServeOnly.home().mkdir(parents=True)
+    AdvisorState(half=1, peer="peer-a", installed=installed).write(AdvisorServeOnly.home())
+    refused(host, capsys, "a half of the advisor")
 
 
 def test_a_model_that_was_assigned_while_the_first_one_loaded_stays(host, monkeypatch):

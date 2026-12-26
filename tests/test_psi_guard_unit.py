@@ -17,7 +17,7 @@ def _record(monkeypatch, returncode=0):
 
     def run(cmd, **kwargs):
         calls.append(list(cmd))
-        return subprocess.CompletedProcess(cmd, returncode)
+        return subprocess.CompletedProcess(cmd, returncode, "", "")
 
     monkeypatch.setattr(psi_guard_unit.subprocess, "run", run)
     return calls
