@@ -483,7 +483,7 @@ async fn a_link_made_in_admin_is_one_a_person_without_an_account_can_open_over_h
 
 #[tokio::test]
 async fn admin_makes_no_link_when_the_node_has_no_address_to_give() {
-    for (tag, code, why) in [("no-https", "no_link_certificate", "certificate"), ("no-name", "no_link_name", "host name")] {
+    for (tag, code, why) in [("no-https", "no_link_certificate", "certificate"), ("no-name", "no_link_name", "no usable network name matching its certificate")] {
         let env = env(tag, &[NAME]).await;
         links(&env);
         for (nonce, side) in [(1, Side::Lan), (11, Side::Public)] {
@@ -494,6 +494,9 @@ async fn admin_makes_no_link_when_the_node_has_no_address_to_give() {
                 assert_eq!(said["refused"], code, "{body}");
                 let sentence = said["error"].as_str().unwrap();
                 assert!(sentence.contains("HTTPS") && sentence.contains(why), "{body}");
+                if code == "no_link_name" {
+                    assert!(sentence.contains("host name"), "{body}");
+                }
             }
         }
         assert_eq!(runs(&env), 0, "an invite that no one can get was made");
@@ -514,23 +517,26 @@ async fn a_link_goes_to_the_address_of_a_front_only_while_the_front_says_it_uses
         ("front-app", None, "app", Ok(format!("https://{NODE}.local:3100/invite#token=one-time"))),
         ("no-https", None, "https", Err("no_link_proxy")),
     ] {
-        let env = env(tag, &[NAME]).await;
-        links(&env);
-        let [invite, _] = invite_and_reset(1);
-        let origin = if origin == "app" { "app://-".to_string() } else { format!("https://{NAME}") };
-        let mut request = Request::builder().method("POST").uri(&invite.path).header(header::HOST, NAME).header(header::ORIGIN, origin)
-            .header(header::CONTENT_TYPE, "application/json").header(header::AUTHORIZATION, format!("Bearer {ADMIN_TOKEN}")).header("x-forwarded-for", "192.168.1.9");
-        if let Some(protocol) = protocol {
-            request = request.header("x-forwarded-proto", protocol);
-        }
-        let mut request = request.body(Body::from(invite.body.as_ref().unwrap().to_string())).unwrap();
-        request.extensions_mut().insert(ConnectInfo(SocketAddr::new("127.0.0.1".parse().unwrap(), 50000)));
-        let response = lan(&env).oneshot(request).await.unwrap();
-        let status = response.status();
-        let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
-        match expected {
-            Ok(link) => assert_eq!((status, json_of(&body)["result"]["once"]["link"].as_str()), (StatusCode::OK, Some(link.as_str())), "{tag} {body}"),
-            Err(code) => assert_eq!((status, json_of(&body)["refused"].as_str(), runs(&env)), (StatusCode::CONFLICT, Some(code), 0), "{tag} {body}"),
+        for tls in [false, true] {
+            let env = env(tag, &[NAME]).await;
+            links(&env);
+            let [invite, _] = invite_and_reset(1);
+            let origin = if origin == "app" { "app://-".to_string() } else { format!("https://{NAME}") };
+            let mut request = Request::builder().method("POST").uri(&invite.path).header(header::HOST, NAME).header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, "application/json").header(header::AUTHORIZATION, format!("Bearer {ADMIN_TOKEN}")).header("x-forwarded-for", "192.168.1.9");
+            if let Some(protocol) = protocol {
+                request = request.header("x-forwarded-proto", protocol);
+            }
+            let mut request = request.body(Body::from(invite.body.as_ref().unwrap().to_string())).unwrap();
+            request.extensions_mut().insert(ConnectInfo(SocketAddr::new("127.0.0.1".parse().unwrap(), 50000)));
+            request.extensions_mut().insert(ragon_web_server::tls::Encrypted(tls));
+            let response = lan(&env).oneshot(request).await.unwrap();
+            let status = response.status();
+            let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+            match expected {
+                Ok(ref link) => assert_eq!((status, json_of(&body)["result"]["once"]["link"].as_str()), (StatusCode::OK, Some(link.as_str())), "{tag} {body}"),
+                Err(code) => assert_eq!((status, json_of(&body)["refused"].as_str(), runs(&env)), (StatusCode::CONFLICT, Some(code), 0), "{tag} {body}"),
+            }
         }
     }
 }
