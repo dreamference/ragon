@@ -79,6 +79,17 @@ describe("A52 Forge link and structured result validation", () => {
     }
   });
 
+  it("shows a same-disk warning before the first backup", () => {
+    const status = parseForgeStatus({
+      enabled: true,
+      role: "record",
+      running: true,
+      backup: { recorded: false, destinationWarning: "same_disk" },
+    });
+    const markup = render(h(ForgeCardView, { node: "node-a", status, storage: null }));
+    expect(markup).toContain("The backup folder is on the same disk as the forge.");
+  });
+
   it("drops planted credentials and arbitrary strings from status, storage and rendered card markup", () => {
     const status = parseForgeStatus({
       enabled: true,
@@ -291,6 +302,8 @@ describe("the real AdminRunner forge answers through ragon web (shared contract 
         sentTo: ["node-b"],
         errorCode: null,
         latestHeld: null,
+        destinationWarning: null,
+        savedToFolder: false,
       });
       expect(snap.status?.githubMirror).toEqual({
         enabled: true,
