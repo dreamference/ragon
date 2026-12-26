@@ -9,3 +9,4 @@
 3811 tests/test_cli_controller_server_start.py::test_server_start_num_scheduler_steps_reaches_the_engine
 3816 desktop/ui/src/AppSend.test.tsx::lists an installed plugin in the add menu (#3529)
 3813 tests/test_ragon_commands_built.py::test_completion_offers_ragons_own_commands
+3841 ragon-docs-rs/tests/index.rs::an_arabic_line_detected_in_pieces_is_read_from_the_right
