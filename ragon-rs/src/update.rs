@@ -934,24 +934,16 @@ fn root() -> Option<u32> {
     None
 }
 
-/// Whether `file` is a plain file that nobody but `root` can write, replace or have put there: the file and
-/// every folder above it. Others may write in a sticky folder (`/tmp`): they cannot move what is not theirs.
+/// The app's record for an update with root's rights: only one that nobody but `root` can write, replace or
+/// have put there, itself or a folder above it. `write` opens it for the update's own line as well.
 #[cfg(unix)]
-fn only_root_writes(file: &Path, root: u32) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let Ok(real) = file.canonicalize() else { return false };
-    std::fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file())
-        && real.ancestors().all(|path| {
-            std::fs::symlink_metadata(path).is_ok_and(|meta| {
-                let sticky = meta.is_dir() && meta.mode() & 0o1000 != 0;
-                (meta.uid() == root || meta.uid() == 0) && (meta.mode() & 0o022 == 0 || sticky)
-            })
-        })
+fn roots_record(file: &Path, root: u32, write: bool) -> anyhow::Result<std::fs::File> {
+    ragon_update_rollback::open_owned_file(file, root, write).map_err(anyhow::Error::msg)
 }
 
 #[cfg(not(unix))]
-fn only_root_writes(_file: &Path, _root: u32) -> bool {
-    false
+fn roots_record(file: &Path, _root: u32, _write: bool) -> anyhow::Result<std::fs::File> {
+    bail!("{} is not opened with root's rights on this system", file.display())
 }
 
 /// [`installed_app`] with root's user id when the update has root's rights.
@@ -960,18 +952,25 @@ fn installed_app_with(install_dir: &Path, root: Option<u32>) -> Option<(PathBuf,
         return None;
     }
     let file = install_dir.parent()?.join(APP_RECORD);
-    if let Some(root) = root
-        && std::fs::symlink_metadata(&file).is_ok()
-        && !only_root_writes(&file, root)
-    {
-        println!(
-            "ℹ️  The desktop app was left as it is: {} is not root's alone to change, so this update does not \
-             take the app's place from it. Run `ragon update` again without sudo to update the app",
-            file.display()
-        );
-        return None;
-    }
-    let record = parse_app_record(&std::fs::read_to_string(&file).ok()?)?;
+    let text = match root {
+        None => std::fs::read_to_string(&file).ok()?,
+        // No record, no app: nothing to say. One that cannot be looked at is judged below.
+        Some(_) if std::fs::symlink_metadata(&file).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {
+            return None;
+        }
+        Some(root) => match roots_record(&file, root, false).and_then(|opened| Ok(std::io::read_to_string(opened)?)) {
+            Ok(text) => text,
+            Err(_) => {
+                println!(
+                    "ℹ️  The desktop app was left as it is: {} is not root's alone to change, so this update does not \
+                     take the app's place from it. Run `ragon update` again without sudo to update the app",
+                    file.display()
+                );
+                return None;
+            }
+        },
+    };
+    let record = parse_app_record(&text)?;
     if !record.path.exists() {
         println!(
             "ℹ️  The desktop app is no longer at {}; `ragon update` stops updating it",
@@ -1941,11 +1940,23 @@ fn finish_app_with(
     staged: Option<(PathBuf, PathBuf, AppRecord)>,
     work: &Path,
     tag: &str,
-    _root: Option<u32>,
+    root: Option<u32>,
 ) -> anyhow::Result<()> {
     let Some((staged, record_file, record)) = staged else {
         let _ = std::fs::remove_dir_all(work);
         return Ok(());
+    };
+    // With root's rights the record is judged again, before the app is touched: the download took a while.
+    let opened = match root.map(|root| roots_record(&record_file, root, true)).transpose() {
+        Ok(opened) => opened,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(work);
+            return Err(error.context(format!(
+                "the desktop app was not updated (it stays as it was): {} is not root's alone to change. Run \
+                 `ragon update` again without sudo to update the app",
+                record_file.display()
+            )));
+        }
     };
     println!("📦 Updating the desktop app at {}", record.path.display());
     let installed = if staged.extension() == Some(OsStr::new("dmg")) {
@@ -1961,8 +1972,12 @@ fn finish_app_with(
          one-line installer",
     )?;
     let updated = AppRecord { path: record.path, version: tag.to_string() };
-    std::fs::write(&record_file, format_app_record(&updated))
-        .with_context(|| format!("could not write {}", record_file.display()))?;
+    let line = format_app_record(&updated);
+    match opened {
+        Some(mut file) => file.set_len(0).and_then(|()| std::io::Write::write_all(&mut file, line.as_bytes())),
+        None => std::fs::write(&record_file, line),
+    }
+    .with_context(|| format!("could not write {}", record_file.display()))?;
     println!("✅ Desktop app {tag} installed at {}", updated.path.display());
     Ok(())
 }

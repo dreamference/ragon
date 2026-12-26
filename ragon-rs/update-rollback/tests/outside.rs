@@ -2,8 +2,12 @@
 
 mod support;
 
+#[cfg(unix)]
+use ragon_update_rollback::open_owned_file;
 use ragon_update_rollback::{before_update, ignored, only_administrators_write};
 use std::fs;
+#[cfg(unix)]
+use std::path::Path;
 use support::{Machine, N1};
 
 fn refused(machine: &Machine) -> String {
@@ -291,4 +295,97 @@ fn a_folder_of_root_that_an_access_list_opens_is_not_closed() {
         chmod(&["+a", "everyone deny delete", folder]);
         assert_eq!(only_administrators_write(&itself), Ok(()));
     }
+}
+
+/// What an update with root's rights reads and writes in a folder that may be a user's. The owner that
+/// counts beside root is this test's user.
+#[cfg(unix)]
+#[test]
+fn a_file_is_opened_only_where_nobody_else_can_have_put_it() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    let top = tempfile::tempdir().unwrap();
+    let top = top.path().canonicalize().unwrap();
+    let mode =
+        |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    let folder = top.join("folder");
+    let file = folder.join("file");
+    std::fs::create_dir(&folder).unwrap();
+    fs::write(&file, "text").unwrap();
+    for (path, closed) in [(&top, 0o755), (&folder, 0o755), (&file, 0o644)] {
+        mode(path, closed);
+    }
+    let me = fs::metadata(&file).unwrap().uid();
+    let opens = |path: &Path| open_owned_file(path, me, false).is_ok();
+    assert!(opens(&file) && open_owned_file(&file, me, true).is_ok());
+    if me != 0 {
+        assert!(
+            open_owned_file(&file, me + 1, false).is_err(),
+            "somebody else's"
+        );
+    }
+
+    // Others may add to `top` as to `/tmp`; they cannot move the folder in it. The file's own folder is closed.
+    for (path, open, counts) in [
+        (&top, 0o1777, true),
+        (&top, 0o777, false),
+        (&top, 0o775, false),
+        (&folder, 0o1777, false),
+        (&folder, 0o775, false),
+        (&file, 0o666, false),
+        (&file, 0o664, false),
+        (&file, 0o1666, false),
+    ] {
+        let before = fs::metadata(path).unwrap().mode() & 0o7777;
+        mode(path, open);
+        assert_eq!(opens(&file), counts, "{} {open:o}", path.display());
+        mode(path, before);
+        assert!(opens(&file));
+    }
+
+    symlink(&folder, top.join("link")).unwrap();
+    symlink(&file, folder.join("link")).unwrap();
+    std::fs::create_dir(folder.join("inside")).unwrap();
+    let pipe = folder.join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    for other in [
+        top.join("link/file"),
+        folder.join("link"),
+        folder.join("inside"),
+        folder.join("inside/../file"),
+        folder.join("gone"),
+        pipe,
+        "file".into(),
+    ] {
+        assert!(!opens(&other), "{}", other.display());
+        assert!(open_owned_file(&other, me, true).is_err());
+    }
+    // A folder that cannot be looked into says nothing about the file, which is a no.
+    mode(&folder, 0o000);
+    if fs::metadata(&file).is_err() {
+        assert!(!opens(&file));
+    }
+    mode(&folder, 0o755);
+
+    #[cfg(target_os = "macos")]
+    for path in [&top, &folder, &file] {
+        let chmod = |arguments: &[&str]| {
+            let mut command = std::process::Command::new("/bin/chmod");
+            assert!(
+                command
+                    .args(arguments)
+                    .arg(path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        chmod(&["+a", "everyone allow write"]);
+        assert!(!opens(&file), "{}", path.display());
+        chmod(&["-N"]);
+        chmod(&["+a", "everyone deny delete"]);
+        assert!(opens(&file), "{}", path.display());
+        chmod(&["-N"]);
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), "text");
 }
