@@ -594,14 +594,34 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         self.write(&record)?;
         match self.try_start(&target, &manifest) {
             Ok(()) => self.commit(record, None),
-            Err(why) if record.operation == Some(Operation::Rollback) && !record.was_healthy => {
+            Err(Failed::Started(why))
+                if record.operation == Some(Operation::Rollback) && !record.was_healthy =>
+            {
                 self.commit(record, Some(why))
             }
-            Err(why) => self.go_back(record, &why),
+            Err(Failed::Started(why) | Failed::HandOver(why)) => self.go_back(record, &why),
         }
     }
 
-    pub(crate) fn try_start(&mut self, generation: &Generation, manifest: &Manifest) -> Result<()> {
+    /// Write down that the containers of `generation` run from now on, and start it.
+    fn try_start(
+        &mut self,
+        generation: &Generation,
+        manifest: &Manifest,
+    ) -> std::result::Result<(), Failed> {
+        self.host
+            .hand_over(self.layout, generation)
+            .map_err(|why| {
+                Failed::HandOver(format!(
+                    "the containers of version {} could not be written down: {why}",
+                    generation.version
+                ))
+            })?;
+        self.run(generation, manifest).map_err(Failed::Started)
+    }
+
+    /// Start `generation`. No version is left, so the containers stay as they are.
+    pub(crate) fn run(&mut self, generation: &Generation, manifest: &Manifest) -> Result<()> {
         self.host
             .start(&self.layout.generation(&generation.id), &manifest.launch)?;
         if self.host.healthy() {
@@ -673,7 +693,19 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 &format!("{why}; then a saved file could not be restored: {error}"),
             );
         }
-        let started = self.try_start(&record.installed.clone(), &manifest);
+        let started = match self.try_start(&record.installed.clone(), &manifest) {
+            Ok(()) => Ok(()),
+            Err(Failed::Started(error)) => Err(error),
+            // The end of the operation removes the only other copy of the list. So this one has no end yet:
+            // the record stays as it is, with both versions, and the next start of the machine is here again.
+            Err(Failed::HandOver(error)) => {
+                let why = format!(
+                    "{why}; then {error}. Nothing was started. Both versions are kept, and this is tried again at the next start of this machine or with ragon-rescue --resume"
+                );
+                self.host.alert(&why);
+                return Err(why);
+            }
+        };
         if record.operation == Some(Operation::Update) {
             record.leftovers.push(target(&record).id);
         }
@@ -705,8 +737,11 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 &format!("{why}; then a saved file could not be restored: {error}"),
             );
         }
-        let failed = self.try_start(&target, &manifest).err();
-        self.commit(record, failed)
+        match self.try_start(&target, &manifest) {
+            Ok(()) => self.commit(record, None),
+            Err(Failed::Started(why)) => self.commit(record, Some(why)),
+            Err(Failed::HandOver(why)) => self.go_back(record, &why),
+        }
     }
 
     /// A failed stop is retryable. The durable hold keeps guarded starts blocked.
@@ -954,6 +989,14 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         }
         Ok(())
     }
+}
+
+/// Why a version does not run.
+enum Failed {
+    /// Before anything of it was started: its containers are not written down.
+    HandOver(String),
+    /// It was started, or that was tried.
+    Started(String),
 }
 
 fn megabytes(count: u64) -> String {

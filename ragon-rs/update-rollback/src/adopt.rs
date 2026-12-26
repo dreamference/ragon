@@ -393,7 +393,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         let started = self
             .host
             .stop()
-            .and_then(|()| self.try_start(&installed, &manifest));
+            .and_then(|()| self.run(&installed, &manifest));
         self.host.open();
         Ok(self.kept(match started {
             Ok(()) => format!("{why}. The kept copy of version {version} runs instead{guarded}"),
