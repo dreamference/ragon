@@ -29,7 +29,6 @@ from typing import Any, Final
 from dreamference.accounts.accounts_enterprise_assignment import MISSING, EnterpriseAssignment
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
 from dreamference.accounts.accounts_enterprise_links import (
-    SUSPENSION_KEEP_S,
     AccountsEnterpriseLinks,
 )
 from dreamference.accounts.accounts_enterprise_provider import EnterpriseProvider
@@ -610,20 +609,17 @@ class AccountsEnterpriseRecheck:
     def finish_suspensions(self, now: float) -> int:
         """After 30 days of suspension the keys and bindings are revoked for good (§4.2)."""
         rows = self.db.execute(
-            "SELECT l.user_id, u.username FROM enterprise_links l JOIN users u USING (user_id)"
-            " WHERE l.suspended IS NOT NULL AND l.suspended < ? AND u.removed IS NULL",
-            (now - SUSPENSION_KEEP_S,),
+            "SELECT l.user_id, l.suspended, u.username"
+            " FROM enterprise_links l JOIN users u USING (user_id)"
+            " WHERE l.suspended IS NOT NULL AND u.removed IS NULL"
         ).fetchall()
         total = 0
         for row in rows:
+            if not self.accounts.suspension_over(row["suspended"], now):
+                continue
+            # Judged again inside: an admin may have lifted it since the list was read.
             with self.links.writing() as db:
-                keys = db.execute(
-                    "UPDATE keys SET revoked = ? WHERE user_id = ? AND revoked IS NULL",
-                    (now, row["user_id"]),
-                ).rowcount
-                bindings = db.execute(
-                    "DELETE FROM bindings WHERE user_id = ?", (row["user_id"],)
-                ).rowcount
+                keys, bindings = self.links.revoke_overdue(db, row["user_id"])
             if keys or bindings:
                 self.audit(row["username"], "-", f"revoked-keys-{keys}-bindings-{bindings}")
             total += keys + bindings
