@@ -44,4 +44,8 @@ jobs:
           set -o pipefail
           python -m pytest tests/test_forge_backup.py -q -rs -m forge_container -p no:cacheprovider --timeout 600 | tee -a pytest.log
       - name: No skipped container test
-        run: "! grep -E 'skipped|SKIPPED' pytest.log"
+        # Only grep's 1 is "no match": 0 is a skipped test, anything else a log it could not read.
+        run: |
+          skipped=0
+          grep -E 'skipped|SKIPPED' pytest.log || skipped=$?
+          [ "$skipped" = 1 ]

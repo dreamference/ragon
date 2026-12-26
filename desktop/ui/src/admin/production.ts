@@ -50,7 +50,8 @@ import {
   keysActions,
   registerKeysHelp,
 } from "./pages/keys/keys";
-import { tagActions } from "./pages/dashboard/tagActions";
+import { fleetRunAction, tagActions } from "./pages/dashboard/tagActions";
+import { serverActions } from "./pages/server/serverActions";
 import { jobsText } from "./pages/jobs/english";
 import {
   humanActionLabel,
@@ -507,6 +508,24 @@ function nodesFrom(answer: ObjectValue): NodeInfo[] {
   });
 }
 
+// What concerns the whole fleet goes to the primary, so it is offered only when the node names which one that is.
+const FLEET_WIDE_RE = /^(fleet|placement|admin\.key|chat\.group|node\.(user|group|sso|signing-key))\.|^node\.(add|remove|migrate|primary|drain|undrain|upgrade)$/;
+/** Actions only the primary has: offered on it, and sent to it, alone. */
+const ONLY_PRIMARY = new Set(["placement.show", "placement.set", "node.drain", "node.undrain", "node.upgrade", "node.primary",
+  "fleet.nodes", "fleet.run", "fleet.cap.set", "fleet.user-cap.set"]);
+const onlyPrimary = (action: string): boolean => ONLY_PRIMARY.has(action) || action.startsWith("chat.group.");
+/** The lists the primary answers for the fleet: of its accounts and groups, and of the admin keys it revokes. */
+const primaryList = (list: string): boolean => list === "admin.keys" || FLEET_WIDE_RE.test(list);
+/** True for what the primary does for other nodes too: the ids above, and an action on a list of nodes (a backup, an
+ * update) unless it names only the node it is sent to; with no list it takes them all. */
+function fleetWide(action: string, node: string, inputs: Inputs | ObjectValue = {}): boolean {
+  if (FLEET_WIDE_RE.test(action)) return true;
+  if (!Object.hasOwn(POLICY.adminActions.actions, action)) return false;
+  if (POLICY.adminActions.actions[action].inputs.nodes !== "list:pick:node.list?") return false;
+  const named = inputs.nodes;
+  return !(Array.isArray(named) && named.length === 1 && named[0] === node);
+}
+
 // The shared shell renders forms only for actions with their own presentation. The
 // catalogue remains authoritative for which action ids are available on this primary.
 const mountedActions: Action[] = [
@@ -767,7 +786,7 @@ function onceValues(request: Request, raw: unknown): Record<string, string> | un
 
 /** Every action the shell presents on a page (the Ask reference's page side reads this list). */
 export const presentedActions = (): Action[] =>
-  [summary, ...groupActions, ...backupActions, ...accountsActions, ...signinActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, ...mountedActions, usage, ...settingsActions, ...nodePages];
+  [summary, ...groupActions, ...backupActions, ...accountsActions, ...signinActions, ...forgeActions, ...developerActions, ...hostActions, ...sidecarsActions, ...keysActions, ...mountedActions, ...serverActions, usage, ...settingsActions, ...nodePages];
 // The API chooses what is offered. Input types and conditional risk come from the same
 // release catalogue as the transport validators, never from a generated command line.
 const families: Readonly<Record<string, Area>> = {
@@ -802,15 +821,14 @@ export const askCatalogueFormIsTarget = (action: Pick<Action, "id" | "area">): b
 
 /** The registered catalogue forms as the shell builds them from the released catalogue. */
 export const askCatalogueForms = (): Action[] =>
-  catalogueForms(POLICY_ACTIONS, presentedActions(), []).filter(askCatalogueFormIsTarget);
+  catalogueForms(POLICY_ACTIONS, presentedActions(), () => []).filter(askCatalogueFormIsTarget);
 
 /** Models catalogue controls require the action to be offered by the selected node. */
 export const isModelsCatalogueAction = (id: string): boolean =>
   families[id.split(".", 1)[0]] === "models" && !presentedActions().some(action => action.id === id);
 
-function catalogueForms(offered: ObjectValue, presented: Action[], nodes: NodeInfo[]): Action[] {
-  const nodeNames = new Map(nodes.map(node => [node.id, node.name]));
-  const nodeLabel = (id: string) => nodeNames.get(id) ?? id;
+function catalogueForms(offered: ObjectValue, presented: Action[], nodes: () => NodeInfo[]): Action[] {
+  const nodeLabel = (id: string) => nodes().find(node => node.id === id)?.name ?? id;
   const existing = new Set(presented.map(action => action.id));
   const result: Action[] = [];
   for (const id of Object.keys(offered)) {
@@ -903,16 +921,31 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     if (reply.status === 403 && object(reply.body).refused === "ask_advisor") setAskMode("advisor");
     return reply;
   };
-  let inventory: ObjectValue = { primary: "primary", nodes: [] };
+  // The node's last answer to the nodes read: empty until it is read, with a stand-in to show behind the lock.
+  let inventory: ObjectValue = {};
   let nodes: NodeInfo[] = [{ id: "primary", name: "Primary", state: "unknown" }];
-  let primary = "primary";
+  // Whether the primary is known is asked here at each use and never kept: an unlock may bring another inventory.
+  const namedPrimary = (): string | null => nodes.find(node => node.id === inventory.primary)?.id ?? null;
+  const requirePrimary = (): string => {
+    const named = namedPrimary();
+    if (named === null) throw new Error(en.primaryUnknown);
+    return named;
+  };
+  // Refuses what was made for a primary that is not the one known now.
+  const heldPrimary = (madeFor: string | null | undefined): void => {
+    if (madeFor === undefined || madeFor === namedPrimary()) return;
+    throw new Error(namedPrimary() === null ? en.primaryUnknown : en.failed);
+  };
+  // Where the primary's reads go: with no primary named, to the first node.
+  const primaryOrFirst = (): string => namedPrimary() ?? nodes[0].id;
   let telemetry = false;
   let messageLogOn = false;
   let actions: ObjectValue = {};
   let available: Action[] = [];
   let bootstrapPending = false;
 
-  const picks = new Map<string, string[]>();
+  /** The lists read, each with the primary known when it was asked for; undefined where the primary has no part in it. */
+  const picks = new Map<string, { values: string[]; primary?: string | null }>();
   const jobs = new Map<string, Job>();
   const jobListeners = new Set<() => void>();
   const notifyJobs = () => {
@@ -993,6 +1026,9 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   interface LockedWaiter {
     key: string | null;
     message: AdminMessage;
+    /** The primary the message was made for: it is sent to no other. Null: none was known, which must still be so.
+     * Undefined: the primary has no part in it. */
+    primary?: string | null;
     promise?: Promise<Answer>;
     resolve(answer: Answer): void;
     reject(error: Error): void;
@@ -1007,9 +1043,38 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   const sourceListeners = new Set<() => void>();
   const sourceInFlight = new Map<string, Promise<SourceCapability | null>>();
 
+  const primaryListeners = new Set<() => void>();
+  // Every change of the inventory passes here, so nothing kept outlives the primary it was read for.
+  const setInventory = (next: ObjectValue, nextNodes: NodeInfo[]): void => {
+    const before = namedPrimary();
+    inventory = next;
+    nodes = nextNodes;
+    const named = namedPrimary();
+    if (named === before) return;
+    for (const [key, { primary }] of picks) if (primary !== undefined && primary !== named) picks.delete(key);
+    for (const listener of primaryListeners) listener();
+  };
+  // The nodes reads by number: an older answer changes nothing once a newer one, or its failure, was taken.
+  let inventoryAsked = 0;
+  let inventoryTaken = 0;
+  // A read that failed or named no nodes: which node is the primary is not known until one succeeds. The nodes stay
+  // on the page, and what concerns one of them alone still works.
+  const loseInventory = (): void => setInventory({}, nodes);
+  const takeInventory = (next: ObjectValue): void => {
+    const nextNodes = nodesFrom(next);
+    if (nextNodes.length === 0) throw new Error(en.failed);
+    setInventory(next, nextNodes);
+    telemetry = next.telemetry === true;
+    messageLogOn = next.messageLog === true;
+    for (const node of nextNodes) {
+      const seeded = capabilityFromNode(node);
+      if (seeded) nodeSources.set(node.id, seeded);
+    }
+  };
   // The nodes read: the inventory at connect, and Ask's mode at connect, at unlock and before a card sends.
   const nodesRead = (): AdminMessage => ({ type: "admin/nodes" });
   const loadBootstrap = async (): Promise<"ok" | "locked"> => {
+    const inventoryRead = ++inventoryAsked;
     const [nodesReply, catalogueReply] = await Promise.all([
       send(nodesRead()),
       send({ type: "admin/catalogue" }),
@@ -1019,26 +1084,15 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     }
     const nextInventory = successful(nodesReply);
     const nextCatalogue = successful(catalogueReply);
-    const nextNodes = nodesFrom(nextInventory);
-    if (nextNodes.length === 0) throw new Error(en.failed);
-    inventory = nextInventory;
-    nodes = nextNodes;
+    takeInventory(nextInventory);
+    inventoryTaken = inventoryRead;
     setAskMode(nextInventory.askMode === "acting" ? "acting" : "advisor");
-    telemetry = nextInventory.telemetry === true;
-    messageLogOn = nextInventory.messageLog === true;
-    primary = nextNodes.some(node => node.id === nextInventory.primary)
-      ? String(nextInventory.primary)
-      : nextNodes[0].id;
     actions = object(nextCatalogue.actions);
-    available = [...presentedActions(), ...tagActions, ...(accounts ? [adminKeyMintAction] : [])].filter(
+    available = [...presentedActions(), ...tagActions, fleetRunAction, ...(accounts ? [adminKeyMintAction] : [])].filter(
       action => Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk
         && (SERVER_RUNS_POWER || !powerIds.has(action.id)),
     );
-    available.push(...catalogueForms(actions, available, nextNodes));
-    for (const node of nextNodes) {
-      const seeded = capabilityFromNode(node);
-      if (seeded) nodeSources.set(node.id, seeded);
-    }
+    available.push(...catalogueForms(actions, available, () => nodes));
     available = available.map(action => ({ ...action, accepts: Object.keys(object(actions[action.id]).inputs ?? {}) }));
     // A locked box answers 423 to any Admin read: one list of the primary's operations tells at load.
     const hasOperations =
@@ -1047,7 +1101,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       !Array.isArray(nextCatalogue.messages) &&
       Object.hasOwn(nextCatalogue.messages, "admin/v1/operations");
     const asked = ++moment;
-    if (hasOperations) await send({ type: "admin/v1/operations", node: primary })
+    const operationsNode = primaryOrFirst();
+    if (hasOperations) await send({ type: "admin/v1/operations", node: operationsNode })
       .then(reply => {
         if (reply.status === 423) {
           setIdle({ locked: true, busy: false, error: "" });
@@ -1057,7 +1112,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
           ingestJobs(((reply.body as ObjectValue).items as unknown[]).map(item => {
             const operation = object(item);
             return { ...operation, state: operation.state === "succeeded" ? "done" : operation.state };
-          }), primary, asked);
+          }), operationsNode, asked);
         }
       })
       .catch(() => {});
@@ -1070,10 +1125,10 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     idleLock = { locked: true, busy: false, error: "", bootstrap: true };
   }
 
-  const parkLocked = (message: AdminMessage): Promise<Answer> => {
+  const parkLocked = (message: AdminMessage, primary?: string | null): Promise<Answer> => {
     const key = coalesceLockKey(message);
     if (key !== null) {
-      const existing = lockedWaiters.find(item => item.key === key);
+      const existing = lockedWaiters.find(item => item.key === key && item.primary === primary);
       if (existing?.promise) return existing.promise;
     }
     let resolveFn!: (answer: Answer) => void;
@@ -1081,6 +1136,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     const waiter: LockedWaiter = {
       key,
       message,
+      primary,
       resolve: answer => resolveFn(answer),
       reject: error => rejectFn(error),
     };
@@ -1093,23 +1149,38 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     return promise;
   };
 
-  const call = async (message: AdminMessage): Promise<Answer> => {
+  // `primary` is the one the message was made for (LockedWaiter): each send and each replay after a lock comes through
+  // here and is refused, unsent, unless the inventory held now still names it.
+  const call = async (message: AdminMessage, primary?: string | null): Promise<Answer> => {
+    heldPrimary(primary);
     if (idleLock.locked && message.type !== "admin/v1/unlock") {
-      return parkLocked(message);
+      return parkLocked(message, primary);
     }
     const reply = await send(message);
     if (reply.status !== 423 || message.type === "admin/v1/unlock") return reply;
     setIdle({ locked: true, busy: false, error: "", ...(bootstrapPending ? { bootstrap: true } : {}) });
-    return parkLocked(message);
+    return parkLocked(message, primary);
   };
   // The node's answer sets the mode (a 2xx without `acting` is an advisor); no answer leaves it as it was.
+  // The same answer is the newer inventory: the primary may have moved, or a node left, since connect.
   const readAskMode = async (via: (message: AdminMessage) => Promise<Answer>): Promise<AskMode | "unknown"> => {
+    const asked = ++inventoryAsked;
+    const settle = (take: () => void): void => {
+      if (asked < inventoryTaken) return;
+      inventoryTaken = asked;
+      take();
+    };
     try {
       const reply = await via(nodesRead());
-      if (reply.status < 200 || reply.status >= 300) return "unknown";
+      if (reply.status < 200 || reply.status >= 300) {
+        settle(loseInventory);
+        return "unknown";
+      }
+      settle(() => { try { takeInventory(object(reply.body)); } catch { loseInventory(); } });
       setAskMode(object(reply.body).askMode === "acting" ? "acting" : "advisor");
       return askMode;
     } catch {
+      settle(loseInventory);
       return "unknown";
     }
   };
@@ -1130,7 +1201,18 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     if (!nodes.some(item => item.id === node)) throw new Error(en.failed);
   };
   // Accounts and groups live on the primary, and v1 takes them only there.
-  const home = (name: string, node: string) => /^node\.(user|group)\./.test(name) ? primary : node;
+  const home = (name: string, node: string) => /^node\.(user|group)\./.test(name) ? primaryOrFirst() : node;
+  // A request that names no primary is made here and now, for the one known at the call and not after the next await.
+  const madeNow = (request: Request): Request => ({ ...request, primary: request.primary ?? namedPrimary() ?? "" });
+  // Decided once, where the whole request is known: the primary it was made for, or undefined when it concerns one node
+  // alone. Refuses, unsent, what needs the primary while none is known. A reviewed Ask request was resolved by the primary.
+  const primaryFor = ({ action, node, inputs, ask, primary }: Request): string | undefined => {
+    if (ask || !fleetWide(action, node, inputs)) return undefined;
+    const named = requirePrimary();
+    if (primary !== undefined) heldPrimary(primary);
+    if (onlyPrimary(action) && node !== named) throw new Error(en.failed);
+    return named;
+  };
   const declaredInputsOf = (action: string): Record<string, string | string[]> => {
     const out: Record<string, string | string[]> = {};
     const uiEntry = available.find(entry => entry.id === action);
@@ -1147,12 +1229,15 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     }
     return out;
   };
-  const submit = async ({ action, node, inputs, ask, nodeName }: Request, stepUp?: string) => {
+  const submit = async (asked: Request, stepUp?: string) => {
+    const request = madeNow(asked);
+    const { action, node, inputs, ask, nodeName } = request;
     known(node);
-    if (action.startsWith("chat.group.") && node !== inventory.primary) throw new Error(en.failed);
     if (!Object.hasOwn(actions, action)) throw new Error(en.failed);
     // A reviewed Ask request is sent exactly as it was reviewed: its node and its canonical inputs.
     const encoded = await encodeInputs(ask ? inputs : withBools(action, inputs), declaredInputsOf(action));
+    const primary = primaryFor(request);
+    if (action.startsWith("chat.group.") && node !== namedPrimary()) throw new Error(en.failed);
     return call({
       type: "admin/run",
       action,
@@ -1164,7 +1249,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       ...(ask && { ask: ask.ticket }),
       ...(ask?.confirm !== undefined && { confirm: ask.confirm }),
       ...(ask?.confirmTarget !== undefined && { confirmTarget: ask.confirmTarget }),
-    });
+    }, primary);
   };
   const read = async (node: string, action: string, inputs: Record<string, string | number | boolean>) => {
     if (!Object.hasOwn(actions, action) || object(actions[action]).risk !== "read") throw new Error(en.failed);
@@ -1242,14 +1327,23 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     notifyJobs();
   };
 
+  // One object for the connection (the panel reads the queue again for a new one); it asks for the primary at each call.
+  const pairing = accounts ? pairingApi(send, requirePrimary) : undefined;
+
   return {
     get nodes() {
       return nodes;
     },
     get primary() {
-      return primary;
+      return primaryOrFirst();
     },
-    pairing: accounts ? pairingApi(send, () => primary) : undefined,
+    // Not said behind the lock: the node has not been asked yet.
+    get primaryUnknown() {
+      return !bootstrapPending && namedPrimary() === null;
+    },
+    get pairing() {
+      return namedPrimary() === null ? undefined : pairing;
+    },
     sourceCapability: node => nodeSources.get(node) ?? null,
     watchSourceCapability(listener) {
       sourceListeners.add(listener);
@@ -1268,9 +1362,9 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       sourceInFlight.set(node, pending);
       return pending;
     },
-    catalogue: node => available.filter(action => (action.id !== ADMIN_KEY_MINT || node === primary) && (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.upgrade", "node.primary", "fleet.nodes", "fleet.cap.set", "fleet.user-cap.set"].includes(action.id) || node === primary)
+    catalogue: node => available.filter(action => (namedPrimary() !== null || !FLEET_WIDE_RE.test(action.id)) && (action.id !== ADMIN_KEY_MINT || node === namedPrimary()) && (!onlyPrimary(action.id) || node === namedPrimary())
       && (!["node.drain", "node.undrain"].includes(action.id) || !object(actions[action.id]).planned)
-      && (action.id !== "placement.set" || Object.hasOwn(actions, "placement.show")) && (!action.id.startsWith("chat.group.") || node === inventory.primary) && allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
+      && (action.id !== "placement.set" || Object.hasOwn(actions, "placement.show")) && allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
     adminKeyGrants: scope => Object.entries<AdminRoute>(ADMIN_ROUTES).filter(([id, route]) => {
       if (route.binding !== "catalogue" || !route.scope || !Object.hasOwn(actions, id)) return false;
       const policy = object(actions[id]);
@@ -1278,21 +1372,26 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
         (!route.destructive || scope === "admin") &&
         ADMIN_KEY_SCOPES.indexOf(route.scope) <= ADMIN_KEY_SCOPES.indexOf(scope);
     }).map(([id]) => id).sort(),
-    picks: (node, list) => picks.get(JSON.stringify([node, list])) ?? [],
+    picks: (node, list) => picks.get(JSON.stringify([node, list]))?.values ?? [],
     async fetchPicks(node, list) {
       known(node);
+      // The list of nodes can be read without a primary, but one read under another primary is not kept.
+      const primary = primaryList(list) ? requirePrimary() : list === "node.list" ? namedPrimary() : undefined;
       // These picks come from the selected node's backup reads. backup.list is a
       // picker identifier, and the node returns its inventory in backup.status.
       const values = list === "backup.destinations"
         ? parseNames({ summary: "", fields: object(await read(node, list, { node })) })
         : list === "backup.list"
           ? parseStatus({ summary: "", fields: object(await read(node, "backup.status", {})) })?.backups?.map(backup => backup.file) ?? []
-          : successful(await call({ type: "admin/pick", node: home(list, node), list })).items;
+          : successful(await call({ type: "admin/pick", node: home(list, node), list }, primary)).items;
       if (!Array.isArray(values) || !values.every(value => typeof value === "string")) throw new Error(en.failed);
-      picks.set(JSON.stringify([node, list]), values);
+      heldPrimary(primary);
+      picks.set(JSON.stringify([node, list]), { values, ...(primary !== undefined && { primary }) });
       return values;
     },
-    async stepUp({ node, action, inputs, ask }, proof) {
+    async stepUp(asked, proof) {
+      const request = madeNow(asked);
+      const { node, action, inputs, ask } = request;
       known(node);
       if (!accounts) return proof;
       // Browsers expose crypto.subtle only on https and loopback; refuse visibly rather than throw a TypeError.
@@ -1302,11 +1401,12 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       const encoded = new TextEncoder().encode(JSON.stringify(normalized));
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoded));
       const inputsHash = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
+      const primary = primaryFor(request);
       const { token } = successful(await call({
         type: "admin/stepUp", node: ask ? node : home(action, node), action, inputsHash, password: proof,
         // The review it confirms, so the node audits the step-up as the box's request.
         ...(ask && { ask: ask.ticket }),
-      }));
+      }, primary));
       if (typeof token !== "string") throw new Error(en.failed);
       return token;
     },
@@ -1435,10 +1535,10 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       throw Error(en.failed);
     },
     messageLogOn: () => messageLogOn,
-    messageLog: async (after, limit) => successful(await call(messageLogRequest(primary, after, limit))),
+    messageLog: async (after, limit) => successful(await call(messageLogRequest(primaryOrFirst(), after, limit), namedPrimary())),
     telemetry: () => telemetry,
-    traces: async days => successful(await call({ type: "admin/v1/traces", node: primary, days })),
-    trace: async id => successful(await call({ type: "admin/v1/trace", node: primary, trace: id })),
+    traces: async days => successful(await call({ type: "admin/v1/traces", node: primaryOrFirst(), days }, namedPrimary())),
+    trace: async id => successful(await call({ type: "admin/v1/trace", node: primaryOrFirst(), trace: id }, namedPrimary())),
     jobs: node => [...jobs.values()].filter(job => job.node === node),
     watchJobs(listener) {
       jobListeners.add(listener);
@@ -1464,7 +1564,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     async readJob(id) {
       if (!JOB_ID_RE.test(id)) return jobs.get(id) ?? null;
       // v1 reads an operation under its node: the job's own when this page knows it, else the primary's.
-      const node = jobs.get(id)?.node ?? primary;
+      const node = jobs.get(id)?.node ?? primaryOrFirst();
       const asked = ++moment;
       const body = successful(await call({ type: "admin/v1/operation", node, job: id }));
       // A log that cannot be read (an older box) leaves the lines already shown; the record still counts.
@@ -1494,6 +1594,10 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     watchIdleLock(listener) {
       idleListeners.add(listener);
       return () => { idleListeners.delete(listener); };
+    },
+    watchPrimary(listener) {
+      primaryListeners.add(listener);
+      return () => { primaryListeners.delete(listener); };
     },
     async unlock(password) {
       if (!password) {
@@ -1552,7 +1656,13 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
           item.reject(mode === "unknown" ? new AskModeUnknownError() : new AskAdvisorError());
           continue;
         }
-        void call(item.message).then(item.resolve, item.reject);
+        // One for a node that is gone is not sent either.
+        const { node } = item.message;
+        if (typeof node === "string" && !nodes.some(held => held.id === node)) {
+          item.reject(new Error(namedPrimary() === null && item.primary !== undefined ? en.primaryUnknown : en.failed));
+          continue;
+        }
+        void call(item.message, item.primary).then(item.resolve, item.reject);
       }
       return true;
     },
@@ -1567,7 +1677,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       setIdle({ locked: true, busy: false, error: "", ...(bootstrapPending ? { bootstrap: true } : {}) });
     },
     async moveJob(node, id) {
-      if (node !== primary || !JOB_ID_RE.test(id)) throw Error(en.failed);
+      if (node !== namedPrimary() || !JOB_ID_RE.test(id)) throw Error(en.failed);
       // v1's operation read: a job the caller may not see answers 404, which ends in the same refusal.
       return readMoveJob(successful(await send({ type: "admin/v1/operation", node, job: id })), node, id);
     },

@@ -131,7 +131,7 @@ Launch the local model server optimized for DGX Spark unified memory.
 
 | Option | Description |
 |---|---|
-| `--model` | Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, llama-3.3-70b) |
+| `--model` | Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, qwen3.8-flash-next-nvfp4-mtp) |
 | `--port` | Port for the model server's /v1 API. |
 | `--engine` | Engine to serve the model with (default: server_engine in the config, else the model's own: ragon-serve for the default model; SGLang with `sglang`). One of: `ragon`, `sglang`. |
 | `--no-gate` | Serve the port from the engine itself, without the model gate that lets a SWE-bench run refuse other requests. |
@@ -172,7 +172,7 @@ Remove the model server's container.
 
 #### `ragon-admin server guard`
 
-Say if the running model server lost its memory guard, and how to guard it again.
+Report a lost memory guard and how to check the container identity.
 
 #### `ragon-admin server logs`
 
@@ -1061,13 +1061,13 @@ Advertise the node and publish the web UI and web search to the local network.
 
 | Option | Description |
 |---|---|
-| `--no-web` | Keep the web UI on this machine; clients get ragon and web search only. |
+| `--no-web` | Close the web UI's port 3100 to the network, but not port 443, where an installed Linux node serves it after a sign-in. |
 | `--yes` | Never wait for input: root through `sudo -n` only, with no terminal needed (what install.sh runs) |
 | `--no-forge` | Do not set up the node's forge (Forgejo); `forge on` does it later. |
 
 #### `ragon-admin node disable`
 
-Stop advertising and put the web UI and web search back on this machine only.
+Stop advertising and close web search and the web UI's port 3100 to the network, but not port 443.
 
 #### `ragon-admin node status`
 

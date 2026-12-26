@@ -123,7 +123,10 @@ def leaves_nothing_but_the_owners_files(node, before):
     after = tree(node.home)
     primary_id = NodeIdentity.read()
     gone = {
-        *(f".local/share/dreamference/cluster-tls/{name}" for name in ("node.pem", "trust.pem")),
+        *(
+            f".local/share/dreamference/cluster-tls/{name}"
+            for name in ("node.pem", "paired", "trust.pem")
+        ),
         *(f"{CONFIG}/{name}" for name in ("service-key", "pairing-completion.json", node.pin.name)),
         *(f".ragon/nodes/{primary_id}/{name}" for name in ("ca.pem", "machine-ca.pem")),
         MOVED,
@@ -564,6 +567,18 @@ def test_a_removal_leaves_a_node_that_works_the_old_way_alone(paired, monkeypatc
     paired["offline"].add(OTHER)
     assert remove(NAME, "--yes") == 0
     assert OTHER_NAME not in capsys.readouterr().out
+
+
+def test_primary_keeps_removal_pending_when_a_roleless_node_lost_its_pin(paired):
+    node = paired[NODE]
+    node.pin.unlink()
+    write(node.home, f"{CONFIG}/node-advertise.json", '{"ports_closed": true}')
+    before = (node.home / ".ssh/authorized_keys").read_bytes()
+    assert remove(NAME, "--yes") == 0
+    [line] = RemovedNodes.lines()
+    assert "did not leave" in line
+    assert (node.home / ".ssh/authorized_keys").read_bytes() == before
+    assert NodePairing.host_alias(NODE) in NodePairing.known_hosts().read_text()
 
 
 def test_a_node_that_cannot_write_its_files_is_not_said_to_have_left(paired, monkeypatch):

@@ -24,7 +24,7 @@ export interface OpenOptions {
   /** Writes into the scratch HOME before the app starts. */
   prepare?: (home: string) => void;
   /** More environment for the app (and so for the stand-in it starts). */
-  env?: Record<string, string>;
+  env?: Record<string, string | undefined>;
   /** The real launcher to use for Night Shift commands, if this test needs it. */
   nightLauncher?: string;
   /** More command-line switches for Electron. */

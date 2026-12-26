@@ -631,6 +631,9 @@ impl Host for Machine<'_> {
     fn needs_administrator(&self) -> bool {
         true
     }
+    fn trusted(&self, path: &Path) -> Result<()> {
+        (self.trusted)(path)
+    }
     fn guards(&self) -> Result<()> {
         self.starts(Starts::Verify)?;
         self.with_job(|job| job.verify())?;

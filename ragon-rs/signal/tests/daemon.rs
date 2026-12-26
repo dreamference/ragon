@@ -187,13 +187,13 @@ async fn fake_ragon_web_keeping(
                     let mut stream = stream;
                     let mut request = vec![0u8; 4096];
                     let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut request).await;
-                    let body = json!({ "messengerGroups": airgap.starts_with("strangers") }).to_string();
+                    let body = json!({ "messengerGroups": airgap.starts_with("strangers"), "deskWork": airgap == "desk" }).to_string();
                     let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                     let _ = stream.write_all(reply.as_bytes()).await;
                     return;
                 }
                 let airgap = match airgap {
-                    "strangers" => "off",
+                    "strangers" | "desk" => "off",
                     "strangers sealed" => "sealed",
                     level => level,
                 };
@@ -1334,4 +1334,97 @@ async fn the_receive_path_hands_the_turn_to_ragon_web_within_the_budget() {
         }
     }
     panic!("receive to turn/start took {took:?} ms in {RECEIVE_ATTEMPTS} attempts, budget {RECEIVE_TO_TURN_START_BUDGET_MS} ms");
+}
+
+/// The owner's `/help` through the daemon: the reply signal-cli is asked to send is the command
+/// list, with `/desk` in it only where the configuration allows desk work, and nothing is asked of
+/// the model.
+#[tokio::test]
+async fn help_replies_with_the_command_list_and_names_desk_only_with_desk_work_on() {
+    for (tag, level) in [("plain", "off"), ("desk", "desk")] {
+        let dir = Scratch(
+            std::env::temp_dir().join(format!("ragon-signal-help-{tag}-{}", std::process::id())),
+        );
+        let _ = std::fs::remove_dir_all(&dir.0);
+        let state = dir.0.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let log = dir.0.join("signal-cli.log");
+        let messages = vec![
+            json!({"jsonrpc":"2.0","method":"receive","params":{"envelope":{"sourceUuid":"owner","sourceDevice":1,"timestamp":now_ms(),"dataMessage":{"message":"/help"}}}}),
+        ];
+        let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
+        let port = fake_ragon_web(seen_tx, level).await;
+        Config {
+            mode: Mode::Dedicated,
+            account: "+15550000".to_string(),
+            own_uuid: Some("bridge".to_string()),
+            owner: Some(Owner {
+                aci: "owner".to_string(),
+                fingerprint: "fp-owner".to_string(),
+            }),
+            binding: None,
+            port,
+            node: "test-node".to_string(),
+            signal_cli: support::python(),
+            signal_cli_args: support::fixture(Some(&log), &messages, true),
+            signal_cli_env: vec![],
+            signal_cli_version: "0.14.9".to_string(),
+            vision: false,
+            instance: None,
+            user: None,
+            delivery: Delivery::Messages,
+        }
+        .save(&state)
+        .unwrap();
+        ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
+        let daemon = {
+            let state = state.clone();
+            tokio::spawn(async move { ragon_signal::serve::serve(&state, None).await })
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let reply = loop {
+            let found = requests(&log).into_iter().find(|r| {
+                r["method"] == "send"
+                    && r["params"]["message"]
+                        .as_str()
+                        .is_some_and(|m| m.contains("/new — start a new thread"))
+            });
+            if let Some(found) = found {
+                break found;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{tag}: no command list; signal-cli saw: {:?}",
+                requests(&log)
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert_eq!(reply["params"]["recipient"], json!(["owner"]), "{tag}");
+        let text = reply["params"]["message"].as_str().unwrap();
+        for command in [
+            "/new",
+            "/stop",
+            "/status",
+            "/threads",
+            "/use N",
+            "/night add <task>",
+        ] {
+            assert!(
+                text.contains(command),
+                "{tag}: {command} missing in:\n{text}"
+            );
+        }
+        assert_eq!(
+            text.contains("/desk <task> — work in the desk folder"),
+            tag == "desk",
+            "{tag}: {text}"
+        );
+        while let Ok(message) = seen.try_recv() {
+            assert_ne!(
+                message["message"]["method"], "turn/start",
+                "{tag}: /help was asked of the model"
+            );
+        }
+        daemon.abort();
+    }
 }

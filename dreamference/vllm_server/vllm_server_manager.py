@@ -85,7 +85,6 @@ CONTEXT_SINK: Final[ContextVar[Callable[[int | None], None] | None]] = ContextVa
 # Longest process line a refused start prints: ten full command lines can push the refusal itself
 # out of the 16 KiB the Admin page reads its cause from.
 PROCESS_LINE_MAX: Final[int] = 200
-NO_PSI: Final[str] = "⚠️  Kernel does not expose /proc/pressure/memory; load is unguarded."
 DEFAULT_GPU_MEMORY_UTILIZATION: Final[float] = 0.50
 # Memory held back from the vLLM container so the host keeps a responsive desktop and enough
 # page cache to stream weights. On unified memory every byte vLLM pins is a byte the compositor,
@@ -2789,7 +2788,7 @@ class VLLMServerManager:
         # ends the container first.
         self.watchdog = None
         self.psi_guard_running = False
-        if cmd and cmd[0] == DOCKER_BINARY:
+        if cmd and cmd[0] == DOCKER_BINARY and recorded:
             # Not at the top: the unit runs that module with `python -m`, and Python warns on
             # every start of it when the package has already imported it.
             from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
@@ -2803,14 +2802,10 @@ class VLLMServerManager:
                     f"   Lower this model's gpu_memory_utilization before retrying.\n"
                 )
 
-            # Before the guard reads it: the old engine's record must be out of the way.
-            recorded = recorded or self._late_record(container_name)
             self.watchdog = MemoryPressureWatchdog(container_name, on_trip=_report)
-            if not recorded:
-                self._go_unguarded(container_name)
-            elif not self.watchdog.start():
+            if not self.watchdog.start():
                 self.watchdog = None
-                _say(NO_PSI)
+                _say("⚠️  Kernel does not expose /proc/pressure/memory; load is unguarded.")
             elif PsiGuardUnit.start(container_name):
                 # The unit outlives this process and guards the resident server; the thread
                 # was only the guard until it was up.
@@ -2865,69 +2860,42 @@ class VLLMServerManager:
         self.psi_guard_running = False
 
     @staticmethod
-    def _late_record(container_name: str) -> bool:
-        """Clears the way for a record once the old engine is gone, if that can be done.
+    def _prepare_record(container_name: str, *, after_removal: bool = False) -> bool:
+        """Reserve the cidfile before arming either guard.
 
-        PSI could not be read before that, so this start did not insist on a record. It may be
-        readable when the guard starts a moment later.
-        """
-        try:
-            ContainerRecord.prepare(container_name)
-            ContainerRecord.set_aside(container_name)
-        except OSError:
-            return False
-        ContainerRecord.drop_aside(container_name)
-        return True
-
-    def _go_unguarded(self, container_name: str) -> None:
-        """Leaves the new engine without a guard, because its ID cannot be written down, and says so.
-
-        A guard would act on nothing, or read the record of the engine that is gone (tracker #4390).
-        The old engine's unit goes too: at its next start it would read the same.
-        """
-        from dreamference.vllm_server.psi_watchdog import read_memory_pressure_full
-
-        self.watchdog = None
-        self._stop_psi_guard()
-        if read_memory_pressure_full() is None:
-            _say(NO_PSI)
-            return
-        folder = ContainerRecord.path(container_name).parent
-        _say(
-            f"⚠️  This engine runs without a memory guard, because {folder} cannot be used. If memory "
-            "runs out, this machine can freeze. Make the folder yours and writable, with nothing but "
-            "files in it, then run `ragon-admin server start` again."
-        )
-
-    @staticmethod
-    def _prepare_record(container_name: str) -> bool:
-        """Makes sure that the new engine's ID can be written down, while the old engine still runs.
+        With PSI, a load requires a fresh record. Without PSI, defer preparation until after
+        removal so that an unusable record directory cannot cost the running engine.
 
         Args:
             container_name: The engine's container on this port.
+            after_removal: The old engine is gone and its saved record can be discarded.
 
         Returns:
-            bool: True once the way is clear, with the old engine's record set aside; False on a host
-                without a memory guard, which needs no record.
+            bool: Whether Docker can write this launch's ID to a fresh record.
 
         Raises:
-            SystemExit: It cannot, on a host with a memory guard, which would then have no container to
-                act on.
+            SystemExit: PSI is available but the launch cannot supply its guard with a record.
         """
         from dreamference.vllm_server.psi_watchdog import read_memory_pressure_full
 
-        if read_memory_pressure_full() is None:
+        required = read_memory_pressure_full() is not None
+        if not required and not after_removal:
             return False
         try:
             ContainerRecord.prepare(container_name)
             ContainerRecord.set_aside(container_name)
         except OSError as error:
             folder = ContainerRecord.path(container_name).parent
+            if not required:
+                _say(f"⚠️  {folder} cannot be used; load is unguarded.")
+                return False
             raise SystemExit(
                 f"❌ The engine was not started: {folder} cannot be used ({error}). The memory guard "
                 "reads there which container it may stop, and a load without it can freeze this "
-                "machine. Make the folder yours and writable, then run `ragon-admin server start` again."
+                "machine. Check the container's identity and the record folder's ownership and permissions."
             ) from error
+        if after_removal:
+            ContainerRecord.drop_aside(container_name)
         return True
 
     def _replace_old_engine(self, container_name: str, port: int) -> bool:
@@ -2952,7 +2920,8 @@ class VLLMServerManager:
             raise
         if recorded:
             ContainerRecord.drop_aside(container_name)
-        return recorded
+            return True
+        return self._prepare_record(container_name, after_removal=True)
 
     def _remove_old_engine(self, container_name: str, port: int) -> None:
         """Removes an earlier engine's container, and makes sure that it is gone.

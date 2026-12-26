@@ -266,6 +266,23 @@ describe("chat actions (#3621)", () => {
     await vi.waitFor(() => expect(server.asked("ask/incognito")).toHaveLength(1));
   }, 20_000);
 
+  it.each([
+    // What the main process sends the window in front for File > New Temporary Chat (menuTemplate in electron/src/shell.ts).
+    ["the menu's New Temporary Chat", true, async () => { await act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "command", payload: "temporaryChat" } })); }); }],
+    ["the button beside New question", false, async () => { await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Ask without keeping the chat"]')!.click()); }],
+  ] as const)("keeps nothing of a question started with %s (#3138)", async (_name, work, begin) => {
+    const kept = { ...question(20, { ephemeral: true }), id: "secret-1" };
+    const server = await start({ work, answers: answersFor(kept) });
+    if (!work) await open("t1");
+    await begin();
+    await vi.waitFor(() => expect(host.querySelector("main.thread-pane.home.incognito .incognito-banner")).not.toBeNull());
+    await say("do not keep this");
+    await vi.waitFor(() => expect(server.of("turn/start")).toHaveLength(1));
+    expect(server.of("thread/start").map((request) => request.params.ephemeral)).toEqual([true]);
+    expect(server.asked("ask/incognito")).toEqual([{ type: "ask/incognito", thread: "secret-1" }]);
+    expect(server.of("turn/start")[0].params).toMatchObject({ threadId: "secret-1", input: [{ type: "text", text: "do not keep this" }] });
+  }, 20_000);
+
   it("starts Ctrl+Alt+O's chat in the home folder and no project, from a project's new chat (bug #3845)", async () => {
     const project = { id: "project-1", name: "Retry", position: 0, metadata: {}, sources: [{ type: "localDirectory", path: FOLDER }], roots: [{ path: FOLDER }] };
     const server = await start({ work: true, answers: { "project/list": { data: [project] }, ...answersFor(question(20, { cwd: HOME })) } });
@@ -393,6 +410,40 @@ describe("find and search chats (#3623)", () => {
     const first = host.querySelector('.palette-list [role="option"]');
     expect(first?.textContent).toContain("Chat 9");
     expect(first?.querySelector("kbd")?.textContent).toBe("Alt+1");
+  }, 20_000);
+
+  /** Opens the search and types `text`; answers with the chats it lists. */
+  async function search(text: string): Promise<() => HTMLElement[]> {
+    await act(async () => host.querySelector<HTMLButtonElement>('.sidebar-header button[aria-label="Search"]')!.click());
+    await act(async () => type(host.querySelector<HTMLInputElement>('input[aria-label="Search chats"]')!, text));
+    const list = host.querySelector('.palette-list')!;
+    return () => {
+      const found: HTMLElement[] = [];
+      for (let next = list.querySelector("h3")?.textContent === "Chats" ? list.querySelector("h3")!.nextElementSibling : null; next?.matches('[role="option"]'); next = next.nextElementSibling) found.push(next as HTMLElement);
+      return found;
+    };
+  }
+
+  it("lists the chats with the words in their title, whatever the case, and opens the one clicked (#3118)", async () => {
+    const chats = [question(1, { name: "Bake bread" }), question(2, { name: "Fix the BREADcrumbs" }), question(3, { name: "Paint a wall" })];
+    const server = await start({ pinned: [], answers: { "thread/list": { data: [...chats, ...CHATS.slice(3)], nextCursor: null } } });
+    const listed = await search("bread");
+    expect(listed().map((option) => option.querySelector(".palette-title")?.textContent)).toEqual(["Bake bread", "Fix the BREADcrumbs"]);
+    await act(async () => listed()[1].click());
+    await vi.waitFor(() => expect(shown()).toBe("t2"));
+    expect(server.opened()).toEqual(["t2"]);
+    expect(host.querySelector('input[aria-label="Search chats"]')).toBeNull();
+  }, 20_000);
+
+  // Expected to fail until bug #4075 is fixed: the words never reach the server, which alone knows what was said.
+  it.fails("lists the question the words were said in, and not a Work chat (#3118, bug #4075)", async () => {
+    const work = question(30, { cwd: FOLDER, name: "In Work" });
+    const server = await start({ answers: { "thread/search": { data: [{ thread: CHATS[4], snippet: "a ripe pineapple" }, { thread: work, snippet: "pineapple" }], nextCursor: null } } });
+    const listed = await search("pineapple");
+    await vi.waitFor(() => expect(server.of("thread/search").map((request) => request.params.searchTerm)).toEqual(["pineapple"]), { timeout: 2000 });
+    await vi.waitFor(() => expect(listed().map((option) => option.querySelector(".palette-title")?.textContent?.slice(0, 6))).toEqual(["Chat 5"]), { timeout: 2000 });
+    await act(async () => listed()[0].click());
+    await vi.waitFor(() => expect(shown()).toBe("t5"));
   }, 20_000);
 
   it("opens the same search from the command menu's Search chats entry (the shortcut has no key)", async () => {

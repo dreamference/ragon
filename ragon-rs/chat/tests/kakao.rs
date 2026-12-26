@@ -56,6 +56,8 @@ struct Callbacks {
     used: Mutex<HashSet<String>>,
     /// Paths that answer 500.
     broken: Mutex<HashSet<String>>,
+    /// Paths whose answer takes a while.
+    slow: Mutex<HashSet<String>>,
     trap: AtomicUsize,
 }
 
@@ -75,6 +77,10 @@ async fn callback(State(stand): State<Arc<Callbacks>>, AxumPath(n): AxumPath<Str
     let path = format!("/cb/{n}");
     assert!(headers.get(header::CONTENT_TYPE).is_some_and(|v| v.to_str().unwrap().starts_with("application/json")));
     stand.posts.lock().unwrap().push((path.clone(), body));
+    let slow = stand.slow.lock().unwrap().contains(&path);
+    if slow {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+    }
     if stand.broken.lock().unwrap().contains(&path) {
         return StatusCode::INTERNAL_SERVER_ERROR;
     }
@@ -504,7 +510,7 @@ async fn an_approval_is_a_callback_with_two_quick_replies_and_the_tap_carries_th
     let body = w.callbacks.body(&path).unwrap();
     assert_eq!(body["template"]["outputs"][0]["simpleText"]["text"], "Ragon wants to run a command:\nls");
     let quick = body["template"]["quickReplies"].as_array().unwrap();
-    assert_eq!((quick[0]["label"].as_str(), quick[0]["messageText"].as_str()), (Some("Approve"), Some("/approve n1-abc")));
+    assert_eq!((quick[0]["label"].as_str(), quick[0]["messageText"].as_str()), (Some("Approve once"), Some("/approve n1-abc")));
     assert_eq!((quick[1]["label"].as_str(), quick[1]["messageText"].as_str()), (Some("Decline"), Some("/decline n1-abc")));
 
     // The tap is a new skill request with a new callback URL.
@@ -610,7 +616,7 @@ async fn an_approval_nobody_has_read_is_shown_first_and_a_stray_yes_cannot_answe
 
     let shown = w.say("alice", "yes", None).await;
     assert_eq!(shown.texts(), ["Ragon wants to run a command:\nls"]);
-    assert_eq!(shown.quick(), [("Approve".to_string(), "/approve n4".to_string()), ("Decline".to_string(), "/decline n4".to_string())]);
+    assert_eq!(shown.quick(), [("Approve once".to_string(), "/approve n4".to_string()), ("Decline".to_string(), "/decline n4".to_string())]);
     assert_eq!(w.forwarded(), None, "the yes that found the approval waiting is not its answer");
 
     // Now it has been read: a typed yes goes to the hub, which answers it (as for Signal).
@@ -638,7 +644,7 @@ async fn a_multi_option_request_gets_a_pick_per_option() {
     let mut w = world().await;
     w.say("alice", "q", None).await;
     let _ = w.forwarded();
-    w.hub_says(Outbound::Approval { chat: "kakao:alice".into(), id: "n6".into(), text: "x".repeat(900), options: vec!["Approve for this answer".into(), "A second choice".into(), "Decline".into()] });
+    w.hub_says(Outbound::Approval { chat: "kakao:alice".into(), id: "n6".into(), text: "x".repeat(900), options: vec!["Approve all".into(), "A second one".into(), "Decline".into()] });
     w.settle().await;
     let shown = w.say("alice", "/answer", None).await;
     assert_eq!(shown.texts()[0].chars().count(), 900);
@@ -655,9 +661,10 @@ async fn bug_2962_an_approval_longer_than_kakao_shows_is_not_offered() {
     let _ = w.forwarded();
     w.hub_says(Outbound::Approval { chat: "kakao:alice".into(), id: "n7".into(), text: "x".repeat(901), options: vec!["Approve once".into(), "Decline".into()] });
     w.settle().await;
+    // The hub declines it and says so; the chat is offered nothing.
+    assert_eq!(w.forwarded(), Some(Inbound::NotShown { chat: "kakao:alice".into(), approval: "n7".into() }));
     let shown = w.say("alice", "/answer", None).await;
-    assert_eq!(shown.texts(), ["A request is too long to approve here. Open the app to review it."]);
-    assert!(shown.quick().is_empty(), "{:?}", shown.quick());
+    assert!(shown.quick().iter().all(|(_, press)| !press.contains("n7")) && !shown.texts().concat().contains("xxx"), "{:?}", shown.quick());
     w.say("alice", "/approve n7", None).await;
     assert!(!matches!(w.forwarded(), Some(Inbound::Answer { .. })));
 }
@@ -1368,6 +1375,7 @@ async fn an_approval_pushed_out_of_the_outbox_cannot_be_answered_any_more() {
         w.hub_says(message(&format!("line {n}")));
     }
     w.settle().await;
+    assert_eq!(w.forwarded(), Some(Inbound::NotShown { chat: "kakao:alice".into(), approval: "old1".into() }));
     let tap = w.say("alice", "/approve old1", None).await;
     assert_eq!(tap.texts(), ["Nothing is waiting for your answer."]);
     assert_eq!(w.forwarded(), None, "the evicted request's nonce answers nothing");
@@ -1382,6 +1390,7 @@ async fn registered_approvals_are_bounded_and_the_overflow_is_never_answerable()
         w.hub_says(approval(&format!("b{n:02}")));
     }
     w.settle().await;
+    assert_eq!(w.forwarded(), Some(Inbound::NotShown { chat: "kakao:alice".into(), approval: "b32".into() }), "the 33rd is declined");
     for n in 0..32 {
         let shown = w.say("alice", "/answer", None).await;
         assert_eq!(shown.quick()[0].1, format!("/approve b{n:02}"));
@@ -1415,4 +1424,57 @@ async fn an_approval_stays_waiting_when_the_hub_was_gone_for_the_tap() {
     assert_eq!(tap.texts(), ["Something went wrong; please try again."]);
     let again = w.say("alice", "/approve n9", None).await;
     assert_eq!(again.texts(), ["Something went wrong; please try again."], "the nonce was not spent while the hub was gone");
+}
+
+/// The choices of a request, and what stands for them: more text, and the labels of the buttons.
+type Case<'a> = (&'a [&'a str], &'a str, &'a [&'a str]);
+
+#[tokio::test]
+async fn bug_3729_every_choice_is_named_on_its_button_or_in_the_text() {
+    let long = ["Keep the settings as they are", "Keep the settings and restart", "Decline"];
+    let cases: [Case; 5] = [
+        (&["Approve", "Decline"], "", &["Approve", "Decline"]),
+        (&["Approve once", "Decline"], "", &["Approve once", "Decline"]),
+        (&["Queue it", "Cancel"], "", &["Queue it", "Cancel"]),
+        (&["Delete it", "Keep it", "Decline"], "", &["Delete it", "Keep it", "Decline"]),
+        (&long, "\n\n1. Keep the settings as they are\n2. Keep the settings and restart\n3. Decline", &["1", "2", "3. Decline"]),
+    ];
+    let mut w = world().await;
+    w.say("alice", "q", None).await;
+    let _ = w.forwarded();
+    for (n, (options, listed, labels)) in cases.into_iter().enumerate() {
+        w.hub_says(Outbound::Approval { chat: "kakao:alice".into(), id: format!("c{n}"), text: "Which?".into(), options: options.iter().map(|o| o.to_string()).collect() });
+        w.settle().await;
+        let shown = w.say("alice", "/answer", None).await;
+        let presses = (0..options.len()).map(|choice| match choice {
+            _ if choice + 1 == options.len() => format!("/decline c{n}"),
+            0 => format!("/approve c{n}"),
+            _ => format!("/pick c{n} {choice}"),
+        });
+        assert_eq!(shown.quick(), labels.iter().map(|label| label.to_string()).zip(presses).collect::<Vec<_>>(), "{options:?}");
+        assert_eq!(shown.texts(), [format!("Which?{listed}")], "{options:?}");
+    }
+    // KakaoTalk holds ten buttons: with more, the refusal would be lost.
+    let many: Vec<String> = (0..10).map(|n| format!("n{n}")).chain(["Decline".to_string()]).collect();
+    w.hub_says(Outbound::Approval { chat: "kakao:alice".into(), id: "many".into(), text: "Which?".into(), options: many });
+    w.settle().await;
+    assert!(w.say("alice", "/answer", None).await.quick().iter().all(|(_, press)| !press.contains("many")), "offered without a refusal");
+}
+
+#[tokio::test]
+async fn bug_3730_a_yes_written_while_the_question_is_on_its_way_is_not_its_answer() {
+    let mut w = world().await;
+    let (url, path) = w.callback_url();
+    w.callbacks.slow.lock().unwrap().insert(path.clone());
+    w.say("alice", "run ls", Some(&url)).await;
+    let _ = w.forwarded();
+    w.hub_says(approval("n9"));
+    until("the callback", || w.callbacks.count(&path) == 1).await;
+    // Kakao has not taken the question yet, so nobody has read it.
+    w.say("alice", "yes", None).await;
+    assert_eq!(w.forwarded(), None, "the yes was written before the question could be read");
+    // Once it is on the phone a yes is its answer.
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    w.say("alice", "yes", None).await;
+    assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:alice".into(), text: "yes".into() }));
 }

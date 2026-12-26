@@ -21,4 +21,10 @@ fn from_process_reads_the_port_from_server_json_unless_the_env_var_is_set() {
     std::fs::remove_file(home.path().join("web/server.json")).unwrap();
     unsafe { std::env::remove_var("RAGON_WEB_PORT") };
     assert_eq!(Environment::from_process().unwrap().local_web_port, 3100);
+    // #3877: doctor reads the administrator's file where the scheduler reads it, wherever the test runs.
+    unsafe { std::env::remove_var("RAGON_REQUIREMENTS_TOML") };
+    let path = Environment::from_process().unwrap().system_requirements_path.unwrap();
+    assert_eq!(path, ragon_automations_sched::host::system_requirements_path().unwrap());
+    #[cfg(windows)]
+    assert!(path.ends_with(r"OpenAI\Codex\requirements.toml"), "{}", path.display());
 }

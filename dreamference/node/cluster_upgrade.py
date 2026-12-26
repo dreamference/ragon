@@ -42,7 +42,8 @@ WAITING: Final[str] = (
 FOLLOWS: Final[str] = (
     "📢 This machine follows the primary {primary} and works as before. To make it a node of that "
     "cluster, run on the primary: {command}\n"
-    "   From then on its model port and its web search serve only this machine and the primary.\n"
+    "   From then on its model port serves only this machine and the primary, and its web search only "
+    "this machine.\n"
 )
 NOT_ALONE: Final[str] = (
     "📢 {primary} has the accounts on this network, so this machine opened no address of its own. "
@@ -88,10 +89,20 @@ class ClusterUpgrade:
     @classmethod
     def decide(cls) -> int:
         """Settles this machine's role; returns 0, or `NO_DOOR` when it is to open none."""
+        from dreamference.node.cluster_tls import PAIRED_FILE, ClusterTls
+        from dreamference.node.node_primary_only import CLOSED, NodePrimaryOnly
+
         if not NodeSettings.readable():
             sys.stderr.write(UNREADABLE.format(path=NodeSettings.path()))
             return NO_DOOR
         if cls._waits() or NodeSettings.pinned_primary():
+            return NO_DOOR
+        # One that an earlier build paired and left open is still the primary of its own people.
+        left_open = (
+            NodeSettings.read_value(CLOSED) is not True
+            and not (ClusterTls.directory() / PAIRED_FILE).is_file()
+        )
+        if NodePrimaryOnly.on() and not (left_open and cls._has_people()):
             return NO_DOOR
         if NodeSettings.primary_unchosen():
             if cls._has_people():
@@ -111,9 +122,13 @@ class ClusterUpgrade:
     @classmethod
     def tell(cls) -> int:
         """Says what this machine is now, and what is left to do; nothing when nothing is."""
+        from dreamference.node.node_primary_only import NodePrimaryOnly
+
         if cls._waits():
             return 0
-        if NodeSettings.pinned_primary():
+        # A node that an earlier build paired and left open closes here: its primary has the link.
+        NodePrimaryOnly.apply()
+        if NodeSettings.pinned_primary() or NodePrimaryOnly.on():
             cls._tell_node()
             return 0
         if NodeSettings.read_value(NOTICE_OWED) is True:

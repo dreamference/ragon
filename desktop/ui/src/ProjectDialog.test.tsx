@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ProjectDialog, giveFolder } from "./ProjectDialog";
+import type { DropEntry } from "./projectDrop";
 import type { Project } from "./protocol/v2/Project";
 import { RpcError, type RpcClient } from "./rpc";
 
@@ -139,6 +140,104 @@ describe("ProjectDialog", () => {
     choose([big]);
     expect(host.querySelectorAll(".project-context-items li")).toHaveLength(0);
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("huge.iso is larger than 25 MB and was left out.");
+  });
+
+  describe("the drop target (#3535)", () => {
+    it.each([".project-drop", ".project-context-head button"])("opens the file chooser from %s, and what is picked there joins the list", async (opener) => {
+      renderDialog();
+      const chooser = host.querySelector<HTMLInputElement>('.project-context input[type="file"]')!;
+      // More than one file may be picked at a time.
+      expect(chooser.multiple).toBe(true);
+      const opened = vi.fn();
+      chooser.addEventListener("click", opened);
+      expect(opened).not.toHaveBeenCalled();
+      await act(async () => host.querySelector<HTMLButtonElement>(opener)!.click());
+      expect(opened).toHaveBeenCalledTimes(1);
+      choose([new File(["a"], "notes.md"), new File(["b"], "plan.pdf")]);
+      expect(rows()).toEqual(["notes.md", "plan.pdf"]);
+    });
+
+    const target = () => host.querySelector<HTMLElement>(".project-context")!;
+    const rows = () => Array.from(host.querySelectorAll(".project-context-items li"), (each) => each.textContent);
+    const drag = (type: "dragover" | "dragleave") => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      act(() => { target().dispatchEvent(event); });
+      return event;
+    };
+    /** Lets go of `files` over the target, the way a browser without entries gives them, or of `entries`. */
+    const drop = async (given: { files?: File[]; entries?: DropEntry[] }) => {
+      const event = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "dataTransfer", {
+        value: { files: given.files ?? [], items: (given.entries ?? []).map((entry) => ({ webkitGetAsEntry: () => entry })) },
+      });
+      await act(async () => { target().dispatchEvent(event); });
+      return event;
+    };
+    const file = (name: string, text: string): DropEntry => ({ name, isFile: true, isDirectory: false, file: (done) => done(new File([text], name)) });
+    const folder = (name: string, entries: DropEntry[]): DropEntry => ({
+      name, isFile: false, isDirectory: true,
+      createReader: () => {
+        const batches = [entries, []];
+        return { readEntries: (done) => done(batches.shift()!) };
+      },
+    });
+    const written = () => Promise.all(folders.write.mock.calls.map(async ([into, path, blob]) => [into, path, await blob.text()]));
+
+    it("lights up while files are held over it, and takes the drop instead of the browser", async () => {
+      renderDialog();
+      expect(target().classList.contains("dragging")).toBe(false);
+      // Cancelled, or the browser refuses the drop and opens the file in the window instead.
+      expect(drag("dragover").defaultPrevented).toBe(true);
+      expect(target().classList.contains("dragging")).toBe(true);
+      drag("dragleave");
+      expect(target().classList.contains("dragging")).toBe(false);
+      drag("dragover");
+      expect((await drop({ files: [new File(["a"], "notes.md")] })).defaultPrevented).toBe(true);
+      expect(target().classList.contains("dragging")).toBe(false);
+    });
+
+    it("lists the dropped files and copies them into the new project's folder", async () => {
+      renderDialog();
+      type("Name", "Delta");
+      await drop({ files: [new File(["first"], "notes.md"), new File(["second"], "plan.pdf")] });
+      expect(rows()).toEqual(["notes.md", "plan.pdf"]);
+      await act(async () => button("Create project").click());
+      expect(await written()).toEqual([
+        ["/srv/ragon-projects/ann/delta", "notes.md", "first"],
+        ["/srv/ragon-projects/ann/delta", "plan.pdf", "second"],
+      ]);
+    });
+
+    it("takes a dropped folder with its layout, without its .git, beside the files already there", async () => {
+      renderDialog();
+      type("Name", "Delta");
+      await drop({ files: [new File(["first"], "notes.md")] });
+      await drop({ entries: [folder("site", [file("index.html", "page"), folder("css", [file("main.css", "style")]), folder(".git", [file("HEAD", "ref")])])] });
+      expect(rows()).toEqual(["notes.md", "site2 files"]);
+      await act(async () => button("Create project").click());
+      expect(await written()).toEqual([
+        ["/srv/ragon-projects/ann/delta", "notes.md", "first"],
+        ["/srv/ragon-projects/ann/delta", "site/index.html", "page"],
+        ["/srv/ragon-projects/ann/delta", "site/css/main.css", "style"],
+      ]);
+    });
+
+    it("leaves a dropped file over the limit out, says so, and keeps the others", async () => {
+      renderDialog();
+      const big = new File(["x"], "huge.iso");
+      Object.defineProperty(big, "size", { value: 26 * 1024 * 1024 });
+      await drop({ files: [big, new File(["a"], "notes.md")] });
+      expect(rows()).toEqual(["notes.md"]);
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe("huge.iso is larger than 25 MB and was left out.");
+    });
+
+    it("says why when a dropped file cannot be read", async () => {
+      const props = renderDialog();
+      const gone = new Error("the file moved");
+      await drop({ entries: [{ name: "gone.txt", isFile: true, isDirectory: false, file: (_done, failed) => failed!(gone) }] });
+      expect(props.notice).toHaveBeenCalledWith(gone);
+      expect(rows()).toEqual([]);
+    });
   });
 
   it("refuses a blank name and a name the account already has, before anything is made", async () => {

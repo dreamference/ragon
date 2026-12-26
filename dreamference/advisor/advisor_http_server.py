@@ -7,18 +7,27 @@ from http.server import ThreadingHTTPServer
 from dreamference.advisor.advisor_http_handler import AdvisorHttpHandler
 from dreamference.advisor.http_constants import DEFAULT_PORT, HOST
 from dreamference.advisor.stage_generator import StageGenerator
+from dreamference.advisor.stage_layout import PAIR
 
 
 class AdvisorHttpServer:
     """The loopback HTTP server over one generator; one answer at a time (others get 429)."""
 
     def __init__(
-        self, generator: StageGenerator, ready: Callable[[], bool], port: int = DEFAULT_PORT
+        self,
+        generator: StageGenerator,
+        ready: Callable[[], bool],
+        port: int = DEFAULT_PORT,
+        model: str = PAIR.model,
     ) -> None:
-        """Binds the loopback port (0 picks a free one); `ready` is the state `/v1/models` gives."""
+        """Binds the loopback port (0 picks a free one).
+
+        `ready` is the state that `/v1/models` gives, and `model` the name it gives.
+        """
         self.generator = generator
         self.httpd = ThreadingHTTPServer((HOST, port), AdvisorHttpHandler)
         self.httpd.generator = generator  # type: ignore[attr-defined]
+        self.httpd.model = model  # type: ignore[attr-defined]
         self.httpd.ready = ready  # type: ignore[attr-defined]
         self.httpd.busy = threading.Lock()  # type: ignore[attr-defined]
 

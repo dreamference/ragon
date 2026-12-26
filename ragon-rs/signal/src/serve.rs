@@ -896,7 +896,7 @@ impl Daemon {
         if self.answers_allowed(group) {
             let next = self.strangers.message(group, sender, text, now_ms());
             if let Some(kind) = self.strangers.refusal_line(group, sender, now_ms()) {
-                groups::log_refusal(&self.state_dir, kind, group, sender);
+                groups::log_refusal(&self.state_dir, kind, group, Some(sender), "answers-only");
             }
             self.next_answer(group, next).await;
         }
@@ -1002,6 +1002,10 @@ impl Daemon {
                         if !self.group_authorized(&group, &sender) { break; }
                         if !self.send_group_part(&group, &part).await { break; }
                     }
+                }
+                Do::Refused { group, user, kind } => {
+                    let role = if user.is_some() { "member" } else { "unverified" };
+                    groups::log_refusal(&self.state_dir, kind, &group, user.as_deref(), role);
                 }
                 Do::Respond { id, result } => {
                     if let Some(agent) = self.agent.as_mut()
@@ -1692,6 +1696,53 @@ mod tests {
         let lines = refusals(&state);
         assert_eq!(lines.iter().filter(|(kind, _)| kind != "rate-limit").count(), strangers::GROUP_PER_HOUR, "one group: {} lines", lines.len());
         assert_eq!(lines.iter().filter(|(kind, _)| kind == "rate-limit").count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bug_2958_a_declined_approval_and_a_full_queue_of_a_member_are_lines_with_the_role_member() {
+        let dir = std::env::temp_dir().join(format!("signal-member-refusals-{:032x}", rand::random::<u128>()));
+        let (mut daemon, _, _) = tagged_by_a_stranger(&dir);
+        let state = daemon.state_dir.clone();
+        let mut todo = Vec::new();
+        for n in 0..=crate::group_turns::WAITING + 1 {
+            todo = daemon.group_turns.message("room", "member", &format!("m{n}"));
+        }
+        daemon.carry_out_groups(todo).await;
+        let log = std::fs::read_to_string(state.join("group-admin.log")).unwrap_or_default();
+        let rows: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|r: &Value| r["change"] == "refusal").collect();
+        assert_eq!(rows.len(), 1, "{log}");
+        assert_eq!((rows[0]["kind"].as_str(), rows[0]["user"].as_str(), rows[0]["role"].as_str()), (Some("refused-queue-full"), Some("member"), Some("member")), "{log}");
+        assert!(!log.contains("m0"), "no message text: {log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bug_2958_a_request_on_a_thread_with_no_running_question_names_no_member() {
+        let dir = std::env::temp_dir().join(format!("signal-idle-refusals-{:032x}", rand::random::<u128>()));
+        let (mut daemon, _, _) = tagged_by_a_stranger(&dir);
+        let state = daemon.state_dir.clone();
+        daemon.group_turns.message("room", "member", "question");
+        daemon.group_turns.opened("room", Ok("t-room".into()));
+        // The turn ends with nothing waiting; the thread stays the group's.
+        let done = AgentEvent::TurnCompleted { thread: "t-room".into(), error: None };
+        daemon.group_turns.event(&done);
+        for event in [
+            AgentEvent::Approval { id: json!(7), thread: "t-room".into(), turn: "u".into(), kind: crate::bridge::ApprovalKind::Command, command: None, cwd: None, host: None, reason: None, item: "i".into(), files: Vec::new() },
+            AgentEvent::AutomationToolCall { id: json!(8), thread: "t-room".into(), arguments: json!({}) },
+        ] {
+            assert!(daemon.group_turns.owns_event(&event));
+            let todo = daemon.group_turns.event(&event);
+            assert!(todo.iter().any(|d| matches!(d, crate::group_turns::Do::Respond { .. })), "still declined: {todo:?}");
+            daemon.carry_out_groups(todo).await;
+        }
+        let log = std::fs::read_to_string(state.join("group-admin.log")).unwrap_or_default();
+        let rows: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|r: &Value| r["change"] == "refusal").collect();
+        assert_eq!(rows.len(), 2, "{log}");
+        for (row, kind) in rows.iter().zip(["refused-approval", "refused-automation"]) {
+            assert_eq!((row["kind"].as_str(), row["group"].as_str(), row["role"].as_str()), (Some(kind), Some("room"), Some("unverified")), "{log}");
+            assert!(row.as_object().unwrap().contains_key("user") && row["user"].is_null(), "no sender is verified: {log}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

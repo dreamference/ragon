@@ -163,7 +163,7 @@ export function BackupsPage({ node, session, transport }: { node: NodeInfo; sess
     <BackupsView status={status} />
     {message && <p role="status">{message}</p>}
     {problem && <p role="alert">{problem}</p>}
-    {form("backup.now") && <BackupNow node={node.name} count={transport.nodes.length} busy={busy} running={running}
+    {form("backup.now") && <BackupNow node={node.name} count={transport.primaryUnknown ? 1 : transport.nodes.length} busy={busy} running={running}
       ready={Boolean(status.destination)}
       onNode={() => start("backup.now", nowRequest(node.id), "node")}
       onAll={() => start("backup.now", nowRequest(transport.primary, []), "fleet")} />}

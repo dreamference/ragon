@@ -140,7 +140,7 @@ def test_the_forge_job_runs_the_conformance_suite_against_the_built_forge() -> N
 def test_no_other_workflow_reaches_the_rel11_runner() -> None:
     others = [
         path.name
-        for path in (ROOT / ".github" / "workflows").glob("*.yml")
+        for path in (ROOT / ".github" / "workflows").glob("*.y*ml")
         if path != WORKFLOW and "rel11-win" in path.read_text(encoding="utf-8")
     ]
     assert others == []

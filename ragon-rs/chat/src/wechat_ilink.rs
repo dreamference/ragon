@@ -1034,6 +1034,16 @@ pub fn health_line(dir: &Path, lang: Lang) -> Option<String> {
 // ---------------------------------------------------------------------------------------------
 // Outbound
 
+/// An approval as a message without buttons: what each answer does, and the code that names it.
+pub(crate) fn approval_body(text: &str, options: &[String], code: &str, lang: Lang) -> String {
+    match options.len() {
+        // Its answer is typed, and the text says how to decline.
+        1 => format!("{text}\n(code {code})"),
+        2 => render(&Line::Approval { request: &format!("{text}{}", crate::offer::yes_and_no(options)), code }, lang),
+        _ => render(&Line::PickNumber { request: &format!("{text}\n{}", crate::offer::listed(options)), code }, lang),
+    }
+}
+
 /// The renderer: the hub's output as iLink text messages.
 pub struct Renderer {
     api: IlinkApi,
@@ -1045,12 +1055,13 @@ pub struct Renderer {
     accounts: bool,
     /// Chats whose running turn has had its one "working…" message (KW-3: no edit call).
     working: std::collections::HashSet<String>,
+    unshown: crate::hub::Unshown,
 }
 
 impl Renderer {
     pub fn new(mut api: IlinkApi, dir: PathBuf, shared: SharedRef) -> Renderer {
         api.consent = WechatConfig::load_unchecked(&dir).map(|config| config.consented);
-        Renderer { api, dir, shared, language: None, accounts: false, typing: HashMap::new(), typing_every: TYPING_EVERY, working: std::collections::HashSet::new() }
+        Renderer { api, dir, shared, language: None, accounts: false, typing: HashMap::new(), typing_every: TYPING_EVERY, working: std::collections::HashSet::new(), unshown: crate::hub::Unshown::default() }
     }
 
     #[must_use]
@@ -1062,6 +1073,13 @@ impl Renderer {
     #[must_use]
     pub fn with_accounts(mut self, accounts: bool) -> Self {
         self.accounts = accounts;
+        self
+    }
+
+    /// The hub that hears of an approval the user was not shown.
+    #[must_use]
+    pub fn with_hub(mut self, hub: &mpsc::UnboundedSender<Inbound>) -> Self {
+        self.unshown = crate::hub::Unshown::to(hub);
         self
     }
 
@@ -1087,12 +1105,12 @@ impl Renderer {
 
     /// Sends `text` to the chat's user in its conversation, split under the limit. With no
     /// conversation token (the user has not written since this bridge started) nothing is sent:
-    /// iLink is reply-only (spec §6.2).
-    async fn send(&self, chat: &str, text: &str) {
-        let (Some(user), Some(context)) = (target(chat), self.context(chat)) else { return };
+    /// iLink is reply-only (spec §6.2). Returns whether all of it was sent.
+    async fn send(&self, chat: &str, text: &str) -> bool {
+        let (Some(user), Some(context)) = (target(chat), self.context(chat)) else { return false };
         for part in crate::render::split(text, MESSAGE_LIMIT) {
             if !context.open(&self.api, &self.dir, user, self.accounts) {
-                return;
+                return false;
             }
             match self.api.send_text(user, &part, &context.token).await {
                 Ok(()) => {}
@@ -1102,10 +1120,11 @@ impl Renderer {
                         WechatState::update(&self.dir, |state| state.paused_until = until);
                     }
                     eprintln!("ragon chat: WeChat: could not send ({err})");
-                    return;
+                    return false;
                 }
             }
         }
+        true
     }
 
     fn lang(&self, text: &str) -> Lang {
@@ -1120,7 +1139,9 @@ impl Renderer {
         let lang = self.language.or_else(|| lock(&self.shared).langs.get(chat).copied()).unwrap_or(Lang::En);
         match self.api.send_media(user, name, bytes, &context.token, authorized).await {
             Ok(()) => {}
-            Err(MediaError::TooBig) => self.send(chat, &render(&Line::TooBig, lang)).await,
+            Err(MediaError::TooBig) => {
+                self.send(chat, &render(&Line::TooBig, lang)).await;
+            }
             Err(MediaError::Api(err)) => {
                 if err.is_pause() {
                     let until = store::now_secs() + PAUSE_SECS;
@@ -1191,21 +1212,24 @@ impl Renderer {
             // The hub offers node pairing only to NODE_PAIR_KINDS.
             Outbound::NodePairApproval { .. } => {}
             // Repository work happens in the app; nothing about a repository goes to Tencent.
-            Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => self.send(&chat, "Repo work happens in the app.").await,
+            Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => {
+                self.send(&chat, "Repo work happens in the app.").await;
+            }
             Outbound::Approval { id, text, options, .. } => {
                 let code = self.new_code(&chat);
                 {
                     let mut shared = lock(&self.shared);
-                    shared.approvals.entry(chat.clone()).or_default().push(Open { nonce: id, code: code.clone(), options: options.len() });
+                    shared.approvals.entry(chat.clone()).or_default().push(Open { nonce: id.clone(), code: code.clone(), options: options.len() });
                 }
                 let lang = self.lang(&text);
-                let body = if options.len() == 2 {
-                    render(&Line::Approval { request: &text, code: &code }, lang)
-                } else {
-                    let listing: Vec<String> = options.iter().enumerate().map(|(i, option)| format!("{}. {option}", i + 1)).collect();
-                    render(&Line::PickNumber { request: &format!("{text}\n{}", listing.join("\n")), code: &code }, lang)
-                };
-                self.send(&chat, &body).await;
+                let body = approval_body(&text, &options, &code, lang);
+                // A request the user did not see whole cannot be answered from here.
+                if !self.send(&chat, &body).await {
+                    if let Some(list) = lock(&self.shared).approvals.get_mut(&chat) {
+                        list.retain(|open| open.nonce != id);
+                    }
+                    self.unshown.tell(&chat, &id);
+                }
             }
             Outbound::ApprovalClosed { id, outcome, .. } => {
                 if let Some(list) = lock(&self.shared).approvals.get_mut(&chat) {
@@ -1249,7 +1273,7 @@ pub fn start(
     let shared: SharedRef = Arc::default();
     let (out_tx, out_rx) = mpsc::unbounded_channel();
     hub.add_adapter("wechat", out_tx);
-    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_accounts(accounts).with_language(language).run(out_rx));
+    tokio::spawn(Renderer::new(api.clone(), dir.clone(), shared.clone()).with_hub(&inbound).with_accounts(accounts).with_language(language).run(out_rx));
     let mut poller = Poller::new(api, config, dir, inbound, shared).with_accounts(accounts);
     poller.language = language;
     tokio::spawn(poller.run());

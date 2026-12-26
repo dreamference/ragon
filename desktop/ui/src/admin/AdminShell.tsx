@@ -12,7 +12,7 @@ import { ActionForm, AdminPreview, Dialog } from "./ActionForm";
 import { CheckStatus } from "./CheckStatus";
 import { areaMenu, areas, catalogueText, checkText, en, unavailableArea, type Area } from "./english";
 import type { AdminSignInAnswer, AdminState } from "../account";
-import { canAdmin, type AdminTransport, type IdleLockState, type NodeInfo, type Session } from "./transport";
+import { canAdmin, madeForPrimary, primaryNow, type AdminTransport, type IdleLockState, type NodeInfo, type Session } from "./transport";
 import { NodesTable } from "./pages/nodes/table/NodesTable";
 import { PairingPanel } from "./pages/nodes/pairing/PairingPanel";
 import { JobDrawer, JobsPage, jobsSnapshotKey, restoreJobsDrawerFocus } from "./pages/jobs/JobsPage";
@@ -98,10 +98,11 @@ function CatalogueForms({ actions, node, session, transport, openJob }: {
       .then(() => { if (active) refresh(count => count + 1); });
     return () => { active = false; };
   }, [node.id, sources, transport]);
+  const drawnFor = primaryNow(transport);
   return <>{actions.map(action => action.catalogueForm
-    ? <TypedActionCard key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }}
+    ? <TypedActionCard key={JSON.stringify([node.id, drawnFor, action.id])} {...{ action, node, session, transport, openJob }}
         picksOf={list => transport.picks(node.id, list)} />
-    : <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />)}</>;
+    : <ActionForm key={JSON.stringify([node.id, drawnFor, action.id])} {...{ action, node, session, transport, openJob }} />)}</>;
 }
 
 function idleLockSnapshotKey(transport: AdminTransport): string {
@@ -197,13 +198,17 @@ export function AdminPassword({ account, node, signIn, done }: {
 }
 
 export function AdminPage({
-  area, node, session, transport, openJob, openArea, phone = false, save = downloadFile,
+  area, node, session, transport: connection, openJob, openArea, phone = false, save = downloadFile,
   saveBundle = saveBundleFile, developerEnabled = false, onDeveloperChange,
 }: {
   area: Area; node: NodeInfo; session: Session; transport: AdminTransport; openJob(id: string, opener?: HTMLElement | null): void;
   openArea?(area: Area, nodeId?: string): void; phone?: boolean; save?(name: string, text: string): void;
   saveBundle?(name: string, bytes: Uint8Array): void; developerEnabled?: boolean; onDeveloperChange?(next: boolean): void;
 }) {
+  // The page is drawn for the primary known now, and what it sends says so. Pages with something for the whole fleet
+  // are keyed by it: another primary draws them anew, without the dialogs, choices and lists made for the last one.
+  const transport = madeForPrimary(connection);
+  const drawnFor = JSON.stringify([node.id, primaryNow(connection)]);
   // A node's tags have their own controls on the dashboard's cards.
   const offered = transport.catalogue(node.id).filter(action => action.area === area && !action.id.startsWith("fleet.tag."));
   // Nodes and Services can mount dedicated pages alongside catalogue operations.
@@ -234,22 +239,26 @@ export function AdminPage({
   const heading = area === "dashboard" ? en.fleetOverview : area === "audit" ? en.fleetAudit
     : area === "keys" ? areas.keys : area === "usage" ? usageText.heading : area === "traces" ? areas.traces : en.page(areas[area], node.name);
   return <><h1>{heading}</h1>
+    {transport.primaryUnknown && ["dashboard", "nodes", "accounts", "keys", "backups", "updates"].includes(area) &&
+      <div role="status"><p>{en.primaryUnknown}</p>
+        {transport.refreshAskMode && <button type="button" data-admin-control="primary-unknown-retry"
+          onClick={() => void transport.refreshAskMode!()}>{checkText.retry}</button>}</div>}
     {area === "nodes" && transport.authority &&
       <AuthorityCard key={transport.primary} load={transport.authority} save={save} />}
     {area === "dashboard" ? <>
       {node.id === transport.primary && session.accounts && canAdmin(session) && transport.pairing &&
         <PairingPanel key={JSON.stringify([node.id, session.user])} api={transport.pairing} />}
-      <DashboardPage {...{ node, session, transport, openJob, phone }} openArea={openArea ?? (() => {})} />
+      <DashboardPage key={drawnFor} {...{ node, session, transport, openJob, phone }} openArea={openArea ?? (() => {})} />
     </>
-    : area === "jobs" ? <JobsPage key={node.id} {...{ node, session, transport, openJob }} />
+    : area === "jobs" ? <JobsPage key={drawnFor} {...{ node, session, transport, openJob }} />
     : area === "accounts" && actions.some(action => action.id === "node.user.list")
       ? (session.accounts ? <>
-        <AccountsPage key={node.id} {...{ node, session, transport, openJob }} />
+        <AccountsPage key={drawnFor} {...{ node, session, transport, openJob }} />
         {session.role === "admin" && actions.some(action => action.id === "node.sso.show")
-          && <SigninSection key={`${node.id}:signin`} {...{ node, session, transport, openJob }} />}
+          && <SigninSection key={`${drawnFor}:signin`} {...{ node, session, transport, openJob }} />}
       </> : unavailable)
     : area === "keys" ? (actions.some(action => action.id === "cert.list")
-      ? <KeysPage key={node.id} {...{ node, session, transport, openJob }} /> : unavailable)
+      ? <KeysPage key={drawnFor} {...{ node, session, transport, openJob }} /> : unavailable)
     : area === "audit" ? <>
         <AuditPage key={transport.primary} source={transportAudit(transport, transport.primary)} save={save} />
         {transport.messageLogOn?.() && canAdmin(session) && <MessageLogPage key={`${transport.primary}:messages`} source={messageLog} />}
@@ -258,21 +267,21 @@ export function AdminPage({
       ? <UsagePage transport={transport} node={transport.primary} download={save} /> : unavailable)
     : area === "traces" ? (transport.telemetry?.() ? <TracesPage transport={transport} /> : unavailable)
     : area === "nodes" && (hasTable || hasPlacement || canMove) ? <>
-        {hasTable && <NodesTable key={paired} {...{ session, transport, openJob }} />}
+        {hasTable && <NodesTable key={`${drawnFor}:${paired}`} {...{ session, transport, openJob }} />}
         {hasTable && session.accounts && canAdmin(session) && transport.pairing &&
           <PairingPanel key={JSON.stringify([transport.primary, session.user])} api={transport.pairing} approved={() => setPaired(count => count + 1)} />}
-        {hasPlacement && <NodePlacement {...{ session, transport }} drains={!hasTable} />}
+        {hasPlacement && <NodePlacement key={`${drawnFor}:placement`} {...{ session, transport }} drains={!hasTable} />}
         {canMove && transport.moveJob &&
           <MovePage nodes={transport.nodes} primary={transport.primary} accounts={session.accounts}
             transport={{ call: transport.run, stepUp: transport.stepUp, job: transport.moveJob }} />}
         {node.state === "offline" ? <p>{en.away}</p> : actions.filter(action =>
           !["placement.show", "placement.set", "node.drain", "node.undrain", "node.upgrade", "node.primary", "fleet.nodes", "fleet.cap.set", "fleet.user-cap.set"].includes(action.id)).map(action =>
-          <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
+          <ActionForm key={`${drawnFor}:${action.id}`} {...{ action, node, session, transport, openJob }} />)}
       </>
     : node.state === "offline" ? unavailable
     : area === "backups" ? actions.some(action => action.id === "backup.status")
       && actions.some(action => action.id === "backup.destinations")
-      ? <BackupsPage key={node.id} {...{ node, session, transport }} /> : unavailable
+      ? <BackupsPage key={drawnFor} {...{ node, session, transport }} /> : unavailable
     : area === "energy" ? <EnergyPage key={node.id} transport={transport} node={node.id} />
     : area === "forge" ? actions.some(action => action.id === "forge.status")
       && actions.some(action => action.id === "forge.storage")
@@ -283,12 +292,12 @@ export function AdminPage({
     : area === "night" && actions.some(action => action.id === "night.status") ? <>
         <NightPage key={node.id} api={night} node={node.name} nodeId={node.id} offers={id => actions.some(a => a.id === id)} />
         {actions.filter(action => !["night.status", "night.enable", "night.pause", "night.resume"].includes(action.id)).map(action =>
-          <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
+          <ActionForm key={`${drawnFor}:${action.id}`} {...{ action, node, session, transport, openJob }} />)}
       </>
     : area === "services" && actions.some(action => ["node.reboot", "node.shutdown", "services.restart"].includes(action.id)) ? <>
         <PowerPage key={node.id} {...{ node, session, transport, openJob }} />
         {actions.filter(action => !["node.reboot", "node.shutdown", "services.restart"].includes(action.id)).map(action =>
-          <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
+          <ActionForm key={`${drawnFor}:${action.id}`} {...{ action, node, session, transport, openJob }} />)}
       </>
     : area === "storage" && actions.some(action => action.id === "storage.usage") ? <StoragePage {...{ node, session, transport }} />
     : area === "sidecars" ? actions.some(action =>
@@ -302,7 +311,7 @@ export function AdminPage({
           <SettingsPage key={node.id} node={node.id} transport={transport} editable={actions.some(action => action.id === "settings.set")} />}
         {nodeHasSource && <DeveloperSettings node={node} enabled={developerEnabled} onChange={onDeveloperChange ?? (() => {})} />}
         {actions.filter(action => action.id !== "settings.get" && action.id !== "settings.set").map(action =>
-          <ActionForm key={action.id} {...{ action, node, session, transport, openJob }} />)}
+          <ActionForm key={`${drawnFor}:${action.id}`} {...{ action, node, session, transport, openJob }} />)}
       </> : unavailable}</>
     : area === "developer" ? (developerEnabled && nodeHasSource && actions.length > 0
       ? <DeveloperPage key={node.id} {...{ node, session, transport, openJob, openArea }} />
@@ -318,7 +327,7 @@ export function AdminPage({
       </>
     : area === "updates" && actions.some(action => action.id === "update.rollback") ? <>
         <CatalogueForms actions={actions.filter(action => action.id !== "update.rollback")} {...{ node, session, transport, openJob }} />
-        <RollbackSection key={node.id} {...{ node, session, transport, openJob }}
+        <RollbackSection key={drawnFor} {...{ node, session, transport, openJob }}
           action={actions.find(action => action.id === "update.rollback")!}
           forms={actions => <CatalogueForms {...{ actions, node, session, transport, openJob }} />} />
       </>
@@ -454,6 +463,8 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
     () => idleLockSnapshotKey(transport),
   );
   void idleKey;
+  const subscribePrimary = useMemo(() => transport.watchPrimary ?? (() => () => {}), [transport]);
+  void useSyncExternalStore(subscribePrimary, () => primaryNow(transport), () => primaryNow(transport));
   const idleState = transport.idleLock?.() ?? { locked: false, busy: false, error: "" };
   useEffect(() => {
     if (idleState.bootstrap || node.state === "offline" || nodeSourceCapability(transport, node) !== null) return;
@@ -569,7 +580,7 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
         node={transport.nodes.find(item => item.id === transport.primary) ?? node} store={firstRunStore}
         primary={transport.primary} start={() => openFirstRun("dashboard")} later={() => setFirstRunSaved(n => n + 1)} />}
       {firstRunOpen ? <FirstRunWizard node={node}
-        {...{ session, transport }} store={firstRunStore} openJob={setJobId} close={() => setFirstRunAt(null)}
+        session={session} transport={madeForPrimary(transport)} store={firstRunStore} openJob={setJobId} close={() => setFirstRunAt(null)}
         openArea={next => { setFirstRunAt(null); openArea(next, transport.primary); }} />
       : <AdminPage key={JSON.stringify([activeArea, node.id])} {...{ node, session, transport, phone }}
         area={activeArea} developerEnabled={developerOn} onDeveloperChange={changeDeveloper}
@@ -578,21 +589,24 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
         <FirstRunReopen store={firstRunStore} primary={transport.primary} open={() => openFirstRun("settings")} />}
     </AdminPreview.Provider></main>
     {askBox.panel}
-    {job && <JobDrawer job={job} node={jobNode} session={session} transport={transport}
+    {job && <JobDrawer key={primaryNow(transport)} job={job} node={jobNode} session={session} transport={madeForPrimary(transport)}
       close={closeJobDrawer} openJob={openJobDrawer} />}
     {idleState.locked && <IdleUnlockDialog transport={transport} state={idleState} />}
   </div>;
 }
 /** Admin before its transport is in: already in Admin's language and direction, as the shell will be. */
-export function AdminConnecting({ failed, modes, lastSuccess, retry, state, signIn }: {
-  failed: boolean; modes: ReactNode; lastSuccess?: number; retry?: () => void;
+export function AdminConnecting({ failed, modes, lastSuccess, retry, state, signIn, browserOnly }: {
+  failed: boolean;
+  /** The node has no accounts: Admin of it is opened in the browser on the node itself (adminOnlyInBrowser). */
+  browserOnly?: boolean; modes: ReactNode; lastSuccess?: number; retry?: () => void;
   /** What the desktop app's Admin lacks to open, when a person can say it or should know it. */
   state?: AdminState | null;
   signIn?(password: string, binding: string): Promise<AdminSignInAnswer>;
 }) {
   useLayoutEffect(() => applyAdminDocument(adminLocale()), []);
   const { lang, dir } = adminLocaleAttributes(adminLocale());
-  return <main className="admin-shell" lang={lang} dir={dir === "rtl" ? "rtl" : undefined}><aside>{modes}</aside>{state?.wants === "company" ? <section><h1>{en.admin}</h1><p data-admin-state="company-account">{en.companyAccount}</p></section>
+  return <main className="admin-shell" lang={lang} dir={dir === "rtl" ? "rtl" : undefined}><aside>{modes}</aside>{browserOnly ? <section><h1>{en.admin}</h1><p data-admin-state="browser-only">{en.browserOnlyAdmin}</p></section>
+    : state?.wants === "company" ? <section><h1>{en.admin}</h1><p data-admin-state="company-account">{en.companyAccount}</p></section>
     : state?.wants === "password" && signIn ? <AdminPassword key={state.binding} account={state.account} node={state.node} signIn={password => signIn(password, state.binding)} done={() => retry?.()} />
     : <AdminConnection failed={failed} lastSuccess={lastSuccess} retry={retry} />}</main>;
 }

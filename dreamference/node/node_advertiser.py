@@ -30,8 +30,14 @@ from urllib.parse import urlparse
 from dreamference.config.ports import DEFAULT_MODEL_PORT, WEB_PORT
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_primary_only import NodePrimaryOnly
 from dreamference.node.node_service_file import KEEP, NodeServiceFile
-from dreamference.node.node_settings import AUTH_PRIMARY, LOOPBACK, NodeSettings
+from dreamference.node.node_settings import (
+    AUTH_PRIMARY,
+    LOOPBACK,
+    ROLE_SECONDARY,
+    NodeSettings,
+)
 from dreamference.node.unpaired_node import UnpairedNode
 
 # `ragon web`'s port (ragon-rs/web/src/server.rs DEFAULT_PORT): what the advert's `web` record names.
@@ -51,14 +57,26 @@ PLATFORM_GB10 = "gb10"
 SUDO_MODE = "sudo"
 
 SHARING_NOTICE = (
-    "⚠️  Anyone on the local network can now use this node: send prompts to its model and search\n"
-    "   through its SearXNG. Nothing is encrypted."
+    "⚠️  Anyone on the local network can now search the web through this node, with no sign-in.\n"
+    "   By default they can also send prompts to its model. On the local network, `https://`\n"
+    "   addresses are encrypted; `http://` addresses and the web search are not. Traffic over\n"
+    "   remote access is encrypted end to end."
+)
+MEMBER_NOTICE = (
+    "🔒 This node belongs to a cluster: its model answers only this machine and the primary, and\n"
+    "   its web search only this machine."
 )
 WEB_NOTICE = (
     f"🌐 The Ragon web UI (`ragon web`, port {WEB_PORT}) is on the local network: a phone or another\n"
-    "   computer opens it and signs in with a Ragon username and password. `ragon login` on this\n"
-    "   node makes the first account.\n"
-    "   `ragon-admin node enable --no-web` keeps it on this machine."
+    "   computer opens it and signs in to the one account that this `ragon web` serves, with its\n"
+    "   username and password or, where the administrator has set it up, with company sign-in.\n"
+    "   `ragon login` on this node makes the first account.\n"
+    "   `ragon-admin node enable --no-web` closes port 3100 to the network, not port 443, where an\n"
+    "   installed Linux node serves the web UI too."
+)
+NO_WEB_NOTICE = (
+    f"🌐 Port {WEB_PORT} is closed to the network; an installed Linux node still serves the web UI\n"
+    "   on port 443, after a sign-in."
 )
 
 
@@ -95,7 +113,7 @@ class NodeAdvertiser:
         """Advertises this machine as a node and publishes what clients need.
 
         Args:
-            no_web: Keep the web UI on loopback; clients then get `ragon` and web search only.
+            no_web: Keep the web UI's port 3100 on loopback; port 443 (the door) stays as it is.
             yes: Never wait for input (`node enable --yes`, as `install.sh` runs it): root through
                 `sudo -n` only.
 
@@ -164,9 +182,10 @@ class NodeAdvertiser:
             return False
         cls.warn_wifi_power_save()
         unpaired = UnpairedNode.line()
-        _say(unpaired or SHARING_NOTICE)
-        if not no_web and unpaired is None:
-            _say(NodeSettings.web_elsewhere_line() or WEB_NOTICE)
+        for notice in cls.reach_notices(advertised=True, web=not no_web):
+            _say(notice)
+        if elsewhere := NodeSettings.web_elsewhere_line():
+            _say(elsewhere)
         cls.apply_binds()
         _say(
             f"✅ This node is advertised as {socket.gethostname()} (_ragon-node._tcp, port {port}, "
@@ -174,6 +193,30 @@ class NodeAdvertiser:
             "no address typed."
         )
         return True
+
+    @classmethod
+    def reach_notices(cls, advertised: bool, web: bool, web_page: bool = True) -> list[str]:
+        """Says what the network reaches on this machine; `node enable` and `status` print it.
+
+        A secondary has no web UI of its own, on no port: both commands print
+        `NodeSettings.web_elsewhere_line()` there, whatever is shared.
+
+        Args:
+            advertised: Whether the node is advertised.
+            web: Whether it shares the web UI's port 3100.
+            web_page: Whether there is a web UI to speak of.
+
+        Returns:
+            list[str]: The notices, in the order they are printed.
+        """
+        if unpaired := UnpairedNode.line():
+            return [unpaired]
+        notices = []
+        if advertised:
+            notices.append(MEMBER_NOTICE if NodePrimaryOnly.on() else SHARING_NOTICE)
+        if web_page and NodeSettings.role() != ROLE_SECONDARY:
+            notices.append(WEB_NOTICE if advertised and web else NO_WEB_NOTICE)
+        return notices
 
     @classmethod
     def warn_wifi_power_save(cls) -> None:
@@ -202,9 +245,16 @@ class NodeAdvertiser:
             _say("✅ This node is not advertised.")
             return True
         if cls.run_privileged(["rm", "-f", str(path)], "remove the advertisement"):
-            _say(
-                "✅ The node is no longer advertised; the web UI and SearXNG are on this machine only."
+            closed = (
+                "✅ The node is no longer advertised; SearXNG and the web UI's port 3100 are closed to "
+                "the network"
             )
+            if elsewhere := NodeSettings.web_elsewhere_line():
+                _say(f"{closed}. {elsewhere}")
+            else:
+                _say(
+                    f"{closed}, but not port 443, where an installed Linux node serves the web UI."
+                )
             return True
         # Without root the file cannot be removed, but its owner can empty it: Avahi publishes
         # nothing from a file that is not a service group.
@@ -247,17 +297,16 @@ class NodeAdvertiser:
         else:
             shown = ", ".join(f"{key}={value}" for key, value in records.items())
             lines.append(f"Service file: {shown}")
-        if not cls.ragon_web_available():
+        web_page = cls.ragon_web_available()
+        if not web_page:
             lines.append(f"Web UI (ragon web, port {WEB_PORT}): ragon is not installed")
         else:
             shared = settings["advertise"] and settings["web"]
-            reach = "the local network, paired devices only" if shared else "this machine only"
-            elsewhere = NodeSettings.web_elsewhere_line()
-            if elsewhere is not None:
+            reach = "the local network, after signing in" if shared else "this machine only"
+            if elsewhere := NodeSettings.web_elsewhere_line():
                 reach = f"sends browsers to the primary ({reach}). {elsewhere}"
             lines.append(f"Web UI (ragon web, port {WEB_PORT}): {reach}")
-        if unpaired := UnpairedNode.line():
-            lines.append(unpaired)
+        lines.extend(cls.reach_notices(settings["advertise"], settings["web"], web_page))
         # Not at the top: that package takes a while to load, and its gate imports this module.
         from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 

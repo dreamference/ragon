@@ -20,6 +20,7 @@ import {
 } from "./node";
 import { diffPathKey, DiffDocuments, DiffSession, nativeDiffsEnabled, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND } from "./diff";
 import { ApprovalSession, registerApprovals } from "./approvals";
+import { requirementsFault } from "../../../desktop/electron/src/ask";
 import { devContainersEnabled, offerInstall, placement } from "./container";
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
 import { startContextSocket, type IpcEditorApi } from "./ipc";
@@ -435,6 +436,9 @@ function attachSurface(
 
 /** Activates the extension: the side-bar view and the command that opens the same page as an editor tab. */
 export function activate(context: vscode.ExtensionContext, options: ExtensionOptions = {}): void {
+  // A requirements file that cannot be read keeps off what it can restrict: said, so nobody wonders.
+  const unread = requirementsFault(codexHome(options.env ?? process.env) ?? "", options.platform ?? process.platform);
+  if (unread) void vscode.window.showWarningMessage(fillText(stringsFor(options.locale?.() ?? vscode.env?.language).requirementsUnread, unread));
   const documents = nativeDiffsEnabled(options.env ?? process.env) ? new DiffDocuments(options.locale) : null;
   if (documents) {
     const setContext = (enabled: boolean) => vscode.commands.executeCommand("setContext", "ragon.nativeDiffs", enabled);
