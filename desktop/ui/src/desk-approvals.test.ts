@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import type { Seen } from "./approval-scope";
 import { DeskApprovalCard } from "./DeskView";
 import { deskFeatures, fileChangePaths, isInside, plainApproval as plainCard, readCommand, shellWords, unwrapShell, UNDO_NOTE } from "./desk-approvals";
 
@@ -151,10 +152,9 @@ describe("a file-change approval in plain words", () => {
     expect(inside.details).toContainEqual({ label: "Files", value: `${ROOT}/report.docx\nnotes.txt` });
   });
   it("finds the paths of the item the request is about", () => {
-    const turns = [{ items: [{ type: "fileChange", id: "i1", changes: [{ path: "a.txt" }, { path: "b.txt" }] }, { type: "fileChange", id: "i2", changes: [{ path: "c" }] }] }];
-    expect(fileChangePaths(turns, { itemId: "i1" })).toEqual(["a.txt", "b.txt"]);
-    expect(fileChangePaths(turns, { itemId: "nope" })).toEqual([]);
-    expect(fileChangePaths(turns, {})).toEqual([]);
+    const seen = (item: Seen["item"]): Seen => ({ method: "item/fileChange/requestApproval", params: {}, item });
+    expect(fileChangePaths(seen({ changes: [{ path: "a.txt", kind: { type: "add" } }, { path: "b.txt", kind: { type: "update", move_path: "c.txt" } }] }))).toEqual(["a.txt", "b.txt", "c.txt"]);
+    for (const none of [seen(null), seen({ command: "ls" }), null]) expect(fileChangePaths(none)).toEqual([]);
   });
 });
 

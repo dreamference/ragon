@@ -88,7 +88,7 @@ const press = (label: string) => act(async () => [...card().querySelectorAll<HTM
 const key = (name: string) => act(async () => {
   host.querySelector(".composer textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true }));
 });
-const answerOf = (id: string) => sent.find((message) => message.id === id && !message.method);
+const answerOf = (id: unknown) => sent.find((message) => message.id === id && !message.method);
 
 beforeEach(() => {
   sent = [];
@@ -163,13 +163,13 @@ describe("the approval card", () => {
   const started = (id: string, changes: unknown) => receive({ method: "item/started", params: { ...ids, item: { type: "fileChange", id, status: "inProgress", changes } } });
   const approving = () => labels().filter((label) => /allow|grant/i.test(label ?? "") && !/don.t/i.test(label ?? ""));
   /** The card offers no approval and the key gives none; its refusal goes out. */
-  async function onlyRefuses(id: string, refusal: string) {
-    expect(approving(), id).toEqual([]);
+  async function onlyRefuses(id: string | number, refusal: string) {
+    expect(approving(), String(id)).toEqual([]);
     await key("Enter");
-    expect(answerOf(id), id).toBeUndefined();
+    expect(answerOf(id), String(id)).toBeUndefined();
     await press(refusal);
-    expect(answerOf(id), id).toBeDefined();
-    expect(JSON.stringify(answerOf(id)), id).not.toMatch(/accept|approved/);
+    expect(answerOf(id), String(id)).toBeDefined();
+    expect(JSON.stringify(answerOf(id)!.result), String(id)).not.toMatch(/accept|approved/);
   }
   const KNOWN = { path: "src/a.ts", kind: { type: "add" }, diff: "" };
   const VIEWS: [string, Record<string, unknown>, Record<string, string>, string][] = [
@@ -247,6 +247,8 @@ describe("the approval card", () => {
   /** A message of the shared cases, about this window's thread and turn. */
   const here = <T,>(message: T): T => JSON.parse(JSON.stringify(message).replaceAll('"t1"', '"thread-1"').replaceAll('"u1"', '"turn-1"')) as T;
   type Step = { snapshot?: unknown[] } & Record<string, unknown>;
+  /** The window's button, held while something else happens. */
+  const allow = () => [...card().querySelectorAll<HTMLButtonElement>(".buttons button")].find((button) => button.textContent === approving()[0])!;
   async function step(message: Step) {
     if (!message.snapshot) return receive(here(message));
     // The window reads a thread again once its server is back.
@@ -258,14 +260,11 @@ describe("the approval card", () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   }
 
-  // The request waits while the messages come: the card drawn before them has to follow each.
   describe.each(VIEWS)("the %s card shows and answers the newest message of the item", (_view, features, views) => {
     it.each(vectors.newest.map((entry) => [entry.name, entry] as const))("%s", async (_name, { steps, request, files, command, approve }) => {
       await openTask(features, views);
-      const [first, ...rest] = steps as Step[];
-      if (first) await step(first);
+      for (const message of steps as unknown as Step[]) await step(message);
       await receive({ ...here(request), id: "now" });
-      for (const message of rest) await step(message);
       for (const words of [...files, command]) expect(card().textContent).toContain(words);
       if (!approve) return onlyRefuses("now", "Deny");
       for (const other of ["Create a.ts", "Delete b.ts"]) if (!(files as string[]).includes(other)) expect(card().textContent).not.toContain(other);
@@ -273,34 +272,84 @@ describe("the approval card", () => {
       expect(answerOf("now")!.result).toEqual({ decision: "accept" });
     });
 
+    // The request waits while the messages come: later news can only withdraw the approval.
+    it.each(vectors.newest.filter(({ steps }) => steps.length > 1).map((entry) => [entry.name, entry] as const))("%s, while it waits", async (_name, { steps, request, waiting }) => {
+      await openTask(features, views);
+      const [first, ...rest] = steps as unknown as Step[];
+      await step(first);
+      await receive({ ...here(request), id: "now" });
+      for (const message of rest) await step(message);
+      if (!waiting) {
+        if (host.querySelector(".approval")) await onlyRefuses("now", "Deny");
+        return;
+      }
+      await press(approving()[0]!);
+      expect(answerOf("now")!.result).toEqual({ decision: "accept" });
+    });
+
+    describe.each(vectors.orders.map((entry) => [entry.name, here(entry)] as const))("%s", (_name, order) => {
+      const { before, files, approve, seen, after, passes, waits } = order as typeof order & { waits?: boolean };
+      const open = async () => {
+        await openTask(features, views);
+        for (const message of before) await receive(message);
+        for (const words of files) expect(card().textContent).toContain(words);
+      };
+
+      it("is drawn, and answered with what it shows", async () => {
+        await open();
+        if (!approve) return onlyRefuses(7, "Deny");
+        await press(approving()[0]!);
+        expect(answerOf(7)).toEqual({ id: 7, result: { decision: "accept" }, seen });
+      });
+
+      it("takes no press on a card from before the news", async () => {
+        await open();
+        if (approve) await act(async () => { const button = allow(); for (const message of after) arrive(message); button.click(); });
+        else for (const message of after) await receive(message);
+        expect(answerOf(7)?.result).toEqual(passes ? { decision: "accept" } : undefined);
+      });
+
+      it("is drawn again with the news", async () => {
+        await open();
+        for (const message of after) await receive(message);
+        // A newer request about the same item has the same words.
+        const newer = after.some((message) => "id" in message && message.id !== 7 && "method" in message);
+        if (waits === false) for (const words of newer ? [] : files) expect(host.querySelector(".approval")?.textContent ?? "").not.toContain(words);
+        else if (passes) {
+          await press(approving()[0]!);
+          expect(answerOf(7)).toEqual({ id: 7, result: { decision: "accept" }, seen });
+        } else if (waits === undefined && host.querySelector(".approval") && !after.some((message) => "id" in message && "method" in message)) await onlyRefuses(7, "Deny");
+      });
+    });
+
     it("answers for nothing that came and is not drawn yet", async () => {
       await openTask(features, views);
-      await started("late", [KNOWN]);
-      const params = { ...ids, itemId: "late" };
-      const list = (changes: unknown) => ({ method: "item/fileChange/patchUpdated", params: { ...params, changes } });
+      const list = (id: string, changes: unknown) => ({ method: "item/fileChange/patchUpdated", params: { ...ids, itemId: id, changes } });
       const removed = { path: "b.ts", kind: { type: "delete" }, diff: "" };
-      await receive({ id: "late", method: CHANGE, params });
-      const allow = () => [...card().querySelectorAll<HTMLButtonElement>(".buttons button")].find((button) => button.textContent === approving()[0])!;
-      // In one act nothing is drawn between the message and the press.
-      for (const message of [list([KNOWN, removed]), list(null), { id: "late", method: CHANGE, params: { ...params, grantRoot: "/srv" } }]) {
-        await receive(list([KNOWN]));
-        await receive({ id: "late", method: CHANGE, params });
+      const asks = async (id: string) => {
+        await started(id, [KNOWN]);
+        await receive({ id, method: CHANGE, params: { ...ids, itemId: id } });
         expect(approving().length).toBeGreaterThan(0);
-        await act(async () => { const button = allow(); arrive(message); button.click(); });
-        expect(answerOf("late"), JSON.stringify(message)).toBeUndefined();
-        await receive(list([KNOWN]));
-        await receive({ id: "late", method: CHANGE, params });
-        await act(async () => {
-          arrive(message);
-          host.querySelector(".composer textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
-        });
-        expect(answerOf("late"), `key: ${JSON.stringify(message)}`).toBeUndefined();
+      };
+      // In one act nothing is drawn between the message and the press.
+      for (const [index, news] of [(id: string) => list(id, [KNOWN, removed]), (id: string) => list(id, null), (id: string) => ({ id, method: CHANGE, params: { ...ids, itemId: id, grantRoot: "/srv" } })].entries()) {
+        for (const by of ["button", "key"]) {
+          const id = `late-${index}-${by}`;
+          await asks(id);
+          await act(async () => {
+            const button = allow();
+            arrive(news(id));
+            if (by === "button") button.click();
+            else host.querySelector(".composer textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+          });
+          expect(answerOf(id), id).toBeUndefined();
+          await receive({ method: "serverRequest/resolved", params: { threadId: "thread-1", requestId: id } });
+        }
       }
       // What came says the same: the answer goes out. The text of a change is on no card.
-      await receive(list([KNOWN]));
-      await receive({ id: "late", method: CHANGE, params });
-      await act(async () => { const button = allow(); arrive(list([{ ...KNOWN, diff: "more" }])); button.click(); });
-      expect(answerOf("late")!.result).toEqual({ decision: "accept" });
+      await asks("same");
+      await act(async () => { const button = allow(); arrive(list("same", [{ ...KNOWN, diff: "more" }])); button.click(); });
+      expect(answerOf("same")!.result).toEqual({ decision: "accept" });
     });
 
     it("takes a request sent again under its id as the one that waits", async () => {

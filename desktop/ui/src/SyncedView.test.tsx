@@ -160,8 +160,8 @@ describe("SyncedView", () => {
   /** Opens the thread with `request` waiting on its device, after the item it is about. */
   async function waiting(request: { id: number; method: string; params: Record<string, unknown> }, item: Record<string, unknown> = {}, over: Record<string, unknown> = {}, scope: "control" | "watch" = "control") {
     const live = {
-      events: [{ seq: 1, message: { method: "item/started", params: { threadId: "t1", item: { id: "i1", ...item } } } }],
-      next: 2, reset: false, running: true, turn: "u", pending: [request], whole: [request.id], queued: [], owner: "laptop", owner_name: "Laptop", online: true, last_seen: 0, models: [], ...over,
+      events: [{ seq: 1, message: { method: "item/started", params: { threadId: "t1", turnId: "u", item: { id: "i1", ...item } } } }, { seq: 2, message: request }],
+      next: 3, reset: false, running: true, turn: "u", pending: [request], whole: [request.id], queued: [], owner: "laptop", owner_name: "Laptop", online: true, last_seen: 0, models: [], ...over,
     };
     const answered = globalThis.fetch;
     vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
@@ -194,6 +194,7 @@ describe("SyncedView", () => {
     await act(async () => { buttons("Approve")[0].click(); });
     const body = calls.map((call) => String(call.init?.body ?? "")).find((text) => text.includes('"approve"'))!;
     expect(JSON.parse(body)).toEqual({ kind: "approve", thread: "t1", request: 7, decision: "accept", shown: true, seen: {
+      method,
       params: { threadId: "t1", turnId: "u", itemId: "i1", startedAtMs: 1, ...params },
       item: method === CHANGE ? { changes: files.changes.map(({ path, kind }) => ({ path, kind })) } : null,
     } });
@@ -266,16 +267,16 @@ describe("SyncedView", () => {
   });
 
   /** Opens the thread with the hub's answers given one after another: `next` is the hub's next answer. */
-  async function following(request: Record<string, unknown>, first: unknown[]) {
+  async function following(request: Record<string, unknown>, first: unknown[], turn = "u1") {
     let give: (events: unknown[], pending?: unknown[]) => void = () => {};
     let seq = 1;
     const answered = globalThis.fetch;
     const live = (events: unknown[], pending: unknown[]) => ({
-      events: events.map((message) => ({ seq: seq++, message })), next: seq, reset: false, running: true, turn: "u1", pending, whole: ["now"], queued: [], owner: "laptop", owner_name: "Laptop", online: true, last_seen: 0, models: [],
+      events: events.map((message) => ({ seq: seq++, message })), next: seq, reset: false, running: true, turn: "u1", pending, whole: ["now", 7], queued: [], owner: "laptop", owner_name: "Laptop", online: true, last_seen: 0, models: [],
     });
     vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url === "/api/sync/live/t1?after=0&wait=0") return reply(live([{ method: "turn/started", params: { threadId: "t1", turn: { id: "u1", items: [] } } }, ...first], [request]));
+      if (url === "/api/sync/live/t1?after=0&wait=0") return reply(live([{ method: "turn/started", params: { threadId: "t1", turn: { id: turn, items: [] } } }, ...first], [request]));
       if (url.startsWith("/api/sync/live/")) return new Promise((resolve) => { give = (events, pending = [request]) => resolve(reply(live(events, pending))); });
       if (url === "/api/sync/commands") {
         calls.push({ url, init });
@@ -294,28 +295,91 @@ describe("SyncedView", () => {
     };
   }
 
-  // The request waits while the messages come: the card drawn before them has to follow each.
-  it.each(vectors.newest.filter(({ steps }) => !steps.some((step) => "snapshot" in step)).map((entry) => [entry.name, entry] as const))("shows and answers the newest message of the item: %s", async (_name, { steps, request, files, command, approve }) => {
-    const [first, ...rest] = steps;
-    const hub = await following({ ...request, id: "now" }, [first]);
-    for (const message of rest) await hub.next([message]);
+  const told = vectors.newest.filter(({ steps }) => !steps.some((step) => "snapshot" in step));
+  it.each(told.map((entry) => [entry.name, entry] as const))("shows and answers the newest message of the item: %s", async (_name, { steps, request, files, command, approve }) => {
+    await following({ ...request, id: "now" }, [...steps, { ...request, id: "now" }]);
     for (const words of [...files, command]) expect(card().textContent).toContain(words);
     if (!approve) return onlyDeclines("cannot show");
     for (const other of ["Create a.ts", "Delete b.ts"]) if (!(files as string[]).includes(other)) expect(card().textContent).not.toContain(other);
     await act(async () => { buttons("Approve")[0].click(); });
-    expect(sentAnswers()).toEqual([expect.objectContaining({ request: "now", decision: "accept", shown: true, seen: expect.objectContaining({ params: request.params }) })]);
+    expect(sentAnswers()).toEqual([expect.objectContaining({ request: "now", decision: "accept", shown: true, seen: expect.objectContaining({ method: request.method, params: request.params }) })]);
+  });
+
+  // The request waits while the messages come: later news can only withdraw the approval.
+  it.each(told.filter(({ steps }) => steps.length > 1).map((entry) => [entry.name, entry] as const))("follows the item while the request waits: %s", async (_name, { steps, request, waiting }) => {
+    const [first, ...rest] = steps;
+    const hub = await following({ ...request, id: "now" }, [first, { ...request, id: "now" }]);
+    for (const message of rest) await hub.next([message]);
+    if (!waiting) return expect(buttons("Approve")).toEqual([]);
+    await act(async () => { buttons("Approve")[0].click(); });
+    expect(sentAnswers()).toEqual([expect.objectContaining({ request: "now", decision: "accept" })]);
+  });
+
+  type Message = { id?: unknown; method?: string; params?: { threadId?: string } };
+  /** What the thread's events tell of these messages: its own, and that a request is over when another thread's took its place. */
+  const thread = (messages: readonly unknown[]) => (messages as Message[]).flatMap((message) =>
+    message.params?.threadId === "t1" ? [message]
+      : message.method && message.id === 7 ? [{ method: "serverRequest/resolved", params: { threadId: "t1", requestId: 7 } }] : []);
+  const isRequest = (message: Message) => message.method !== undefined && message.id !== undefined;
+  // A snapshot is not passed on: the device that answers holds the approval to it (ragon-rs/sync/tests/live.rs).
+  const orders = vectors.orders.filter(({ before, after }) => ![...before, ...after].some((message) => "result" in message));
+
+  describe.each(orders.map((entry) => [entry.name, entry] as const))("%s", (_name, order) => {
+    const { before, files, approve, seen, after, passes, waits } = order as typeof order & { waits?: boolean };
+    const request = { id: 7, method: seen.method, params: seen.params };
+    const later = thread(after), newer = later.filter(isRequest).at(-1);
+    const over = waits === false || (after.some((message) => (message as Message).method === "turn/completed"));
+    const pending = newer ? [newer] : over ? [] : [request];
+    const open = async () => {
+      const hub = await following(request, thread(before), seen.params.turnId);
+      for (const words of files) expect(card().textContent).toContain(words);
+      expect(buttons("Approve")).toHaveLength(approve ? 1 : 0);
+      return hub;
+    };
+
+    it("is answered with what the card shows", async () => {
+      await open();
+      if (!approve) return onlyDeclines("cannot show");
+      await act(async () => { buttons("Approve")[0].click(); });
+      expect(sentAnswers()).toEqual([{ kind: "approve", thread: "t1", request: 7, decision: "accept", shown: true, seen }]);
+    });
+
+    it("takes no press on a card from before the news", async () => {
+      const hub = await open();
+      if (!approve || !after.length) return;
+      const button = buttons("Approve")[0];
+      await hub.during(later, pending, () => button.click());
+      expect(sentAnswers()).toEqual(passes ? [expect.objectContaining({ decision: "accept" })] : []);
+    });
+
+    it("is drawn again with the news", async () => {
+      const hub = await open();
+      if (!after.length) return;
+      await hub.next(later, pending);
+      if (over && !newer) expect(host.querySelector(".approval")).toBeNull();
+      else if (!newer || (passes && !over)) expect(buttons("Approve")).toHaveLength(passes ? 1 : 0);
+    });
+  });
+
+  it("approves nothing that the thread's events do not have", async () => {
+    const { steps, request } = vectors.newest[1];
+    await following({ ...request, id: "now" }, steps);
+    expect(buttons("Approve")).toEqual([]);
+    await act(async () => { buttons("Decline")[0].click(); });
+    expect(sentAnswers()).toEqual([expect.objectContaining({ decision: "decline" })]);
   });
 
   it("answers for nothing that came and is not drawn yet", async () => {
     const [replaced, , , , , , , empty] = vectors.newest;
-    const request = { ...replaced.request, id: "now" };
-    const other = { ...request, params: { ...request.params, grantRoot: "/srv" } };
-    const hub = await following(request, [replaced.steps[0]]);
-    for (const [events, pending] of [[[replaced.steps[1]], [request]], [[empty.steps[1]], [request]], [[], [other]], [[], []]] as [unknown[], unknown[]][]) {
-      await hub.next([replaced.steps[0]], [request]);
+    for (const [index, news] of [[replaced.steps[1]], [empty.steps[1]], "another", "over"].entries()) {
+      const request = { ...replaced.request, id: "now" };
+      const other = { ...request, params: { ...request.params, grantRoot: "/srv" } };
+      const hub = await following(request, [replaced.steps[0], request]);
       const button = buttons("Approve")[0];
-      await hub.during(events, pending, () => button.click());
-      expect(sentAnswers(), JSON.stringify([events, pending])).toEqual([]);
+      await hub.during(news === "another" ? [other] : news === "over" ? [] : (news as unknown[]), news === "another" ? [other] : news === "over" ? [] : [request], () => button.click());
+      expect(sentAnswers(), String(index)).toEqual([]);
+      act(() => root.unmount());
+      root = createRoot(host);
     }
   });
 

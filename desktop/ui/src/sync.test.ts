@@ -113,19 +113,20 @@ describe("a thread from another device, live", () => {
   });
 
   it("shows commands and file changes, and keeps what the approvals need by item id", () => {
+    const files = { id: 12, method: "item/fileChange/requestApproval", params: { threadId: T, turnId: "u", itemId: "f1", startedAtMs: 1, reason: "outside the folder" } };
+    const run = { id: "req-7", method: "item/commandExecution/requestApproval", params: { threadId: T, turnId: "u", itemId: "c1", cwd: "/home/u/app" } };
     const view = foldLive(emptyLive([]), [
       started("u"),
       item("item/started", { type: "commandExecution", id: "c1", command: "cargo test", status: "inProgress", aggregatedOutput: null, exitCode: null }),
       item("item/completed", { type: "commandExecution", id: "c1", command: "cargo test", status: "completed", aggregatedOutput: "a\nb\nok\n", exitCode: 0 }),
       item("item/started", { type: "fileChange", id: "f1", changes: [{ path: "src/a.rs", kind: { type: "update" }, diff: "" }, { path: "src/b.rs", kind: { type: "add" }, diff: "" }], status: "inProgress" }),
       item("item/completed", { type: "reasoning", id: "r1" }),
+      ev(files), ev(run),
     ]);
     expect(view.turns[0].items.map((entry) => [entry.kind, entry.text, entry.exit_code ?? null, entry.output ?? ""])).toEqual([["command", "cargo test", 0, "a\nb\nok"], ["files", "src/a.rs\nsrc/b.rs", null, ""]]);
-    const files = { id: 12, method: "item/fileChange/requestApproval", params: { threadId: T, turnId: "u", itemId: "f1", startedAtMs: 1, reason: "outside the folder" } };
     expect(approvalOf(files, view, true)).toEqual({ kind: "files", files: ["Change src/a.rs", "Create src/b.rs"], reason: "outside the folder", lines: [], unshown: [], accept: true });
     // Not known to be complete: as readable, and not to be approved.
     expect(approvalOf(files, view)).toMatchObject({ files: ["Change src/a.rs", "Create src/b.rs"], unshown: [], accept: false });
-    const run = { id: "req-7", method: "item/commandExecution/requestApproval", params: { threadId: T, itemId: "c1", cwd: "/home/u/app" } };
     expect(approvalOf(run, view, true)).toEqual({ kind: "command", command: "cargo test", reason: "", lines: [{ label: "In folder", value: "/home/u/app" }], unshown: [], accept: true });
     // A tool asking for input or an elicitation is answered on the device itself.
     expect(approvalOf({ id: 9, method: "item/tool/requestUserInput", params: { threadId: T } }, view)).toBeNull();
@@ -217,7 +218,7 @@ describe("a thread from another device, live", () => {
     expect(sent[0].url).toBe("/api/sync/live/thread-1?after=3&wait=25");
     await api.command(sendAsk(T, "go on"));
     await api.command(sendAsk(T, "go on", "m1"));
-    await api.command(approveAsk(T, { id: 7, method: "item/commandExecution/requestApproval" }, "accept", { params: { command: "ls" }, item: null }));
+    await api.command(approveAsk(T, { id: 7, method: "item/commandExecution/requestApproval" }, "accept", { method: "item/commandExecution/requestApproval", params: { command: "ls" }, item: null }));
     await api.command(approveAsk(T, { id: "req-7", method: "item/fileChange/requestApproval" }, "decline"));
     await api.command(stopAsk(T));
     await api.command(startAsk("lap", "/home/u/app", "write the tests"));
@@ -229,7 +230,7 @@ describe("a thread from another device, live", () => {
       { kind: "send", thread: T, text: "go on" },
       { kind: "send", thread: T, text: "go on", model: "m1" },
       // The request's id goes back exactly as the device sent it: a number stays a number.
-      { kind: "approve", thread: T, request: 7, decision: "accept", shown: true, seen: { params: { command: "ls" }, item: null } },
+      { kind: "approve", thread: T, request: 7, decision: "accept", shown: true, seen: { method: "item/commandExecution/requestApproval", params: { command: "ls" }, item: null } },
       { kind: "approve", thread: T, request: "req-7", decision: "decline" },
       { kind: "stop", thread: T },
       { kind: "start", device: "lap", cwd: "/home/u/app", text: "write the tests" },

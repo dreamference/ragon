@@ -1356,13 +1356,18 @@ it("writes a vetted approval reply and updates the pet", async () => {
   const f = fixture();
   const { input, child } = startChild(f);
   await f.handle({ type: "work/start" }, f.own);
-  const request = { id: 42, method: "item/fileChange/requestApproval", params: { threadId: thread } };
+  const about = { threadId: thread, turnId: "turn-1", itemId: "f1" };
+  const change = { path: "a.ts", kind: { type: "add" } };
+  const request = { id: 42, method: "item/fileChange/requestApproval", params: about };
+  child.stdout.write(JSON.stringify({ method: "item/started", params: { threadId: thread, turnId: "turn-1", item: { type: "fileChange", id: "f1", changes: [{ ...change, diff: "" }] } } }) + "\n");
   child.stdout.write(JSON.stringify(request) + "\n");
   expect(f.deliver).toHaveBeenCalledWith({ channel: "work://message", payload: request });
   f.hub.incoming(request);
   expect(f.petStatus.observe(request)).toBe(true);
   const message = { id: 42, result: { decision: "accept" } };
-  await expect(f.handle({ type: "work/send", message }, f.own)).resolves.toBeNull();
+  // It says what its card showed, which the server is not told.
+  await expect(f.handle({ type: "work/send", message }, f.own)).rejects.toThrow("has changed since it was shown");
+  await expect(f.handle({ type: "work/send", message: { ...message, seen: { method: request.method, params: about, item: { changes: [change] } } } }, f.own)).resolves.toBeNull();
   expect(input).toHaveBeenCalledExactlyOnceWith(JSON.stringify(message) + "\n");
   expect(f.sendPet).toHaveBeenCalledOnce();
   expect(f.petStatus.answered(42)).toBe(false);

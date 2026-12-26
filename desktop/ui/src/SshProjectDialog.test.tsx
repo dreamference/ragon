@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import vectors from "../../../ragon-rs/web/vectors/approval-scope.json";
 import { sshProject } from "./bridge";
@@ -12,7 +12,7 @@ vi.mock("./bridge", () => ({
 }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-type Sent = { id?: number; method?: string; result?: unknown };
+type Sent = { id?: unknown; method?: string; result?: unknown };
 const CHAT = { id: "t1", cwd: "/project", turns: [] as unknown[] };
 
 let host: HTMLDivElement;
@@ -168,11 +168,8 @@ it("approves only a request that takes it", async () => {
   expect(sent.at(-1)).toMatchObject({ id: 7, result: { decision: "accept" } });
 });
 
-// The request waits while the messages come: the card drawn before them has to follow each.
 it.each(vectors.newest.map((entry) => [entry.name, entry] as const))("shows and answers the newest message of the item: %s", async (_name, { steps, request, files, command, approve }) => {
-  const step = (message: object) => push(message);
   // This dialog reads a chat once, as it opens it: a snapshot after other messages is answered to a chat that is already open.
-  const [first, ...rest] = steps as ({ snapshot?: unknown[] } & Record<string, unknown>)[];
   const opened = steps.findIndex((entry) => "snapshot" in entry);
   if (opened >= 0) chat = { ...CHAT, turns: [{ id: "u1", items: (steps[opened] as { snapshot: unknown[] }).snapshot }] };
   if (opened > 0) {
@@ -184,9 +181,8 @@ it.each(vectors.newest.map((entry) => [entry.name, entry] as const))("shows and 
     });
   }
   await openChat();
-  if (opened < 0) await step(first);
+  for (const message of steps.slice(opened + 1)) await push(message);
   await push({ ...request, id: 7 });
-  for (const message of opened < 0 ? rest : steps.slice(opened + 1)) await step(message);
   for (const words of [...files, command]) expect(card().textContent).toContain(words);
   expect(button("Approve once").disabled).toBe(!approve);
   for (const other of ["Create a.ts", "Delete b.ts"]) if (!(files as string[]).includes(other)) expect(card().textContent).not.toContain(other);
@@ -194,22 +190,60 @@ it.each(vectors.newest.map((entry) => [entry.name, entry] as const))("shows and 
   expect(sent.at(-1)).toMatchObject({ id: 7, result: { decision: approve ? "accept" : "decline" } });
 });
 
-it("answers for nothing that came and is not drawn yet", async () => {
+const answers = () => sent.filter((entry) => entry.id === 7 && !entry.method);
+
+// The request waits while the messages come: later news can only withdraw the approval.
+it.each(vectors.newest.filter(({ steps }) => steps.length > 1 && !steps.some((step) => "snapshot" in step)).map((entry) => [entry.name, entry] as const))("follows the item while the request waits: %s", async (_name, { steps, request, waiting }) => {
   await openChat();
-  const change = (path: string) => ({ path, kind: { type: "add" }, diff: "" });
-  const list = (changes: unknown) => ({ method: "item/fileChange/patchUpdated", params: { threadId: "t1", turnId: "u1", itemId: "i1", changes } });
-  const params = { threadId: "t1", turnId: "u1", itemId: "i1", startedAtMs: 0 };
-  for (const message of [list([change("a.ts"), change("b.ts")]), list(null), { id: 7, method: "item/fileChange/requestApproval", params: { ...params, grantRoot: "/srv" } }]) {
-    await push(list([change("a.ts")]));
-    await ask({});
+  await push(steps[0]);
+  await push({ ...request, id: 7 });
+  for (const message of steps.slice(1)) await push(message);
+  if (!waiting) return expect(button("Approve once")?.disabled ?? true).toBe(true);
+  await press("Approve once");
+  expect(answers()).toEqual([expect.objectContaining({ id: 7, result: { decision: "accept" } })]);
+});
+
+type Message = { id?: unknown; method?: string; params?: { threadId?: string } };
+/** What the project passes on (ssh-project.ts): what is about its chat, and that a request is over when another chat's took its place. */
+const own = (messages: readonly unknown[]) => (messages as Message[]).flatMap((message) =>
+  !message.method || message.params?.threadId === "t1" ? [message]
+    : message.id === 7 ? [{ method: "serverRequest/resolved", params: { threadId: "t1", requestId: 7 } }] : []);
+
+describe.each(vectors.orders.map((entry) => [entry.name, entry] as const))("%s", (_name, order) => {
+  const { files, approve, seen, passes, waits } = order as typeof order & { waits?: boolean };
+  const [before, after] = [own(order.before), own(order.after)];
+  const open = async () => {
+    await openChat();
+    for (const message of before) await push(message);
+    for (const words of files) expect(card().textContent).toContain(words);
+    expect(button("Approve once").disabled).toBe(!approve);
+  };
+
+  it("is answered with what the card shows", async () => {
+    await open();
+    await press(approve ? "Approve once" : "Decline");
+    expect(answers()).toEqual([approve ? { id: 7, result: { decision: "accept" }, seen } : expect.objectContaining({ result: { decision: "decline" } })]);
+  });
+
+  it("takes no press on a card from before the news", async () => {
+    await open();
     await act(async () => {
-      const approve = button("Approve once");
-      receive(message);
-      approve.click();
+      const press = button("Approve once");
+      for (const message of after) receive(message);
+      press.click();
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(sent.some((entry) => entry.id === 7 && entry.result), JSON.stringify(message)).toBe(false);
-  }
+    expect(answers().map((entry) => entry.result)).toEqual(passes ? [{ decision: "accept" }] : []);
+  });
+
+  it("is drawn again with the news", async () => {
+    await open();
+    for (const message of after) await push(message);
+    // A newer request about the same item has the same words.
+    const newer = after.some((message) => "id" in message && message.id !== 7 && message.method);
+    if (waits === false) for (const words of newer ? [] : files) expect(host.querySelector('[aria-label="Approval"]')?.textContent ?? "").not.toContain(words);
+    else if (passes || !after.some((message) => "id" in message && "method" in message)) expect(button("Approve once")?.disabled ?? true).toBe(!passes);
+  });
 });
 
 it("has no card any more once the request is resolved", async () => {

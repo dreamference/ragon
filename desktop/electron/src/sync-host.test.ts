@@ -12,6 +12,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { powerSaveBlocker } from "electron";
 
+import vectors from "../../../ragon-rs/web/vectors/approval-scope.json";
 import remote from "../../../ragon-rs/web/vectors/remote-approval.json";
 import type { ForView } from "./api";
 import { remoteSessionsEnabled } from "./bridge";
@@ -547,7 +548,7 @@ describe("the sync host", () => {
     r.emit({ id: 8, method: "item/tool/requestUserInput", params: { threadId: "t-1", turnId: "turn-9", itemId: "q" } });
     await until(() => r.hub.events.some((event) => event.message.id === 8));
 
-    const seen = { params: { threadId: "t-1", turnId: "turn-9", itemId: "c" }, item: null };
+    const seen = { method: "item/commandExecution/requestApproval", params: { threadId: "t-1", turnId: "turn-9", itemId: "c" }, item: null };
     r.hub.push({ id: 1, kind: "approve", thread: "t-1", request: 7, decision: "accept", shown: true, seen, by: "the phone" });
     await until(() => r.hub.ack(1) !== undefined);
     expect(r.hub.ack(1)).toMatchObject({ id: 1, ok: true });
@@ -579,7 +580,7 @@ describe("the sync host", () => {
     const r = await rig("approve-known");
     r.host.start();
     await until(() => offered(r.hub));
-    const asks = (id: number, params: Json = {}) => r.emit({ id, method: RUN, params: { threadId: "t-1", turnId: "turn-9", itemId: "c", ...params } });
+    const asks = (id: number, params: Json = {}) => r.emit({ id, method: RUN, params: { threadId: "t-1", turnId: "turn-9", itemId: `c${id}`, ...params } });
     asks(7);
     asks(8, { availableDecisions: ["decline", "cancel"] });
     asks(9, { availableDecisions: ["accept", "cancel"] });
@@ -589,10 +590,10 @@ describe("the sync host", () => {
     const older = { ...remote.recorded.hub_accept.commands[0], thread: "t-1", request: 7 };
     const push = (id: number, command: Json) => r.hub.push({ ...command, id });
     push(1, older);
-    const seen = (params: Json = {}) => ({ params: { threadId: "t-1", turnId: "turn-9", itemId: "c", ...params }, item: null });
-    push(2, { ...older, shown: "yes", seen: seen() });
-    push(3, { ...older, shown: true, request: 8, seen: seen({ availableDecisions: ["decline", "cancel"] }) });
-    push(4, { ...older, shown: true, request: 9, seen: seen({ availableDecisions: ["accept", "cancel"] }) });
+    const seen = (id: number, params: Json = {}) => ({ method: RUN, params: { threadId: "t-1", turnId: "turn-9", itemId: `c${id}`, ...params }, item: null });
+    push(2, { ...older, shown: "yes", seen: seen(7) });
+    push(3, { ...older, shown: true, request: 8, seen: seen(8, { availableDecisions: ["decline", "cancel"] }) });
+    push(4, { ...older, shown: true, request: 9, seen: seen(9, { availableDecisions: ["accept", "cancel"] }) });
     // A page that says it showed the request, not what it showed: one of release 0.9.11's branch.
     push(6, { ...older, shown: true });
     push(5, { ...remote.recorded.hub_decline.commands[0], thread: "t-1", request: 7 });
@@ -630,10 +631,40 @@ describe("the sync host", () => {
     r.emit({ id: 7, method: RUN, params });
     r.emit({ id: 7, method: RUN, params: { ...params, command: "make install" } });
     await until(() => r.hub.events.filter((event) => event.message.id === 7).length === 2);
-    r.hub.push({ id: 7, kind: "approve", thread: "t-1", request: 7, decision: "accept", shown: true, seen: { params, item: null }, by: "the phone" });
+    r.hub.push({ id: 7, kind: "approve", thread: "t-1", request: 7, decision: "accept", shown: true, seen: { method: RUN, params, item: null }, by: "the phone" });
     await until(() => r.hub.ack(7) !== undefined);
     expect(r.hub.ack(7)).toMatchObject({ ok: false, error: CHANGED });
     expect(r.received().filter((message) => message.id === 7)).toHaveLength(0);
+  });
+
+  // The page elsewhere has not heard the last messages yet; the connection has.
+  it("sends an approval from elsewhere only for what its request asks now", async () => {
+    const r = await rig("approve-orders");
+    r.host.start();
+    await until(() => offered(r.hub));
+    const errors: Json = {};
+    for (const [index, order] of vectors.orders.entries()) {
+      const { name, before, seen, after, passes, waits } = order as typeof order & { waits?: boolean };
+      // Each case has threads, items and request ids of its own.
+      const id = 1000 + index * 2;
+      const own = <T,>(value: T): T => JSON.parse(JSON.stringify(value).replaceAll('"t1"', '"t-1"').replaceAll('"t2"', '"t-2"').replaceAll('"f1"', `"f-${index}"`).replaceAll('"c1"', `"c-${index}"`)
+        .replaceAll('"id":7,', `"id":${id},`).replaceAll('"id":8,', `"id":${id + 1},`).replaceAll('"requestId":7}', `"requestId":${id}}`)) as T;
+      for (const message of own([...before, ...after])) r.emit(message as Json);
+      r.emit({ method: "item/agentMessage/delta", params: { threadId: "t-1", turnId: "u1", itemId: `m-${index}`, delta: "said" } });
+      await until(() => r.hub.events.some((event) => event.message.params?.itemId === `m-${index}`));
+      r.hub.push({ id, kind: "approve", thread: "t-1", request: id, decision: "accept", shown: true, seen: own(seen), by: "the phone" });
+      await until(() => r.hub.ack(id) !== undefined);
+      expect(r.hub.ack(id)!.ok, `${name}: ${r.hub.ack(id)!.error}`).toBe(passes);
+      errors[name] = r.hub.ack(id)!.error;
+      // Who follows the thread is told that the request is over, whatever took its place.
+      const over = r.hub.events.some((event) => event.message.method === "serverRequest/resolved" && event.message.params.requestId === id);
+      if (waits === false) expect(over, name).toBe(true);
+      else if (passes) expect(over, name).toBe(false);
+    }
+    const accepted = vectors.orders.flatMap((order, index) => (order.passes ? [{ id: 1000 + index * 2, result: { decision: "accept" } }] : []));
+    await until(() => r.received().filter((message) => "result" in message).length >= accepted.length);
+    expect(r.received().filter((message) => "result" in message)).toEqual(accepted);
+    expect(errors["a longer list, while the request waits"]).toBe("this request has changed since it was shown");
   });
 
   it("names the request and the item of a message too large to pass on, and takes no approval of either", async () => {
@@ -647,7 +678,7 @@ describe("the sync host", () => {
     r.emit({ method: "item/fileChange/patchUpdated", params: { ...about, changes: [{ ...change, diff: huge }] } });
     r.emit({ id: 7, method: RUN, params: { ...about, command: huge } });
     await until(() => r.hub.events.some((event) => event.message.id === 7));
-    const stub = { threadId: "t-1", itemId: "f", truncated: expect.any(Number) };
+    const stub = { threadId: "t-1", turnId: "u1", itemId: "f", truncated: expect.any(Number) };
     expect(r.hub.events.slice(-2).map((event) => event.message)).toEqual([{ method: "item/fileChange/patchUpdated", params: stub }, { id: 7, method: RUN, params: stub }]);
     // The page got no more than the stub of the request: the agent does not say that it came whole.
     expect(r.hub.events.at(-1)!.whole).not.toBe(true);
@@ -663,7 +694,7 @@ describe("the sync host", () => {
     await until(() => r.hub.events.some((event) => event.message.id === 7));
     // The post is as release 0.9.11.1 makes it.
     expect(Object.keys(r.hub.events.find((event) => event.message.id === 7)!).sort()).toEqual(Object.keys(remote.recorded.desktop_post.events[2]).sort());
-    r.hub.push({ id: 1, kind: "approve", thread: "t-1", request: 7, decision: "accept", shown: true, seen: { params: { threadId: "t-1", turnId: "turn-9", itemId: "c", command: "make" }, item: null }, by: "the phone" });
+    r.hub.push({ id: 1, kind: "approve", thread: "t-1", request: 7, decision: "accept", shown: true, seen: { method: RUN, params: { threadId: "t-1", turnId: "turn-9", itemId: "c", command: "make" }, item: null }, by: "the phone" });
     r.hub.push({ id: 2, kind: "approve", thread: "t-1", request: 7, decision: "decline", by: "the phone" });
     await until(() => r.hub.ack(2) !== undefined);
     expect(r.hub.ack(1)).toMatchObject({ ok: false, error: REMOTE });
