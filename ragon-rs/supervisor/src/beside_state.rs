@@ -57,6 +57,33 @@ fn way_on(place: &Path) -> String {
     )
 }
 
+/// What to say of the `places` that stay as they are although neither `trust` nor an administrator owns
+/// them: whoever owns a file can always open it to others. One line for each owner.
+fn strangers(places: &[(PathBuf, String)], trust: &Trust) -> Vec<String> {
+    let mut found: Vec<(&str, &Path, usize)> = Vec::new();
+    for (place, owner) in places {
+        if trust.sids.contains(&owner.as_str()) {
+            continue;
+        }
+        match found.iter_mut().find(|(sid, ..)| sid == owner) {
+            Some((_, _, count)) => *count += 1,
+            None => found.push((owner, place, 1)),
+        }
+    }
+    found.retain(|(owner, ..)| !matches!((trust.administrator)(owner), Ok(true)));
+    found
+        .into_iter()
+        .map(|(owner, first, count)| {
+            format!(
+                "{}: it belongs to {owner}, no administrator of this computer that is known, as do {} more beside it. It is kept, and that account can still change it and let others in. `icacls \"{}\" /setowner *{SID_ADMINISTRATORS}` in an elevated shell gives it to the Administrators",
+                first.display(),
+                count - 1,
+                first.display()
+            )
+        })
+        .collect()
+}
+
 /// Whether one of `trusted` owns each of `places` and nobody else may change it. Until they are `closed`
 /// a folder may admit others by what it inherits; what they made in it is theirs, and refused for that.
 fn look(
@@ -140,7 +167,7 @@ pub fn close_root(
 
 #[cfg(windows)]
 mod on_windows {
-    use super::{Theirs, Trust, close_between, close_root, look, places};
+    use super::{Theirs, Trust, close_between, close_root, look, places, strangers};
     use crate::kept_rights::{Entry, below, closed, judged, passed_on, sddl};
     use crate::sidecar::SETTINGS_FILE;
     use crate::sidecar_run::{
@@ -223,13 +250,14 @@ mod on_windows {
     /// Closes the node's own folder `root`, whose entries were `before`, and what takes its access list
     /// from there. Each list is set by itself: setting one the usual way has Windows hand the entries
     /// down, also to what was shut to an account without being cut off. Links are passed over, and so is
-    /// `apart`, which is looked at and closed by itself.
+    /// `apart`, which is looked at and closed by itself. Tells whose the rest is.
     fn close_tree(
         root: &Path,
         before: &[Entry],
         service: &str,
         apart: &[PathBuf],
-    ) -> Result<(), String> {
+    ) -> Result<Theirs, String> {
+        let mut owners = Vec::new();
         let told = |place: &Path, why: String| format!("{}: {why}", place.display());
         let sorted = |entries: &[Entry]| {
             let mut entries = entries.to_vec();
@@ -256,7 +284,8 @@ mod on_windows {
                 if data.file_type().is_symlink() {
                     continue;
                 }
-                let list = win::listed(&place)?.1;
+                let (Access { owner, .. }, list) = win::listed(&place)?;
+                owners.push((place.clone(), owner));
                 if list.protected {
                     continue;
                 }
@@ -276,7 +305,7 @@ mod on_windows {
                 }
             }
         }
-        Ok(())
+        Ok(owners)
     }
 
     fn same(a: &Path, b: &Path) -> bool {
@@ -331,7 +360,10 @@ mod on_windows {
         close_root(root, ours, &above, on_it, |theirs| {
             let mut apart = vec![state_dir.clone(), web.clone(), settings.clone()];
             apart.extend_from_slice(sidecars);
-            close_tree(root, &before, &accounts.service, &apart)?;
+            let kept = close_tree(root, &before, &accounts.service, &apart)?;
+            strangers(&kept, &trust)
+                .iter()
+                .for_each(|line| println!("{line}"));
             accounts.take(theirs)
         })?;
         accounts.take(&theirs)?;
@@ -509,6 +541,36 @@ mod tests {
             assert_eq!(why.contains(&way), owner == SOMEBODY, "{why}");
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_stays_with_an_unknown_owner_is_told_once_for_each() {
+        let place = |name: &str, owner: &str| (PathBuf::from(name), owner.to_string());
+        let administrator = |sid: &str| match sid {
+            "S-1-5-21-8" => Ok(true),
+            "S-1-5-21-9" => Err("the group cannot be read".to_string()),
+            _ => Ok(false),
+        };
+        let trust = Trust {
+            sids: TRUSTED.sids,
+            administrator: &administrator,
+        };
+        let known = [
+            place("a", SID_SYSTEM),
+            place("b", SERVICE),
+            place("c", "S-1-5-21-8"),
+        ];
+        assert_eq!(strangers(&known, &trust), Vec::<String>::new());
+        let others = [
+            place("d", SOMEBODY),
+            place("e", SOMEBODY),
+            place("f", "S-1-5-21-9"),
+        ];
+        let said = strangers(&[&known[..], &others[..]].concat(), &trust);
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[0].starts_with("d: ") && said[0].contains(SOMEBODY));
+        assert!(said[0].contains("1 more") && said[0].contains("icacls \"d\" /setowner"));
+        assert!(said[1].starts_with("f: ") && said[1].contains("S-1-5-21-9"));
     }
 
     #[test]

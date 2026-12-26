@@ -470,6 +470,17 @@ fn a_first_and_a_repeated_install_close_the_nodes_folders_and_the_node_runs() {
                 place.display()
             );
         }
+        // What is new in them takes its entries from them, and has none of its own.
+        for place in [node.root(), &node.state] {
+            let new = place.join("new");
+            std::fs::create_dir(&new).unwrap();
+            let own = powershell(
+                "@((Get-Acl -LiteralPath $env:DRILL_PLACE).Access | Where-Object { -not $_.IsInherited }).Count",
+                &[("DRILL_PLACE", &new.display().to_string())],
+            );
+            assert_eq!(own, "0", "{when}: {}", new.display());
+            std::fs::remove_dir(&new).unwrap();
+        }
         let now = [node.root(), &web, &sidecar].map(|place| {
             let mut entries = Listed::of(place).entries;
             entries.sort();
@@ -536,7 +547,18 @@ fn an_install_over_kept_data_lets_nobody_read_or_change_more_than_before() {
     let before = can(&user);
     assert_eq!(before[0], (true, true), "users add folders before");
     assert_eq!([before[5], before[6]], [(false, false); 2]);
-    node.ok(&["install"]);
+    // A file of somebody who is no administrator stays theirs, and the install says so.
+    icacls(&places[4], &["/setowner", &format!("*{}", user.sid)]);
+    let text = node.ok(&["install"]);
+    assert!(
+        text.contains(&format!(
+            "{}: it belongs to {}",
+            places[4].display(),
+            user.sid
+        )),
+        "{text}"
+    );
+    assert_eq!(text.matches(": it belongs to ").count(), 1, "{text}");
     let after = can(&user);
     for ((place, before), after) in places.iter().zip(&before).zip(&after) {
         node.show("over kept data", place);

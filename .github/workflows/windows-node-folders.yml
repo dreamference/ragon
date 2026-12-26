@@ -36,6 +36,9 @@ jobs:
         shell: bash
         env:
           PART: ${{ matrix.part }}
+          # The runner's own is spelled in short names, which no firewall rule takes.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: |
           set -euo pipefail
           rm -f ragon-rs/Cargo.toml
