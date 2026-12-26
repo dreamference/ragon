@@ -1,7 +1,7 @@
 diff --git a/codex-rs/core/tests/suite/otel.rs b/codex-rs/core/tests/suite/otel.rs
 --- a/codex-rs/core/tests/suite/otel.rs
 +++ b/codex-rs/core/tests/suite/otel.rs
-@@ -1471,3 +1471,65 @@
+@@ -1471,3 +1471,46 @@
          "user",
      ));
  }
@@ -29,26 +29,15 @@ diff --git a/codex-rs/core/tests/suite/otel.rs b/codex-rs/core/tests/suite/otel.
 +    );
 +}
 +
-+fn no_line_holds_the_prompt<'a>(
-+    mut lines: impl Iterator<Item = &'a &'a str>,
-+) -> Result<(), String> {
-+    match lines.find(|line| line.contains(RAGON_PROMPT_MARKER)) {
-+        Some(line) => Err(format!("a log line holds the prompt: {line}")),
-+        None => Ok(()),
-+    }
-+}
-+
 +#[tokio::test]
 +#[traced_test]
 +async fn the_submission_log_holds_no_prompt_text() {
 +    submit_the_marked_prompt().await;
 +    logs_assert(|lines: &[&str]| {
-+        // TRACE is left to the test below (bug #4073).
-+        no_line_holds_the_prompt(
-+            lines
-+                .iter()
-+                .filter(|line| line.split_whitespace().nth(1) != Some("TRACE")),
-+        )?;
++        // At every level; the request to the model is logged with its size (patch 0081).
++        if let Some(line) = lines.iter().find(|line| line.contains(RAGON_PROMPT_MARKER)) {
++            return Err(format!("a log line holds the prompt: {line}"));
++        }
 +        // The submission loop did log the submission.
 +        if !lines
 +            .iter()
@@ -58,12 +47,4 @@ diff --git a/codex-rs/core/tests/suite/otel.rs b/codex-rs/core/tests/suite/otel.
 +        }
 +        Ok(())
 +    });
-+}
-+
-+#[tokio::test]
-+#[traced_test]
-+#[ignore = "bug #4073"]
-+async fn no_log_line_of_a_turn_holds_the_prompt_text() {
-+    submit_the_marked_prompt().await;
-+    logs_assert(|lines: &[&str]| no_line_holds_the_prompt(lines.iter()));
 +}
