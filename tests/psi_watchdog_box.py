@@ -1,7 +1,9 @@
 """Run explicitly on a disposable Linux Docker host.
 
-`python3 tests/psi_watchdog_box.py all` runs every case below one after the other, ends within
-20 minutes and leaves nothing behind. One case: `direct` or `socket`, with these options. With
+`python3 tests/psi_watchdog_box.py all` runs the cases below that the caller may run, one after the
+other, ends within 20 minutes and leaves nothing behind. Run it twice, not at the same time: as an
+ordinary user with access to Docker for the `socket` cases, and as root, which alone may kill a
+container's cgroup, for the `direct` ones. One case: `direct` or `socket`, with these options. With
 `--restart unless-stopped` the target gets the model server's restart policy, and the proof then
 watches for 60 s that it stays down and that a second container beside it is untouched. With
 `--name moved` the second container has taken the target's name before the trip.
@@ -13,7 +15,7 @@ stall and comes back in it; after the recovery a second stall kills the target.
 `socket --name pressed`: the name has moved and the pressure is there before the guard starts.
 `socket --name unrecorded`: the same without the record that a server start leaves; nothing is stopped.
 
-Requires cgroup v2 with PSI, local Docker access as an unprivileged user, and the
+Requires cgroup v2 with PSI, kernel 5.14 or later, local access to a rootful Docker, and the
 python:3.12-slim image already present. Run this proof outside the normal pytest suite.
 """
 
@@ -110,7 +112,9 @@ def _verify_kill(
         on_trip=lambda *trip: trips.append(trip),
     )
     # Healthy samples find the cgroup.
-    with patch.object(module, "PSI_MEMORY_PATH", str(_own_cgroup(container_id) / "memory.pressure")):
+    with patch.object(
+        module, "PSI_MEMORY_PATH", str(_own_cgroup(container_id) / "memory.pressure")
+    ):
         for _ in range(2 * STARTUP_TIMEOUT):
             watchdog._sample(None)
             if watchdog._cgroup is not None:
@@ -381,7 +385,6 @@ def _run(module, direct: bool, restart: str, naming: str = "known") -> None:
     records = Path(os.environ["HOME"]) / ".local/state/ragon/containers"
     records.mkdir(mode=0o700, parents=True, exist_ok=True)
     record, beside = records / f"{name}.cid", records / f"{name}-bystander.cid"
-    user = f"{os.getuid()}:{os.getgid()}" if direct else "0:0"
     backing = _prepare_backing_file()
     bystander = _docker(
         "run",
@@ -419,7 +422,7 @@ def _run(module, direct: bool, restart: str, naming: str = "known") -> None:
             f"--memory={MEMORY_LIMIT}",
             f"--memory-swap={MEMORY_LIMIT}",
             "--user",
-            user,
+            "0:0",
             "python:3.12-slim",
             "python",
             "-u",
@@ -454,16 +457,21 @@ def _run(module, direct: bool, restart: str, naming: str = "known") -> None:
 if __name__ == "__main__":
     if sys.flags.optimize:
         raise SystemExit("Run with Python assertions enabled.")
-    if sys.platform != "linux" or os.getuid() == 0:
-        raise SystemExit("Use unprivileged Linux with cgroup v2.")
+    if sys.platform != "linux":
+        raise SystemExit("Use Linux with cgroup v2.")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kill_path", choices=("direct", "socket", "all"))
     parser.add_argument("--restart", choices=("no", "unless-stopped"), default="no")
     parser.add_argument("--name", choices=("known", "moved", *UNCERTAIN), default="known")
     args = parser.parse_args()
+    own_path = "direct" if os.getuid() == 0 else "socket"
+    if args.kill_path not in ("all", own_path):
+        parser.error("direct needs root, socket an ordinary user")
     if args.name in UNCERTAIN and args.kill_path == "direct":
         parser.error(f"{args.name} is about the socket's path")
-    cases = CASES if args.kill_path == "all" else ((args.kill_path, args.restart, args.name),)
+    cases = ((args.kill_path, args.restart, args.name),)
+    if args.kill_path == "all":
+        cases = tuple(case for case in CASES if case[0] == own_path)
     # Each ends the case by an error, so that its containers are removed.
     for number in (signal.SIGALRM, signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, _over)

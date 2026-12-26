@@ -106,7 +106,7 @@ CGROUP_IS_EMPTY: Final[str] = "populated 0"
 CGROUP_EMPTY_LIMIT_S: Final[float] = 5.0
 CGROUP_EMPTY_PAUSE_S: Final[float] = 0.05
 # How long to see that Docker does not start the container again: it had decided to if it saw the end
-# before the restart policy was off, and then does so within a second.
+# before the restart policy was off. It waits 100 ms after a run of 10 s or more, longer after short ones.
 STAYS_DOWN_S: Final[float] = 2.0
 
 TRIP_REASON_SPIKE: Final[str] = "avg10"
