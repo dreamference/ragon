@@ -1,6 +1,6 @@
 # How to run the quality run of the packed pair
 
-The rule is [RULE.md](RULE.md). Three programs do the work: `run.py` on the controlling Linux host drives, `stage.py` on each Windows box runs one half, `verdict.py` judges. `records.py` is the one reader of the records.
+The rule is [RULE.md](RULE.md). Three programs do the work: `run.py` on the controlling Linux host drives, `stage.py` on each Windows box runs one half, `verdict.py` judges. `records.py` is the one reader of the records. The missing reference answers have their own two, `spark.py` and `spark_box.py` (section 5).
 
 ## 1. The kit folder
 
@@ -12,11 +12,12 @@ One folder holds the programs of this directory and:
 | `refs/gate.jsonl`, `refs/night.jsonl` | the recorded answers of the 16-bit DGX Spark pair |
 | `refs/rented.jsonl.gz`, `refs/prompts.jsonl`, `refs/gold.json` | the two providers' answers, the gate's questions, the right answers of the night |
 | `refs/more/*.jsonl` | later Spark answers (section 5) |
+| `spark/` | the program of the recorded answers and the questions for section 5 |
 | `compare.py`, `tokenizer.json` | the engine's comparison and the model's tokenizer |
 | `MANIFEST` | SHA-256 of every file above; `run.py` starts nothing and `verdict.py` says FAIL when one differs |
 | `boxes.json` | written on the day, see section 2; its hash is kept with each block |
 
-`prepare.py PROMPTS TOKENIZER REFERENCE OUT --max-new low=2048 high=4096` refuses to write a file when a prompt is not the recorded one, token for token. After an addition to `refs/more`, add its line to `MANIFEST`.
+`prepare.py PROMPTS TOKENIZER REFERENCE OUT --max-new low=2048 high=4096` refuses to write a file when a prompt is not the recorded one, token for token. `spark.py add` puts later answers into `refs/more` and their line into `MANIFEST`.
 
 ## 2. The boxes
 
@@ -55,7 +56,8 @@ python3 run.py pack after-night
 python3 verdict.py night
 ```
 
-- Each block takes both lane locks, runs at most 55 minutes, gives them back and pauses 150 seconds. Blocks start only between 20:00 and 08:00 UTC and only when a whole hold fits. After exit code 75 give the same command again, also the next night: nothing that is answered is asked twice.
+- Each block takes both lane locks and gives them back 55 minutes after the first one at the latest, whatever hangs. Each box also ends the program by the age of its own lock and gives that lock back itself, so a dead host or network does not keep a lane. Then the pause of 150 seconds.
+- No block starts while the last reading of the pack was bad or a record has a fault; it is said which. Blocks start only between 20:00 and 08:00 UTC and only when a whole hold fits. After exit code 75 give the same command again, also the next night: nothing that is answered is asked twice.
 - `verdict.py` needs the Python package `tokenizers`. Until all is there it says OPEN, with the number of answers, the speed and the hours that are left. It never shows how many are right before the last pair.
 
 ## 4. When something breaks
@@ -63,7 +65,9 @@ python3 verdict.py night
 | What is seen | What to do |
 |---|---|
 | `did not arrive whole`, or OPEN with `is not taken` | `run.py fetch BLOCK` copies the records again |
-| the controlling host stopped during a block | wait a minute after the program has ended on both boxes, then `run.py unlock BLOCK` and `run.py fetch BLOCK`; the block's answers do not count and are asked again |
+| the controlling host stopped during a block | nothing at once: the boxes end the block and give their locks back by themselves. Then `run.py mend` and `run.py fetch BLOCK`; the block's answers do not count and are asked again |
+| OPEN with `ledger.jsonl` and a cut last line | `run.py mend` moves the cut line to `records/ledger.torn`. A damaged line in the middle is a FAIL and is not mended |
+| `the last reading of the pack` was bad | repair the pack, then `run.py pack TAG` again |
 | `stage 0 refused` | the box has too little memory free; nothing is lost |
 | `stage 0 error` with the link lost | the next block goes on |
 | a line `WRONG` | the set has failed. Keep the folder; a new run is a new kit folder with new records |
@@ -75,12 +79,44 @@ The night has recorded answers for the first 385 questions. Questions 386 to 600
 - program `ragon-glm53-pair`, SHA-256 `8765b6d56c9561932af9669fbc8fc1525b35b445cde7b52d620135548795ec74`, the 16-bit checkpoint of the recorded rows (digest `306f8e018eae07cb`);
 - questions: the last 225 lines of the night's item file, so that ten recorded ones are repeated.
 
-```sh
-# back half, on the second DGX Spark
-./ragon-glm53-pair --ckpt CKPT --stage 1 --layers 24-44 --listen PORT --link-key KEY --link-peers PEERS
-# front half, on the first one; the same command goes on after a stop
-./ragon-glm53-pair --ckpt CKPT --stage 0 --layers 0-23 --peer ADDRESS:PORT --link-key KEY --link-peers PEERS \
-  --prompts items-376-600.jsonl --tokenizer tokenizer.json --efforts high --max-new 2048 --max-seconds 2700 --out more.jsonl
+One command drives both boxes. `spark.py` runs on the controlling host; `spark_box.py` does the work on each box and `prod.sh` stops and starts its model server. Never start the program by hand: it has no end of its own on the back half, takes no lock, and does not say so when the disk is full.
+
+`spark/ragon-glm53-pair` is the program (a sealed file). `spark.json` is written on the day, stage 0 (front half) first:
+
+```json
+{"address": "ADDRESS-OF-STAGE-1:PORT",
+ "boxes": [{"ssh": "SSH-NAME", "folder": "/home/.../quality", "ckpt": "/.../checkpoint", "server": true}, {}]}
 ```
 
-At the pace of the recorded ones (40 seconds each) this is 2.5 hours of answers: 4 holds. Put the file into `refs/more/`.
+`"server": false` is for a box whose model server is known to be stopped before the run; it is then left stopped.
+
+```sh
+python3 spark.py ship                     # files and link keys; says what a box lacks
+python3 spark.py run 2026-12-27T08:00Z    # holds until all is there or the booking ends
+python3 spark.py add                      # refs/more/spark-376-600.jsonl and its line in MANIFEST
+```
+
+**One hold** is 58 minutes at most, from the first GPU lock to the last model server that answers again, and never past the booking's end. The last 15 minutes are kept for the way back. Between two holds are 150 seconds. In a hold:
+
+1. Stage 1, then stage 0 takes the GPU lock of its box. Each box ends its work by its own clock; it needs no word from here for that.
+2. Nobody may use the model servers and both must answer; else nothing is stopped and the hold is tried again after the pause.
+3. Both servers stop, stage 1 loads and listens, stage 0 loads and answers. The ten repeated questions come first.
+4. After each answer the box looks for the whole row in its file. A row that is missing or cut (a full disk) ends the hold at once. The row comes here, is checked like the recorded ones and is kept in `spark/answers.jsonl`; one that is not the recorded program's, or a repeat with other tokens or digests, ends the run with `WRONG`.
+5. At the end, whatever the reason, the program is ended, the model server is started and asked, and only then the lock goes.
+
+The servers come back by the boxes themselves when this host, the network or one of the two processes that hold the lock is gone: at once when a process is dead, after 90 seconds without a word from here. A question that is cut is asked again in the next hold; an answer that is here is never asked again.
+
+**Time.** The recorded answers took 40 seconds each, the longest 229 (2,048 tokens). A hold has about 38 minutes for answers, about 57 of them. The 225 answers take 2.5 hours: 4 holds if all goes well, so book 5 (5 hours). If every answer had all 2,048 tokens, a hold would give 10 and the run would take 23 holds.
+
+Exit code 0: done. 75: the booking had no room for more; give the command again in the next one. 1: look at the last lines, also in `spark/log.txt`:
+
+| What is said | What to do |
+|---|---|
+| `A MODEL SERVER IS NOT BACK`, or `a hold left its model server stopped` | `python3 spark.py restore`; it waits for the lock, and says for each box whether the server answers |
+| `two holds in a row failed or gave nothing` | the lines above say why; after the repair give `run` again |
+| `was answered and is not whole in the file` | make room on the disk of stage 0 |
+| `WRONG` | nothing more is asked. The box does not run the recorded program or checkpoint; the answers cannot be used |
+
+**The one end that no program can mend:** both processes of a hold killed with SIGKILL at the same moment, or the box restarted. The model server then stays stopped until `spark.py` here notices the dead call and restores it, or somebody gives `restore`.
+
+**Not proven yet:** all ends above were rehearsed on Linux with stand-ins for ssh, Docker, the node's command and the program (`tests/test_advisor_quality_spark.py`), not on a real pair.
