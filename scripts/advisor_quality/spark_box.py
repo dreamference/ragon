@@ -7,10 +7,9 @@
     spark_box.py hold STAGE WAIT UNTIL     one hold of the GPU lock; its orders come line by line on the input
     spark_box.py restore WAIT              after a hold that was killed: brings the model server back
 
-A hold is two processes that share the GPU lock. The worker does what spark.py orders. The guard waits. When the
-worker is done, dead or late, the guard ends the program and brings the model server back, and only then the lock
-goes. When the guard is dead, the worker does the same. The program itself ends with the worker, or by a timer in
-the kernel. The input's end, or no word from spark.py for `silent_s`, ends the work like the order `end`.
+The box's independent recovery owner holds the GPU lock, watches its guard and worker, and
+reaps their workload process group before restoring its model server. Loss of the guard,
+worker, input, heartbeat or deadline ends the hold.
 
 It stands alone (Python 3.11, no packages) beside prod.sh and the files of SHIPPED.
 """
@@ -38,7 +37,9 @@ LOCK: Final = Path.home() / ".ling-gpu.lock"
 PROGRAM: Final = HERE / "ragon-glm53-pair"
 PROD: Final = HERE / "prod.sh"
 ANSWERS: Final = HERE / "answers.jsonl"
-STOPPED: Final = HERE / "hold.json"  # there from before the model server is stopped until it answers again
+STOPPED: Final = (
+    HERE / "hold.json"
+)  # there from before the model server is stopped until it answers again
 SPARE: Final = HERE / "spare"
 SHIPPED: Final = (
     "spark_box.py",
@@ -145,6 +146,10 @@ class Worker:
         self.spoke, self.whole = self.heard, []
         self.sent = ANSWERS.stat().st_size if ANSWERS.exists() else 0
 
+    def tell(self, **what: Any) -> None:
+        """A stalled output link must not delay local recovery beyond the silence limit."""
+        tell(min(20, self.facts["silent_s"]), **what)
+
     def work(self) -> None:
         """Takes orders until the end; says why it ended."""
         why = ""
@@ -154,14 +159,14 @@ class Worker:
             self.program.kill()
             self.program.wait()
             self.rows()
-        tell(state="ended", why=why, rc=self.program.returncode if self.program else None)
+        self.tell(state="ended", why=why, rc=self.program.returncode if self.program else None)
 
     def over(self) -> str:
         """Why the work has to end now, if it has to. Also lets spark.py hear that this box is there."""
         now = time.monotonic()
         if now - self.spoke > self.facts["silent_s"] / 6:
             self.spoke = now
-            tell(state="here")
+            self.tell(state="here")
         if os.getppid() != self.guard:
             return "the guard is gone"
         if now >= self.stop_at:
@@ -208,7 +213,7 @@ class Worker:
                 os.fsync(saved.fileno())
             partial.replace(ANSWERS)
             self.sent = ANSWERS.stat().st_size
-            tell(state="resumed")
+            self.tell(state="resumed")
             return ""
         if word == "end":
             return "end"
@@ -229,7 +234,7 @@ class Worker:
                 if not good:
                     break
             if good:
-                tell(state="free")
+                self.tell(state="free")
                 return ""
             if time.monotonic() > end:
                 return f"busy: {what}: {text}"
@@ -242,14 +247,14 @@ class Worker:
         good, text = prod("stop", group=self.group)
         if not good:
             return f"the model server did not stop: {text}"
-        tell(state="stopped")
+        self.tell(state="stopped")
         return ""
 
     def start(self) -> str:
         """Starts this stage as soon as the server's memory is back; the program's own check decides."""
         end = min(self.stop_at, time.monotonic() + self.facts["memory_s"])
         while available_mb() < self.facts["available_mb"] and time.monotonic() < end:
-            tell(state="here")
+            self.tell(state="here")
             time.sleep(1)
         left = self.stop_at - time.monotonic()
         seconds = left - self.facts["load_s"] - self.facts["last_question_s"]
@@ -264,7 +269,7 @@ class Worker:
             process_group=self.group,
             preexec_fn=with_the_worker(left + LATE_S),
         )
-        tell(state="started")
+        self.tell(state="started")
         return ""
 
     def command(self, seconds: int) -> list[str]:
@@ -285,9 +290,9 @@ class Worker:
         """One line of the program. After `answered` the answer has to be in the file, whole and on its own line."""
         if not line:
             return ""
-        tell(log=line)
+        self.tell(log=line)
         if "listening on port" in line:
-            tell(state="listening")
+            self.tell(state="listening")
         if not (name := ANSWERED.match(line)):
             return ""
         self.whole += self.rows()
@@ -313,7 +318,7 @@ class Worker:
             except (ValueError, KeyError, TypeError):
                 out.append(("", ""))
                 continue
-            tell(row=line.decode())
+            self.tell(row=line.decode())
         return out
 
 
@@ -338,10 +343,17 @@ def take_lock(wait: float) -> int | None:
 
 def hold(stage: int, wait: float, until: float) -> int:
     """One hold: at most `hold_s` from the lock on and not after `until`, the way back included."""
+    guard = os.pidfd_open(os.getpid())
+    command = [sys.executable, __file__, "owner", str(stage), str(wait), str(until), str(guard)]
+    return subprocess.call(command, start_new_session=True, pass_fds=(guard,))
+
+
+def owner(stage: int, wait: float, until: float, guard: int) -> int:
+    """Hold the lock in an independent session until the worker has stopped and restoration has ended."""
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
     signal.signal(signal.SIGPIPE, signal.SIG_IGN)
     facts = json.loads((HERE / "kit.json").read_text())["spark"]
-    if take_lock(wait) is None:
+    if (lock := take_lock(wait)) is None:
         tell(state="ended", why="busy: the GPU lock is taken")
         tell(state="untouched", text="")
         return 75
@@ -353,49 +365,65 @@ def hold(stage: int, wait: float, until: float) -> int:
     stop_at = time.monotonic() + min(facts["hold_s"], until - now) - facts["restore_s"]
     group = os.fork()
     if group == 0:
+        os.close(lock)
         os.setpgid(0, 0)
         while True:
             signal.pause()
     os.setpgid(group, group)
     mine, theirs = os.pipe()
-    guard = os.getpid()
     if (worker := os.fork()) == 0:
+        os.close(lock)
         os.close(mine)
-        work(Worker(stage, guard, stop_at, group), theirs)
+        work(Worker(stage, os.getppid(), stop_at, group), theirs)
         os._exit(0)
     os.close(theirs)
-    for sign in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(sign, lambda *_: os.kill(worker, signal.SIGKILL))
-    # One byte when the worker is done, the pipe's end when it is dead, nothing when it hangs.
-    heard = select.select([mine], [], [], max(0, stop_at + LATE_S - time.monotonic()))[0]
-    if not (heard and os.read(mine, 1)):
-        os.kill(worker, signal.SIGKILL)
-    good = finish(group)
-    os.kill(worker, signal.SIGKILL)
+    worker_fd = os.pidfd_open(worker)
+    try:
+        # Either process can disappear without taking the recovery owner or its lock with it.
+        heard = select.select(
+            [mine, guard, worker_fd], [], [], max(0, stop_at + LATE_S - time.monotonic())
+        )[0]
+        if guard in heard:
+            with suppress(GoneError):
+                tell(min(20, facts["silent_s"]), state="ended", why="the guard is gone", rc=None)
+    finally:
+        with suppress(ProcessLookupError):
+            signal.pidfd_send_signal(worker_fd, signal.SIGSTOP)
+        os.waitpid(worker, os.WUNTRACED)
+        try:
+            good = finish(group)
+        finally:
+            with suppress(ProcessLookupError):
+                signal.pidfd_send_signal(worker_fd, signal.SIGKILL)
+            with suppress(ChildProcessError):
+                os.waitpid(worker, 0)
+            os.waitpid(group, 0)
+            os.close(lock)
     return 0 if good else 1
 
 
 def work(worker: Worker, done: int) -> None:
-    """The worker's side: after its work it waits for the guard, and does the guard's part when that is dead."""
+    """Signal completion to the local lock owner, which reaps the private group and restores service."""
     try:
         with suppress(GoneError):
-            tell(state="locked", time=time.time())
+            worker.tell(state="locked", time=time.time())
             worker.work()
-    except Exception as error:  # noqa: BLE001 - whatever it is, the server comes back
+    except Exception as error:  # noqa: BLE001 - restoration must run after any worker failure
         with suppress(GoneError):
-            tell(state="ended", why=f"{type(error).__name__} {error}")
+            worker.tell(state="ended", why=f"{type(error).__name__} {error}")
     finally:
         with suppress(OSError):
             os.write(done, b".")
-        while os.getppid() == worker.guard:
-            time.sleep(0.3)
-        finish(worker.group)
+        while True:
+            signal.pause()
 
 
 def loads() -> bool:
     """Whether the system can start the program: without options it says how it is used."""
     try:
-        done = subprocess.run([PROGRAM], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
+        done = subprocess.run(
+            [PROGRAM], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False
+        )
     except (OSError, subprocess.TimeoutExpired):
         return False
     return done.returncode == USAGE
@@ -407,7 +435,8 @@ def ready(stage: int) -> dict[str, Any]:
     place = os.statvfs(HERE)
     return {
         "files": {
-            n: hashlib.sha256((HERE / n).read_bytes()).hexdigest() if (HERE / n).exists() else "" for n in SHIPPED
+            n: hashlib.sha256((HERE / n).read_bytes()).hexdigest() if (HERE / n).exists() else ""
+            for n in SHIPPED
         },
         "keys": all((HERE / "keys" / n).exists() for n in ("own", "peers")),
         "ckpt": Path(box["ckpt"], "config.json").exists(),
@@ -418,7 +447,7 @@ def ready(stage: int) -> dict[str, Any]:
     }
 
 
-def restore(wait: float) -> int:
+def restore(wait: float, verify_only: bool = False) -> int:
     """Brings the model server back after a hold that was killed, or says that it answers."""
     if take_lock(wait) is None:
         if not STOPPED.exists():
@@ -427,6 +456,9 @@ def restore(wait: float) -> int:
         tell(state="not restored", text="the GPU lock is taken")
         return 1
     if STOPPED.exists():
+        if verify_only:
+            tell(state="not restored", text="the hold needs an explicit recovery")
+            return 1
         return 0 if finish() else 1
     good, text = prod("check")
     tell(state="restored" if good else "not restored", text=text or "nothing was stopped")
@@ -467,6 +499,10 @@ def main(argv: list[str]) -> int:
             sys.stdout.buffer.write(ANSWERS.read_bytes() if ANSWERS.exists() else b"")
         case ["hold", stage, wait, until]:
             return hold(int(stage), float(wait), float(until))
+        case ["owner", stage, wait, until, guard]:
+            return owner(int(stage), float(wait), float(until), int(guard))
+        case ["verify", wait]:
+            return restore(float(wait), verify_only=True)
         case ["restore", wait]:
             return restore(float(wait))
         case _:
