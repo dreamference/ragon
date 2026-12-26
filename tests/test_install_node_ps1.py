@@ -324,8 +324,8 @@ def _save_requests(tmp_path: Path, jobs: Path, ragon: Path) -> subprocess.Comple
 @pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
 @pytest.mark.parametrize(
     ("code", "taken", "kept"),
-    [(0, True, False), (1, False, True), (2, True, False), (None, True, False)],
-    ids=["taken", "not-now", "older-program", "no-program"],
+    [(0, True, False), (1, False, True), (2, False, True), (7, False, True), (None, False, True)],
+    ids=["taken", "not-now", "older-program", "other-error", "no-program"],
 )
 def test_the_request_folder_goes_unless_its_requests_can_be_taken_later(
     tmp_path: Path, code: int | None, taken: bool, kept: bool
@@ -346,6 +346,8 @@ def test_the_request_folder_goes_unless_its_requests_can_be_taken_later(
     done = _save_requests(tmp_path, jobs, ragon)
     assert (done.returncode == 0) is taken, done.stdout + done.stderr
     assert inbox.exists() is kept
+    if kept:
+        assert (inbox / "left.submit.json").read_text() == "{}"
     assert (elsewhere / "file").read_text() == "kept"
     if code is not None:
         assert (tmp_path / "calls").read_text() == f"night node --take-requests --jobs-dir {jobs}\n"
