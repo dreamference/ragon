@@ -1092,3 +1092,29 @@ def test_adapter_train_generate_render_best_reports_every_failed_attempt(setup, 
     # The records are sorted by (items, attempt): the lower-items attempt 2 is tried first.
     assert problems.count("attempt ") == 2
     assert "No such file or directory" in problems
+
+
+def test_rollout_messages_keep_a_mid_session_developer_message_in_place(tmp_path):
+    """Only the leading system/developer messages are joined; a later one stays where it came."""
+    rollout = tmp_path / "rollout.jsonl"
+    items = [
+        ("developer", "Dev."),
+        ("user", "Do it."),
+        ("developer", "Later."),
+        ("user", "Again."),
+    ]
+    entries = [{"type": "session_meta", "payload": {"base_instructions": {"text": "Base."}}}] + [
+        {
+            "type": "response_item",
+            "payload": {"type": "message", "role": role, "content": text},
+        }
+        for role, text in items
+    ]
+    rollout.write_text("".join(json.dumps(entry) + "\n" for entry in entries), encoding="utf-8")
+    messages, _ = AdapterTrainGenerate.rollout_messages(rollout)
+    assert messages == [
+        {"role": "system", "content": "Base.\n\nDev."},
+        {"role": "user", "content": "Do it."},
+        {"role": "system", "content": "Later."},
+        {"role": "user", "content": "Again."},
+    ]
