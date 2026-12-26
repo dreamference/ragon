@@ -240,6 +240,7 @@ describe("App", () => {
         case "prefs/write": stored = { ...stored, ...message.values }; return stored;
         // A git repository around whichever folder the chat works in, on `main`.
         case "git/repos": return [message.cwd];
+        case "git/enclosing": return { root: message.cwd, inside: "" };
         case "git/status": return { root: message.root, branch: "main", head: null, upstream: null, ahead: 0, behind: 0, files: [] };
         case "worktree/handoff": return { snapshot: null };
         default: return answer(out);
@@ -611,6 +612,7 @@ describe("Settings and the worktree header", () => {
         if (message.type === "editors/list") return EDITORS;
         if (message.type === "env/list") return { found: [], problems: [] };
         if (git && message.type === "git/repos") return [FOLDER];
+        if (git && message.type === "git/enclosing") return { root: FOLDER, inside: "" };
         if (git && message.type === "git/status") {
           return { root: message.root, branch: "feature/retry", head: SHA, upstream: null, ahead: 1, behind: 0, files: [{ path: "retry.ts", staged: ".", unstaged: "M", from: null }] };
         }
@@ -860,6 +862,7 @@ function mainProcess(folder: string) {
         case "prefs/read": return { ...prefs };
         case "prefs/write": prefs = { ...prefs, ...message.values }; return { ...prefs };
         case "git/repos": return [folder];
+        case "git/enclosing": return { root: folder, inside: "" };
         case "git/branches": return { current: "main", branches: ["main"] };
         case "git/status": return { root: folder, branch: "main", head: COMMIT.sha, upstream: null, ahead: 0, behind: 0, files: [] };
         case "git/log": return [COMMIT];
@@ -1108,6 +1111,7 @@ async function locationChip(): Promise<HTMLElement> {
 /** The main process's worktrees and git: every folder is a repository of its own, on `main`. */
 const slashMainProcess = (message: MainMessage): unknown => {
   if (message.type === "git/repos") return [message.cwd];
+  if (message.type === "git/enclosing") return { root: message.cwd, inside: "" };
   if (message.type === "git/status") return { root: message.root, branch: "main", head: null, upstream: null, ahead: 0, behind: 0, files: [] };
   if (message.type === "worktree/create") return WORKTREE;
   if (message.type === "worktree/handoff") return { snapshot: null };

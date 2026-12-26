@@ -151,6 +151,9 @@
   "git/discard": {
    "ide": "none"
   },
+  "git/enclosing": {
+   "ide": "none"
+  },
   "git/log": {
    "ide": "none"
   },
@@ -649,6 +652,13 @@
    "file": "bridge.ts",
    "in": "git",
    "text": "if (host() === \"electron\") return send<string[]>({ type: \"git/repos\", cwd });",
+   "decision": "keep",
+   "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
+  },
+  {
+   "file": "bridge.ts",
+   "in": "git",
+   "text": "if (host() === \"electron\") return send<{ root: string; inside: string } | null>({ type: \"git/enclosi",
    "decision": "keep",
    "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
   },

@@ -369,6 +369,11 @@ export const git = {
     if (host() === "electron") return send<string[]>({ type: "git/repos", cwd });
     return Promise.resolve(isChatRepoCwd(cwd) ? [cwd] : []);
   },
+  /** The repository `cwd` is in and the folder's place in it ("" at its top), or null when it is in none. */
+  enclosing: (cwd: string): Promise<{ root: string; inside: string } | null> => {
+    if (host() === "electron") return send<{ root: string; inside: string } | null>({ type: "git/enclosing", cwd });
+    return Promise.resolve(isChatRepoCwd(cwd) ? { root: cwd, inside: "" } : null);
+  },
   /** Why git cannot run on this machine (a Mac without the Command Line Tools), or null. */
   missing: () => (host() === "electron" ? send<string | null>({ type: "git/missing" }) : Promise.resolve(null)),
   status: async (root: string): Promise<GitStatus> => {
