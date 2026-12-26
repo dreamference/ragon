@@ -290,6 +290,36 @@ def test_update_rollback_fails_when_a_stashed_sibling_is_gone(
     assert rolled["ok"] is False and "codex-code-mode-host" in rolled["summary"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="shell stand-ins for the installed programs")
+def test_a_rollback_that_restores_ragon_but_not_a_sibling_says_programs_changed(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bug #2853: the node the rollback stops on has already had one program put back."""
+    bin_dir = update_home / "bin"
+    bin_dir.mkdir()
+    ragon, host = bin_dir / "ragon", bin_dir / "codex-code-mode-host"
+    for path in (ragon, host):
+        path.write_text("#!/bin/sh\necho old\n")
+        path.chmod(0o755)
+    monkeypatch.setattr(
+        AdminUpdatePowerActions, "_ragon_executable", staticmethod(lambda: str(ragon))
+    )
+
+    def update_everything(_binary: str) -> tuple[bool, str]:
+        for path in (ragon, host):
+            path.write_text("#!/bin/sh\necho new\n")
+        return True, "ok"
+
+    monkeypatch.setattr(AdminUpdatePowerActions, "UPDATE_RUNNER", update_everything)
+    assert _run("update.run", {})["ok"] is True
+    (bin_dir / ".codex-code-mode-host.rollback").unlink()
+    rolled = AdminUpdatePowerActions.update_rollback({"nodes": [LOCAL_NODE]})
+    assert rolled["ok"] is False and "codex-code-mode-host" in rolled["summary"]
+    assert "echo old" in ragon.read_text() and "echo new" in host.read_text()
+    assert rolled["fields"]["stoppedOn"] == LOCAL_NODE
+    assert rolled["fields"]["changed"] is True
+
+
 class _FakeMember:
     """The member node's Admin API as `NodeApiRoute.send` sees it: 202 + Operation, then the operation's states."""
 

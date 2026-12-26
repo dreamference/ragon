@@ -1,7 +1,7 @@
 {
   "faq.title": "తరచుగా అడిగే ప్రశ్నలు",
   "faq.q1": "నాకు DGX Spark అవసరమా?",
-  "faq.a1": "DGX Spark మోడల్‌ను నడుపుతుంది. AMD Ryzen AI Max ఉన్న Linux (64 GB లేదా 128 GB) పై కూడా Ragon నడుస్తుంది; 32 GB మెషీన్లు GiB సందేశంతో తిరస్కరించబడతాయి. Apple silicon Mac (M5 Max, M5 Pro, 64 GB లేదా 128 GB), AMD Ryzen AI Max ఉన్న Windows 11 (Strix Halo, 64 GB లేదా 128 GB) మద్దతు పొందుతాయి. ఏ Linux, macOS, Windows 11 కంప్యూటరైనా క్లయింట్‌గా కలవగలదు (Windows <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">PowerShell స్క్రిప్ట్</a> వాడుతుంది).",
+  "faq.a1": "DGX Spark మోడల్‌ను నడుపుతుంది. AMD Ryzen AI Max ఉన్న Linux (64 GB లేదా 128 GB) పై కూడా Ragon నడుస్తుంది; 32 GB మెషీన్లు GiB సందేశంతో తిరస్కరించబడతాయి. Apple silicon Mac (M3 లేదా కొత్తది, 48 GB+; M5: 32 GB+ చేత్తో; M5 పై పూర్తి వేగం), AMD Ryzen AI Max ఉన్న Windows 11 (Strix Halo, 64 GB లేదా 128 GB) మద్దతు పొందుతాయి. ఏ Linux, macOS, Windows 11 కంప్యూటరైనా క్లయింట్‌గా కలవగలదు (Windows <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">PowerShell స్క్రిప్ట్</a> వాడుతుంది).",
   "faq.q2": "నిజంగా ఏ ఖర్చూ లేదా?",
   "faq.a2": "ప్రోగ్రామ్‌కు లేదా మోడల్‌కు ఏ ఖర్చూ లేదు. Ragon AGPL కింద ఓపెన్ సోర్స్ (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">GitHub లో LICENSE చదవండి</a>), మరియు మోడల్ వెయిట్‌లు ఉపయోగించడానికి ఉచితం. మీరు యంత్రానికి మరియు అది వాడే విద్యుత్తుకు చెల్లిస్తారు.",
   "faq.q3": "యంత్రంతో పాటు మీకు ఏమి కావాలి?",

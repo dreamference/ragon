@@ -392,7 +392,7 @@ Recherches de route (connexion UDP, aucun envoi): aucune</pre>
 </div>
 </section>
 <section id="desktop-app" class="desktop-app">
-<header class="section-intro"><h2>Fils, différences côte à côte et validations dans une seule fenêtre</h2><p>Gardez les projets et les conversations à gauche, commentez un bloc ou indexez et annulez des lignes à droite, puis validez ou poussez depuis le même écran. <a href="/docs/apps/desktop/use/">Documentation : bureau</a></p></header>
+<header class="section-intro"><h2>Fils, différences côte à côte et validations dans une seule fenêtre</h2><p>Gardez les projets et les conversations à gauche, commentez des lignes et indexez ou annulez des blocs ou des fichiers à droite, puis validez ou poussez depuis le même écran. <a href="/docs/apps/desktop/use/">Documentation : bureau</a></p></header>
 <!-- A real picture of the packaged app: docs/assets/desktop/review.png in 64 colours. -->
 <img src="/assets/desktop/review.webp" alt="Une fenêtre de bureau avec une liste de sessions et une différence" width="1280" height="800" loading="lazy">
 </section>
@@ -566,7 +566,7 @@ ragon</code></pre>
 </ul>
 <div class="hardware-list"><h3>Quatre plateformes de nœud</h3><p>64 GB de mémoire unifiée font tourner un nœud d'entrée ; 128 GB font tourner un nœud complet. Sous Linux et Windows, les machines dotées de 32 GB physiques sont refusées au démarrage avec un message clair en GiB (utilisez le mode client). Un Mac Apple M5 de 32 GB peut tout de même être installé à la main (install.sh --role node), pour une seule conversation courte à la fois, et démarre avec un avertissement de mémoire réduite, sauf si macOS n'indique pas la taille de la mémoire ou si même une seule session courte ne tient pas dans la mémoire disponible. Les nœuds AMD et Apple silicon traitent uniquement texte et code et refusent les images.</p><ul>
 <li>NVIDIA DGX Spark (128 GB de mémoire unifiée, Linux, texte et images)</li>
-<li>Mac Apple silicon (M5 Max et M5 Pro, 64 GB ou 128 GB, macOS 27.2+)</li>
+<li>Mac Apple silicon (M3 ou plus récent avec 48 GB ou plus ; avec M5, à la main dès 32 GB ; pleine vitesse sur M5; macOS 27.2+)</li>
 <li>Windows 11 sur AMD Ryzen AI Max (Strix Halo, 64 GB ou 128 GB)</li>
 <li>Linux sur AMD Ryzen AI Max (Strix Halo, 64 GB ou 128 GB, Ubuntu 24.04)</li>
 </ul></div>
@@ -611,7 +611,7 @@ ragon</code></pre>
 <section id="faq">
 <h2>Questions fréquentes</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>Ai-je besoin d'un DGX Spark ?</summary><p>Un DGX Spark exécute le modèle. Ragon exécute aussi le modèle sous Linux avec AMD Ryzen AI Max (64 GB ou 128 GB) ; les machines physiques de 32 GB sont refusées avec un message clair en GiB. Les Mac Apple silicon (M5 Max et M5 Pro, 64 GB ou 128 GB) et Windows 11 avec AMD Ryzen AI Max (Strix Halo, 64 GB ou 128 GB) sont pris en charge. Tout ordinateur sous Linux, macOS ou Windows 11 peut s'y connecter comme client (Windows utilise <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">le script d'installation PowerShell</a>).</p></details>
+<details class="faq-item"><summary>Ai-je besoin d'un DGX Spark ?</summary><p>Un DGX Spark exécute le modèle. Ragon exécute aussi le modèle sous Linux avec AMD Ryzen AI Max (64 GB ou 128 GB) ; les machines physiques de 32 GB sont refusées avec un message clair en GiB. Les Mac Apple silicon (M3 ou plus récent avec 48 GB ou plus ; avec M5, à la main dès 32 GB ; pleine vitesse sur M5) et Windows 11 avec AMD Ryzen AI Max (Strix Halo, 64 GB ou 128 GB) sont pris en charge. Tout ordinateur sous Linux, macOS ou Windows 11 peut s'y connecter comme client (Windows utilise <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">le script d'installation PowerShell</a>).</p></details>
 <details class="faq-item"><summary>Est-ce vraiment gratuit ?</summary><p>Rien pour le programme ni pour le modèle. Ragon est open source sous licence AGPL (<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">lire LICENSE sur GitHub</a>), et les poids du modèle sont libres d'usage. Vous payez la machine et l'électricité qu'elle consomme.</p></details>
 <details class="faq-item"><summary>De quoi ai-je besoin en plus de la machine ?</summary><p>Sur DGX Spark : DGX OS 7 ou Ubuntu 24.04, Docker avec NVIDIA Container Toolkit, Python 3 et Git. Sous Linux avec AMD Ryzen AI Max, Ubuntu 24.04 avec réservation mémoire GPU dans le firmware et Docker. Sur Mac Apple silicon, macOS 27.2 ou ultérieur ; sous Windows 11 avec AMD Ryzen AI Max, PowerShell (sans Docker). <code>ragon-admin host check</code> indique ce qu'il manque.</p></details>
 <details class="faq-item"><summary>Quelque chose part-il sur Internet ?</summary><p>Seulement ce que vous ou l'assistant demandez : une recherche web passant par un service de recherche qui tourne sur votre propre machine, et les téléchargements à la première utilisation. Avec <code>/airgapped on</code>, les commandes de l'agent exécutées dans le bac à sable n'ont pas de réseau, et la recherche web et la récupération de pages sont coupées. Tout n'est pas coupé pour autant : <a href="https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions">voyez ce que l'isolation réseau ne couvre pas</a>.</p></details>
