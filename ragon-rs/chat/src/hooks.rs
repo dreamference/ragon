@@ -685,6 +685,42 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn extension_numbers_on_enabled_and_closed_switches() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = folder(home.path());
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(CERT_FILE), []).unwrap();
+        fs::write(dir.join(KEY_FILE), []).unwrap();
+        let secret = dir.join(SECRET_FILE);
+        fs::write(&secret, "a".repeat(SECRET_LEN)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        #[cfg(windows)]
+        set_test_secret_acl(&secret);
+        for n in include_str!("../../remote-node/tests/fixtures/extension-numbers.txt").lines() {
+            for enabled in ["", r#""enabled":false,"#, r#""enabled":true,"#] {
+                let text =
+                    format!(r#"{{{enabled}"name":"a.example.org","port":3110,"future":{n}}}"#);
+                fs::write(dir.join(SETTINGS_FILE), text).unwrap();
+                let open = enabled.contains("true") && n != "1e400";
+                assert_eq!(
+                    HooksConfig::load(home.path()).is_some(),
+                    open,
+                    "{enabled}{n}"
+                );
+                assert_eq!(
+                    recorded_name(home.path()).as_deref(),
+                    open.then_some("a.example.org"),
+                    "{enabled}{n}"
+                );
+            }
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_listener_rejects_a_secret_other_accounts_can_read_or_write() {

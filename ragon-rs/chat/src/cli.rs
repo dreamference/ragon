@@ -3306,6 +3306,14 @@ approval_timeout_s = 81
         assert_eq!(host(r#"{"host":"localhost"}"#), None, "a bare label is no DNS name");
         assert_eq!(host(r#"{"host":"-bad.example.com"}"#), None);
         assert_eq!(host(r#"{"host":"1.2.3.4:80"}"#), None);
+        for n in include_str!("../../remote-node/tests/fixtures/extension-numbers.txt").lines() {
+            let text = format!(r#"{{"name":"a.example.org","future":{n}}}"#);
+            assert_eq!(
+                host(&text).as_deref(),
+                (n != "1e400").then_some("a.example.org"),
+                "{n}"
+            );
+        }
         assert_eq!(host("not json"), None);
         let _ = std::fs::remove_dir_all(&home);
     }
