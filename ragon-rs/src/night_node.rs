@@ -218,14 +218,14 @@ impl Places {
         self.queue.join("tasks").join(format!("{id}.json"))
     }
 
+    #[cfg(test)]
     fn drop_path(&self, id: &str, kind: &str) -> PathBuf {
         self.inbox.join(format!("{id}.{kind}"))
     }
 
     /// A request of the job account in the inbox.
     fn dropped(&self, id: &str, kind: &str) -> std::io::Result<std::fs::File> {
-        refuse_link(&self.inbox)?;
-        night_inbox::open(&self.drop_path(id, kind), &self.writers.requests())
+        night_inbox::Directory::open(&self.inbox)?.read(id, kind, &self.writers.requests())
     }
 
     /// A task from another machine in the queue.
@@ -336,24 +336,9 @@ fn put_request(places: &Places, id: &str, text: &str) -> std::io::Result<()> {
 }
 
 fn write_request(places: &Places, id: &str, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
-    std::fs::create_dir_all(&places.inbox).and_then(|()| refuse_link(&places.inbox)).map_err(std::io::Error::other)?;
-    let partial = places.inbox.join(format!("{id}{PARTIAL}{}", std::process::id()));
-    // An earlier process of this number may have left one.
-    match std::fs::remove_file(&partial) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    let written = OpenOptions::new().write(true).create_new(true).open(&partial).and_then(|mut file| write(&mut file));
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&partial);
-        return Err(std::io::Error::other(error));
-    }
-    night::place_new(&partial, &places.drop_path(id, "submit.json"))?;
-    // Asked as the worker will ask; it may have taken the request already.
-    match places.dropped(id, "submit.json") {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(std::io::Error::other(error)),
-        _ => Ok(()),
-    }
+    std::fs::create_dir_all(&places.inbox)?;
+    let dir = night_inbox::Directory::open(&places.inbox)?;
+    dir.publish(id, "submit.json", &places.writers.requests(), write)
 }
 
 /// The same task sent again after its answer was lost (ssh 255) is answered; another one under the
@@ -368,19 +353,22 @@ fn held(existing: &Value, new: &Value) -> Result<Value, String> {
 }
 
 fn put_drop(places: &Places, id: &str, kind: &str) -> Result<(), String> {
-    // One sent again is there already; a link or another account's file in its place is no request.
-    let put = || match OpenOptions::new().write(true).create_new(true).open(places.drop_path(id, kind)) {
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => match places.dropped(id, kind) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-            // The service has taken it meanwhile, or will.
-            _ => Ok(()),
-        },
-        made => made.map(|_| ()),
+    let put = || {
+        std::fs::create_dir_all(&places.inbox)?;
+        let dir = night_inbox::Directory::open(&places.inbox)?;
+        let owners = places.writers.requests();
+        match dir.publish(id, kind, &owners, |_| Ok(())) {
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                match dir.read(id, kind, &owners) {
+                    Ok(_) => Ok(()),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(error) => Err(error),
+                }
+            }
+            result => result,
+        }
     };
-    std::fs::create_dir_all(&places.inbox)
-        .and_then(|()| refuse_link(&places.inbox))
-        .and_then(|()| put())
-        .map_err(|error| format!("the node could not take the request: {error}"))
+    put().map_err(|error| format!("the node could not take the request: {error}"))
 }
 
 /// What a cancel leaves a task as (`NightShiftRemote.cancel`).
@@ -624,28 +612,35 @@ fn take(places: &Places, left: &mut BTreeSet<String>, pushed: fn(&Path, &str) ->
 /// A request may still wait there; the caller keeps the folder and every owner, and asks again.
 pub fn take_requests(places: &Places, job: std::io::Result<Option<String>>) -> Result<Vec<String>, String> {
     // A link is none of ours.
-    match refuse_link(&places.inbox) {
+    match std::fs::symlink_metadata(&places.inbox) {
+        Ok(meta) if meta.file_type().is_symlink() => return Ok(vec!["not taken: the night inbox is a link".into()]),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Ok(vec![format!("not taken: {error}")]),
-        Ok(()) => {}
+        Err(error) => return Err(error.to_string()),
+        Ok(_) => {}
     }
+    let directory = night_inbox::Directory::open(&places.inbox).map_err(|error| error.to_string())?;
     let job = job.map_err(|error| format!("the job account could not be looked up: {error}"))?;
     let places = Places { writers: Writers::These(job.into_iter().collect()), ..places.clone() };
     std::fs::create_dir_all(places.queue.join("tasks")).map_err(|error| format!("the queue cannot be made: {error}"))?;
     let _owner = lock_worker(&places).map_err(|error| format!("the night worker still runs: {error}"))?;
     let mut left = BTreeSet::new();
     let lines = take(&places, &mut left, |_, _| true);
-    // One another program has open for a moment, a virus scanner for one, was not looked at.
-    if left.iter().any(|name| name.is_empty() || name.starts_with(NOT_YET) || is_held(&places.inbox.join(name))) {
+    if left.iter().any(|name| name.is_empty() || name.starts_with(NOT_YET)) {
         return Err(lines.join("; "));
     }
+    // A successful drain authorizes the installer to remove this folder. Inspect every
+    // remaining entry, including ones the worker ignored, and refuse uncertain ownership.
+    let owners = places.writers.requests();
+    let remaining_are_foreign = || {
+        for entry in std::fs::read_dir(&places.inbox)? {
+            if !night_inbox::foreign(&entry?.path(), &owners)? {
+                return Err(std::io::Error::other("a request still waits in the night inbox"));
+            }
+        }
+        directory.check_location()
+    };
+    remaining_are_foreign().map_err(|error| error.to_string())?;
     Ok(lines)
-}
-
-/// Whether another program keeps the file from being opened.
-fn is_held(path: &Path) -> bool {
-    const SHARING_OR_LOCK: [i32; 2] = [32, 33];
-    cfg!(windows) && std::fs::File::open(path).is_err_and(|error| error.raw_os_error().is_some_and(|code| SHARING_OR_LOCK.contains(&code)))
 }
 
 /// Recovery, imports and the active run share one owner, including a manual --once.
