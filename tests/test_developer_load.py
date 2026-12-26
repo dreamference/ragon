@@ -1,0 +1,258 @@
+"""Exercise the whitepaper replay and meter against ordinary HTTP streams."""
+
+from __future__ import annotations
+
+import hashlib
+import itertools
+import json
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+KIT = Path(__file__).resolve().parents[1] / "scripts" / "developer_load"
+
+
+class StandIn(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def send(self, value, kind="application/json"):
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.end_headers()
+        self.wfile.write(value)
+
+    def do_GET(self):
+        routes = {
+            "/v1/models": {"data": [{"id": getattr(self.server, "model", "test")}]},
+            "/rpc/Shelly.GetDeviceInfo": {"id": "socket", "model": "S3PL-00112EU"},
+            "/rpc/Switch.GetStatus?id=0": {"output": True, "apower": 88},
+        }
+        self.send(json.dumps(routes[self.path]).encode())
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert self.path == "/v1/responses"
+        assert body["stream"] and body["tools"] and body["input"]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.event(type="response.created")
+        self.event(type="response.output_text.delta", delta="")
+        time.sleep(0.003)
+        if body.get("model") != "empty":
+            self.event(
+                type="response.output_item.added", item={"type": "function_call", "arguments": "{}"}
+            )
+        if body.get("model") != "truncated":
+            usage = {"input_tokens": 40, "output_tokens": 6}
+            self.event(
+                type="response.completed",
+                response={"usage": usage, "status": "completed", "model": body["model"]},
+            )
+
+    def event(self, **fields):
+        self.wfile.write(b"data: " + json.dumps(fields).encode() + b"\n\n")
+        self.wfile.flush()
+
+
+class Server(ThreadingHTTPServer):
+    request_queue_size = 64
+
+
+@pytest.fixture
+def endpoint(request):
+    loop = socket.inet_ntoa(struct.pack("!I", socket.INADDR_LOOPBACK))
+    with Server((loop, 0), StandIn) as server:
+        server.model = getattr(request, "param", "test")
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield f"http://{loop}:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.fixture
+def rig(tmp_path):
+    items = [{"role": "user", "content": str(i)} for i in range(6)]
+    turns = [
+        {"end": i + 1, "pause_s": 0.005 if i else 0, "input_tokens": 42, "output_tokens": 6}
+        for i in range(6)
+    ]
+    corpus = {
+        "tools": {"f": [{"type": "function", "name": "read"}]},
+        "sessions": [
+            {"trace": str(i), "items": items, "turns": turns, "instructions": "Read", "tools": "f"}
+            for i in range(10)
+        ],
+    }
+    path = tmp_path / "sessions.json"
+    path.write_text(json.dumps(corpus))
+    data = {
+        "kit_head": "a" * 40,
+        "model": "test",
+        "machine": "DGX Spark",
+        "release": "test",
+        "corpus_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "meter_id": "socket",
+        "launch_argv": ["test"],
+        "batch": 10,
+        "sessions": 10,
+    }
+    data.update(
+        dict.fromkeys(
+            ("image_sha256", "weights_sha256", "drafter_sha256", "sparse_sha256"), "b" * 64
+        )
+    )
+    ident = tmp_path / "rig.json"
+    ident.write_text(json.dumps(data))
+    return ["--out", str(tmp_path / "out"), "--identity", str(ident), "--corpus", str(path)]
+
+
+def cli(args):
+    return subprocess.run(
+        [sys.executable, str(KIT / "run.py"), *args], capture_output=True, text=True, timeout=60
+    )
+
+
+def test_curve_entrypoint_counts_every_turn_and_refuses_retry(endpoint, rig, tmp_path, monkeypatch):
+    args = ["curve", *rig, "--server", endpoint]
+    result = cli(args)
+    assert result.returncode == 0, result.stderr
+    assert cli(args).returncode != 0
+    assert cli(["report", *rig]).returncode != 0
+    monkeypatch.syspath_prepend(str(KIT))
+    import summarize
+
+    rows = [
+        json.loads(line) for line in (tmp_path / "out/curve/turns.jsonl").read_text().splitlines()
+    ]
+    result = summarize.seats(rows)
+    assert list(result["levels"]) == [1, 2, 4, 6, 8, 10]
+    assert len(result["levels"][10]["rows"]) == 20
+    assert all(r["first"] - r["start"] >= 0.002 for r in rows)
+    session = [r for r in rows if (r["seat"], r["round"], r["level"]) == (0, 1, 1)]
+    for prev, curr in itertools.pairwise(session):
+        assert curr["start"] - prev["end"] >= curr["pause_s"] - 0.001
+    with pytest.raises(ValueError, match="missing"):
+        summarize.seats(rows[1:])
+    with pytest.raises(ValueError, match="duplicate"):
+        summarize.seats([*rows, rows[0]])
+
+
+@pytest.mark.parametrize("endpoint", ["empty", "truncated"], indirect=True)
+def test_stream_gap_keeps_raw_and_exits_nonzero(endpoint, rig, tmp_path):
+    import urllib.request
+
+    with urllib.request.urlopen(endpoint + "/v1/models", timeout=2) as reply:
+        model = json.load(reply)["data"][0]["id"]
+    path = tmp_path / "rig.json"
+    ident = json.loads(path.read_text())
+    path.write_text(json.dumps({**ident, "model": model}))
+    result = cli(["curve", *rig, "--server", endpoint])
+    assert result.returncode != 0
+    assert "missing output, usage or completion" in result.stderr
+    assert json.loads((tmp_path / "out/curve/turns.jsonl").read_text())["error"] == "ValueError"
+    assert not (tmp_path / "out/curve/complete.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("delay", "tokens", "capacity"), [(1.25, 75, 10), (1.251, 100, 2), (1, 74, 2)]
+)
+def test_both_paired_limits_and_contiguous_capacity(monkeypatch, delay, tokens, capacity):
+    monkeypatch.syspath_prepend(str(KIT))
+    import summarize
+
+    rows = []
+    for n in (1, 2, 4, 6, 8, 10):
+        for r, s, t in itertools.product((1, 2), range(10 if n == 1 else n), range(6)):
+            bad = (n, r, s, t) == (4, 2, 3, 5)
+            start = 10.0 * t
+            rows.append(
+                {
+                    "start": start,
+                    "first": start + (delay if bad else 1),
+                    "end": start + 2,
+                    "input_tokens": 20,
+                    "output_tokens": tokens if bad else 100,
+                    "phase": "measured" if t else "warm",
+                    "seat": s,
+                    "round": r,
+                    "level": n,
+                    "turn": t,
+                    "pause_s": 0,
+                }
+            )
+    result = summarize.seats(rows)
+    assert result["developers"] == capacity
+    row = result["levels"][4]["rows"][-1]
+    assert row["wait_over_share"] == (0.2 if delay > 1.25 else 0)
+    assert row["pace_under_share"] == (0.2 if tokens < 75 else 0)
+    assert row["round_total_tok_per_s"] > row["tok_per_s"]
+
+
+def test_three_power_windows_and_raw_receipts(endpoint, rig, tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(KIT))
+    import power
+    import run
+    import summarize
+
+    monkeypatch.setattr(power, "SECONDS", 2)
+    monkeypatch.setattr(summarize, "SECONDS", 2)
+    for phase in ["curve", "idle", "one", "several"]:
+        monkeypatch.setattr(
+            sys, "argv", ["run", phase, *rig, "--server", endpoint, "--meter", endpoint]
+        )
+        run.main()
+    ident = tmp_path / "rig.json"
+    out = tmp_path / "out"
+    (out / "before.txt").write_text("service identity")
+    (out / "after.txt").write_text("changed")
+    with pytest.raises(ValueError, match="restoration"):
+        run.report(out, run.identity(ident), run.digest(ident))
+    (out / "after.txt").write_text("service identity")
+    output = run.report(tmp_path / "out", run.identity(ident), run.digest(ident))
+    assert output["wall"]["one"]["mean_W"] == pytest.approx(88)
+    assert output["wall"]["several"]["peak_sample_W"] == 88
+    assert output["annual"]["one"]["office_kWh"] == pytest.approx(88 * 8.76)
+    assert summarize.annual(
+        {"idle": {"mean_W": 20}, "one": {"mean_W": 80}, "several": {"mean_W": 100}}
+    )["several"] == {"office_kWh": 316, "continuous_kWh": 876}
+    path = tmp_path / "out/one/watts.jsonl"
+    path.write_text(path.read_text().splitlines()[0] + "\n")
+    with pytest.raises(ValueError, match="raw journal"):
+        run.report(tmp_path / "out", run.identity(ident), run.digest(ident))
+
+
+def test_missing_or_late_wall_sample_invalidates_hour(monkeypatch):
+    monkeypatch.syspath_prepend(str(KIT))
+    import summarize
+
+    rows = [
+        {
+            "index": i,
+            "mode": "idle",
+            "meter": "meter",
+            "model": "S3PL-00112EU",
+            "watts": 120,
+            "at": i,
+            "due": i,
+            "utc": i,
+        }
+        for i in range(3601)
+    ]
+    assert summarize.power(rows, "idle", "meter", [])["mean_W"] == 120
+    with pytest.raises(ValueError, match="incomplete"):
+        summarize.power(rows[:-1], "idle", "meter", [])
+    rows[200]["at"] += 0.6
+    with pytest.raises(ValueError, match="invalid"):
+        summarize.power(rows, "idle", "meter", [])
