@@ -215,7 +215,7 @@ function Test-NodeProcesses {
         $Third = '{"pid": 60, "port": 3101, "started": "950"}'
         # Not $Record and $File, which the installer's functions name their own.
         $First, $Place = $Record, $File
-        foreach ($Case in @(@("nothing", { New-Item -ItemType Directory -Path $Place | Out-Null }, "could not be put back .*rename it to server.json"), @("a third record", { [IO.File]::WriteAllText($Place, $Third) }, "The later one's is there"))) {
+        foreach ($Case in @(@("nothing", { New-Item -ItemType Directory -Path $Place | Out-Null }, "could not be put back \((?s:.+?)\)\. It is kept as .+: rename it to server\.json"), @("a third record", { [IO.File]::WriteAllText($Place, $Third) }, "The later one's is there"))) {
             foreach ($Entry in "Remove-NodeWebRecord", "Uninstall-RagonNode") {
                 Reset $Page $Record
                 $Seen = Get-NodeWebRecord $File
@@ -883,6 +883,7 @@ try {
         Busy = { @($Running) }.GetNewClosure()
         # Never the machine's own processes or tasks (Test-NodeProcesses has its own).
         Processes = { @() }
+        Sid = { $null } # No process in this fixture is exempt by account.
         Me = { "S-1-5-21-1-2-3-1001" }
         WebState = { Join-Path $Temp "no-web-state" }.GetNewClosure()
         WebTask = { $null }

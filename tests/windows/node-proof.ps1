@@ -1086,6 +1086,7 @@ exit 0
                     Busy = { @() }
                     # Never the machine's own processes or tasks.
                     Processes = { @() }
+                    Sid = { $null } # No process in this fixture is exempt by account.
                     Me = { "S-1-5-21-1-2-3-1001" }
                     WebState = { Join-Path ([IO.Path]::GetTempPath()) "ragon-no-web-state" }
                     WebTask = { $null }
