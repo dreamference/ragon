@@ -1444,15 +1444,19 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   /** The goal row's requests (`thread/goal/*`); the server's notifications update the row. */
-  const setGoal = (values: { objective?: string; status?: "active" | "paused" }) => {
-    if (!selected) return;
+  const setGoal = (values: { objective?: string; status?: "active" | "paused" }): Promise<boolean> => {
+    if (!selected) return Promise.resolve(true);
     const threadId = selected.thread.id;
-    client.request("thread/goal/set", { threadId, ...values })
+    return client.request("thread/goal/set", { threadId, ...values })
       .then((answer) => {
         const goal = (answer as { goal?: ThreadGoal }).goal;
         if (goal) dispatch({ type: "goal", threadId, goal });
         setGoalEditing(false);
-      }).catch(notice);
+        return true;
+      }).catch((error) => {
+        notice(error);
+        return false;
+      });
   };
   const clearGoal = () => {
     if (!selected) return;
@@ -3188,7 +3192,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         case "model":
           return setPicker("open");
         case "goal":
-          if (args) return setGoal({ objective: args, status: "active" });
+          if (args) {
+            // A refused goal gives its words back, as the catch below does for the other commands.
+            if (!await setGoal({ objective: args, status: "active" })) setDraft((current) => current || `/goal ${args}`);
+            return;
+          }
           return setGoalEditing(true);
         case "plan":
           if (!planAvailable) return notice("The server offers no Plan mode.");
@@ -3313,6 +3321,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         }
       }
     } catch (error) {
+      // /night add and /advisor were cleared from the composer when Send was pressed: the words come back unless something new was typed.
+      if (args && (command.name === "night" || command.name === "advisor")) setDraft((current) => current || `/${command.name} ${args}`);
       notice(error);
     }
   };
@@ -4488,7 +4498,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             queue={queue}
             onSteerQueued={(item) => selected && steerQueued(client, selected.thread.id, selected.activeTurnId, item).then(() => refreshQueue(selected.thread.id)).catch(notice)}
             onDropQueued={(item) => selected && dropQueued(client, selected.thread.id, item).then(() => refreshQueue(selected.thread.id)).catch(notice)}
-            onEditQueued={(item, text) => selected && updateQueued(client, selected.thread.id, item, text).then(() => refreshQueue(selected.thread.id)).catch(notice)}
+            onEditQueued={async (item, text) => {
+              if (!selected) return;
+              try {
+                await updateQueued(client, selected.thread.id, item, text);
+                refreshQueue(selected.thread.id);
+              } catch (error) {
+                notice(error);
+                throw error;
+              }
+            }}
             onMoveQueued={(item, by) => {
               const order = selected ? movedQueue(queue.map((entry) => entry.id), item.id, by) : null;
               if (selected && order) reorderQueued(client, selected.thread.id, order).then(() => refreshQueue(selected.thread.id)).catch(notice);

@@ -71,7 +71,8 @@ export interface ComposerProps {
   onSteerQueued: (item: QueuedSubmission) => void;
   onDropQueued: (item: QueuedSubmission) => void;
   /** A queued message's words changed, or the message moved up or down (DESKTOP_PARITY §4.5 item 22). */
-  onEditQueued: (item: QueuedSubmission, text: string) => void;
+  /** Rejects when the change is refused: the edit field then stays open with the edited words. */
+  onEditQueued: (item: QueuedSubmission, text: string) => void | Promise<void>;
   onMoveQueued: (item: QueuedSubmission, by: -1 | 1) => void;
   approvalOpen: boolean;
   onApprovalKey: (key: "approve" | "decline") => void;
@@ -306,8 +307,11 @@ export function Composer(props: ComposerProps) {
                   onKeyDown={(event) => {
                     if (event.key === "Enter") {
                       event.preventDefault();
-                      props.onEditQueued(item, editingQueued.text);
-                      setEditingQueued(null);
+                      const edited = editingQueued;
+                      Promise.resolve(props.onEditQueued(item, edited.text)).then(
+                        () => setEditingQueued((now) => (now?.id === item.id ? null : now)),
+                        () => undefined,
+                      );
                     } else if (event.key === "Escape") {
                       event.preventDefault();
                       event.stopPropagation();
