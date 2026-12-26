@@ -18,7 +18,7 @@ import {
   type FinderInput,
   type Found,
 } from "./node";
-import { diffPathKey, DiffDocuments, DiffSession, nativeDiffsEnabled, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND } from "./diff";
+import { diffPathKey, DiffDocuments, DiffSession, diffSystem, type DiffSystem, nativeDiffsEnabled, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND } from "./diff";
 import { ApprovalSession, registerApprovals } from "./approvals";
 import { devContainersEnabled, offerInstall, placement } from "./container";
 import { FAILED, PolicyFilter, isRefusal } from "./policy";
@@ -39,6 +39,8 @@ export const ACCOUNT_UPDATED_FRAME = {
 export interface ExtensionOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
+  /** The paths and files native diffs read; those of `platform` unless said otherwise. */
+  diffSystem?: DiffSystem;
   locale?: () => string;
   executableSetting?: () => string | undefined;
   workspaceFolder?: () => string | null;
@@ -171,7 +173,7 @@ function attachSurface(
   const isEditorRoot = () => cwd !== null && (vscode.workspace.workspaceFolders ?? [])
     .some((folder) => folder.uri.scheme === "file" && diffPathKey(folder.uri.fsPath) === diffPathKey(cwd));
   const diffs = documents && cwd && isEditorRoot()
-    ? new DiffSession(cwd, isEditorRoot, (thread) => filter.placeOf(thread), documents)
+    ? new DiffSession(cwd, isEditorRoot, (thread) => filter.placeOf(thread), documents, options.diffSystem ?? diffSystem(platform))
     : null;
   // The guard for unsaved edits holds also where no native diff can be shown.
   const approvals = documents

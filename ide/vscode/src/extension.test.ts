@@ -2382,7 +2382,7 @@ describe("native IDE diffs and undo", () => {
     const ROOT = "c:\\ws";
     /**
      * The real session on Windows, by the system handed to it: Windows paths, and a disk that has only the folder
-     * `C:\\ws`, which is `disk` here. As on Windows, Node finds a path without its drive by the folder of the process.
+     * `C:\ws`, which is `disk` here. As on Windows, Node finds a path without its drive by the folder of the process.
      */
     async function onWindows(check: (fixture: ReturnType<typeof withSurface>, disk: string) => Promise<void>) {
       const disk = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-windows-disk-")));
