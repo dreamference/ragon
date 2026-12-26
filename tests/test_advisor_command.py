@@ -36,6 +36,7 @@ from dreamference.advisor.link_authorization import LEFT_OVER, STATE_REL, LinkAu
 from dreamference.advisor.link_binding import LINK_FILES, PEERS_NAME
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.own_stage import OwnStage
+from dreamference.advisor.private_place import PRIVATE, PrivatePlace
 from dreamference.advisor.serve_only import AdvisorServeOnly
 from dreamference.advisor.service import AdvisorService
 from dreamference.advisor.setup_snapshot import SetupSnapshot
@@ -45,7 +46,6 @@ from dreamference.advisor.ssh_reply import SshReply
 from dreamference.advisor.stage_stop_error import StageStopError
 from dreamference.advisor.store import CHANGED, ModelStore
 from dreamference.advisor.systemd_host import SystemdHost
-from dreamference.advisor.windows_pair_files import WindowsPairFiles
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli import advisor_command, dreamference_cli_controller
 from dreamference.cli.advisor_command import AdvisorCommand
@@ -64,7 +64,7 @@ from dreamference.node.removed_nodes import MAX_REASON, RemovedNodes
 # The forced command of a box whose node answers the Advisor. A line that names no program is read as
 # the native Windows node on Windows, and every setup is then refused there (`NativeNode.here`).
 SERVE_JOB = "ragon-admin node serve-job --key"
-PAIR_FILES = [name for name in LINK_FILES if name != NEXT_NAME]
+REAL_RUN = subprocess.run  # before any stand-in
 TEXT = "multi-user.target"
 DESKTOP = "graphical.target"
 
@@ -1591,6 +1591,158 @@ def test_setup_and_removal_name_everything_that_stays(env, way, capsys):
     assert not (env.root / RECORD).is_dir() and not list(env.root.glob(".setup-*/*"))
 
 
+def _closed(folder: Path, closes: list[tuple[str, str]]) -> None:
+    """The system refuses to list `folder` from now on, until the test ends."""
+    if sys.platform == "win32":
+        closes.append((str(folder), "/deny"))
+        REAL_RUN(["icacls.exe", str(folder), "/deny", "*S-1-1-0:(RD)"], check=True)
+    elif os.geteuid() == 0:
+        pytest.skip("the administrator may list every folder")
+    else:
+        closes.append((str(folder), ""))
+        folder.chmod(0o300)  # what is in it can still be reached by its name
+
+
+@pytest.fixture
+def closes() -> Iterator[list[tuple[str, str]]]:
+    folders: list[tuple[str, str]] = []
+    yield folders
+    for folder, denied in folders:
+        if denied:
+            REAL_RUN(["icacls.exe", folder, "/remove:d", "*S-1-1-0"], check=True)
+        else:
+            Path(folder).chmod(0o700)
+
+
+REFUSED = "its contents could not be read: {why}"
+WHAT_STAYS = {  # what lies at the name, and what the user reads in brackets behind it
+    "an empty folder of the setup": "empty; the next setup uses it again",
+    "an empty folder that others can change": "empty",
+    "a folder with something in it": "not empty",
+    "a file": "a file",
+    "a link": "a link",
+    "a folder that nobody may list": REFUSED,
+}
+
+
+@pytest.mark.parametrize(
+    "place", [".setup-private", ".setup-notes", "model/.setup-private", "model/.setup-notes"]
+)
+@pytest.mark.parametrize("what", list(WHAT_STAYS))
+def test_what_stays_is_told_as_it_was_read(env, tmp_path, capsys, closes, what, place):
+    """#3963: a file, a link and a folder that nobody may list were all said to be empty."""
+    entry = env.root / place
+    entry.parent.mkdir(parents=True)
+    if what in ("a file", "a link"):
+        if what == "a file":
+            entry.write_bytes(b"mine")
+        else:
+            (tmp_path / "mine").mkdir()
+            link_or_copy(entry, tmp_path / "mine")
+    else:
+        entry.mkdir(mode=0o700)
+    if what == "an empty folder that others can change":
+        entry.chmod(0o777)
+    if what in ("a folder with something in it", "a folder that nobody may list"):
+        (entry / "mine").write_bytes(b"mine")
+    if what == "a folder that nobody may list":
+        _closed(entry, closes)
+    told = WHAT_STAYS[what].format(why=os.strerror(errno.EACCES))
+    if what == "an empty folder of the setup" and (entry.name != PRIVATE or not known_folder.PINS):
+        told = "empty"  # no setup uses this one again
+    assert run(env, "remove") == 0
+    there = {place: f" ({told})", "link.lock": "", "state.json": ""}
+    if place.startswith("model/"):
+        there["model"] = ""
+    line = f"What stays in {env.root}: {', '.join(each + there[each] for each in sorted(there))}."
+    out = capsys.readouterr().out
+    if sys.platform == "win32":  # the system says it in the user's language
+        assert line.split(": Perm")[0] in out
+    else:
+        assert line in out.splitlines()
+
+
+@pytest.mark.parametrize("which", ["the root", "the model folder"])
+@pytest.mark.parametrize("command", ["remove", "setup"])
+def test_a_folder_that_cannot_be_listed_is_named(env, monkeypatch, capsys, closes, which, command):
+    """#3963: the folder that nobody could list was left out, as if nothing stayed in it."""
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    folder = env.root if which == "the root" else env.root / "model"
+    say = AdvisorService._say_what_stays
+
+    def closed_then(service):
+        _closed(folder, closes)
+        say(service)
+
+    monkeypatch.setattr(AdvisorService, "_say_what_stays", closed_then)
+    capsys.readouterr()
+    again = ("setup", "--half", "0", "--peer", "p") if command == "setup" else (command,)
+    assert run(env, *again) == 0
+    last = capsys.readouterr().out.splitlines()[-1]
+    why = os.strerror(errno.EACCES)
+    if which == "the root":
+        told = f"What stays in {folder} is not known: its contents could not be read: "
+        assert last.startswith(told)
+        assert sys.platform == "win32" or last == f"{told}{why}."
+    else:
+        assert last.startswith(f"What stays in {env.root}: ")
+        assert "model (its contents could not be read: " in last
+        assert sys.platform == "win32" or f"model ({REFUSED.format(why=why)})" in last
+
+
+def test_the_folder_of_the_box_that_cannot_be_listed_is_named(
+    env, windows_scm, windows_setup, monkeypatch, capsys, closes
+):
+    """#3963: the same for the folder that every profile of the Windows box shares."""
+    machine, say = WindowsServiceManager.machine_path(), AdvisorService._say_what_stays
+
+    def closed_then(service):
+        _closed(machine, closes)
+        say(service)
+
+    monkeypatch.setattr(AdvisorService, "_say_what_stays", closed_then)
+    assert run(env, *windows_setup) == 0
+    told = f"What stays in {machine} is not known: its contents could not be read: "
+    assert told in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("kind", ["another's file", "a file that nobody may read"])
+def test_a_removal_does_not_take_another_file_for_the_record_of_the_purges(env, capsys, kind):
+    """#3963: whatever had the record's name was told to be the record."""
+    record = env.root / RECORD
+    if kind == "another's file":
+        env.root.mkdir()
+        record.write_bytes(b"mine")
+        told = "not the Advisor's record of the purges"
+    else:
+        if sys.platform == "win32" or os.geteuid() == 0:
+            pytest.skip("this account may read every file of its own")
+        assert run(env, "remove", "--purge") == 0
+        record.chmod(0)
+        told = f"it could not be read: {os.strerror(errno.EACCES)}"
+    capsys.readouterr()
+    assert run(env, "remove") == 0
+    assert f"{RECORD} ({told})" in capsys.readouterr().out
+
+
+def test_the_private_folder_that_a_clean_up_leaves_is_only_called_empty_when_it_is(env, tmp_path):
+    """#3963: the same words, said where a clean-up ends."""
+    if not known_folder.PINS:
+        pytest.skip("Windows needs no such folder")
+    said = []
+    for name in ("empty", "mine"):
+        folder = tmp_path / name
+        folder.mkdir()
+        inside = os.open(folder, os.O_RDONLY)
+        place = PrivatePlace(folder, inside)
+        if name == "mine":
+            (place.path / "mine").touch()
+        said.append(place.close())
+        os.close(inside)
+    assert "stays there, empty; the next setup uses it again." in said[0]
+    assert "stays there, not empty." in said[1]
+
+
 def test_a_setup_that_a_purge_ended_names_what_stays(env, monkeypatch, capsys):
     _purged_as_named(env, monkeypatch, lambda: None)
     assert run(env, "setup", "--half", "0", "--peer", "p") == 1
@@ -1813,7 +1965,7 @@ def test_a_model_exchanged_while_a_windows_stage_starts_ends_the_setup(
     env, windows_scm, windows_setup, monkeypatch, capsys, case
 ):
     """#4052: the last look came before the start, and the service read the files after it."""
-    (what, when), done, health = case, [], WindowsPairFiles.health
+    (what, when), done = case, []
     exchange = _exchanger(env)
     weight = env.root.parent / "theirs/half0/w.bin"
 
@@ -1838,14 +1990,14 @@ def test_a_model_exchanged_while_a_windows_stage_starts_ends_the_setup(
             exchanged()
         return answer
 
-    def asked(files):
-        if when == "in the load" and windows_scm.running and not done:
-            exchanged()
-            return "loading", ""
-        return health(files)
+    def loads(_):
+        exchanged()
+        windows_scm.tell("up")
 
     monkeypatch.setattr(subprocess, "run", command)
-    monkeypatch.setattr(WindowsPairFiles, "health", asked)
+    if when == "in the load":
+        windows_scm.says = "loading"
+        monkeypatch.setattr(windows_stage_load, "sleep", loads)
     code, said = run(env, *windows_setup), capsys.readouterr().out
     if done == ["refused"]:
         assert sys.platform == "win32" and code == 0 and windows_scm.running
@@ -1891,7 +2043,8 @@ def test_windows_setup_whose_stage_does_not_load_fails_and_stops_it(
     says, why = last
     assert run(env, *windows_setup) == 0
     windows_scm.running = False  # it was killed, so its last word is still "up"
-    monkeypatch.setattr(windows_scm, "tell", lambda *_: says and FakeWindowsSCM.tell(says, why))
+    tell = windows_scm.tell
+    monkeypatch.setattr(windows_scm, "tell", lambda *_: says and tell(says, why))
     monkeypatch.setattr(windows_stage_load, "LOAD_WAIT_S", 0.2)
     monkeypatch.setattr(windows_stage_load, "AWAY_WAIT_S", 0.1)
     monkeypatch.setattr(windows_stage_load, "LOOK_EVERY_S", 0.01)
@@ -1899,7 +2052,8 @@ def test_windows_setup_whose_stage_does_not_load_fails_and_stops_it(
     assert run(env, *windows_setup) == 1
     out = capsys.readouterr().out
     assert "did not load the model" in out and why in out and "without advice" in out
-    assert not windows_scm.running and not AdvisorState.read(env.root).installed
+    assert "so it was stopped" not in out  # that is told only once it has stopped
+    _nothing_is_set_up(env, windows_scm, capsys)
 
 
 def test_a_windows_stage_that_does_not_stop_is_told_beside_the_reason(
@@ -1916,7 +2070,7 @@ def test_a_windows_stage_that_does_not_stop_is_told_beside_the_reason(
 
 
 def test_an_interrupted_windows_setup_leaves_no_stage_that_nobody_checked(
-    env, windows_scm, windows_setup, monkeypatch
+    env, windows_scm, windows_setup, monkeypatch, capsys
 ):
     def interrupted(_):
         raise KeyboardInterrupt
@@ -1925,7 +2079,9 @@ def test_an_interrupted_windows_setup_leaves_no_stage_that_nobody_checked(
     monkeypatch.setattr(windows_stage_load, "sleep", interrupted)
     with pytest.raises(KeyboardInterrupt):
         run(env, *windows_setup)
-    assert not windows_scm.running and not AdvisorState.read(env.root).installed
+    assert "Advisor setup failed: it was interrupted" in _nothing_is_set_up(
+        env, windows_scm, capsys
+    )
 
 
 def test_a_windows_stage_that_runs_on_a_damaged_file_starts_again_with_the_repaired_one(
@@ -1937,6 +2093,222 @@ def test_a_windows_stage_that_runs_on_a_damaged_file_starts_again_with_the_repai
     windows_scm.commands.clear()
     assert run(env, *windows_setup) == 0
     assert _starts(windows_scm) == ["Stop-Service", "Start-Service"] and windows_scm.running
+
+
+UNFINISHED = "The setup of this stage did not finish"
+
+
+def _nothing_is_set_up(env, scm, capsys, *, code: int = 1) -> str:
+    """What every failed start leaves: the registration, no running stage, and these answers."""
+    said = capsys.readouterr().out
+    assert not AdvisorState.read(env.root).installed
+    assert not scm.running and scm.image is not None
+    assert "Advisor is set up" not in said and "The stage has loaded" not in said
+    assert run(env, "status") == code
+    status = capsys.readouterr().out
+    assert UNFINISHED in status and "stage program is missing" not in status
+    assert run(env, "start") == 1 and not scm.running
+    assert "Set up the Windows Advisor stage first." in capsys.readouterr().out
+    return said
+
+
+STARTS = {  # how the start ends, and what the user reads of it
+    "refused": "Could not start Windows service RagonAdvisor (exit 1)",
+    "accepted and then failed": "Could not start Windows service RagonAdvisor (exit 1)",
+    "accepted without an answer": "Could not start Windows service RagonAdvisor",
+    "accepted and then interrupted": "it was interrupted",
+}
+
+
+@pytest.mark.parametrize(
+    "case", [(how, when) for how in STARTS for when in ("first", "again")], ids=", ".join
+)
+def test_a_windows_start_that_did_not_end_well_leaves_nothing_set_up(
+    env, windows_scm, windows_setup, monkeypatch, capsys, case
+):
+    """#4052: the stage could run on, recorded as set up, though nobody saw it load the model."""
+    how, when = case
+    if when == "again":
+        assert run(env, *windows_setup) == 0
+        assert run(env, "stop") == 0
+    recorded = []
+
+    def command(args, **options):
+        if "Start-Service" not in args[-1]:
+            return windows_scm.run(args, **options)
+        recorded.append(AdvisorState.read(env.root).installed)  # all that a power cut leaves
+        if how != "refused":
+            windows_scm.run(args, **options)
+        if how == "accepted without an answer":
+            raise subprocess.TimeoutExpired(args, 30)
+        if how == "accepted and then interrupted":
+            raise KeyboardInterrupt
+        raise subprocess.CalledProcessError(1, args)
+
+    capsys.readouterr()
+    monkeypatch.setattr(subprocess, "run", command)
+    if how == "accepted and then interrupted":
+        with pytest.raises(KeyboardInterrupt):
+            run(env, *windows_setup)
+    else:
+        assert run(env, *windows_setup) == 1
+    monkeypatch.setattr(subprocess, "run", windows_scm.run)
+    assert recorded == [False]
+    said = _nothing_is_set_up(env, windows_scm, capsys)
+    assert f"Advisor setup failed: {STARTS[how]}" in said and "without advice" in said
+    assert "The stage is stopped again, so nothing is set up on this box." in said
+    assert run(env, *windows_setup) == 0 and run(env, "status") == 0
+
+
+def test_a_failed_windows_start_leaves_the_stage_of_another_setup_alone(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    """#4052: only this setup's own stage is stopped after it."""
+
+    def command(args, **options):
+        answer = windows_scm.run(args, **options)
+        if "Start-Service" in args[-1]:
+            windows_scm.name = f"Ragon Advisor stage {'b' * 32}"
+            raise subprocess.CalledProcessError(1, args)
+        return answer
+
+    monkeypatch.setattr(subprocess, "run", command)
+    assert run(env, *windows_setup) == 1
+    assert windows_scm.running and _starts(windows_scm) == ["Start-Service"]
+    assert not AdvisorState.read(env.root).installed
+    said = capsys.readouterr().out
+    assert "set up from another profile, so it was left as it is" in said
+    assert "stopped again" not in said
+
+
+def test_a_stage_that_a_setup_stopped_is_not_set_up_while_nothing_has_loaded_again(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    """#4052: the setup stopped the running stage, failed before the start, and left it on record."""
+    assert run(env, *windows_setup) == 0
+    env.keys.peer_key = "ssh-ed25519 AAAAnewpeer"
+
+    def full(*_):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), "link.key")
+
+    monkeypatch.setattr(SetupSnapshot, "write_private", staticmethod(full))
+    capsys.readouterr()
+    assert run(env, *windows_setup) == 1
+    _nothing_is_set_up(env, windows_scm, capsys)
+
+
+def test_a_windows_stage_that_ends_after_a_good_report_is_not_set_up(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    """#4052: a service that was killed leaves "up" there, and that is believed for ten seconds."""
+
+    def command(args, **options):
+        answer = windows_scm.run(args, **options)
+        if "Start-Service" in args[-1]:
+            windows_scm.running = False
+        return answer
+
+    monkeypatch.setattr(subprocess, "run", command)
+    assert run(env, *windows_setup) == 1
+    said = _nothing_is_set_up(env, windows_scm, capsys)
+    assert "said that it had loaded the model, but its service does not run any more" in said
+
+
+def _short_waits(monkeypatch) -> None:
+    monkeypatch.setattr(windows_stage_load, "LOAD_WAIT_S", 0.2)
+    monkeypatch.setattr(windows_stage_load, "AWAY_WAIT_S", 0.1)
+
+
+def test_the_windows_stage_state_and_its_reason_come_from_one_report(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    """#4052: "down" of one report and the empty reason of the next were taken for a loaded stage."""
+    turns = iter([("starting", "")])
+    read = Path.read_text
+
+    def renewed(path, *args, **options):
+        text = read(path, *args, **options)
+        if path == _report() and '"down"' in text and (turn := next(turns, None)):
+            path.write_text(windows_scm.report(*turn))
+        return text
+
+    real = windows_scm.tell
+    monkeypatch.setattr(windows_scm, "tell", lambda *_: real("down", AWAY))
+    monkeypatch.setattr(windows_scm, "renews", False)
+    monkeypatch.setattr(Path, "read_text", renewed)
+    _short_waits(monkeypatch)
+    assert run(env, *windows_setup) == 1
+    assert next(turns, None) is None
+    assert "did not load the model" in _nothing_is_set_up(env, windows_scm, capsys)
+
+
+def _torn(scm) -> str:
+    """A shorter report written over a longer one that is not cut yet."""
+    old, new = scm.report("down", AWAY), scm.report("loaded")
+    return new + old[len(new) :]
+
+
+NO_REPORTS = {  # a file that proves no load, although it says "loaded"
+    "half written": _torn,
+    "cut off": lambda scm: scm.report("loaded")[:-9],
+    "without its time": lambda scm: scm.report("loaded", at=None),
+    "without its reason": lambda scm: scm.report("loaded", why=None),
+    "without its program": lambda scm: scm.report("loaded", build=None),
+    "old": lambda scm: scm.report("loaded", at=int(time.time()) - 60),
+    "of the other half": lambda scm: scm.report("loaded", half=1),
+    "of another program": lambda scm: scm.report("loaded", build="0" * 64),
+    "of another model": lambda scm: scm.report("loaded", manifest="0" * 64),
+    "no object": lambda scm: "[]",
+}
+
+
+@pytest.mark.parametrize("kind", list(NO_REPORTS))
+def test_a_windows_report_that_is_not_whole_new_and_this_stages_proves_no_load(
+    env, windows_scm, windows_setup, monkeypatch, capsys, kind
+):
+    """#4052: setup looks again until its time is over, and then says that there was none."""
+    monkeypatch.setattr(windows_scm, "renews", False)
+    monkeypatch.setattr(
+        windows_scm, "tell", lambda *_: _report().write_text(NO_REPORTS[kind](windows_scm))
+    )
+    _short_waits(monkeypatch)
+    assert run(env, *windows_setup) == 1
+    said = _nothing_is_set_up(env, windows_scm, capsys)
+    assert "did not load the model (its service left no whole and current report)" in said
+
+
+def test_a_half_written_windows_report_is_read_again(env, windows_scm, windows_setup, monkeypatch):
+    monkeypatch.setattr(windows_scm, "says", "loading")
+    texts = [_torn, lambda scm: scm.report("loaded")]
+    monkeypatch.setattr(
+        windows_stage_load,
+        "sleep",
+        lambda _: _report().write_text(texts.pop(0)(windows_scm)),
+    )
+    assert run(env, *windows_setup) == 0 and not texts
+    assert AdvisorState.read(env.root).installed
+
+
+def test_the_report_of_a_windows_stage_that_ended_before_the_start_proves_no_load(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    """#4052: the stage ran when setup looked, ended, and was started anew over its old report."""
+    assert run(env, *windows_setup) == 0
+    capsys.readouterr()
+    monkeypatch.setattr(windows_scm, "renews", False)
+    monkeypatch.setattr(windows_scm, "tell", lambda *_: None)
+    _short_waits(monkeypatch)
+    assert run(env, *windows_setup) == 1
+    assert "no whole and current report" in _nothing_is_set_up(env, windows_scm, capsys)
+
+
+def test_the_node_writes_every_field_of_the_report_that_setup_reads():
+    source = Path(__file__).parents[1] / "ragon-rs/supervisor/src/advisor_stage.rs"
+    if not source.is_file():
+        pytest.skip("a release has no sources")
+    tell = source.read_text("utf-8").split("fn tell(")[1].split("to_json()")[0]
+    for name in ("half", "state", "why", "build", "manifest", "split", "at"):
+        assert f'"{name}"' in tell
 
 
 def test_the_node_says_in_these_words_that_the_peer_is_away():
@@ -2207,6 +2579,11 @@ def _node_program(name: str) -> Path:
     return WindowsServiceManager.node_folder() / name
 
 
+def _report() -> Path:
+    """The file in which the service says how its stage is."""
+    return WindowsServiceManager.machine_path() / "pair" / "state.json"
+
+
 class FakeWindowsSCM:
     """Track registration, running state and model ACLs without spawning processes."""
 
@@ -2224,6 +2601,7 @@ class FakeWindowsSCM:
         self.opened: dict[str, list[str]] = {}
         self.port: str | None = None
         self.says: str | None = None  # the stage's health instead of the one that serves
+        self.renews = True  # the service writes its report anew every two seconds
 
     def run(self, args, *, check, capture_output, encoding, errors, timeout):
         assert check and capture_output and encoding == "utf-8" and errors == "replace"
@@ -2281,12 +2659,28 @@ class FakeWindowsSCM:
             self.grants.discard(model)
         return ""
 
-    @staticmethod
-    def tell(state: str, why: str = "") -> None:
+    def report(self, state: str, why: str = "", **other: object) -> str:
+        """The service's report as `Told::tell` in advisor_stage.rs writes it."""
+        given = json.loads((WindowsServiceManager.machine_path() / "link/stage.json").read_text())
+        half = int("--stage 1" in (self.image or ""))
+        told = {"half": half, "state": state, "why": why}
+        told |= {name: given[name] for name in ("build", "manifest", "split")}
+        return json.dumps(told | {"at": int(time.time())} | other)
+
+    def tell(self, state: str, why: str = "", **other: object) -> None:
         """What the service leaves for `status` and the other box."""
-        path = WindowsServiceManager.machine_path() / "pair" / "state.json"
-        assert path.exists(), "the service may make no file there"
-        path.write_text(json.dumps({"state": state, "why": why}))
+        assert _report().exists(), "the service may make no file there"
+        if not (_report().parents[1] / "link/stage.json").exists():
+            return  # the service cannot read what to start, and says nothing
+        _report().write_text(self.report(state, why, **other))
+
+    def _renew(self) -> None:
+        """The same words once more, two seconds later."""
+        try:
+            told = json.loads(_report().read_text())
+        except (OSError, ValueError):
+            return
+        _report().write_text(json.dumps(told | {"at": max(int(time.time()), told["at"] + 1)}))
 
     def _folder_access(self, folder, operation, *grants):
         """Who may open a folder of the pair, set while the folder has no secret yet."""
@@ -2317,6 +2711,8 @@ class FakeWindowsSCM:
             self.tell(self.says or ("up" if "--stage 0" in self.image else "listening"))
         if "Stop-Service" in script:
             self.running = False
+        if self.running and self.renews and "Start-Service" not in script:
+            self._renew()
         return "Running\n" if self.running else "Stopped\n"
 
 
@@ -2347,6 +2743,7 @@ def windows_scm(env, monkeypatch, tmp_path):
         (node / name).write_bytes(name.encode())
         (node / name).chmod(0o755)
     monkeypatch.setattr(subprocess, "run", scm.run)
+    monkeypatch.setattr(windows_stage_load, "LOOK_EVERY_S", 0.01)
     return scm
 
 
@@ -2380,7 +2777,7 @@ def test_windows_stage_service_lifecycle(env, windows_scm, half, monkeypatch, tm
     env.windows_pair_enabled = default.windows_pair_enabled
     assert run(env, "setup", "--half", str(half), "--peer", "stage-peer") == 0
     install = next(argv for argv in windows_scm.commands if argv[1] == "create")
-    start = windows_scm.commands[-1]
+    (start,) = [argv for argv in windows_scm.commands if "Start-Service" in argv[-1]]
     assert install[1:4] == ["create", "RagonAdvisor", "binPath="]
     assert install[4].startswith(
         f'"{_node_program(HOST)}" node advisor-stage --stage {half} --model-dir '
@@ -2418,7 +2815,9 @@ def test_windows_start_failure_preserves_registration_and_recovers(
     setup = ("setup", "--half", "0", "--peer", "stage-peer")
     assert run(env, *setup) == 1
     assert "Sessions can continue without advice." in capsys.readouterr().out
-    assert AdvisorState.read(env.root).installed
+    assert windows_scm.image is not None
+    # The error does not tell a refusal from a stage that started and ended, so none is set up (#4052).
+    assert not AdvisorState.read(env.root).installed
 
     windows_scm.fail = None
     assert run(env, *setup) == 0
@@ -2772,8 +3171,9 @@ def test_windows_status_believes_no_health_that_nobody_renews(
     env, windows_scm, windows_setup, capsys
 ):
     assert run(env, *windows_setup) == 0
-    state = WindowsServiceManager.machine_folder() / "pair" / "state.json"
-    os.utime(state, (time.time() - 60, time.time() - 60))
+    windows_scm.renews = False
+    windows_scm.tell("up", at=int(time.time()) - 60)
+    os.utime(_report(), (time.time() - 60, time.time() - 60))
     assert run(env, "status") == 1
     assert "Stage 0 on this box: not running." in capsys.readouterr().out
 
@@ -3013,7 +3413,6 @@ def test_windows_setup_that_stops_halfway_is_still_found_by_an_unpairing(
 
 # ---- whose stage is registered or runs here (tracker #603) ------------------------------------
 
-REAL_RUN = subprocess.run
 OLD_FIELDS = ("installed", "half", "peer", "link", "previous_target")
 PEER_TAG = NodeServe.key_tag("ssh-ed25519 AAAApeer")
 FINISH = "run `ragon-admin advisor remove` on this node"
