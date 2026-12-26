@@ -32,7 +32,10 @@ let proofs: Record<string, unknown>[];
 /** The actions that reached the primary with no proof. */
 let unproven: unknown[];
 let authority: { status: number; body: object };
-let saved: [string, string][];
+let saved: [string, Blob | undefined][];
+let blobs: Map<string, Blob>;
+/** The files the browser was given: each name with its text. */
+const downloads = () => Promise.all(saved.map(async ([name, blob]) => [name, await blob?.text()]));
 let clipboard: string[];
 
 const card = (title: string) => {
@@ -72,7 +75,7 @@ async function show(): Promise<void> {
   };
   const transport = await connectAdmin(send, accounts);
   await act(async () => root.render(
-    <AdminPage area="nodes" node={nodes[0]} session={{ ...session, accounts }} transport={transport} openJob={() => {}} save={(name: string, text: string) => { saved.push([name, text]); }} />,
+    <AdminPage area="nodes" node={nodes[0]} session={{ ...session, accounts }} transport={transport} openJob={() => {}} />,
   ));
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
 }
@@ -110,6 +113,11 @@ beforeEach(() => {
   authority = { status: 200, body: { ok: true, pem: PEM, web: "https://alpha.local:8443" } };
   saved = [];
   clipboard = [];
+  // The browser's end of a download: a link to a blob that is still held when the link is pressed.
+  blobs = new Map();
+  vi.spyOn(URL, "createObjectURL").mockImplementation(blob => { const url = `blob:test/${blobs.size}`; blobs.set(url, blob as Blob); return url; });
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(url => { blobs.delete(url); });
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { saved.push([this.download, blobs.get(this.href)]); });
   vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: async (text: string) => { clipboard.push(text); } } });
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
@@ -120,6 +128,7 @@ afterEach(async () => {
   host.remove();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("the Move primary form (#3567)", () => {
@@ -226,9 +235,9 @@ describe("the certificate card (#3559)", () => {
     await until(() => expect(certificate().getAttribute("data-state")).toBe("ready"));
     // sha256 of the five bytes "ragon", from sha256sum.
     expect(certificate().querySelector(".admin-authority-print")!.textContent).toBe("A2:EE:E9:51:18:F1:02:E2:E8:F3:F1:63:EC:B9:C7:E5:1C:D8:A9:9F:9B:ED:D6:17:15:22:AE:88:1D:AE:A0:40");
-    expect(saved).toEqual([]);
+    expect(await downloads()).toEqual([]);
     await press(certificate(), "Download the certificate");
-    expect(saved).toEqual([["ragon-ca.pem", PEM]]);
+    expect(await downloads()).toEqual([["ragon-ca.pem", PEM]]);
   });
 
   it("offers neither a key nor a page in the certificate's place, and Try again reads it anew", async () => {
@@ -246,7 +255,7 @@ describe("the certificate card (#3559)", () => {
     await until(() => expect(certificate().getAttribute("data-state")).toBe("ready"));
     expect(certificate().querySelector('[role="alert"]')).toBeNull();
     await press(certificate(), "Download the certificate");
-    expect(saved).toEqual([["ragon-ca.pem", PEM]]);
+    expect(await downloads()).toEqual([["ragon-ca.pem", PEM]]);
   });
 });
 
