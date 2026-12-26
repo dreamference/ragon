@@ -252,6 +252,23 @@ fn new_job_flags_report_their_own_errors() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// `server job logs <id> --offset <n>` prints the job's output from byte `n`, and no more.
+#[test]
+fn logs_with_an_offset_prints_the_output_from_that_byte() {
+    let dir = temp("logs-offset");
+    jobs_with_record(&dir);
+    let output = b"first line\nsecond line\nthird line\n";
+    std::fs::write(Store::new(&dir).job_dir(JOB).unwrap().join(jobs::OUTPUT_LOG), output).unwrap();
+    let logs = |offset: usize| {
+        let offset = offset.to_string();
+        job(&["logs", JOB, "--offset", &offset, "--jobs-dir", dir.to_str().unwrap()], &[], &[])
+    };
+    for offset in [11, 0, output.len()] {
+        let (code, out, err) = logs(offset);
+        assert_eq!((code, out.as_bytes()), (0, &output[offset..]), "--offset {offset}: {err}");
+    }
+}
+
 /// Leaves a command nothing of its caller's Git: no `GIT_*` variable, no user or system configuration.
 fn without_callers_git(cmd: &mut Command, home: &std::path::Path) {
     for (key, _) in std::env::vars_os() {

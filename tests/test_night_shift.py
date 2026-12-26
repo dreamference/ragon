@@ -35,6 +35,7 @@ from dreamference.night_shift import (
     NightShiftScheduler,
     NightShiftSettings,
     NightShiftTaskRun,
+    night_shift_runner,
     night_shift_settings,
 )
 from dreamference.night_shift.night_shift_task_run import NUDGE
@@ -94,6 +95,10 @@ FAKE_RAGON = textwrap.dedent("""\
             handle.write(text)
     if mode == "hang":
         time.sleep(600)
+    if mode == "slow":
+        # A task that outlasts a short run window; it ends by itself if nothing stops it.
+        time.sleep(float(os.environ.get("FAKE_RAGON_SLOW_S", "15")))
+        mode = "change"
     if mode == "error":
         sys.exit(1)
     if mode == "change_then_error":
@@ -4270,3 +4275,87 @@ def test_the_window_end_keeps_the_marks_of_a_run_stored_with_the_window_end_time
     run = _record_twice(tmp_path, task, marks, task)
     assert (run["read"], run["archived"], run["branch"]) == (True, True, None)
     assert run["ended_at_ms"] == window_end
+
+
+def _run_night_cli_with_two_slow_tasks(setup, monkeypatch, *window_args):
+    """`ragon-admin night run <window_args>` over a queue that outlasts a window of a few seconds."""
+    monkeypatch.setenv("FAKE_RAGON_MODE", "slow")
+    # The window is 12 s: a task must outlast it by more than the runner's 2 s poll.
+    monkeypatch.setenv("FAKE_RAGON_SLOW_S", "30")
+    monkeypatch.setenv("CODEX_HOME", str(setup["night"].parent))
+    monkeypatch.setenv("RAGON_NIGHT_RAGON_BIN", setup["ragon"])
+    for index in range(2):
+        queue(
+            setup["night"],
+            setup["repo"],
+            task_text=f"Slow task {index}",
+            task_id=f"20151001-0100-s{index}0",
+        )
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    with pytest.raises(SystemExit) as exited:
+        DreamferenceCLIController.run_cli(
+            ["night", "run", *window_args, "--idle-minutes", "0", "--ignore-open-sessions"]
+        )
+    assert exited.value.code == 0
+    first, second = NightShiftQueue.tasks(setup["night"])
+    # The first was stopped where the window closed, the second never started.
+    assert first["status"] != "done"
+    assert second["status"] == "queued" and second["attempts"] == 0
+    assert len(calls(setup)) == 1
+    report = next((setup["night"] / "reports").glob("*.md")).read_text(encoding="utf-8")
+    assert "The window closed with 1 task(s) not started; they stay queued." in report
+
+
+def test_night_run_minutes_stops_the_run_and_leaves_the_rest_queued(setup, fake_host, monkeypatch):
+    _run_night_cli_with_two_slow_tasks(setup, monkeypatch, "--minutes", "0.2")
+
+
+def test_night_run_until_stops_the_run_at_that_time(setup, fake_host, monkeypatch):
+    # The clock is set to twelve seconds before a full minute, so that HH:MM is near.
+    real_time = time.time
+    stop = (int(real_time()) // 60 + 2) * 60
+    offset = stop - 12 - real_time()
+    monkeypatch.setattr(time, "time", lambda: real_time() + offset)
+
+    class ShiftedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(time.time(), tz)
+
+    monkeypatch.setattr(night_shift_runner, "datetime", ShiftedDatetime)
+    until = datetime.fromtimestamp(stop).strftime("%H:%M")
+    _run_night_cli_with_two_slow_tasks(setup, monkeypatch, "--until", until)
+
+
+def test_test_timeout_stops_a_task_s_test_run_and_says_so(setup, tmp_path, monkeypatch):
+    finished, beat, stop = (tmp_path / name for name in ("test-ran-to-its-end", "beat", "stop"))
+    finished_sh, beat_sh, stop_sh = (shlex.quote(p.as_posix()) for p in (finished, beat, stop))
+    monkeypatch.setenv("FAKE_RAGON_MODE", "change")
+    # The command writes a byte five times a second for a minute, so that a process left alive
+    # after the timeout shows; `stop` ends it when this test fails.
+    command = (
+        f"for i in $(seq 300); do [ -e {stop_sh} ] && exit 1; echo >> {beat_sh}; sleep 0.2; done; "
+        f"touch {finished_sh}"
+    )
+    record = queue(setup["night"], setup["repo"], test=command)
+    run = NightShiftTaskRun(
+        setup["night"],
+        record,
+        NightShiftSettings({"test_timeout": "2s"}),
+        setup["ragon"],
+        deadline=time.time() + 120,
+    )
+    try:
+        run.run()
+        after = NightShiftQueue.read(setup["night"], record["id"])
+        assert after["result"]["test_result"].startswith("timed out"), after["result"][
+            "test_result"
+        ]
+        assert beat.stat().st_size > 0, "the test command never started"
+        beats = beat.stat().st_size
+        time.sleep(2)
+        assert beat.stat().st_size == beats, "the timed-out test command is still running"
+        assert not finished.exists()
+    finally:
+        stop.touch()

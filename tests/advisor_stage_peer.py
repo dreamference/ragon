@@ -109,6 +109,7 @@ class StagePeer:
         pinned: bool = True,
         key: Ed25519PrivateKey | None = None,
         port: int = 0,
+        host: str = "localhost",
     ) -> None:
         self.reply = reply
         self.adopted = 0  # the connections it took as its new link
@@ -130,7 +131,7 @@ class StagePeer:
             trusted = StageHello.certificate(own).public_bytes(serialization.Encoding.PEM)
             self._context.load_verify_locations(cadata=trusted.decode())
             self._context.verify_mode = ssl.CERT_REQUIRED
-        self.listener = socket.create_server(("localhost", port))
+        self.listener = socket.create_server((host, port))
         self.port = self.listener.getsockname()[1]
         threading.Thread(target=self._serve, daemon=True).start()
 

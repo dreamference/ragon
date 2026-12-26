@@ -4,7 +4,7 @@ import contextlib
 import subprocess
 import sys
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Final
 
@@ -13,7 +13,13 @@ from dreamference.advisor.http_constants import DEFAULT_PORT, HOST
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link import LinkMeasure
 from dreamference.advisor.link_authorization import LEFT_OVER, LinkAuthorization
-from dreamference.advisor.link_binding import KEY_NAME, LINK_FILES, PEERS_NAME, LinkBinding
+from dreamference.advisor.link_binding import (
+    KEY_NAME,
+    LINK_FILES,
+    NEXT_NAME,
+    PEERS_NAME,
+    LinkBinding,
+)
 from dreamference.advisor.model_changed_error import ModelChangedError
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.own_stage import OwnStage
@@ -21,6 +27,8 @@ from dreamference.advisor.process_engine import LINK_PORT
 from dreamference.advisor.registered_stage import RegisteredStage
 from dreamference.advisor.serve_only import RECORD_HERE, AdvisorServeOnly
 from dreamference.advisor.setup_snapshot import SetupSnapshot
+from dreamference.advisor.stage_layout import PAIR
+from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.stage_refused_error import StageRefusedError
 from dreamference.advisor.state import PEER_RE, AdvisorState
 from dreamference.advisor.store import ModelStore
@@ -67,6 +75,15 @@ STAGE_UNKNOWN: Final = (
     "Run: " + REMOVE_HINT
 )
 NOT_FINISHED: Final = "The setup of this stage did not finish. Run the setup again."
+OTHER_KIND: Final = (
+    "The Advisor set up on this machine has another number of machines. Remove it first: "
+    f"{REMOVE_HINT}."
+)
+THREE_NAMES: Final = "Name three different machines, in the order of their stages."
+CHAIN_OFF: Final = (
+    "Advisor (Preview): set up here with three machines, but [features] advisor_mac_chain is off, so "
+    f"no session asks it. To free its memory: {REMOVE_HINT}"
+)
 KEYS_FAILED: Final = "❌ The pair link keys could not be set up: {error}. Nothing was switched."
 READINGS: Final = 2  # a service that was replaced during a reading is read once more
 STEP_ERRORS = (RuntimeError, OSError, subprocess.SubprocessError)
@@ -80,6 +97,10 @@ DESKTOP_GOES: Final = (
 PREVIEW_NOTE = (
     "Preview: the Advisor is on by default once set up and still being tuned; answers may be slow. "
     "Remove it any time: ragon-admin advisor remove."
+)
+CHAIN_NOTE: Final = (
+    "Preview: sessions ask the Advisor while [features] advisor_mac_chain is on. It is still being "
+    f"tuned; answers may be slow. Remove it any time: {REMOVE_HINT}."
 )
 
 
@@ -109,10 +130,16 @@ class AdvisorService:
             int: 0 once this box's half listens; 1 when a step failed, with the boot target, the
                 pairing's files and an earlier setup put back.
         """
-        try:
+        with self._what_stays_is_told():
             if self.env.windows:
                 return self._windows_setup(half, peer)
-            return self._setup(half, peer, keep_desktop)
+            return self._set_up(half, [peer, ""] if half else ["", peer], keep_desktop)
+
+    @contextlib.contextmanager
+    def _what_stays_is_told(self) -> Iterator[None]:
+        """Ends a setup that got as far as the model folder with the list of what stays."""
+        try:
+            yield
         finally:
             if self.store.used:
                 self._say_what_stays()
@@ -123,30 +150,80 @@ class AdvisorService:
         for line in WhatStays(self.env.root, self.store.dir, box).lines():
             self.say(line)
 
-    def _setup(self, half: int, peer: str, keep_desktop: bool) -> int:
-        missing = self.env.engine.unavailable()
-        refusal = f"The Advisor is not available on this box: {missing}." if missing else ""
-        if not refusal and AdvisorServeOnly.holds_record():
-            refusal = RECORD_HERE
-        if refusal:
+    def setup_chain(self, machines: list[str]) -> int:
+        """Sets up the stage of this machine out of three; the same command runs on each of them.
+
+        Args:
+            machines: The names or node ids of the three machines, in the order of their stages.
+
+        Returns:
+            int: As `setup`, and 1 on the machine of stage 0 while another stage does not answer; its
+                own stage stays set up. A machine that is not one of the three stays as it is.
+        """
+        own = self.env.own_names()
+        mine = [stage for stage, name in enumerate(machines) if name in own]
+        if not mine:
+            self.say(
+                f"❌ This machine is none of {', '.join(machines)}, so it stays an ordinary node. "
+                "Nothing was changed."
+            )
+            return 1
+        if len(mine) > 1 or len(set(machines)) != len(machines):
+            self.say(f"❌ {THREE_NAMES} Nothing was changed.")
+            return 1
+        here = mine[0]
+        places = [name if stage != here else "" for stage, name in enumerate(machines)]
+        with self._what_stays_is_told():
+            return self._set_up(here, places, keep_desktop=True, own_name=machines[here])
+
+    def _set_up(
+        self, half: int, places: list[str], keep_desktop: bool, *, own_name: str = ""
+    ) -> int:
+        """Setup of stage `half`; `places` names the machine of every stage, "" for this one."""
+        layout = self.env.layout
+        if refusal := self._refusal(len(places)):
             self.say(f"❌ {refusal} Nothing was changed.")
             return 1
-        prepared = self._fetch(half, peer) if keep_desktop or self._desktop_agreed() else None
+        beside = [places[each] for each in (half - 1, half + 1) if 0 <= each < layout.stages]
+        prepared = self._fetch(half, beside) if keep_desktop or self._desktop_agreed() else None
         if prepared is None:
             return 1
         link, fetched = prepared
-        try:  # the peer is asked before the lock is taken
-            peer_node = self._peer_node(peer)
-            peer_key = self.env.keys.peer_public(peer_node or peer)
+        machines = [{"name": name or own_name, "node": "", "key": ""} for name in places]
+        try:  # the others are asked before the lock is taken
+            for each, name in zip(machines, places, strict=True):
+                if name:
+                    each["node"] = self._peer_node(name)
+                    each["key"] = self.env.keys.peer_public(each["node"] or name)
         except RuntimeError as error:
             self.say(KEYS_FAILED.format(error=error))
             return 1
+        ids = [each["node"] for each in machines if each["node"]]
+        if len(set(ids)) != len(ids):
+            self.say(f"❌ {THREE_NAMES} Nothing was changed.")
+            return 1
+        # The engine dials the next stage; the last one dials nobody and is asked by the one before it.
+        peer = machines[half + 1 if half + 1 < layout.stages else half - 1]
         with LinkAuthorization.lock(self.env.root):
             if not self._unchanged():
                 return 1
             state = AdvisorState.read(self.env.root)
-            state.begin_setup(half, peer, peer_node, link)
-            return self._start(state, peer_key, keep_desktop, fetched)
+            chain = machines if layout.stages > PAIR.stages else None
+            state.begin_setup(half, peer["name"], peer["node"], link, chain)
+            done = self._start(state, machines, keep_desktop, fetched)
+        if not done and chain and half:
+            self.say(f"Next, run the same command on {places[half - 1]}.")
+        return done
+
+    def _refusal(self, stages: int) -> str:
+        """Why a setup with that many machines cannot start here; "" when it can."""
+        recorded = AdvisorState.read(self.env.root)
+        kept = stages if recorded.half is None else recorded.layout().stages
+        if not stages == self.env.layout.stages == kept:
+            return OTHER_KIND
+        if missing := self.env.engine.unavailable():
+            return f"The Advisor is not available on this box: {missing}."
+        return RECORD_HERE if AdvisorServeOnly.holds_record() else ""
 
     def _desktop_agreed(self) -> bool:
         """Asks once, at a terminal, before the desktop goes off; a script that runs setup has decided."""
@@ -167,13 +244,21 @@ class AdvisorService:
         """
         return self.env.peer_id(peer) if self.env.peer_id else ""
 
-    def _fetch(self, half: int, peer: str) -> tuple[str, int] | None:
-        """The measured link and the number of files fetched; None when a step refused."""
-        reading = self.env.probe.measure(peer)
-        refusal = LinkMeasure.refusal(reading)
-        if refusal:
-            self.say(f"❌ The link to {peer} is not good enough for the Advisor: {refusal}.")
-            return None
+    def _fetch(self, half: int, beside: list[str]) -> tuple[str, int] | None:
+        """The measured links and the number of files fetched; None when a step refused.
+
+        Args:
+            half: The stage of this machine.
+            beside: The machines that its stage is linked with.
+        """
+        links = []
+        for peer in beside:
+            reading = self.env.probe.measure(peer)
+            refusal = LinkMeasure.refusal(reading)
+            if refusal:
+                self.say(f"❌ The link to {peer} is not good enough for the Advisor: {refusal}.")
+                return None
+            links.append(f"{reading.rtt_ms:.1f} ms, {reading.mbit_s:.0f} Mbit/s")
         try:
             fetched = self.store.fetch(self.env.source, half, self.say)
         except ModelHashError as error:
@@ -182,7 +267,7 @@ class AdvisorService:
         except STEP_ERRORS as error:
             self.say(f"❌ The model could not be fetched: {error}. Nothing was switched.")
             return None
-        return f"{reading.rtt_ms:.1f} ms, {reading.mbit_s:.0f} Mbit/s", len(fetched)
+        return "; ".join(links), len(fetched)
 
     def _unchanged(self) -> bool:
         """Whether the fetched files are still here; asked under the lock that a purge takes too."""
@@ -194,12 +279,19 @@ class AdvisorService:
 
     def _say_model(self, half: int, fetched: int) -> None:
         what = f"fetched {fetched} file(s)" if fetched else "already here, hashes match"
-        self.say(f"Model half {half}: {what}.")
+        self.say(f"Model {self.env.layout.called(half)}: {what}.")
 
-    def _start(self, state: AdvisorState, peer_key: str, keep_desktop: bool, fetched: int) -> int:
+    def _start(
+        self,
+        state: AdvisorState,
+        machines: list[dict[str, str]],
+        keep_desktop: bool,
+        fetched: int,
+    ) -> int:
         try:
-            if self._peer_node(state.peer) != state.peer_node:
-                raise RuntimeError(PEER_CHANGED)
+            for stage, each in enumerate(machines):
+                if stage != state.half and self._peer_node(each["name"]) != each["node"]:
+                    raise RuntimeError(PEER_CHANGED)
             own = self.env.keys.private_key().read_bytes()
             before = SetupSnapshot.take(self.env.root, None if keep_desktop else self.env.system)
         except RuntimeError as error:
@@ -212,33 +304,72 @@ class AdvisorService:
         state.files, state.manifest = self.store.inventory(), self.env.manifest_sha256 or ""
         state.build, state.split = self.env.engine.identity()
         try:
-            self._bring_up(state, own, peer_key, keep_desktop)
+            self._bring_up(state, own, [each["key"] for each in machines], keep_desktop)
         except BaseException as error:
             self._undo(before, error, state.services_off)
             if isinstance(error, STEP_ERRORS):
                 return 1
             raise
-        self.say(f"✅ Advisor is set up (half {state.half}, link {state.link}).")
+        done = f"set up ({self.env.layout.called(state.half)}, link {state.link})"
+        if state.machines:
+            return self._chain_set_up(state, done)
+        self.say(f"✅ Advisor is {done}.")
         self.say(PREVIEW_NOTE)
         return 0
 
-    def _bring_up(self, state: AdvisorState, own: bytes, peer_key: str, keep_desktop: bool) -> None:
-        """Every step that changes this box; `_undo` reverses them."""
-        root, engine = self.env.root, self.env.engine
+    def _chain_set_up(self, state: AdvisorState, done: str) -> int:
+        """Says what this machine's setup achieved: only stage 0, the last one, can see the whole."""
+        if state.half:
+            self.say(f"✅ This machine is {done}. The Advisor needs the other stages too.")
+            return 0
+        if not self.env.engine.healthy():
+            self.say(f"❌ This machine is {done}, but the Advisor does not answer yet:")
+            self._say_stages(state)
+            self.say("Run the same command on that machine, then on those before it.")
+            return 1
+        self.say(f"✅ Advisor is {done}.")
+        self.say(CHAIN_NOTE)
+        return 0
+
+    def _say_stages(self, state: AdvisorState) -> None:
+        """Says of each stage, by the name of its machine, whether it answers."""
+        found = self.env.engine.stages()
+        wanted = StageRecord(state.half or 0, state.build, state.manifest, state.split)
+        for stage, machine in enumerate(state.machines):
+            here = " (this machine)" if stage == state.half else ""
+            self.say(
+                f"stage {stage} {machine['name']}{here}: {self._answer(found.get(stage), wanted)}"
+            )
+
+    def _bring_up(
+        self, state: AdvisorState, own: bytes, keys: list[str], keep_desktop: bool
+    ) -> None:
+        """Every step that changes this box; `_undo` reverses them. `keys` has a key per stage."""
+        root, engine, half = self.env.root, self.env.engine, state.half or 0
         # A running stage keeps its old pin in memory. Stop it before replacing that pin.
         engine.unload()
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         SetupSnapshot.write_private(root / KEY_NAME, own)
-        SetupSnapshot.write_private(root / PEERS_NAME, f"{peer_key}\n".encode())
-        if keep_desktop:
+        # `link.peers` has the key of the stage before this one. Stage 0 has none before it: the next one's.
+        SetupSnapshot.write_private(
+            root / PEERS_NAME, f"{keys[half - 1 if half else 1]}\n".encode()
+        )
+        (root / NEXT_NAME).unlink(missing_ok=True)
+        if 0 < half < len(keys) - 1:
+            SetupSnapshot.write_private(root / NEXT_NAME, f"{keys[half + 1]}\n".encode())
+        if not self.env.layout.text_only:
+            pass  # a Mac has no boot target to change
+        elif keep_desktop:
             self.say("The desktop stays loaded; the Advisor has less memory to work with.")
         else:
             self._text_only(state, on=True)
         state.write(root)  # the engine reads the peer from here
         AdvisorServeOnly(root, self.say).turn_off(state)  # the model needs their memory
-        self.say("Starting this half; loading the model can take some minutes.")
+        self.say(
+            f"Starting {self.env.layout.called(half)}; loading the model can take some minutes."
+        )
         self.store.require_intact()
-        engine.load(self.store.dir, state.half or 0)
+        engine.load(self.store.dir, half)
         self.store.require_intact()  # an exchange during the load: what it read was not verified
         state.url, state.ca_file = engine.endpoint()
         LinkBinding.write(root, state.peer, state.url, state.ca_file)
@@ -329,6 +460,8 @@ class AdvisorService:
         state = AdvisorState.read(self.env.root)
         if not state.installed:
             return self._not_set_up(self.env.engine.unavailable())
+        if state.machines:
+            return self._chain_status(state)
         healthy = self.env.engine.healthy()
         lost = "" if healthy else self.env.engine.unavailable()
         try:
@@ -341,13 +474,40 @@ class AdvisorService:
         self.say(
             f"text-only: {'unknown (systemctl did not answer)' if text_only is None else 'yes' if text_only else 'no'}"
         )
+        self._say_services()
+        return 0 if healthy and whole else 1
+
+    def _say_services(self) -> None:
+        """Says which other services of this machine are off, and which run all the same."""
         off, running = AdvisorServeOnly(self.env.root).status()
         self.say(f"off here: {off}")
         if running:
             self.say(
                 f"still running: {running} (`ragon-admin server start` stops what is not needed)"
             )
-        return 0 if healthy and whole else 1
+
+    def _chain_status(self, state: AdvisorState) -> int:
+        """Prints each stage by the name of its machine; asks no other machine while the switch is off."""
+        if self.env.chain is None:
+            self.say(CHAIN_OFF)
+            return 1
+        layout = state.layout()
+        self.say(f"Advisor (Preview): {layout.called(state.half)}, link {state.link}")
+        self._say_stages(state)
+        healthy = self.env.engine.healthy()
+        self.say(f"engine: {'answering' if healthy else 'NOT answering'}")
+        whole = self._say_files(state)
+        self._say_services()
+        if healthy and whole:
+            return 0
+        self.say(WITHOUT_ADVICE)
+        return 1
+
+    @staticmethod
+    def _answer(record: StageRecord | None, wanted: StageRecord) -> str:
+        if record is None:
+            return "not answering"
+        return "answering" if record.matches(wanted) else "set up differently; run its setup again"
 
     def _say_files(self, state: AdvisorState) -> bool:
         """Says whether the model files that setup recorded are here, whole, and what to do if not."""
@@ -366,6 +526,8 @@ class AdvisorService:
             if missing
             else "Advisor (Preview): not set up. Run: ragon-admin advisor setup --half {0,1} --peer NAME"
         )
+        if self.env.chain is not None:
+            self.say("With three Macs, on each of them: ragon-admin advisor setup --machines A B C")
         if self.store.present():
             self.say("model: present (kept from an earlier setup)")
         if OwnStage(self.env.root, self.env.windows_service).left_over():
@@ -437,7 +599,7 @@ class AdvisorService:
             with LinkAuthorization.lock(root, installing=True):
                 peer_node, _ = self._windows_setup_allowed(manager, half, peer)
                 WindowsPairFiles(manager).offer(self.env.keys.own_public())
-            prepared = self._fetch(half, peer)
+            prepared = self._fetch(half, [peer])
             if prepared is None:
                 return 1
             link, fetched = prepared

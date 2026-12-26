@@ -20,6 +20,11 @@ path = "src/lib.rs"
 name = "ragon-docs"
 path = "src/main.rs"
 
+[features]
+# The fixed memory inputs of `RlimitHost` for this crate's own tests (tracker #4099). Only the
+# dev-dependency below turns it on, so `cargo test` compiles it and `cargo build` never does.
+test-host = []
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
@@ -65,6 +70,7 @@ unicode-normalization = "0.1"
 zip = { version = "=9.0.5", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+ragon-docs = { path = ".", features = ["test-host"] }
 tempfile = "3"
 
 [profile.release]
