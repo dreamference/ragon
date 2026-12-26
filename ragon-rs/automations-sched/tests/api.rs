@@ -1523,3 +1523,106 @@ fn a_night_task_sent_to_a_paired_node_is_not_a_failed_run() {
     let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
     assert_eq!(listed.body["runs"].as_array().unwrap().len(), 0, "{:?}", listed.body);
 }
+
+/// The record that a release before 0.9.12 stored for a task on its way to a paired node: "failed", with the error "sent".
+fn store_old_sent_record(rig: &Rig, task_id: &str) -> std::path::PathBuf {
+    write_night_task(rig, task_id, "stalled");
+    let run_id = format!("night-{task_id}");
+    let marked = call(rig, "POST", &format!("/api/automations/runs/{run_id}/pin"), &[], json!({ "value": true }));
+    assert_eq!(marked.status, 200, "{:?}", marked.body);
+    let mut old = rig.store.load_run("night-shift", &run_id).unwrap();
+    old.error = Some("sent".to_owned());
+    (old.read, old.archived) = (true, true);
+    rig.store.save_run(&old).unwrap();
+    rig.store.runs_dir("night-shift").join(format!("{run_id}.json"))
+}
+
+// Bug #2719: the stored "sent" failure is no result, neither in the list nor for one run, and the person's marks stay on it.
+#[test]
+fn an_old_stored_sent_failure_is_not_shown_while_the_task_is_away() {
+    let rig = rig();
+    let task_id = "20261205-0100-osf";
+    let path = store_old_sent_record(&rig, task_id);
+    for status in ["sent", "running", "queued"] {
+        write_night_task(&rig, task_id, status);
+        let before = std::fs::read(&path).unwrap();
+        let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+        assert_eq!(listed.body["runs"].as_array().unwrap().len(), 0, "{status}: {:?}", listed.body);
+        let one = call(&rig, "POST", &format!("/api/automations/runs/night-{task_id}/read"), &[], json!({ "value": false }));
+        assert_eq!(one.status, 404, "{status}: {:?}", one.body);
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{status}: the stored marks");
+    }
+}
+
+// Bug #2719: a real failure that ends in the same second as the hand-over replaces it, and the pin stays.
+#[test]
+fn the_result_of_a_sent_task_replaces_the_old_stored_failure_on_both_read_paths() {
+    for (status, state, error) in [("stalled", "failed", json!("stalled")), ("done", "done", Value::Null)] {
+        for listed in [true, false] {
+            let rig = rig();
+            let task_id = "20261205-0100-osr";
+            store_old_sent_record(&rig, task_id);
+            write_night_task(&rig, task_id, status);
+            let run = if listed {
+                let answer = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+                assert_eq!(answer.body["runs"].as_array().unwrap().len(), 1, "{:?}", answer.body);
+                answer.body["runs"][0].clone()
+            } else {
+                let path = format!("/api/automations/runs/night-{task_id}/pin");
+                call(&rig, "POST", &path, &[], json!({ "value": true })).body["run"].clone()
+            };
+            let case = format!("{status}, listed {listed}: {run}");
+            assert_eq!((&run["state"], &run["error"]), (&json!(state), &error), "{case}");
+            assert_eq!((&run["pinned"], &run["read"], &run["archived"]), (&json!(true), &json!(false), &json!(false)), "{case}");
+        }
+    }
+}
+
+// Bug #2719: the task was cleared away before anybody looked again; its result is in the archive.
+#[test]
+fn the_result_of_an_archived_task_replaces_the_old_stored_failure() {
+    let rig = rig();
+    let task_id = "20261205-0100-osa";
+    store_old_sent_record(&rig, task_id);
+    write_night_task(&rig, task_id, "done");
+    let night = rig.store.codex_home().join("night");
+    std::fs::create_dir_all(night.join("archive/tasks")).unwrap();
+    let name = format!("{task_id}.json");
+    std::fs::rename(night.join("tasks").join(&name), night.join("archive/tasks").join(&name)).unwrap();
+    let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    assert_eq!(listed.body["runs"][0]["state"], "done", "{:?}", listed.body);
+}
+
+// Bug #2719: marks put on the real result are not undone by later reads.
+#[test]
+fn a_person_can_mark_the_result_that_replaced_the_old_stored_failure() {
+    let rig = rig();
+    let task_id = "20261205-0100-osm";
+    store_old_sent_record(&rig, task_id);
+    write_night_task(&rig, task_id, "stalled");
+    let marked = call(&rig, "POST", &format!("/api/automations/runs/night-{task_id}/read"), &[], json!({ "value": true }));
+    assert_eq!(marked.status, 200, "{:?}", marked.body);
+    let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    let run = &listed.body["runs"][0];
+    assert_eq!((&run["error"], &run["read"], &run["pinned"]), (&json!("stalled"), &json!(true), &json!(true)), "{run}");
+}
+
+// Bug #2661: a scheduler that has ended is admitted no more: nothing is saved, resumed or accepted to run.
+#[tokio::test]
+async fn windows_says_nothing_runs_again_once_the_scheduler_has_ended() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_path_buf();
+    let (prepared, api) = ragon_automations_sched::serve::prepare_on("windows", home.clone(), home.clone(), Arc::new(|| false));
+    let handle = prepared.start_with_runner_path(home.join("no-runner"), None);
+    assert_eq!(ask(&api, "POST", "/api/automations", paused("was-paused")).status, 201);
+    handle.stop();
+    let mut left = 500;
+    while ask(&api, "GET", "/api/automations", Value::Null).body.get("not_run_here").is_none() {
+        left -= 1;
+        assert!(left > 0, "the API still says that a scheduler runs");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(ask(&api, "POST", "/api/automations", standalone("late")).status, 409);
+    assert_eq!(ask(&api, "PATCH", "/api/automations/was-paused", json!({ "status": "ACTIVE" })).status, 409);
+    assert_eq!(ask(&api, "POST", "/api/automations/was-paused/run", Value::Null).status, 503);
+}

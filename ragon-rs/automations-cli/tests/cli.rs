@@ -1779,6 +1779,8 @@ fn a_former_primary_of_the_cluster_gets_no_cookie() {
 #[test]
 fn cli_run_uses_the_port_in_local_server_json() {
     let h = Harness::new();
+    // Windows saves an automation only while a scheduler runs (#2661).
+    let _scheduler = running_scheduler(&h.store());
     let created = fixture_json(fixture_cli(&h).args([
         "add",
         "--name",
@@ -1831,28 +1833,69 @@ fn a_node_of_a_primary_takes_no_new_automation() {
     assert!(listed.contains("Own computer") && !listed.contains("On a node"), "{listed}");
 }
 
-// Bug #2661: on Windows only the elevated sandbox admits a scheduler; while none ticks, nothing is saved.
+/// The lock that a running scheduler holds for as long as its loop lives.
+fn running_scheduler(store: &AutomationStore) -> std::fs::File {
+    ragon_automations_sched::host::acquire_instance_lock(&store.sidecars_root().join(".scheduler.lock")).expect("no other scheduler")
+}
+
+// Bug #2661: on Windows only the elevated sandbox admits a scheduler; while none runs, nothing is saved.
 #[test]
 fn on_windows_add_and_resume_say_that_nothing_runs_until_a_scheduler_ticks() {
-    let h = Harness::new();
+    let mut h = Harness::new();
+    h.env.editor = replacing_editor(&[("status = \"PAUSED\"", "status = \"ACTIVE\"")]);
+    let store = h.store();
     let run = |system: &str, args: &[&str]| {
         let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
         ragon_automations_cli::run_with_env_on(system, &owned, &h.env)
     };
-    let add = ["add", "--id", "nightly", "--name", "n", "--rrule", "RRULE:FREQ=HOURLY;INTERVAL=1", "--cwd", ".", "--prompt", "Check."];
-    let refused = run("windows", &add);
-    assert_eq!(refused.exit_code, 1, "{}", refused.stdout);
-    assert!(refused.stderr.contains("Nothing on this PC runs scheduled automations now"), "{}", refused.stderr);
-    let store = ragon_automations::AutomationStore::new(&h.env.codex_home);
-    assert!(store.load("nightly").is_err(), "nothing was saved");
+    let add = |id: &'static str| ["add", "--id", id, "--name", "n", "--rrule", "RRULE:FREQ=HOURLY;INTERVAL=1", "--cwd", ".", "--prompt", "Check."];
+    let paused = |id: &str| store.load(id).unwrap().file.unwrap().status == ragon_automations::AutomationStatus::Paused;
     // Linux and macOS save as before.
-    assert_eq!(run("linux", &add).exit_code, 0);
+    assert_eq!(run("linux", &add("nightly")).exit_code, 0);
     assert_eq!(run("linux", &["pause", "nightly"]).exit_code, 0);
-    assert_eq!(run("windows", &["resume", "nightly"]).exit_code, 1);
-    let tick = |at: i64| store.save_scheduler_state(&ragon_automations::SchedulerState { last_tick_ms: Some(at), next_due_ms: Default::default() }).unwrap();
-    tick(h.env.now_ms - 3_600_000);
-    assert_eq!(run("windows", &["resume", "nightly"]).exit_code, 1, "a scheduler that stopped an hour ago");
-    tick(h.env.now_ms - 1_000);
-    let resumed = run("windows", &["resume", "nightly"]);
-    assert_eq!(resumed.exit_code, 0, "{}", resumed.stderr);
+    let refused = |when: &str| {
+        for args in [&add("new")[..], &["resume", "nightly"], &["edit", "nightly"]] {
+            let answer = run("windows", args);
+            assert_eq!(answer.exit_code, 1, "{when}, {}: {}", args[0], answer.stdout);
+            assert!(answer.stderr.contains("Nothing on this PC runs scheduled automations now"), "{when}, {}: {}", args[0], answer.stderr);
+        }
+        assert!(store.load("new").is_err() && paused("nightly"), "{when}: nothing was saved");
+    };
+    refused("no scheduler yet");
+    // A tick on disk says when a scheduler ran, not that one runs.
+    for (when, at) in [("stopped an hour ago", -3_600_000), ("stopped a second ago", -1_000), ("the clock was ahead", 3_600_000)] {
+        store.save_scheduler_state(&ragon_automations::SchedulerState { last_tick_ms: Some(h.env.now_ms + at), next_due_ms: Default::default() }).unwrap();
+        refused(when);
+    }
+    let scheduler = running_scheduler(&store);
+    for args in [&add("new")[..], &["resume", "nightly"], &["pause", "nightly"], &["edit", "nightly"]] {
+        let answer = run("windows", args);
+        assert_eq!(answer.exit_code, 0, "{}: {}", args[0], answer.stderr);
+    }
+    assert!(!paused("nightly"));
+    drop(scheduler);
+    assert_eq!(run("windows", &["pause", "nightly"]).exit_code, 0);
+    // Another test's child may hold a copy of the closed file for a moment.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(run("windows", &["rm", "new"]).exit_code, 0);
+    refused("the scheduler ended");
+}
+
+// Bug #2661: the program itself, on the system it runs on.
+#[test]
+fn the_program_saves_only_where_something_runs_automations() {
+    let h = Harness::new();
+    let add = |id: &str| {
+        fixture_cli(&h)
+            .args(["add", "--id", id, "--name", "n", "--rrule", "FREQ=DAILY", "--cwd", ".", "--prompt", "Check."])
+            .output()
+            .unwrap()
+    };
+    let first = add("first");
+    let said = String::from_utf8_lossy(&first.stderr).into_owned();
+    assert_eq!(first.status.success(), !cfg!(windows), "{said}");
+    assert_eq!(said.contains("Nothing on this PC runs scheduled automations now"), cfg!(windows), "{said}");
+    let _scheduler = running_scheduler(&h.store());
+    let second = add("second");
+    assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
 }
