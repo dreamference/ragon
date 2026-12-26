@@ -85,7 +85,10 @@ export function runnerEnv(
     PATH: source.PATH ?? "", HOME: home, USERPROFILE: home, PYTHONPATH: REPO, PYTHONUTF8: "1",
   };
   if (platform === "win32") {
-    // Windows names are case-insensitive: the copy keeps the source's own spelling.
+    // Windows names are case-insensitive. PATH keeps the one name, so that the child never gets two of them; it is
+    // often spelled `Path` in a copy of `process.env` (#3805). The others keep the source's own spelling.
+    const spelled = Object.keys(source).find((have) => have.toLowerCase() === "path");
+    if (spelled) env.PATH = source[spelled] ?? "";
     for (const want of WINDOWS_NEEDS) {
       const key = Object.keys(source).find((have) => have.toLowerCase() === want.toLowerCase());
       if (key && source[key] !== undefined) env[key] = source[key]!;

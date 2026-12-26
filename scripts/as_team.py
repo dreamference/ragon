@@ -167,7 +167,7 @@ class CodeOwners:
         return CodeOwners._matcher(pattern)(path)
 
     @staticmethod
-    @functools.lru_cache(maxsize=None)
+    @functools.cache
     def _matcher(pattern: str):
         """Return the compiled test for one pattern (built once, not once per path)."""
         if pattern == "*":
@@ -458,6 +458,22 @@ class AppCredentials:
     key_path: Path
 
     @staticmethod
+    def _sddl_allows_only_owner(sddl: str, user_sid: str) -> bool:
+        """Every allow entry of `sddl` names the owner or an administrator (the rest is refused)."""
+        allowed = {"SY", "BA", "OW", "S-1-5-18", "S-1-5-32-544", "S-1-3-4", user_sid}
+        if user_sid.endswith("-500"):  # Windows writes the built-in Administrator as `LA`
+            allowed.add("LA")
+        for ace in re.findall(r"\(([^()]*)\)", sddl):
+            parts = ace.split(";")
+            if len(parts) == 6 and parts[0] in {"A", "XA"}:
+                who = parts[5].upper()
+                if who.startswith("S-1-15-3-") and parts[2].upper() == "0X100020":
+                    continue
+                if who not in allowed:
+                    return False
+        return True
+
+    @staticmethod
     def _windows_is_private(path: Path) -> bool:
         from ctypes import wintypes
 
@@ -556,16 +572,7 @@ class AppCredentials:
             k32.LocalFree(sd.value)
         if not sddl or "NO_ACCESS_CONTROL" in sddl:
             return False
-        allowed = {"SY", "BA", "OW", "S-1-5-18", "S-1-5-32-544", "S-1-3-4", user_sid}
-        for ace in re.findall(r"\(([^()]*)\)", sddl):
-            parts = ace.split(";")
-            if len(parts) == 6 and parts[0] in {"A", "XA"}:
-                who = parts[5].upper()
-                if who.startswith("S-1-15-3-") and parts[2].upper() == "0X100020":
-                    continue
-                if who not in allowed:
-                    return False
-        return True
+        return AppCredentials._sddl_allows_only_owner(sddl, user_sid)
 
     @staticmethod
     def private(path: Path) -> None:
