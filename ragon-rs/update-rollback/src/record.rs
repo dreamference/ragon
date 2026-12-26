@@ -98,7 +98,8 @@ pub enum Operation {
 
 /// The older program refuses a field that it does not know. On a machine that it set up it reads the record
 /// for good: it stays at the old paths, and until the next update it is `ragon-rescue` too. So the file never
-/// gets a new field. What was added later is in [`More`] (tracker #1867).
+/// gets a new field, and no new state either: [`Record::to_files`]. What was added later is in [`More`]
+/// (tracker #1867).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
@@ -205,6 +206,9 @@ impl Record {
     /// Also a record from before `prepared` (tracker #1860). That version named the boot of an unfinished
     /// set-up with its last step, so there a boot says that only the restart is missing. The other fields
     /// it did not have are unknown.
+    ///
+    /// A set-up that failed is known by what no other record has: a result while it is being set up, or a
+    /// boot once it is finished (see [`Self::to_files`]).
     fn parse(bytes: &[u8]) -> serde_json::Result<Self> {
         #[derive(Deserialize)]
         struct Said {
@@ -213,13 +217,26 @@ impl Record {
         // Typed from the start: a field that is there twice is refused (tracker #4222).
         let mut record: Self = serde_json::from_slice(bytes)?;
         if serde_json::from_slice::<Said>(bytes)?.prepared.is_none() {
+            record.state = match record.state {
+                State::Adopting if !record.result.is_empty() => State::Kept,
+                State::Stable if record.boot.is_some() => State::Fallback,
+                state => state,
+            };
             record.prepared = record.state == State::Adopting && record.boot.is_some();
+            if matches!(record.state, State::Kept | State::Fallback) {
+                // Not known, so nothing that runs now counts as an answer of the old paths.
+                record.tried = Some(String::new());
+                record.boot = record.boot.filter(|boot| !boot.is_empty());
+            }
         }
         Ok(record)
     }
 
     /// The file with this record, as the first version wrote it, and the file with what came later; `None`
     /// if that says enough already.
+    ///
+    /// That version has no word for a set-up that failed. It reads the state in which it starts the same
+    /// programs, and [`Self::parse`] tells the two apart.
     pub(crate) fn to_files(&self, layout: &Layout) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
         let json = |error: serde_json::Error| error.to_string();
         let mut value = serde_json::to_value(self).map_err(json)?;
@@ -227,8 +244,22 @@ impl Record {
             for later in ["since", "copy", "prepared", "tried"] {
                 fields.remove(later);
             }
-            if self.state == State::Adopting && !self.prepared {
-                fields.insert("boot".into(), serde_json::Value::Null);
+            match self.state {
+                State::Adopting if !self.prepared => {
+                    fields.insert("boot".into(), serde_json::Value::Null);
+                }
+                State::Kept => {
+                    fields.insert("state".into(), "adopting".into());
+                    if self.result.is_empty() {
+                        fields.insert("result".into(), "the set-up failed".into());
+                    }
+                }
+                State::Fallback => {
+                    fields.insert("state".into(), "stable".into());
+                    let boot = self.boot.as_deref().unwrap_or_default();
+                    fields.insert("boot".into(), boot.into());
+                }
+                _ => {}
             }
         }
         let bytes = serde_json::to_vec_pretty(&value).map_err(json)?;

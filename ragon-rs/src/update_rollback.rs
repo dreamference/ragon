@@ -41,6 +41,9 @@ pub struct Here {
     replace: for<'a> fn(Machine<'a>) -> Machine<'a>,
     /// Gets the installed release for the set-up, which compares it with what is installed.
     fetch: Box<dyn Fn(&Installed) -> anyhow::Result<Release> + Send + Sync>,
+    /// Why it is not known whether the desktop app is installed. That stops a set-up and nothing else: every
+    /// start of `ragon` looks for its installation, and an app says nothing about the client.
+    app_unknown: Option<String>,
     /// Where an update says how it ended.
     pub(crate) out: Box<dyn io::Write + Send>,
 }
@@ -60,6 +63,7 @@ impl Here {
             #[cfg(test)]
             replace: |machine| machine,
             fetch,
+            app_unknown: None,
             out: Box::new(io::stdout()),
         }
     }
@@ -221,6 +225,10 @@ fn set_up(
                 );
                 return 1;
             }
+            if let Some(why) = &here.app_unknown {
+                let _ = writeln!(io.out, "Update rollback cannot be set up here: {why}. Nothing was changed.");
+                return 1;
+            }
             let adopt = Adopt {
                 id: version,
                 version,
@@ -270,10 +278,13 @@ fn rollback_where(
         // Off is off, whatever else is wrong.
         _ if !enabled => OFF.to_string(),
         Ok(None) => NOT_SET_UP.to_string(),
-        Ok(Some(here)) if !counts(&here.layout, trusted) => NOT_SET_UP.to_string(),
-        Ok(Some(mut here)) => {
-            return here.with_engine(enabled, |engine| cli::run(&args, engine, "ragon update --rollback", io));
-        }
+        Ok(Some(mut here)) => match counts(&here.layout, trusted) {
+            Ok(true) => {
+                return here.with_engine(enabled, |engine| cli::run(&args, engine, "ragon update --rollback", io));
+            }
+            Ok(false) => NOT_SET_UP.to_string(),
+            Err(why) => format!("{why}. Nothing was changed."),
+        },
         Err(why) => format!("{why:#}. Nothing was changed."),
     };
     let line = if rest.contains(&"--json") {
@@ -287,21 +298,22 @@ fn rollback_where(
 
 /// The installation of the running `ragon` for an update; `None` where its folders do not count.
 pub fn here_for_update() -> anyhow::Result<Option<Here>> {
-    Ok(here()?.and_then(|here| that_counts(here, only_administrators_write)))
+    here()?.map_or(Ok(None), |here| that_counts(here, only_administrators_write))
 }
 
-fn that_counts(here: Here, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> Option<Here> {
-    Some(here).filter(|here| counts(&here.layout, trusted))
+fn that_counts(here: Here, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> anyhow::Result<Option<Here>> {
+    let counts = counts(&here.layout, trusted).map_err(|why| anyhow::anyhow!("{why}; nothing was changed"))?;
+    Ok(counts.then_some(here))
 }
 
 /// Whether the record and the kept versions may stop, start or change anything: not if a user could have
-/// written one of them. Says so, once in a run.
-fn counts(layout: &Layout, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> bool {
-    let ignored = ragon_update_rollback::ignored(layout, trusted);
+/// written one of them. Says so, once in a run. An error: they do, and what they say is not known.
+fn counts(layout: &Layout, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> Result<bool, String> {
+    let ignored = ragon_update_rollback::ignored(layout, trusted)?;
     if let Some(why) = &ignored {
         say_ignored(why);
     }
-    ignored.is_none()
+    Ok(ignored.is_none())
 }
 
 fn say_ignored(why: &str) {
@@ -318,8 +330,10 @@ pub fn doctor_line() -> Option<String> {
 }
 
 fn open_line(layout: &Layout, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> Option<String> {
-    if !counts(layout, trusted) {
-        return None;
+    match counts(layout, trusted) {
+        Ok(true) => {}
+        Ok(false) => return None,
+        Err(why) => return Some(format!("Update rollback: {why}. Nothing is started or updated until that is repaired.")),
     }
     let why = ragon_update_rollback::open_paths(layout, trusted)?;
     Some(format!(
@@ -342,7 +356,7 @@ pub fn undo_before_uninstall() -> Result<Option<Undo>, String> {
         return Ok(None);
     }
     let Some(here) = here().map_err(|why| format!("{why:#}"))? else { return Ok(None) };
-    if !counts(&here.layout, only_administrators_write) {
+    if !counts(&here.layout, only_administrators_write)? {
         return Ok(None);
     }
     undo_there(&here)
@@ -430,14 +444,16 @@ pub(crate) fn installation_of(
     } else {
         crate::mac_node_update::installed().map(|node| node.prefix)
     };
+    let app = crate::update::recorded_app(client);
+    let app_unknown = app.as_ref().err().map(|why| format!("whether the desktop app is installed is not known: {why:#}"));
     let installed = Installed {
         client: Some(client.into()),
-        app: crate::update::recorded_app(client),
+        app: app.ok().flatten(),
         node,
         venv: admin.filter(|_| cfg!(target_os = "linux")).and_then(|admin| environment(&admin)),
         user: Some(owner(client)?),
     };
-    Ok(Some(Here::new(folders, Place::new(installed, config))))
+    Ok(Some(Here { app_unknown, ..Here::new(folders, Place::new(installed, config)) }))
 }
 
 /// The path of `exe` below `generations`, written as that folder is; `None` for a program outside it. The
@@ -489,7 +505,7 @@ fn program_to_start(
     own: &Path,
     trusted: fn(&Path) -> ragon_update_rollback::Result<()>,
 ) -> Result<Option<PathBuf>, String> {
-    if !counts(layout, trusted) {
+    if !counts(layout, trusted)? {
         return Ok(None);
     }
     ragon_update_rollback::hand_over(layout, own)
@@ -777,16 +793,16 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let layout = test_install(&root.path().canonicalize().unwrap()).layout;
         let own = layout.old[0].path.join("ragon");
-        assert!(counts(&layout, only_administrators_write), "nothing is there");
+        assert_eq!(counts(&layout, only_administrators_write), Ok(true), "nothing is there");
         std::fs::create_dir_all(&layout.state).unwrap();
         std::fs::write(layout.record(), "x").unwrap();
         // This folder belongs to the user of the test, as one below C:\ProgramData would.
         assert_eq!(program_to_start(&layout, &own, only_administrators_write), Ok(None));
-        assert!(!counts(&layout, only_administrators_write));
+        assert_eq!(counts(&layout, only_administrators_write), Ok(false));
         // The same record in a folder of an administrator does stop.
         let why = program_to_start(&layout, &own, |_| Ok(())).unwrap_err();
         assert!(why.contains("cannot be read"), "{why}");
-        assert!(counts(&layout, |_| Ok(())));
+        assert_eq!(counts(&layout, |_| Ok(())), Ok(true));
     }
 
     /// Tracker #2497: nothing is started from, or read in, a folder that a user can write, and nobody is
@@ -813,7 +829,7 @@ mod tests {
         // In folders of an administrator the kept version is started, and all three go on.
         let kept = program_to_start(&layout, &own, |_| Ok(())).unwrap().unwrap();
         assert!(kept.starts_with(&layout.generations), "{}", kept.display());
-        assert!(that_counts(here(), |_| Ok(())).is_some());
+        assert!(that_counts(here(), |_| Ok(())).unwrap().is_some());
 
         let mut wrong = Vec::new();
         for (name, trusted) in users {
@@ -821,7 +837,7 @@ mod tests {
             if started != Ok(None) {
                 wrong.push(format!("{name}: start: {started:?}"));
             }
-            if that_counts(here(), trusted).is_some() {
+            if that_counts(here(), trusted).unwrap().is_some() {
                 wrong.push(format!("{name}: update: goes by the record"));
             }
             let json = serde_json::json!({ "possible": false, "reason": NOT_SET_UP }).to_string();
@@ -861,6 +877,12 @@ mod tests {
         let started = program_to_start(&layout, &own, theirs);
         if !started.as_ref().is_err_and(|why| why.contains("record-more.json")) {
             wrong.push(format!("start: {started:?}"));
+        }
+        let updated = that_counts(installed_in(&root), theirs).err().map(|why| format!("{why:#}"));
+        for (what, said) in [("update", updated), ("doctor", open_line(&layout, theirs))] {
+            if !said.as_ref().is_some_and(|said| said.contains("record-more.json")) {
+                wrong.push(format!("{what}: {said:?}"));
+            }
         }
         for args in [&["--rollback"] as &[&str], &["--rollback", "--yes"], &["--rollback", "--check", "--json"]] {
             let (code, out) = asked_where(args, true, installed_in(&root), theirs);

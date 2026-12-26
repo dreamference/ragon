@@ -29,8 +29,10 @@ const APP_FILES: &[&str] = if cfg!(target_os = "macos") {
 } else {
     &["Ragon.exe", "resources/ragon.exe", "resources/app.version"]
 };
-/// Under these names an updater leaves the program that it replaced, and nothing starts it.
+/// Under these names an updater leaves the program that it replaced, beside the new one in one of these
+/// folders, and nothing starts it. Anywhere else such a name says nothing (tracker #1979).
 const REPLACED: [&str; 2] = [".old", ".previous"];
+const REPLACED_IN: [&str; 3] = ["client", "node", "node/bin"];
 
 /// What a release puts on this machine.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -233,19 +235,21 @@ fn below(root: &Path, part: &str) -> io::Result<Vec<(PathBuf, String)>> {
     if !fs::metadata(root)?.is_dir() {
         return Ok(vec![(root.into(), part.into())]);
     }
+    // The set-up itself holds the lock, and no copy has it.
     let files = files::walk(root)?.into_iter();
-    let files = files.filter(|(name, data)| {
-        // The set-up itself holds the lock, and no copy has it.
-        !data.is_dir()
-            && name != files::INSTALL_LOCK
-            && !REPLACED.iter().any(|replaced| name.ends_with(replaced))
+    let files = files.filter(|(name, data)| !data.is_dir() && name != files::INSTALL_LOCK);
+    let files = files.map(|(name, _)| {
+        let inside = format!("{part}/{}", name.replace('\\', "/"));
+        (root.join(name), inside)
     });
-    Ok(files
-        .map(|(name, _)| {
-            let inside = format!("{part}/{}", name.replace('\\', "/"));
-            (root.join(name), inside)
-        })
-        .collect())
+    Ok(files.filter(|(_, inside)| !is_replaced(inside)).collect())
+}
+
+/// Whether an updater left this file, by its path in a generation.
+fn is_replaced(inside: &str) -> bool {
+    let folder = inside.rsplit_once('/').map(|(folder, _)| folder);
+    folder.is_some_and(|folder| REPLACED_IN.contains(&folder))
+        && REPLACED.iter().any(|replaced| inside.ends_with(replaced))
 }
 
 /// The digest of a file, also through a link. A link to anything else is what it says.

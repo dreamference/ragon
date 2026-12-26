@@ -190,7 +190,8 @@ impl Layout {
         old.extend(installed.app.clone().map(|app| Old::new(app, "app")));
         old.extend(installed.node.as_deref().map(node).into_iter().flatten());
         old.extend(installed.venv.clone().map(|venv| Old::new(venv, "venv")));
-        old.retain(|old| old.path.exists());
+        // One that cannot be looked at stays, and whoever needs it says so (tracker #1858).
+        old.retain(|old| !matches!(old.path.try_exists(), Ok(false)));
         Self {
             generations: own(&folders.generations),
             install_lock: installed.client.as_ref().map_or_else(

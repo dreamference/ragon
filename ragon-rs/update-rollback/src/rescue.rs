@@ -246,7 +246,8 @@ fn start_containers(
 ///
 /// On Windows every user may create the state folder, so there an installation that a user could have
 /// written does not count, as in [`crate::ignored`]. Elsewhere only root makes the folder, and it is an
-/// error.
+/// error. The file beside the record is one everywhere: without it nobody knows what an installation that
+/// counts would start (tracker #1867).
 pub(crate) fn which(
     folders: &Folders,
     trusted: fn(&Path) -> Result<()>,
@@ -289,8 +290,8 @@ pub(crate) fn which(
 /// versions. The place is read only if not, and one that cannot be read is for [`trusted_place`] to name.
 fn is_open(folders: &Folders, trusted: fn(&Path) -> Result<()>, state: &Path) -> bool {
     let is_open = |path: &Path| !files::is_gone(path) && trusted(path).is_err();
-    let [record, more, place] = [RECORD, RECORD_MORE, PLACE].map(|name| state.join(name));
-    [state, &record, &more, &place, &folders.generations]
+    let [record, place] = [RECORD, PLACE].map(|name| state.join(name));
+    [state, &record, &place, &folders.generations]
         .into_iter()
         .any(is_open)
         || Place::read(state).is_ok_and(|place| is_open(&place.layout(folders).generations))
