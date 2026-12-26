@@ -34,9 +34,9 @@ os.execv({python!r}, [{python!r}, {box!r}, "serve", sys.argv[-1], {tag!r}])
 # Only then does it listen and speak the stage link, or, as stage 0, answer each question at each effort. So does the
 # engine's program. The one of a chain refuses the options that the program refuses (mac_stage_options). As the
 # program does, it skips what `--out` holds and refuses a file of another program with exit code 5. The text is the
-# same on all boxes: they must run one build. With `stuck` in box.json it does not end by itself when the next stage
-# is not there: it has given its reason and still frees memory ("said"), or gives it only when it is stopped
-# ("silent").
+# same on all boxes: they must run one build. When the next stage is not there it gives its reason and ends `free_s`
+# seconds later, as the program does that frees its memory; with `silent` it does not end by itself and gives its
+# reason only when it is stopped.
 STAGE = """#!{python}
 import hashlib, json, os, signal, socket, sys, time
 sys.path[:0] = {path!r}
@@ -65,13 +65,12 @@ if "--peer" in a:
             if time.monotonic() >= until:
                 stage = int(value("--stage"))
                 why = f"stage {{stage}}: stage {{stage + 1}} is not there: {{error}}"
-                if "stuck" in box:
-                    said = box["stuck"] == "said"
-                    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0 if said else why))
-                    if said:
-                        print(why, file=sys.stderr, flush=True)
+                if box.get("silent"):
+                    signal.signal(signal.SIGTERM, lambda *_: sys.exit(why))
                     time.sleep(120)
-                sys.exit(why)
+                print(why, file=sys.stderr, flush=True)
+                time.sleep(box.get("free_s", 0))
+                sys.exit(1)
         time.sleep(0.05)
 if "--listen" in a:
     from types import SimpleNamespace

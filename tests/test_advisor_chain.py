@@ -184,8 +184,9 @@ def _failed_setup(box: ChainBox, **limits: float | str) -> str:
 
 @needs_proc
 def test_a_stage_whose_load_took_long_still_says_that_the_next_one_is_not_there(minis) -> None:
-    """The stage waits for the next one after its load, and setup's limit for that wait starts there."""
-    said = _failed_setup(minis[1], start_wait_s=5, load_s=2, next_wait_s=4, give_up_s=10)
+    """Setup's limit for the wait starts at the end of the load, and leaves the stage time to end."""
+    limits = {"start_wait_s": 5, "load_s": 2, "next_wait_s": 4, "give_up_s": 10}
+    said = _failed_setup(minis[1], **limits, free_s=2)
     assert "the engine stopped at start: stage 1: stage 2 is not there: " in said, said
     assert "did not listen" not in said
 
@@ -205,13 +206,13 @@ def test_a_load_over_its_limit_is_called_that_and_a_missing_next_stage_is_named(
 
 
 @needs_proc
-@pytest.mark.parametrize("stuck", ["said", "silent"])
+@pytest.mark.parametrize("stuck", [{"free_s": 100}, {"silent": True}], ids=["said", "silent"])
 def test_a_stage_that_does_not_end_after_its_wait_is_stopped_and_its_reason_shown(
-    minis, stuck: str
+    minis, stuck: dict
 ) -> None:
     """Whether the program gave its reason before setup's limit or only while it was stopped."""
-    said = _failed_setup(minis[1], start_wait_s=12, next_wait_s=1, give_up_s=2, stuck=stuck)
-    assert "within 3 s after its load: it was still waiting for stage 2" in said, said
+    said = _failed_setup(minis[1], start_wait_s=12, next_wait_s=1, give_up_s=2, **stuck)
+    assert "within 3 s after its load: it listens only once stage 2 is there" in said, said
     assert "Its last message: stage 1: stage 2 is not there: " in said, said
 
 
