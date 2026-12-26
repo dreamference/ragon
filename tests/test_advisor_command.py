@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,7 @@ from dreamference.advisor import (
     ManifestEntry,
     StubAdvisorEngine,
     link_authorization,
+    windows_access_list,
 )
 from dreamference.advisor.link_authorization import LEFT_OVER, STATE_REL, LinkAuthorization
 from dreamference.advisor.link_binding import LINK_FILES, NEXT_NAME, PEERS_NAME, LinkBinding
@@ -759,6 +761,9 @@ def _node_program(name: str) -> Path:
     return WindowsServiceManager.node_folder() / name
 
 
+MACHINE_FOLDER = WindowsServiceManager.__dict__["machine_folder"]  # the fixture replaces it
+
+
 class Ace(NamedTuple):
     """One entry of an access list, in the words Windows writes it down with."""
 
@@ -775,6 +780,9 @@ class Ace(NamedTuple):
         rights = ICACLS_RIGHTS[rest.replace("(OI)(CI)", "").strip("()")]
         return cls("A", "OICI" if inherit else "", rights, who.removeprefix("*"))
 
+    def __str__(self) -> str:
+        return f"({self.kind};{self.flags};{self.rights};;;{self.who})"
+
     def word(self) -> str:
         """The same entry as a word of `icacls`."""
         name = next(name for name, mask in ICACLS_RIGHTS.items() if mask == self.rights)
@@ -783,6 +791,8 @@ class Ace(NamedTuple):
 
 
 ICACLS_RIGHTS = {"RX": "0x1200a9", "F": "FA", "M": "0x1301bf", "R,W": "0x12019f"}
+ACE_WORDS = re.compile(r"\((\w+);(\w*);(\w+);;;([\w-]+)\)")
+WELL_KNOWN = {"SY": "S-1-5-18", "BA": "S-1-5-32-544"}
 
 
 class FakeWindowsSCM:
@@ -819,6 +829,27 @@ class FakeWindowsSCM:
             for path, entries in self.access.items()
             if box in Path(path).parents and Path(path).exists()
         }
+
+    def dacl(self, path: Path) -> str:
+        """The list as Windows writes it down, each entry apart."""
+        self._forget_deleted()
+        self._refuse(path)
+        return "D:AI" + "".join(map(str, self.access.get(str(path), [])))
+
+    def set_dacl(self, path: Path, sddl: str) -> None:
+        """Takes any account, registered or not, and nothing that is not in Windows' own order."""
+        self.commands.append(["SetNamedSecurityInfoW", str(path), sddl])
+        entries = [Ace(*each) for each in ACE_WORDS.findall(sddl)]
+        assert re.sub(ACE_WORDS, "", sddl) in ("D:P", "D:AI")
+        order = [("ID" in ace.flags, ace.kind == "A") for ace in entries]
+        assert order == sorted(order), "denied before allowed, inherited last"
+        self.access[str(path)] = [
+            ace._replace(who=WELL_KNOWN.get(ace.who, ace.who)) for ace in entries
+        ]
+
+    def _refuse(self, path: Path) -> None:
+        if self.fail == path.name:
+            raise OSError(5, "GetNamedSecurityInfoW failed: 5")
 
     def _forget_deleted(self) -> None:
         """An access list goes with its file, so one made again later starts without it."""
@@ -874,20 +905,17 @@ class FakeWindowsSCM:
         return ""
 
     def _icacls(self, args):
-        if args[2] in ("/reset", "/inheritance:r"):
-            return self._folder_access(*args[1:])
-        model, operation, grant = args[1:]
+        path, operation, grant = args[1:]
+        assert operation == "/grant:r" and Path(path).exists()
         self._knows(args)
-        if self.fail == Path(model).name:
+        if self.fail == Path(path).name:
             raise subprocess.CalledProcessError(5, args)
-        if Path(model).name == "state.json":
-            assert Path(model).exists()
-            self._allow(model, grant)
-            return ""
-        if operation == self.fail:
-            raise subprocess.CalledProcessError(5, args)
-        assert operation == "/grant:r" and Ace.granted(grant) == self.READS
-        self._allow(model, grant)
+        if self.fail == "RagonJob" and "RagonJob" in grant:
+            raise subprocess.CalledProcessError(1332, args)
+        if Path(path).is_dir():
+            admins = ["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"]
+            assert self.opened[path] == admins, "it is closed to all others first"
+        self._allow(path, grant)
         return ""
 
     def _knows(self, args):
@@ -902,19 +930,6 @@ class FakeWindowsSCM:
         assert self.opened.get(str(path)) == [f"*{self.SID}:(R,W)"], "it may not write there"
         path.write_text(json.dumps({"state": state, "why": why}))
 
-    def _folder_access(self, folder, operation, *grants):
-        """Who may open a folder of the pair, set while the folder has no secret yet."""
-        self._knows(grants)
-        if self.fail == "RagonJob" and any("RagonJob" in grant for grant in grants):
-            raise subprocess.CalledProcessError(1332, [folder])
-        if operation == "/reset":
-            self.access[folder] = []
-        else:
-            assert self.opened[folder] == [], "what was granted before must go first"
-            assert grants[::2] == ("/grant:r",) * (len(grants) // 2)
-            self._allow(folder, *grants[1::2])
-        return ""
-
     def _powershell(self, args):
         script = args[-1]
         if "ReparsePoint" in script:
@@ -924,12 +939,6 @@ class FakeWindowsSCM:
             return ""
         if self.fail is not None and self.fail in script:
             raise subprocess.CalledProcessError(1, args)
-        if "PurgeAccessRules" in script:  # takes the SID as it is, registered or not
-            assert f"'{self.SID}'" in script
-            for path, entries in self.access.items():
-                if f"-LiteralPath '{path}'" in script:  # all that names the account, denied too
-                    entries[:] = [a for a in entries if a.who != self.SID or "ID" in a.flags]
-            return ""
         if self.image is None:
             raise subprocess.CalledProcessError(1, args)
         if "Get-ItemProperty" in script:  # one line for each property that was asked for
@@ -951,6 +960,8 @@ def windows_scm(env, monkeypatch, tmp_path):
     env.system = BrokenSystem()
     env.engine = FailingEngine()
     scm = FakeWindowsSCM()
+    monkeypatch.setattr(windows_access_list, "windows_dacl", scm.dacl)
+    monkeypatch.setattr(windows_access_list, "set_windows_dacl", scm.set_dacl)
     # What makes a system have a service manager where none is named. A real SYSTEMROOT is kept: a
     # child the test starts inherits it, and without the system's folder it cannot open a socket.
     if not Path(os.environ.get("SYSTEMROOT", "")).is_absolute():
@@ -1159,12 +1170,8 @@ def test_windows_scm_query_failure_is_distinct_from_missing(
 def test_windows_setup_grants_only_model_read_execute_before_start(env, windows_scm, windows_setup):
     assert run(env, *windows_setup) == 0
     model = str((env.root / "model").resolve())
-    (grant,) = [argv for argv in windows_scm.commands if argv[1:3] == [model, "/grant:r"]]
-    assert grant[1:] == [
-        model,
-        "/grant:r",
-        f"*{windows_scm.SID}:(OI)(CI)RX",
-    ]
+    (grant,) = [argv for argv in windows_scm.commands if argv[1] == model]
+    assert windows_scm.access[model] == [windows_scm.READS]
     assert windows_scm.commands.index(grant) < next(
         i for i, argv in enumerate(windows_scm.commands) if "Start-Service" in argv[-1]
     )
@@ -1173,7 +1180,7 @@ def test_windows_setup_grants_only_model_read_execute_before_start(env, windows_
 
 
 def test_windows_acl_failure_blocks_setup_and_allows_retry(env, windows_scm, windows_setup, capsys):
-    windows_scm.fail = "/grant:r"
+    windows_scm.fail = "model"
     assert run(env, *windows_setup) == 1
     assert "grant model access" in capsys.readouterr().out
     assert not AdvisorState.read(env.root).installed
@@ -1183,7 +1190,7 @@ def test_windows_acl_failure_blocks_setup_and_allows_retry(env, windows_scm, win
     assert run(env, *windows_setup) == 0
     assert windows_scm.running
     assert sum(argv[1] == "create" for argv in windows_scm.commands) == 1
-    windows_scm.fail = "PurgeAccessRules"
+    windows_scm.fail = "model"
     assert run(env, "remove", "--purge") == 1
     assert "revoke model access" in capsys.readouterr().out
     assert windows_scm.image is not None
@@ -1209,7 +1216,8 @@ def test_windows_setup_names_the_services_account_only_once_it_is_registered(
     named = [
         i
         for i, argv in enumerate(windows_scm.commands)
-        if argv[0].endswith("icacls.exe") and any(windows_scm.SID in word for word in argv)
+        if argv[0].endswith(("icacls.exe", "SetNamedSecurityInfoW"))
+        and any(windows_scm.SID in word for word in argv)
     ]
     assert len(named) >= 4 and min(named) > created  # model, link, run and state.json
     assert windows_scm.running
@@ -1336,6 +1344,27 @@ def test_windows_closes_its_folders_again_without_erasing_what_is_denied_there(
     windows_scm.access[path] = [denied, *ours, *([everyone] if folder and closed_now else [])]
     assert run(env, *(windows_setup if again == "setup" else ("start",))) == 0
     assert windows_scm.access[path] == [denied, *ours]
+
+
+def test_windows_box_folder_is_closed_without_erasing_what_is_denied_there(
+    windows_scm, monkeypatch
+):
+    monkeypatch.setattr(WindowsServiceManager, "machine_folder", MACHINE_FOLDER)
+    folder = WindowsServiceManager.machine_path()
+    windows_scm.access[str(folder)] = [SERVICE_DENIED, SERVICE_CHANGES, *INHERITED]
+    assert WindowsServiceManager.machine_folder() == folder
+    administrators = [Ace("A", "OICI", "FA", who) for who in WELL_KNOWN.values()]
+    assert windows_scm.access[str(folder)] == [SERVICE_DENIED, *administrators]
+
+
+def test_windows_setup_refuses_a_model_folder_that_has_no_access_list(
+    env, windows_scm, windows_setup, monkeypatch, capsys
+):
+    """The first entry of a list that was not there would shut everyone else out."""
+    monkeypatch.setattr(windows_access_list, "windows_dacl", lambda path: "D:NO_ACCESS_CONTROL")
+    assert run(env, *windows_setup) == 1
+    assert "has no access list" in capsys.readouterr().out
+    assert not any(argv[1] == str(env.root / "model") for argv in windows_scm.commands)
 
 
 def _offer(scm) -> dict | None:
@@ -1768,7 +1797,7 @@ def test_windows_setup_that_stops_halfway_is_still_found_by_an_unpairing(
 ):
     env.root = Path.home() / STATE_REL
     env.peer_id = lambda peer: "a" * 32
-    windows_scm.fail = "/grant:r"
+    windows_scm.fail = "model"
     assert run(env, *windows_setup) == 1
     assert windows_scm.image is not None and not AdvisorState.read(env.root).installed
     windows_scm.fail = None
