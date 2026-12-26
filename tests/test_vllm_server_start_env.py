@@ -6,6 +6,8 @@ Docker runs directly, without the memory-pressure watchdog that only a container
 """
 
 import subprocess
+import time
+from pathlib import Path
 
 import pytest
 
@@ -22,10 +24,14 @@ class _Proc:
     pid = 1234
 
 
-def _start(monkeypatch, cmd, **kwargs):
-    """Runs `start_server` in the background with `cmd` as the launch; returns what it ran."""
-    mgr = VLLMServerManager()
+def _start(monkeypatch, cmd, docker=None, pressure=None, mgr=None, **kwargs):
+    """Runs `start_server` in the background with `cmd` as the launch; returns what it ran.
+
+    `docker` stands in for the Docker client; `pressure` is the kernel's reading, None without PSI.
+    """
+    mgr = mgr or VLLMServerManager()
     runs, popens = [], []
+    docker = docker or (lambda c: subprocess.CompletedProcess(c, 0))
     monkeypatch.setattr(mgr, "is_docker_available", lambda: True)
     monkeypatch.setattr(mgr, "ensure_docker_image", lambda img=DEFAULT_VLLM_IMAGE: True)
     monkeypatch.setattr("dreamference.hardware.download_model", lambda *a, **k: None)
@@ -49,11 +55,11 @@ def _start(monkeypatch, cmd, **kwargs):
     monkeypatch.setattr(mgr, "build_launch_command", lambda **kw: list(cmd))
     monkeypatch.setattr(
         "subprocess.run",
-        lambda c, **k: runs.append((list(c), k)) or subprocess.CompletedProcess(c, 0),
+        lambda c, **k: runs.append((list(c), k)) or docker(list(c)),
     )
     monkeypatch.setattr("subprocess.Popen", lambda c, **k: popens.append((list(c), k)) or _Proc())
     monkeypatch.setattr(mgr.streamer, "start_streaming", lambda stream: None)
-    monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: None)
+    monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: pressure)
     mgr.start_server(model="qwen2.5-coder-32b", background=True, **kwargs)
     return mgr, runs, popens
 
@@ -100,3 +106,82 @@ def test_a_launch_that_is_not_docker_runs_directly_without_the_watchdog(monkeypa
     assert mgr.watchdog is None
     assert not [c for c, _ in runs if c[:2] == ["docker", "run"]]
     assert [c for c, _ in popens] == [["vllm", "serve", "some/model"]]
+
+
+# The memory guard's container: the one that this start made (tracker #3999)
+
+NAME = "dreamference-vllm-8000"
+
+
+class DockerClient:
+    """`docker run` as its client does it: the ID goes to the `--cidfile`, never over an earlier one."""
+
+    def __init__(self):
+        self.made = []
+
+    def __call__(self, argv):
+        out = ""
+        if argv[:2] == ["docker", "run"] and "--cidfile" in argv:
+            record = Path(argv[argv.index("--cidfile") + 1])
+            assert argv.index("--cidfile") < argv.index(DEFAULT_VLLM_IMAGE)
+            if record.exists():
+                return subprocess.CompletedProcess(argv, 125, stderr="container ID file found")
+            self.made.append(f"{len(self.made) + 10:02x}" * 32)
+            record.write_text(self.made[-1])
+        elif "{{.Id}}" in argv:
+            out = "ff" * 32  # Somebody else has the name.
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+
+def _guarded(watchdog):
+    deadline = time.monotonic() + 5
+    while watchdog._container_id is None and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return watchdog._container_id
+
+
+@pytest.mark.parametrize("unit", [False, True], ids=["thread", "unit"])
+def test_the_guard_gets_the_container_that_this_start_made(monkeypatch, unit):
+    """Also at the second start of the same server, whose container is a new one."""
+    from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
+
+    monkeypatch.setattr(PsiGuardUnit, "start", classmethod(lambda cls, name: unit))
+    docker, mgr = DockerClient(), None
+    try:
+        for start in (1, 2):
+            if mgr is not None and mgr.watchdog is not None:
+                mgr.watchdog.stop()
+            launch = ["docker", "run", DEFAULT_VLLM_IMAGE]
+            mgr, _, _ = _start(monkeypatch, launch, docker, (0.0, 0.0), mgr)
+            assert len(docker.made) == start
+            guard = mgr.watchdog
+            if unit:  # Its process starts later, and is given the name alone.
+                assert guard is None and mgr.psi_guard_running
+                guard = psi_watchdog.MemoryPressureWatchdog(NAME)
+                guard._sample(None)
+            assert _guarded(guard) == docker.made[-1]
+    finally:
+        if mgr is not None and mgr.watchdog is not None:
+            mgr.watchdog.stop()
+
+
+def test_an_engine_whose_id_cannot_be_written_down_is_not_started(monkeypatch):
+    """And the old engine still runs: with a guard that knows no container, a load may freeze the host."""
+    folder = Path.home() / ".local/state/ragon/containers"
+    folder.parent.mkdir(parents=True)
+    folder.write_text("in the way")
+    ran = []
+
+    def docker(argv):
+        ran.append(argv[1])
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    with pytest.raises(SystemExit, match="The engine was not started") as refused:
+        _start(monkeypatch, ["docker", "run", DEFAULT_VLLM_IMAGE], docker, (0.0, 0.0))
+    assert str(folder) in str(refused.value)
+    assert "rm" not in ran and "run" not in ran
+
+
+def test_without_a_guard_the_launch_is_as_it_was(monkeypatch):
+    _, runs, _ = _start(monkeypatch, ["docker", "run", DEFAULT_VLLM_IMAGE], DockerClient())
+    _docker_run(runs)  # Exactly the words of the launch: no record without PSI.
