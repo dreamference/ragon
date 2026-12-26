@@ -5691,32 +5691,30 @@ class DreamferenceCLIController:
         if getattr(args, "all", False):
             results = download_all_models(hf_token=config.hf_token, auto_tensorize=auto_t)
             return all(results.values())
-        else:
-            target_model = args.model or config.model
-            if target_model and not ModelMatrixRegistry.is_offered(target_model):
-                print(f"❌ '{target_model}' is not a model Ragon offers.")
-                sys.exit(1)
-            if target_model:
-                # At the registry's pinned commits, the recipe's drafter included: what
-                # `server start` serves, so it fetches nothing more.
-                complete = download_model_with_drafter(
-                    target_model, hf_token=config.hf_token, auto_tensorize=auto_t
-                )
-                if config.draft_model:
-                    # The draft model is fetched even after a failed main model.
-                    complete = (
-                        download_model(
-                            config.draft_model, hf_token=config.hf_token, auto_tensorize=auto_t
-                        )
-                        and complete
+        target_model = args.model or config.model
+        if target_model and not ModelMatrixRegistry.is_offered(target_model):
+            print(f"❌ '{target_model}' is not a model Ragon offers.")
+            sys.exit(1)
+        if target_model:
+            # At the registry's pinned commits, the recipe's drafter included: what
+            # `server start` serves, so it fetches nothing more.
+            complete = download_model_with_drafter(
+                target_model, hf_token=config.hf_token, auto_tensorize=auto_t
+            )
+            if config.draft_model:
+                # The draft model is fetched even after a failed main model.
+                complete = (
+                    download_model(
+                        config.draft_model, hf_token=config.hf_token, auto_tensorize=auto_t
                     )
-                return complete
-            else:
-                print(
-                    "⚠️  No model specified. Use --model <model_name> or initialize config "
-                    "with 'ragon-admin init "
-                    "--model <model_name>'"
+                    and complete
                 )
+            return complete
+        print(
+            "⚠️  No model specified. Use --model <model_name> or initialize config "
+            "with 'ragon-admin init "
+            "--model <model_name>'"
+        )
         return True
 
     @classmethod
