@@ -115,8 +115,9 @@ export function ServerPage({ node, session, transport, openJob }: {
   // The web server refuses `server.start` (nodeCommands.ts): the commands stand here whatever the node offers.
   const startCommand = nodeCommand({ id: "server.start" }, withPort({}));
   const startAction = { id: "server.start", area: "server" as const, label: en.startServer };
-  // A retry names the failed attempt's port itself: the configured one is never filled in for it.
-  const retryStart = start && actions.find(action => action.id === "server.start");
+  // A retry names the failed attempt's port itself, so it needs no port from `status`: the configured one is
+  // never filled in for it.
+  const retryStart = actions.find(action => action.id === "server.start");
 
   return <>
     <section aria-label={en.modelServer}>

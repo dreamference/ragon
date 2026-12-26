@@ -187,6 +187,19 @@ describe("once the web server runs a start", () => {
     expect(button(host, "Restart server").disabled).toBe(true);
   });
 
+  it("offers the retry of a failed start while the node's status, and so its port, cannot be read", async () => {
+    status = undefined;
+    logs = { events: ["start", "die"], failure: "port", failed_port: 8200, failed_settings: {} };
+    await show();
+    expect(recovery()!.textContent).toContain("The last start failed: the port is busy.");
+    expect(button(host, "Stop server").disabled).toBe(true);
+    await press(recovery()!, "Start on port 8201");
+    expect(fake.received).toEqual([]);
+    await confirm();
+    await until(() => expect(opened).toEqual([job]));
+    expect(fake.received).toEqual([{ action: "server.start", inputs: { ...off, port: 8201 } }]);
+  });
+
   it.each([
     ["memory", "the host is short of memory", "Start with a smaller context (32,768 tokens)", { port: 8200, noGate: true, maxContext: 32_768 }],
     ["memory", "the host is short of memory", "Start without the drafter", { port: 8200, noGate: true, noDraft: true }],
