@@ -3301,6 +3301,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           setAdvising(true);
           try {
             const answer = await bridge.advise(args, composeRoot, threadId);
+            // A refusal or an unreachable advisor comes back as a line, not a throw: the question goes back to the composer too.
+            if (!answer.ok) setDraft((current) => current || `/advisor ${args}`);
             return setInfo({ title: desktopText("advisor"), body: answer.ok ? <pre className="info-pre">{answer.text}</pre> : <p>{answer.reason}</p> });
           } finally {
             setAdvising(false);
