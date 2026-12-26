@@ -92,7 +92,9 @@ for count, line in enumerate(sys.stdin):
 """
 SAMPLER = """#!{python}
 import time
-print('"(PDH-CSV 4.0)","adapter","commit","available"', flush=True)
+import csv, sys
+csv.writer(sys.stdout).writerow(["(PDH-CSV 4.0)", *sys.argv[1:4]])
+sys.stdout.flush()
 while True:
     print('"12/25/2026 21:00:00.000","85683.0","97000.0","11000.0"', flush=True)
     time.sleep(0.05)
@@ -138,7 +140,8 @@ def spark(name: str, ids: list[int]) -> dict[str, Any]:
     item, effort = name.split()
     return {
         "prompt_id": item, "effort": effort, "run": {"build": "b"}, "max_new": 2048, "ids": ids, "end": "stop",
-        "prompt_sha256": records.ids_sha256(job(name)["tokens"]), "gaps": [1.0] * len(ids), "digests": ["0" * 16] * len(ids),
+        "prompt_sha256": records.ids_sha256(job(name)["tokens"]),
+        "gaps": [1.0] * len(ids), "digests": ["0" * 16] * len(ids),
         "n_prompt": len(job(name)["tokens"]), "prefill_ms": 1.0, "decode_ms": 2.0,
     }  # fmt: skip
 
@@ -208,7 +211,9 @@ class Kit:
         return {
             "ssh": f"host{stage}", "python": sys.executable, "folder": str(box), "engine": str(box / "engine"),
             "pack": str(box / "pack"), "key": str(box / "key"), "peers": str(box / "peers"), "path": [],
-            "lock": str(box / "lane"), "sampler": [str(self.root / "bin/sampler")],
+            "lock": str(box / "lane"),
+            "sampler": [str(self.root / "bin/sampler"), r"\GPU Adapter Memory(test)\Dedicated Usage",
+                        r"\Memory\Committed Bytes", r"\Memory\Available MBytes"],
         }  # fmt: skip
 
     def write(self, name: str, what: Any) -> None:
