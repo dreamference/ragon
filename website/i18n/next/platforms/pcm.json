@@ -8,7 +8,7 @@
   "platforms.any_heading": "Four node platform dem",
   "platforms.any_note": "64 GB unified memory dey run entry node; 128 GB dey run full node. For Linux and Windows, physical 32 GB machine dem no go gree start and e go show plain message for GiB (use client mode instead). You still fit install Apple M5 Mac wey get 32 GB by hand (install.sh --role node), for one short conversation at a time, and e dey start with small-memory warning, unless macOS no report di memory size or even one short session no fit enter di memory wey dey free. AMD and Apple silicon node dem dey serve text and code only and dem dey refuse picture request.",
   "platforms.type0": "NVIDIA DGX Spark (128 GB unified memory wey dey, Linux, text and picture input)",
-  "platforms.type1": "Apple silicon Mac (M5 Max and M5 Pro, 64 GB abi 128 GB, macOS 27.2+)",
+  "platforms.type1": "Apple silicon Mac (M3 abi one wey new pass, with 48 GB abi more; full speed for M5; macOS 27.2+)",
   "platforms.type2": "Windows 11 for AMD Ryzen AI Max (Strix Halo, 64 GB abi 128 GB)",
   "platforms.type3": "Linux for AMD Ryzen AI Max (Strix Halo, 64 GB abi 128 GB, Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark and machines wey fit work with am",

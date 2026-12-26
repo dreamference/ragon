@@ -566,7 +566,7 @@ ragon</code></pre>
 </ul>
 <div class="hardware-list"><h3>चार नोड प्लॅटफॉर्म</h3><p>64 GB एकत्रित मेमरी एंट्री नोड चालवते; 128 GB पूर्ण नोड चालवते. Linux आणि Windows वर प्रत्यक्ष 32 GB मशीन सुरू होतानाच GiB मधील स्पष्ट संदेशासह नाकारली जातात (क्लायंट मोड वापरा). 32 GB चा Apple M5 Mac तरीही हाताने इन्स्टॉल करता येतो (install.sh --role node), एका वेळी एका छोट्या संभाषणासाठी, आणि कमी-मेमरीच्या इशाऱ्यासह सुरू होतो; मात्र macOS ने मेमरीचा आकार न सांगितल्यास किंवा एक छोटे सत्रही उपलब्ध मेमरीत न बसल्यास तो सुरू होत नाही. AMD आणि Apple silicon नोड फक्त मजकूर व कोड देतात आणि चित्र विनंत्या नाकारतात.</p><ul>
 <li>NVIDIA DGX Spark (128 GB एकत्रित मेमरी, Linux, मजकूर व चित्र इनपुट)</li>
-<li>Apple silicon Mac (M5 Max व M5 Pro, 64 GB किंवा 128 GB, macOS 27.2+)</li>
+<li>Apple silicon Mac (M3 किंवा नवीन, 48 GB किंवा अधिक; M5 वर पूर्ण वेग; macOS 27.2+)</li>
 <li>AMD Ryzen AI Max वरील Windows 11 (Strix Halo, 64 GB किंवा 128 GB)</li>
 <li>AMD Ryzen AI Max वरील Linux (Strix Halo, 64 GB किंवा 128 GB, Ubuntu 24.04)</li>
 </ul></div>
@@ -611,7 +611,7 @@ ragon</code></pre>
 <section id="faq">
 <h2>वारंवार विचारले जाणारे प्रश्न</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>मला DGX Spark लागतो का?</summary><p>DGX Spark मॉडेल चालवतो. Ragon AMD Ryzen AI Max सह Linux (64 GB किंवा 128 GB) वरही मॉडेल चालवतो; 32 GB मशीन GiB संदेशासह नाकारली जातात. Apple silicon Mac (M5 Max व M5 Pro, 64 GB किंवा 128 GB) आणि AMD Ryzen AI Max सह Windows 11 (Strix Halo, 64 GB किंवा 128 GB) समर्थित आहेत. कोणताही Linux, macOS किंवा Windows 11 संगणक क्लायंट म्हणून जोडू शकतो (Windows <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">PowerShell इन्स्टॉल स्क्रिप्ट</a> वापरतो).</p></details>
+<details class="faq-item"><summary>मला DGX Spark लागतो का?</summary><p>DGX Spark मॉडेल चालवतो. Ragon AMD Ryzen AI Max सह Linux (64 GB किंवा 128 GB) वरही मॉडेल चालवतो; 32 GB मशीन GiB संदेशासह नाकारली जातात. Apple silicon Mac (M3 किंवा नवीन, 48 GB किंवा अधिक; M5 वर पूर्ण वेग) आणि AMD Ryzen AI Max सह Windows 11 (Strix Halo, 64 GB किंवा 128 GB) समर्थित आहेत. कोणताही Linux, macOS किंवा Windows 11 संगणक क्लायंट म्हणून जोडू शकतो (Windows <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">PowerShell इन्स्टॉल स्क्रिप्ट</a> वापरतो).</p></details>
 <details class="faq-item"><summary>खरोखर काहीच खर्च होत नाही का?</summary><p>प्रोग्रामसाठी किंवा मॉडेलसाठी काहीच नाही. Ragon AGPL अंतर्गत खुल्या स्रोताचा आहे (<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">GitHub वर LICENSE वाचा</a>), आणि मॉडेलची वजने वापरण्यास मोफत आहेत. तुम्ही मशीन आणि तिची वापरलेली वीज यासाठी पैसे देता.</p></details>
 <details class="faq-item"><summary>मशीनशिवाय मला आणखी काय लागेल?</summary><p>DGX Spark वर: DGX OS 7 किंवा Ubuntu 24.04, NVIDIA Container Toolkit सह Docker, Python 3 आणि Git. AMD Ryzen AI Max असलेल्या Linux वर फर्मवेअर GPU मेमरी कार्व्ह-आउटसह Ubuntu 24.04 व Docker. Apple silicon Mac वर macOS 27.2 किंवा पुढील; AMD Ryzen AI Max असलेल्या Windows 11 वर PowerShell (Docker गरजेचा नाही). <code>ragon-admin host check</code> काय कमी आहे ते सांगते.</p></details>
 <details class="faq-item"><summary>काहीही इंटरनेटवर जाते का?</summary><p>फक्त तेच जे तुम्ही किंवा सहाय्यक मागतात: तुमच्या मशीनवर चालणाऱ्या खाजगी शोध सेवेद्वारे वेब शोध, आणि पहिल्या वापरावरील डाउनलोड. <code>/airgapped on</code> सह, सँडबॉक्समध्ये चालणाऱ्या एजंटच्या कमांडना नेटवर्क मिळत नाही आणि वेब शोध व पेज आणणे बंद असते. यामुळे सर्व काही बंद होत नाही: <a href="https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions">एअर गॅप कशावर लागू होत नाही ते पाहा</a>.</p></details>
