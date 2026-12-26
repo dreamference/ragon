@@ -24,6 +24,14 @@ const NOT_LOOKED_UP: Readonly<Record<string, readonly string[]>> = {
   "a kind of stored file, not the action": ["logs"],
 };
 
+/** An exemption for these holds in the files named here and nowhere else, so a new use of one is looked at. */
+const ONLY_IN: Readonly<Record<string, readonly string[]>> = {
+  status: ["DashboardPage.tsx", "KeysPage.tsx", "ServerPage.tsx", "auditSource.ts", "dashboardController.ts",
+    "tagActions.ts"],
+  "second-step.enrol": ["firstRun.ts"],
+  "second-step.confirm": ["firstRun.ts"],
+};
+
 it("the real transport lists every action an Admin page looks up", async () => {
   const actions = POLICY.adminActions.actions;
   // The node offers everything the released catalogue has, and has the sources the Developer page asks for.
@@ -36,6 +44,13 @@ it("the real transport lists every action an Admin page looks up", async () => {
   const named = Object.keys(actions).filter(id => Object.values(sources).some(text => text.includes(`"${id}"`)));
   expect(named).toContain("backup.now");
   expect(named.filter(id => !listed.has(id)).sort()).toEqual(Object.values(NOT_LOOKED_UP).flat().sort());
+  for (const [id, files] of Object.entries(ONLY_IN)) {
+    const using = Object.entries(sources)
+      // A `role` of "status" is the page's own word, not the action.
+      .filter(([, text]) => text.replace(/\brole(=\{[^}]*\}|="status"|: [^,}]*"status")/g, "").includes(`"${id}"`))
+      .map(([path]) => path.split("/").pop());
+    expect(using.sort(), id).toEqual(files);
+  }
   // Only the primary runs a fleet action.
   expect(listed.has("fleet.run")).toBe(true);
   expect(transport.catalogue("n2").some(action => action.id === "fleet.run")).toBe(false);
