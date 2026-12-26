@@ -37,8 +37,9 @@ SERVED_CANNOT: Final[str] = (
 NO_TERMINAL: Final[str] = "an account's password has to be checked first, at a terminal."
 NO_JSON: Final[object] = object()  # what `_json` answers for no file or no JSON; `null` is JSON
 MAX_DEPTH: Final[int] = 64  # serde_json, `ragon web`'s reader, gives up at 128
+MAX_BITS: Final[int] = 64  # it reads a longer whole number as a float, or not at all
 # A node's id, a host name or an address: nothing in it means anything in a JSON pointer.
-PLAIN_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._:-]+")
+PLAIN_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._:%-]+")
 SURROGATE: Final[re.Pattern[str]] = re.compile("[\ud800-\udfff]")
 UNREADABLE: Final[str] = "the node's accounts cannot be read, so nobody may be able to sign in."
 
@@ -69,6 +70,8 @@ class PublicWebAccounts:
             return depth < MAX_DEPTH and all(cls._plain(item, depth + 1) for item in inner)
         if isinstance(value, str):
             return SURROGATE.search(value) is None
+        if isinstance(value, int):
+            return value.bit_length() <= MAX_BITS
         return not isinstance(value, float) or math.isfinite(value)
 
     @classmethod
