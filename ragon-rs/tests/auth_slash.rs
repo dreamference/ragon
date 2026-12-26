@@ -96,6 +96,24 @@ fn the_password_is_sent_byte_for_byte() {
 }
 
 #[test]
+fn a_command_line_is_taken_as_typed_or_not_at_all() {
+    let typed = |cmd: &str, composer: &str, prepared: &str| slash::as_typed(cmd, composer, prepared.to_string());
+    // Codex hands over the arguments with both ends cut; the composer still has them.
+    assert_eq!(typed("users", "/users remove bob  pw ", "remove bob  pw"), " remove bob  pw ");
+    assert_eq!(asked("users", &typed("users", "/users remove bob  pw ", "remove bob  pw"), None), named("remove", "bob", " pw "));
+    assert_eq!(typed("password", "/password old new", "old new"), " old new");
+    // A queued line has left the composer, a long paste stands in it as a placeholder.
+    for (cmd, args) in [("users", "remove bob pw"), ("password", "old new")] {
+        for composer in ["".into(), "something else".into(), format!("/{cmd} [Pasted Content 2000 chars]"), format!("/{cmd} {args} more")] {
+            let Plan::Say(said) = slash::plan(cmd, &typed(cmd, &composer, args), Some("ann")) else { panic!("sent with {composer:?}") };
+            assert!(said[0].starts_with(&format!("/{cmd} was not sent")), "{said:?}");
+        }
+    }
+    // The commands without a password keep what Codex prepared.
+    assert_eq!(typed("apikey", "", "new laptop"), "new laptop");
+}
+
+#[test]
 fn a_new_password_is_never_sent_changed() {
     assert_eq!(asked("password", " old new", None).2, Some(serde_json::json!({"current": "old", "new": "new"})));
     // Which blank belongs to which password cannot be told, so nothing is guessed.

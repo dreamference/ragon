@@ -546,7 +546,7 @@ def test_another_way_out_of_a_suspension_keeps_the_limit(rig, way, after, ticked
 
 
 @pytest.mark.parametrize(
-    ("removed", "restored", "back"), [(1, 29, 1), (1, 30, 1), (1, 31, 0), (31, 32, 0)]
+    ("removed", "restored", "back"), [(1, 29, 1), (1, 30, 1), (2, 31, 0), (31, 32, 0)]
 )
 def test_a_removal_and_a_restore_do_not_revive_an_overdue_binding(rig, removed, restored, back):
     suspended(rig)
