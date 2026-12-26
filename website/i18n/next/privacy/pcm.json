@@ -1,6 +1,6 @@
 {
   "privacy.title": "Your privacy | Ragon",
-  "privacy.description": "Wetin Ragon dey send (notin) and wetin Ragon website dey set.",
+  "privacy.description": "Wetin Ragon dey send and wetin e no dey send, and wetin Ragon website dey set.",
   "privacy.home": "Front page",
   "privacy.heading": "Your privacy",
   "privacy.intro": "Two different things: di program wey dey run for your machine, and dis website.",
@@ -13,7 +13,7 @@
   "privacy.entity_label": "Na dem dey responsible:",
   "privacy.entity": "The Ragon project",
   "privacy.sent_heading": "Wetin Ragon no dey send",
-  "privacy.sent": "Ragon, di program wey dey your machine, no dey send telemetry, analytics or crash report to us or to anybody. Wetin e dey send, like model request, search, download and update, dem list am for <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when\">wetin dey reach network, and when</a>. For Linux and Windows, <code>ragon audit egress</code> dey check am; Mac node no get dis kain audit.",
+  "privacy.sent": "Ragon, di program wey dey your machine, no dey send telemetry, analytics or crash report to us or to anybody. Wetin e dey send, like model request, search, download and update, dem list am for <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when\">wetin dey reach network, and when</a>. To check one agent session, <code>ragon-admin audit egress</code> for Linux and <code>ragon audit egress</code> for Windows dey trace am and talk wetin e dey contact; di list for up cover pass dis kain session. Mac node no get dis kain audit.",
   "privacy.set_heading": "Wetin dis website dey set",
   "privacy.set_intro": "Di website no be di program. Dem plan to set advert cookies from two networks for every page of di website (front page, docs and blog), so dem fit show visitors Ragon adverts later. Dem dey collect audiences before any advert start to run.",
   "privacy.set_reddit": "Reddit advert: di cookies _rdt_uuid and _rdt_cid, from Reddit advert pixel (as di network list am, about 90 days). Reddit dey receive di page address and one visitor identifier.",

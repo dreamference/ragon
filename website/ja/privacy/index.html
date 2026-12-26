@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>プライバシー | Ragon</title>
-<meta name="description" content="Ragon が送信するもの（何もなし）と、Ragon の Web サイトが設定するもの。">
+<meta name="description" content="Ragon が送信するものと送信しないもの、および Ragon の Web サイトが設定するもの。">
 <link rel="canonical" href="https://ragon.dreamference.ai/ja/privacy/">
 <link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/en/privacy/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/privacy/">
@@ -39,7 +39,7 @@
 <h1>プライバシー</h1>
 <p>2 つの別のものです。お使いのマシンで動くプログラムと、この Web サイトです。</p>
 <h2 id="ragon">Ragon が送信しないもの</h2>
-<p>お使いのマシン上のプログラムである Ragon は、テレメトリ、アナリティクス、クラッシュレポートを当社にも他の誰にも送信しません。モデルへのリクエスト、検索、ダウンロード、更新など、実際に送信されるものは<a href="https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when">ネットワークに届くもの、とそのタイミング</a>に一覧があります。Linux と Windows では <code>ragon audit egress</code> で確認できます。Mac ノードにはこの監査はありません。</p>
+<p>お使いのマシン上のプログラムである Ragon は、テレメトリ、アナリティクス、クラッシュレポートを当社にも他の誰にも送信しません。モデルへのリクエスト、検索、ダウンロード、更新など、実際に送信されるものは<a href="https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when">ネットワークに届くもの、とそのタイミング</a>に一覧があります。エージェントのセッションは、Linux では <code>ragon-admin audit egress</code>、Windows では <code>ragon audit egress</code> で追跡して、接続先を確認できます。上の一覧には、そうしたセッション以外の通信も含まれます。Mac ノードにはこの監査はありません。</p>
 <h2 id="website">この Web サイトが設定するもの</h2>
 <p>Web サイトはプログラムではありません。サイトのすべてのページ（トップページ、ドキュメント、ブログ）で、2 つのネットワークの広告 Cookie を設定する予定です。後で訪問者に Ragon の広告を表示できるようにするためです。オーディエンスは、広告が配信される前に収集されます。</p>
 <ul>
@@ -58,6 +58,6 @@
 <h3>このウェブサイトの責任者</h3>
 <p>責任者: <span>The Ragon project</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon は何も送信しません</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon はテレメトリ、アナリティクス、クラッシュレポートを送信しません</a></p></footer>
 </body>
 </html>

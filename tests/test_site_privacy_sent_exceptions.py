@@ -16,7 +16,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SECTION = ROOT / "website" / "i18n" / "next" / "privacy"
 LANGS = sorted(p.stem for p in SECTION.glob("*.json"))
-LIST_LINK = "https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when"
+LIST_LINK = (
+    "https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when"
+)
 
 
 def _sent(lang: str) -> str:
@@ -64,18 +66,34 @@ def test_the_english_heading_does_not_promise_nothing() -> None:
 
 # Each language's word for "nothing" as the blanket sentences used it.
 NOTHING = {
-    "ar": "لا شيء|لا يرسل شيئ", "bn": "কিছুই", "de": "nichts", "en": "nothing", "es": "nada",
-    "fr": "rien", "ha": "komai", "hi": "कुछ नहीं", "id": "tidak ada|apa pun", "ja": "何も",
-    "mr": "काहीही", "pcm": "notin|anything", "pt": "nada", "ru": "ничего", "sw": "hakuna|chochote",
-    "te": "ఏమీ", "tr": "hiçbir", "ur": "کچھ نہیں", "vi": "không gì|gì cả", "zh": "没有|任何",
+    "ar": "لا شيء|لا يرسل شيئ",
+    "bn": "কিছুই",
+    "de": "nichts",
+    "en": "nothing",
+    "es": "nada",
+    "fr": "rien",
+    "ha": "komai",
+    "hi": "कुछ नहीं",
+    "id": "tidak ada|apa pun",
+    "ja": "何も",
+    "mr": "काहीही",
+    "pcm": "notin|anything",
+    "pt": "nada",
+    "ru": "ничего",
+    "sw": "hakuna|chochote",
+    "te": "ఏమీ",
+    "tr": "hiçbir",
+    "ur": "کچھ نہیں",
+    "vi": "không gì|gì cả",
+    "zh": "没有|任何",
 }
 
 
 @pytest.mark.parametrize("lang", LANGS)
 def test_neither_the_description_nor_the_footer_promises_nothing(lang: str) -> None:
-    footer = json.loads(
-        (SECTION.parent / "footer" / f"{lang}.json").read_text(encoding="utf-8")
-    )["footer.trust"]
+    footer = json.loads((SECTION.parent / "footer" / f"{lang}.json").read_text(encoding="utf-8"))[
+        "footer.trust"
+    ]
     description = json.loads((SECTION / f"{lang}.json").read_text(encoding="utf-8"))[
         "privacy.description"
     ]

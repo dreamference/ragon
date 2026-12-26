@@ -6,7 +6,7 @@
   "platforms.tile_mac": "Cliente Mac · nó Mac",
   "platforms.tile_windows": "Cliente Windows 11 · nó AMD",
   "platforms.any_heading": "Quatro plataformas de nó",
-  "platforms.any_note": "64 GB de memória unificada correm um nó de entrada; 128 GB correm um nó completo. No Linux e no Windows, máquinas físicas de 32 GB são recusadas no arranque com mensagem clara em GiB (use o modo cliente). Um Mac Apple M5 de 32 GB arranca com um aviso de pouca memória. Os nós AMD e Apple silicon servem apenas texto e código e recusam pedidos de imagem.",
+  "platforms.any_note": "64 GB de memória unificada correm um nó de entrada; 128 GB correm um nó completo. No Linux e no Windows, máquinas físicas de 32 GB são recusadas no arranque com mensagem clara em GiB (use o modo cliente). Um Mac Apple M5 de 32 GB ainda pode ser instalado à mão (install.sh --role node), para uma conversa curta de cada vez, e arranca com um aviso de pouca memória, a menos que o macOS não indique o tamanho da memória ou nem uma só sessão curta caiba na memória disponível. Os nós AMD e Apple silicon servem apenas texto e código e recusam pedidos de imagem.",
   "platforms.type0": "NVIDIA DGX Spark (128 GB de memória unificada, Linux, texto e imagem)",
   "platforms.type1": "Mac Apple silicon (M5 Max e M5 Pro, 64 GB ou 128 GB, macOS 27.2+)",
   "platforms.type2": "Windows 11 em AMD Ryzen AI Max (Strix Halo, 64 GB ou 128 GB)",

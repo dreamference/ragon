@@ -213,7 +213,7 @@ Read the docs: [ragon.dreamference.ai](https://ragon.dreamference.ai/docs/)
 
 ### Four node platforms
 
-64 GB unified memory runs an entry node; 128 GB runs a full node. Physical 32 GB machines are refused at start with a plain message in GiB (use client mode instead). AMD and Apple silicon nodes serve text and code only and refuse image requests.
+64 GB unified memory runs an entry node; 128 GB runs a full node. On Linux and Windows, physical 32 GB machines are refused at start with a plain message in GiB (use client mode instead). An Apple M5 Mac with 32 GB can still be installed by hand (install.sh --role node), for one short conversation at a time, and starts with a small-memory warning, unless macOS reports no memory size or not even one short session fits in the available memory. AMD and Apple silicon nodes serve text and code only and refuse image requests.
 
 - NVIDIA DGX Spark (128 GB unified memory, Linux, text and image input)
 - Apple silicon Mac (M5 Max and M5 Pro, 64 GB or 128 GB, macOS 27.2+)
@@ -385,7 +385,7 @@ The company papers: [support terms](https://dreamference.ai/legal/support-terms/
 
 Ragon by Dreamference: private AI that runs on your own hardware.
 
-[Ragon sends nothing](https://ragon.dreamference.ai/en/privacy/)
+[Ragon sends no telemetry, analytics or crash reports](https://ragon.dreamference.ai/en/privacy/)
 
 Open source under the GNU AGPL v3. NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation; other names are trademarks of their owners. Ragon and Dreamference are not connected with them. Maker logo sources and trademark notices: [NOTICE](website/assets/brands/NOTICE.md).
 

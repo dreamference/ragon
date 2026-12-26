@@ -1,6 +1,6 @@
 {
   "privacy.title": "Quyền riêng tư | Ragon",
-  "privacy.description": "Những gì Ragon gửi (không gì cả) và những gì trang web Ragon thiết lập.",
+  "privacy.description": "Những gì Ragon gửi và không gửi, và những gì trang web Ragon thiết lập.",
   "privacy.home": "Trang chủ",
   "privacy.heading": "Quyền riêng tư",
   "privacy.intro": "Hai việc khác nhau: chương trình chạy trên máy của bạn và trang web này.",
@@ -13,7 +13,7 @@
   "privacy.entity_label": "Chịu trách nhiệm:",
   "privacy.entity": "The Ragon project",
   "privacy.sent_heading": "Ragon không gửi gì",
-  "privacy.sent": "Ragon, chương trình trên máy của bạn, không gửi telemetry, số liệu phân tích hay báo cáo lỗi cho chúng tôi hay bất kỳ ai khác. Những gì nó có gửi, như yêu cầu tới mô hình, tìm kiếm, tải xuống và cập nhật, được liệt kê trong <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when\">những gì ra mạng, và khi nào</a>. Trên Linux và Windows, <code>ragon audit egress</code> kiểm tra điều đó; nút Mac không có bước kiểm tra này.",
+  "privacy.sent": "Ragon, chương trình trên máy của bạn, không gửi telemetry, số liệu phân tích hay báo cáo lỗi cho chúng tôi hay bất kỳ ai khác. Những gì nó có gửi, như yêu cầu tới mô hình, tìm kiếm, tải xuống và cập nhật, được liệt kê trong <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when\">những gì ra mạng, và khi nào</a>. Để kiểm tra một phiên của tác tử, <code>ragon-admin audit egress</code> trên Linux và <code>ragon audit egress</code> trên Windows theo dõi phiên đó và báo nó liên lạc tới đâu; danh sách ở trên bao gồm nhiều hơn một phiên như vậy. Nút Mac không có bước kiểm tra này.",
   "privacy.set_heading": "Trang web này thiết lập gì",
   "privacy.set_intro": "Trang web không phải là chương trình. Dự kiến nó sẽ đặt cookie quảng cáo của hai mạng trên mọi trang của trang web (trang chủ, tài liệu và blog), để sau này có thể hiển thị quảng cáo Ragon cho khách truy cập. Tệp đối tượng được thu thập trước khi bất kỳ quảng cáo nào chạy.",
   "privacy.set_reddit": "Quảng cáo Reddit: các cookie _rdt_uuid và _rdt_cid, từ điểm ảnh quảng cáo của Reddit (theo mạng này, khoảng 90 ngày). Reddit nhận địa chỉ trang và một mã định danh khách truy cập.",

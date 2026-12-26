@@ -564,7 +564,7 @@ ragon</code></pre>
 <a class="platform-install" href="/docs/get-started/installation/#install-windows">Installer</a>
 </li>
 </ul>
-<div class="hardware-list"><h3>Quatre plateformes de nœud</h3><p>64 GB de mémoire unifiée font tourner un nœud d'entrée ; 128 GB font tourner un nœud complet. Sous Linux et Windows, les machines dotées de 32 GB physiques sont refusées au démarrage avec un message clair en GiB (utilisez le mode client). Un Mac Apple M5 de 32 GB démarre avec un avertissement de mémoire réduite. Les nœuds AMD et Apple silicon traitent uniquement texte et code et refusent les images.</p><ul>
+<div class="hardware-list"><h3>Quatre plateformes de nœud</h3><p>64 GB de mémoire unifiée font tourner un nœud d'entrée ; 128 GB font tourner un nœud complet. Sous Linux et Windows, les machines dotées de 32 GB physiques sont refusées au démarrage avec un message clair en GiB (utilisez le mode client). Un Mac Apple M5 de 32 GB peut tout de même être installé à la main (install.sh --role node), pour une seule conversation courte à la fois, et démarre avec un avertissement de mémoire réduite, sauf si macOS n'indique pas la taille de la mémoire ou si même une seule session courte ne tient pas dans la mémoire disponible. Les nœuds AMD et Apple silicon traitent uniquement texte et code et refusent les images.</p><ul>
 <li>NVIDIA DGX Spark (128 GB de mémoire unifiée, Linux, texte et images)</li>
 <li>Mac Apple silicon (M5 Max et M5 Pro, 64 GB ou 128 GB, macOS 27.2+)</li>
 <li>Windows 11 sur AMD Ryzen AI Max (Strix Halo, 64 GB ou 128 GB)</li>
@@ -776,7 +776,7 @@ ragon</code></pre>
 </ul></div>
 </nav>
 </div>
-<p class="footer-trust"><a href="/en/privacy/">Ragon n'envoie rien</a></p>
+<p class="footer-trust"><a href="/en/privacy/">Ragon n'envoie ni télémétrie, ni analyses, ni rapports de plantage</a></p>
 <p class="footer-trademark">Open source sous GNU AGPL v3. NVIDIA, DGX et DGX Spark sont des marques de NVIDIA Corporation ; les autres noms sont des marques de leurs titulaires. Ragon et Dreamference ne sont pas liés à elles.</p>
 </footer>
 </body>
