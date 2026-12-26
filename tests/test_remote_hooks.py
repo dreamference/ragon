@@ -954,7 +954,7 @@ def test_the_rollback_of_a_rerun_preserves_the_listeners_unknown_fields(setup_wo
     assert RemoteHooks.on() == 0
     switch = RemoteSettings.path("hooks.json")
     opened = json.loads(switch.read_text(encoding="utf-8"))
-    switch.write_text(json.dumps({**opened, **LATER}), encoding="utf-8")
+    switch.write_bytes(_raw({**opened, **LATER}))
     monkeypatch.setattr(
         RemoteTunnel, "install", classmethod(lambda cls, dns_name, hooks=False: not hooks)
     )
@@ -1032,6 +1032,7 @@ def test_setup_reads_a_literal_utf_8_record_whatever_the_locale(world):
     path.write_bytes(_raw({"dns_name": BOX, **LATER}))
     code = "from dreamference.remote.remote_settings import RemoteSettings as S\nS.write(S.read())"
     ascii_locale = {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+    ascii_locale["PYTHONPATH"] = str(Path(remote_settings.__file__).parents[2])  # this checkout
     subprocess.run([sys.executable, "-c", code], check=True, env={**os.environ, **ascii_locale})
     assert json.loads(path.read_bytes()) == {"dns_name": BOX, **LATER}
 
