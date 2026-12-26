@@ -87,17 +87,20 @@ async function evaluate(expression, frame) {
   return value.result.value;
 }
 
-async function findPanel() {
+async function findFrame(mark, name) {
   const end = Date.now() + 15000;
   while (Date.now() < end) {
     for (const frame of contexts.values()) {
-      if (await evaluate(`window.ragonWindowType === "ide" && Boolean(document.getElementById("root"))`, frame)
-        .catch(() => false)) return frame;
+      if (await evaluate(mark, frame).catch(() => false)) return frame;
     }
     await pause(80);
   }
-  throw new Error("the Ragon production webview did not load");
+  throw new Error(`${name} did not load`);
 }
+
+const findPanel = () => findFrame(`window.ragonWindowType === "ide" && Boolean(document.getElementById("root"))`, "the Ragon production webview");
+/** The editor's own window: its title bars, tabs and lists. */
+const findWorkbench = () => findFrame(`Boolean(document.querySelector(".monaco-workbench .editor-group-container"))`, "the editor's window");
 
 const ready = (async () => {
   await connect();
@@ -106,11 +109,11 @@ const ready = (async () => {
   panel = await findPanel();
 })();
 
-process.on("message", async ({ id, expression }) => {
+process.on("message", async ({ id, expression, workbench }) => {
   try {
     await ready;
     if (expression === "troubles") return process.send({ id, value: troubles });
-    const value = await evaluate(expression, panel);
+    const value = await evaluate(expression, workbench ? await findWorkbench() : panel);
     process.send({ id, value });
   } catch (error) {
     process.send({ id, error: String(error) });
