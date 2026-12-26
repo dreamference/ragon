@@ -224,7 +224,8 @@ def test_a_waiting_nodes_status_does_not_put_its_web_ui_on_the_network(monkeypat
     status = NodeAdvertiser.status()
     assert "accepts no client" in status
     assert "the local network, after signing in" not in status
-    assert "Web UI (ragon web, port 3100): this machine only" in status
+    assert "Web UI (ragon web, port 3100): none while the node waits to be paired" in status
+    assert "this machine only" not in status
 
 
 @pytest.fixture
