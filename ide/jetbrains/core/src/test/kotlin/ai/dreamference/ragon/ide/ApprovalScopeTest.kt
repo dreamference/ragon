@@ -33,6 +33,8 @@ class ApprovalScopeTest {
                 override fun isSymlink(path: String) = false
             },
         )
+        // The server says where a thread works when it starts.
+        init { c.handleServerMessage(mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to "th", "cwd" to "/work/p")))) }
 
         fun ask(method: String, extra: Map<String, Any?>): PendingApproval {
             val ids = mapOf("threadId" to "th", "turnId" to "t1", "itemId" to "i1", "startedAtMs" to 1)

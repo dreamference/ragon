@@ -73,6 +73,11 @@ class DiffToolbarTest {
             waitFor(mark) { service.approvals?.lastThread == mark }
         }
 
+        val base = project.basePath!!
+
+        /** The server says where the thread works. */
+        fun worksIn(folder: Any?) = mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to "t1", "cwd" to folder)))
+
         fun changes(vararg paths: String) = mapOf("method" to "item/started", "params" to ids + ("item" to
             mapOf("type" to "fileChange", "id" to "i1", "status" to "inProgress", "changes" to paths.map(::change))))
 
@@ -89,7 +94,8 @@ class DiffToolbarTest {
         }
     }
 
-    private fun inTheIde(test: Ide.() -> Unit) {
+    /** `folder`: whether the server has said that the thread works in the project, as it does when a thread starts. */
+    private fun inTheIde(folder: Boolean = true, test: Ide.() -> Unit) {
         if (SystemInfo.isWindows) throw SkipException("the stand-in bridge is a shell script")
         TestApplicationManager.getInstance()
         val app = ApplicationManager.getApplication()
@@ -122,6 +128,7 @@ class DiffToolbarTest {
             val ide = Ide(project, dir, windows)
             ide.service.ensureStarted()
             waitFor("the session: ${ide.service.state}") { ide.service.approvals != null && File(dir, "sent").exists() }
+            if (folder) ide.server(ide.worksIn(ide.base))
             ide.test()
         } finally {
             settings.executable = ""
@@ -210,15 +217,13 @@ class DiffToolbarTest {
 
     @Test fun acceptGoesOffInAWindowWhoseFileIsAnotherOneNow() = inTheIde {
         for (folder in listOf("one", "two")) File(project.basePath!!, "$folder/a.txt").apply { parentFile.mkdirs() }.writeText("a\nb\n")
-        fun worksIn(folder: String) = mapOf("method" to "thread/started", "params" to
-            mapOf("thread" to mapOf("id" to "t1", "cwd" to "${project.basePath}/$folder")))
         fun moves(from: String, to: String) = mapOf("method" to "item/started", "params" to ids + ("item" to mapOf("type" to "fileChange", "id" to "i1",
             "status" to "inProgress", "changes" to listOf(change(from) + ("kind" to mapOf("type" to "update", "move_path" to to))))))
         for ((name, list) in listOf("the file" to changes("a.txt"), "only the new name" to moves("${project.basePath}/one/a.txt", "b.txt"))) {
-            server(resolved, worksIn("one"), list, asks())
+            server(resolved, worksIn("$base/one"), list, asks())
             val old = open().single()
             assertTrue(enabled(action(old, "accept")), name)
-            server(worksIn("two"))
+            server(worksIn("$base/two"))
             assertFalse(enabled(action(old, "accept")), name)
             for (key in listOf("accept", "decline")) press(action(old, key))
         }
@@ -229,24 +234,8 @@ class DiffToolbarTest {
         assertEquals(Json.stringify(listOf(answer("accept"))), Json.stringify(sent()))
     }
 
-    /** News that leaves the text of the window as it is and takes away what an approval needs. */
-    @Test fun acceptGoesOffInAWindowWhoseFactsCannotBeRead() = inTheIde {
-        val base = project.basePath!!
-        fun thread(cwd: Any?) = mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to "t1", "cwd" to cwd)))
-        fun settings(cwd: Any?) = mapOf("method" to "thread/settings/updated", "params" to mapOf("threadId" to "t1", "threadSettings" to mapOf("cwd" to cwd)))
-        fun item(vararg other: Pair<String, Any?>): Map<String, Any?> {
-            val started = changes("a.txt")
-            val item = Json.asObject(Json.asObject(started["params"])!!["item"])!! + other
-            return started + ("params" to ids + ("item" to item))
-        }
-        val news = listOf(
-            "a folder outside the project" to thread("/elsewhere"), "a folder that is no text" to thread(7),
-            "a folder outside the project, settings" to settings("/elsewhere"), "no folder, settings" to settings(null),
-            "a state that is not known" to item("status" to "applied"), "no state" to item("status" to null),
-            "failed" to item("status" to "failed"), "declined" to item("status" to "declined"),
-            "another kind" to item("type" to "agentMessage"), "no kind" to item("type" to null),
-            "the end of the turn" to mapOf("method" to "turn/completed", "params" to mapOf("threadId" to "t1", "turn" to mapOf("id" to "u1"))),
-        )
+    /** News that leaves the text of the window as it is and takes away what an approval needs: its windows send nothing. */
+    private fun Ide.takesAcceptAway(news: List<Pair<String, Map<String, Any?>>>) {
         for ((n, case) in news.withIndex()) {
             val (name, message) = case
             // An item of its own: one that ended does not begin again.
@@ -256,7 +245,7 @@ class DiffToolbarTest {
                 return m + ("params" to params + (if ("itemId" in params) mapOf("itemId" to "i$n") else emptyMap()) +
                     (if (item != null) mapOf("item" to item + ("id" to "i$n")) else emptyMap()))
             }
-            server(thread(base), own(changes("a.txt")), own(asks()))
+            server(worksIn(base), own(changes("a.txt")), own(asks()))
             val old = open("i$n").single()
             assertTrue(enabled(action(old, "accept")), name)
             server(own(message))
@@ -264,13 +253,49 @@ class DiffToolbarTest {
             press(action(old, "accept"))
             assertTrue(openable("i$n").none { Messages.text("accept") in labels(it) }, "$name, a window opened now")
         }
-        // Good again with a folder that can be read, and what was sent is only this.
-        server(thread("/elsewhere"), changes("a.txt"), asks() + ("id" to 8), settings(base))
+    }
+
+    /** The request 8 can be accepted in a window opened now, and its answer is all that was ever sent. */
+    private fun Ide.onlyTheLastIsAccepted() {
         val now = action(open().single(), "accept")
         assertTrue(enabled(now))
         press(now)
         waitFor("the answer") { sent().isNotEmpty() }
         assertEquals(Json.stringify(listOf(answer("accept") + ("id" to 8L))), Json.stringify(sent()))
+    }
+
+    @Test fun acceptGoesOffInAWindowWhoseFolderCannotBeRead() = inTheIde {
+        fun settings(cwd: Any?) = mapOf("method" to "thread/settings/updated", "params" to mapOf("threadId" to "t1", "threadSettings" to mapOf("cwd" to cwd)))
+        takesAcceptAway(listOf(
+            "a folder outside the project" to worksIn("/elsewhere"), "a folder that is no text" to worksIn(7),
+            "a folder outside the project, settings" to settings("/elsewhere"), "no folder, settings" to settings(null),
+        ))
+        // Good again with a folder that can be read.
+        server(worksIn("/elsewhere"), changes("a.txt"), asks() + ("id" to 8), settings(base))
+        onlyTheLastIsAccepted()
+    }
+
+    @Test fun acceptGoesOffInAWindowWhoseItemCannotBeAccepted() = inTheIde {
+        fun item(vararg other: Pair<String, Any?>): Map<String, Any?> {
+            val started = changes("a.txt")
+            val item = Json.asObject(Json.asObject(started["params"])!!["item"])!! + other
+            return started + ("params" to ids + ("item" to item))
+        }
+        takesAcceptAway(listOf(
+            "a state that is not known" to item("status" to "applied"), "no state" to item("status" to null),
+            "failed" to item("status" to "failed"), "declined" to item("status" to "declined"),
+            "another kind" to item("type" to "agentMessage"), "no kind" to item("type" to null),
+            "the end of the turn" to mapOf("method" to "turn/completed", "params" to mapOf("threadId" to "t1", "turn" to mapOf("id" to "u1"))),
+        ))
+        server(changes("a.txt"), asks() + ("id" to 8))
+        onlyTheLastIsAccepted()
+    }
+
+    @Test fun acceptWaitsForTheFolderOfTheThread() = inTheIde(folder = false) {
+        server(changes("a.txt"), asks() + ("id" to 8))
+        for (window in openable("i1")) assertFalse(Messages.text("accept") in labels(window))
+        server(worksIn(base))
+        onlyTheLastIsAccepted()
     }
 
     @Test fun aWindowOfAnEarlierSessionAnswersNothing() = inTheIde {
