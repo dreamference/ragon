@@ -13,14 +13,20 @@ Every answer comes here as soon as it is written, is checked, and is kept in spa
 Exit code: 0 done, 1 something is wrong (it is said what), 75 not now: give the same command again.
 """
 
+import base64
+import hashlib
+import io
 import json
 import math
 import os
 import queue
 import re
+import shlex
 import signal
 import subprocess
 import sys
+import select
+import tarfile
 import tempfile
 import threading
 import time
@@ -173,8 +179,12 @@ class Line:
         """One order; a call that has ended takes none, and `_read` says so."""
         with self.writing, suppress(OSError, ValueError):
             os.set_blocking(self.call.stdin.fileno(), False)
-            self.call.stdin.write(word.encode() + b"\n")
-            self.call.stdin.flush()
+            pending = memoryview(word.encode() + b"\n")
+            fd, end = self.call.stdin.fileno(), time.monotonic() + 120
+            while pending:
+                if not select.select([], [fd], [], max(0, end - time.monotonic()))[1]:
+                    raise EndError("the box stopped reading its orders")
+                pending = pending[os.write(fd, pending):]
 
     def close(self) -> None:
         """Ends the box's work. The box reads the end of its input also when the order is lost."""
@@ -223,25 +233,42 @@ class Pair:
             return None
         return done.stdout if done.returncode == 0 else None
 
-    def copy(self, stage: int, path: Path, name: str) -> bool:
-        """Copies one file to a box."""
-        box = self.boxes[stage]
-        words = ["scp", "-q", *SSH, str(path), f"{box['ssh']}:{box['folder']}/{name}"]
-        try:
-            return subprocess.run(words, timeout=300, check=False).returncode == 0
-        except subprocess.TimeoutExpired:
-            return False
-
     def ship(self) -> int:
-        """Files and link keys; each box makes its own key, and only the public half leaves it."""
-        for stage, box in enumerate(self.boxes):
-            subprocess.run(["ssh", *SSH, box["ssh"], "mkdir", "-p", box["folder"]], timeout=60, check=True)
-            for name in SHIPPED:
-                if not self.copy(stage, source(name), name):
-                    say(f"stage {stage}: {name} did not arrive")
+        """Install the files under each GPU lock before exchanging public link keys."""
+        install = """
+            set -eu
+            folder=$1; shift
+            test ! -e "$folder/hold.json"
+            mkdir -p "$folder"
+            tmp=$(mktemp -d "$folder/.ship-XXXXXXXX")
+            trap 'rm -rf -- "$tmp"' EXIT
+            tar -xf - -C "$tmp"
+            (cd "$tmp" && sha256sum -c MANIFEST >/dev/null)
+            for name in "$@"; do mv -- "$tmp/$name" "$folder/$name"; done
+        """
+        with tempfile.TemporaryFile() as packet:
+            with tarfile.open(fileobj=packet, mode="w", dereference=True) as archive:
+                sums = []
+                for name in SHIPPED:
+                    path = source(name)
+                    sums.append(f"{sha256(path)}  {name}\n")
+                    archive.add(path, arcname=name, recursive=False)
+                data = "".join(sums).encode()
+                entry = tarfile.TarInfo("MANIFEST")
+                entry.size = len(data)
+                archive.addfile(entry, io.BytesIO(data))
+            for stage, box in enumerate(self.boxes):
+                packet.seek(0)
+                command = shlex.join(["bash", "-c", install, "ship", box["folder"], *SHIPPED])
+                remote = 'flock -n "$HOME/.ling-gpu.lock" timeout 300 ' + command
+                done = subprocess.run(["ssh", *SSH, box["ssh"], remote], stdin=packet, timeout=330, check=False)
+                if done.returncode:
+                    say(f"stage {stage}: the locked file installation failed")
                     return 1
         keys = [self.call(stage, "key") for stage in (0, 1)]
-        if not all(keys) or None in [self.call(1 - i, "peer", given=key) for i, key in enumerate(keys)]:
+        if not all(keys) or None in [
+            self.call(1 - i, "peer", given=key) for i, key in enumerate(keys)
+        ]:
             say("the link keys are not in place")
             return 1
         return self.ready()
@@ -256,7 +283,7 @@ class Pair:
                 faults.append(f"stage {stage} does not answer")
                 continue
             box = json.loads(said)
-            faults += [f"stage {stage}: {n} is not the kit's file" for n, s in box["files"].items() if s != wanted[n]]
+            faults += [f"stage {stage}: {n} is not the kit's file" for n, digest in wanted.items() if box.get("files", {}).get(n) != digest]
             for good, text in (
                 (box["keys"], "no link keys"),
                 (box["ckpt"], "no checkpoint"),
@@ -284,13 +311,6 @@ class Pair:
         whole = said[: said.rfind(b"\n") + 1].decode(errors="replace")
         self.answers.take(whole.splitlines())
         return True
-
-    def give(self) -> bool:
-        """Gives box 0 exactly the answers that are here, so that a cut or lost row in its file never counts."""
-        with tempfile.NamedTemporaryFile() as known:
-            known.write(self.answers.data())
-            known.flush()
-            return self.copy(0, Path(known.name), "answers.jsonl")
 
     def restore(self, stages: Iterable[int], until: float) -> bool:
         """Makes sure that the model servers answer; asks a box again that cannot be reached."""
@@ -379,6 +399,16 @@ class Hold:
             self.lines[stage] = Line(self.pair, stage, self.said, str(int(wait)), f"{end:.0f}")
             self.wait({stage: "locked"}, wait + 60)
             end = min(end, time.time() + facts["hold_s"])
+        # A previous holder may have added rows while this controller waited for the lock.
+        if not self.pair.collect() or self.pair.answers.wrong:
+            raise EndError("cannot reconcile the current stage 0 answers")
+        front = self.lines[0]
+        data = self.pair.answers.data()
+        front.order("resume-begin")
+        for at in range(0, len(data), 32768):
+            front.order("resume-row " + base64.b64encode(data[at : at + 32768]).decode("ascii"))
+        front.order("resume-end " + hashlib.sha256(data).hexdigest())
+        self.wait({0: "resumed"}, 120)
         both = self.lines.values()
         for word, answer, limit in (
             ("free", "free", facts["idle_s"] + STOP_S),
@@ -443,9 +473,6 @@ def run(pair: Pair, until: float) -> int:
         if not before:
             say(f"every answer is here; spark.py add puts them into {MORE}")
             return 0
-        if not pair.give():
-            say("stage 0 did not take the answers that are here")
-            return 1
         hold = Hold(pair, until)
         if until - time.time() < hold.shortest():
             say(f"the booking has no room for a hold; {before} answers are left")
