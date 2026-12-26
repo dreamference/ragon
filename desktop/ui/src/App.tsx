@@ -476,12 +476,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!project) return `The project ${projectName ?? "this message was written for"} is not there any more.`;
     return where === "work" && place.folder && !primaryFolder(project) ? `The project ${project.name} has no folder any more.` : null;
   };
-  // It is in the composer or in the list, never in both and never in neither: whatever place is chosen, it is listed again.
-  const openedMessage = opened && !state.selected && opened.turn === windowNext.turn
+  const [activeCloudTask, applyCloudTask] = useState<bridge.CloudTaskSnapshot | null>(null);
+  // It is in the composer or in the list, never in both and never in neither: whatever else is put in front, it is listed again.
+  const openedMessage = opened && !state.selected && !(view === "work" && activeCloudTask) && opened.turn === windowNext.turn
     ? unsent.find((message) => message.id === opened.id && message.view === view && missingFor(message) === null) ?? null : null;
-  const openedGone = opened !== null && unsent.some((message) => message.id === opened.id && missingFor(message) !== null);
-  // Its project does not come back over what is written by then.
-  useEffect(() => { if (openedGone) setOpened(null); }, [openedGone]);
+  const left = opened !== null && openedMessage === null;
+  // And it stays there: it does not come back by itself, over what is written by then.
+  useEffect(() => { if (left) setOpened(null); }, [left]);
   /** Where what the composer holds goes: the opened message's own place, else the window's. */
   const next = openedMessage?.place ?? windowNext;
   // The folder named, the notice asking for it goes (it stayed until a restart).
@@ -771,7 +772,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [cloudEnvs, setCloudEnvs] = useState<bridge.CloudEnvironment[]>([]);
   const [cloudTasks, setCloudTasks] = useState<CloudTaskList>(NO_CLOUD_TASKS);
   const [cloudError, setCloudError] = useState<string | null>(null);
-  const [activeCloudTask, applyCloudTask] = useState<bridge.CloudTaskSnapshot | null>(null);
   /** Puts a cloud task in front, or none, unless something newer was chosen since `front` was taken. */
   const showCloudTask = (front: Front, task: bridge.CloudTaskSnapshot | null) => {
     if (front.take()) applyCloudTask(task);
