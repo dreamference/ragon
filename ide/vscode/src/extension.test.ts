@@ -806,13 +806,14 @@ test("with a workspace folder open the context socket starts and is disposed wit
 });
 
 describe("native IDE diffs and undo", () => {
-  function withSurface(setting: string | null) {
+  function withSurface(setting: string | null, requirements?: string) {
     const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-native-diff-")));
     const root = path.join(temp, "workspace");
     const home = path.join(temp, "config");
     fs.mkdirSync(root);
     fs.mkdirSync(home);
     if (setting !== null) fs.writeFileSync(path.join(home, "config.toml"), setting);
+    if (requirements !== undefined) fs.writeFileSync(path.join(home, "requirements.toml"), requirements);
     const harness = createHarness({ codexHome: home });
     const socket = vi.spyOn(ContextSocket.prototype, "start").mockResolvedValue();
     registered.workspaceFolders = [{ uri: Uri.file(root) }];
@@ -872,6 +873,16 @@ describe("native IDE diffs and undo", () => {
   const enabled = "[features]\nide_native_diffs = true\n";
   const update = (file: string, oldText = "before", newText = "after") => ({
     path: file, kind: { type: "update", move_path: null }, diff: `@@ -1 +1 @@\n-${oldText}\n+${newText}\n`,
+  });
+
+  test("a requirements file that cannot be read is said when the extension starts", () => {
+    const fixture = withSurface(enabled, "[features\n");
+    try {
+      const file = path.join(fixture.temp, "config", "requirements.toml");
+      expect(registered.warnings).toEqual([expect.stringContaining(`Ragon could not read ${file}`)]);
+    } finally {
+      fixture.dispose();
+    }
   });
 
   test("a byte order mark before config.toml leaves native diffs on", () => {

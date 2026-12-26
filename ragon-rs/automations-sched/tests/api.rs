@@ -1514,3 +1514,13 @@ fn a_run_stored_with_the_window_end_time_keeps_its_marks_and_its_discarded_branc
     assert!(runs[0]["branch"].is_null(), "the discarded branch is not back: {:?}", runs[0]);
     assert_eq!(runs[0]["ended_at_ms"], window_end, "{:?}", runs[0]);
 }
+
+#[test]
+fn the_list_says_why_when_a_requirements_file_cannot_be_read() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_path_buf();
+    let rig = rig_with_home(dir, &home);
+    std::fs::write(home.join("requirements.toml"), "[features\n").unwrap();
+    let listed = call(&rig, "GET", "/api/automations", &[], Value::Null);
+    assert!(listed.body["not_run_here"].as_str().is_some_and(|why| why.contains("could not be read")), "{:?}", listed.body);
+}
