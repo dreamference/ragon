@@ -179,9 +179,13 @@ def test_a_new_reset_link_ends_the_one_before(node):
 
 def test_a_removed_persons_reset_link_names_nobody(node):
     token = node.reset()
+    assert node.open(token)[2] == {"kind": "reset"}
     assert node.admin.run("node.user.remove", {"name": "ana"}, step_up=True)["ok"] is True
-    answer = node.redeem(token)
-    assert _code(answer) == "invalid_invite" and "ana" not in json.dumps(answer[2])
+    # The page offers no form for a password that could never be set (#3910).
+    never_made = node.open("never-made")
+    for answer in (node.open(token), node.redeem(token)):
+        assert answer[0] == 400 and answer[2] == never_made[2]
+        assert _code(answer) == "invalid_invite" and "ana" not in json.dumps(answer[2])
 
 
 def test_wrong_links_are_limited_like_wrong_device_codes(node):
