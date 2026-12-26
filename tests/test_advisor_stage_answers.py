@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -41,6 +42,10 @@ if any(row["run"] != "this" for row in kept):
     sys.exit(5)
 [asked] = map(json.loads, open(value("--prompts")))
 effort = value("--efforts")
+if kept and os.path.exists(value("--ckpt") + "/slow"):
+    with open(value("--ckpt") + "/pids", "a") as pids:
+        print(os.getpid(), file=pids)
+    time.sleep(100)
 if (asked["id"], effort) not in [(row["prompt_id"], row["effort"]) for row in kept]:
     row = {{"prompt_id": asked["id"], "effort": effort, "run": "this", "ids": [1, 2, 3], "end": "stop"}}
     with open(out, "a") as file:
@@ -112,6 +117,45 @@ def test_two_blocks_give_60_answers_at_each_effort(box: Path) -> None:
     )
     asked = [(row["prompt_id"], row["effort"]) for row in _rows(box)]
     assert asked == [(f"q-{n:02}", effort) for effort in ("low", "high") for n in range(60)]
+    assert _none_runs(box)
+
+
+def _end_at(process: subprocess.Popen[str], box: Path, started: int) -> tuple[int, str]:
+    """Ends the script with SIGTERM once `started` programs of it run; its exit code and words."""
+    for _ in range(300):
+        if (box / "ckpt/pids").exists() and len((box / "ckpt/pids").read_text().split()) == started:
+            break
+        time.sleep(0.1)
+    process.send_signal(signal.SIGTERM)
+    said, _ = process.communicate(timeout=60)
+    return process.returncode, said
+
+
+def test_the_end_of_the_hold_ends_every_stage(box: Path) -> None:
+    """In the middle of the second answer: the first one stays, and no stage keeps the memory."""
+    (box / "ckpt/slow").touch()
+    ckpt = str(box / "ckpt")
+    words = ["--program", str(box / "ragon-mac-stage"), "--ckpt", ckpt, ckpt, ckpt]
+    words += ["--prompts", str(box / "prompts.jsonl"), "--out", str(box / "answers.jsonl")]
+    script = [sys.executable, str(SCRIPTS / "advisor_stage_answers.py"), *words]
+    with subprocess.Popen(script, stdout=subprocess.PIPE, text=True) as process:
+        assert _end_at(process, box, 3) == (2, "Stopped: run the same command again.\n")
+    assert _none_runs(box)
+    assert len(_rows(box)) == 1
+
+
+def test_the_program_that_the_gate_asks_ends_with_it(box: Path) -> None:
+    """The gate asks through `ask` and starts no stage of its own."""
+    asking = f"echo $$ >> {box}/ckpt/pids; exec sleep 100"
+    code = (
+        f"import sys; sys.path.insert(0, {str(SCRIPTS)!r})\n"
+        "from pathlib import Path; from advisor_stage_answers import ask\n"
+        f"ask({{('q', 'low'): '{{}}'}}, Path({str(box / 'none')!r}), lambda *_: ['sh', '-c', {asking!r}])"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", code], stdout=subprocess.PIPE, text=True
+    ) as process:
+        assert _end_at(process, box, 1) == (2, "Stopped: run the same command again.\n")
     assert _none_runs(box)
 
 
