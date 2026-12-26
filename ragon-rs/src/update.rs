@@ -872,10 +872,30 @@ pub(crate) fn install_app_from_setup(setup: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The app that the record beside `install_dir` names, whether or not it is still there.
-pub(crate) fn recorded_app(install_dir: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(install_dir.parent()?.join(APP_RECORD)).ok()?;
-    Some(parse_app_record(&text)?.path)
+/// The app that the record beside `install_dir` names, also when it was removed since; `None` without a
+/// record. Only "not found" says that something is not there. Whatever else keeps the answer from being
+/// known is an error (tracker #1858).
+pub(crate) fn recorded_app(install_dir: &Path) -> anyhow::Result<Option<PathBuf>> {
+    /// Also a link to nothing is an error.
+    fn is_there(path: &Path) -> std::io::Result<bool> {
+        match path.symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+            Ok(_) => path.metadata().map(|_| true),
+        }
+    }
+    let Some(file) = install_dir.parent().map(|parent| parent.join(APP_RECORD)) else { return Ok(None) };
+    let of_file = || file.display().to_string();
+    if !is_there(&file).with_context(of_file)? {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&file).with_context(of_file)?;
+    let lines = text.trim_start_matches('\u{feff}').lines();
+    let paths = lines.filter(|line| line.trim().starts_with("path=")).count();
+    let app = parse_app_record(&text).map(|record| record.path).filter(|app| paths == 1 && app.is_absolute());
+    let app = app.with_context(|| format!("{} does not name one app", file.display()))?;
+    is_there(&app).with_context(|| app.display().to_string())?;
+    Ok(Some(app))
 }
 
 /// The installers' record of the desktop app, when this is a Mac or Windows and the app is still
@@ -1144,11 +1164,12 @@ async fn fetch_installed_release(
     let mut trusted = release_signature::trusted_keys()?;
     trusted.extend(source.extra_keys.iter().copied());
     let [ragon_asset, host_asset, sums_asset] = asset_names(&target);
-    let (all_sums, sums, _) =
+    let (all_sums, target_sums, _) =
         verify_target_manifests(&assets, &download, tag, &sums_asset, &target, &trusted, true).await?;
+    let signed = sums_named_once(release_signature::SUMS_ASSET, &all_sums)?;
+    let sums = sums_named_once(&sums_asset, &target_sums)?;
     let ragon = (ragon_asset, installed_name("ragon"));
     let binaries = fetch_binaries(&assets, &download, &sums, &sums_asset, &target, tag, ragon, host_asset).await?;
-    let signed = sums_named_once(release_signature::SUMS_ASSET, &all_sums)?;
 
     let mut found = Release::new(version);
     for (name, bytes) in &binaries {
@@ -1160,7 +1181,7 @@ async fn fetch_installed_release(
         found.add(&format!("node-{PLUGIN_MIRROR_ASSET}"), sum);
     }
     // No installer signs the app again or changes a file of it.
-    if installed.app.as_ref().is_some_and(|app| app.exists()) {
+    if installed.app.as_ref().is_some_and(|app| !matches!(app.try_exists(), Ok(false))) {
         if cfg!(windows) {
             add_app_files(&mut found, version, std::env::consts::ARCH, &download, &signed).await?;
         } else if cfg!(target_os = "macos") {
@@ -1488,9 +1509,10 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
 
     let mut trusted = release_signature::trusted_keys()?;
     trusted.extend(source.extra_keys.iter().copied());
-    let (all_sums, sums, signed_sums) =
+    let (all_sums, target_sums, signed_sums) =
         verify_target_manifests(&assets, &download, tag, &sums_asset, &target, &trusted, true)
             .await?;
+    let sums = parse_sums(&String::from_utf8_lossy(&target_sums));
 
     // The node kept for the signed sums: on the release without sidecars or the exporter, it is updated
     // only when the release has them: one without would be installed again in every run.
@@ -2097,7 +2119,8 @@ pub fn check_manifest_runner_consistency(
 }
 
 /// Downloads and verifies the release's `SHA256SUMS`, `SHA256SUMS.sig` and per-target
-/// `.sha256sums` against `trusted`, checking runner-manifest consistency before any install.
+/// `.sha256sums` against `trusted`, checking runner-manifest consistency before any install. Returns the
+/// bytes of `SHA256SUMS`, those of the per-target list, and the checksums of the first.
 async fn verify_target_manifests<F, Fut>(
     assets: &HashMap<&str, &str>,
     download: &F,
@@ -2106,7 +2129,7 @@ async fn verify_target_manifests<F, Fut>(
     target: &str,
     trusted: &[[u8; 32]],
     announce_stdout: bool,
-) -> anyhow::Result<(Vec<u8>, HashMap<String, String>, HashMap<String, String>)>
+) -> anyhow::Result<(Vec<u8>, Vec<u8>, HashMap<String, String>)>
 where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
@@ -2127,10 +2150,10 @@ where
         announce_stdout,
     )
     .await?;
-    let sums = parse_sums(&String::from_utf8(sums_bytes)?);
+    let sums = parse_sums(std::str::from_utf8(&sums_bytes)?);
     let signed_sums = parse_sums(&String::from_utf8_lossy(&all_sums));
     check_manifest_runner_consistency(&sums, &signed_sums, sums_asset, target)?;
-    Ok((all_sums, sums, signed_sums))
+    Ok((all_sums, sums_bytes, signed_sums))
 }
 
 /// Installs `ragon-automation-run-one` beside this executable before the Linux scheduler starts
@@ -2622,8 +2645,9 @@ where
     if !assets.contains_key(sums_asset.as_str()) {
         bail!("release {tag} has no {sums_asset}; it carries no ragon build for {target}");
     }
-    let (_, sums, signed_sums) =
+    let (_, target_sums, signed_sums) =
         verify_target_manifests(assets, download, tag, &sums_asset, target, trusted, false).await?;
+    let sums = parse_sums(&String::from_utf8_lossy(&target_sums));
     if !release_carries_sibling(command, &sums, &signed_sums, assets, target) {
         return Ok(false);
     }
