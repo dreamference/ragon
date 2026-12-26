@@ -462,7 +462,13 @@ pub(crate) fn check_snapshot(model: &Model) -> Result<()> {
             path.display()
         )
     };
-    let files = walk(&model.snapshot).map_err(|_| missing(&model.snapshot))?;
+    // Without the revision: as long as no folder has its name, it can be what a user has written into the cache.
+    let files = walk(&model.snapshot).map_err(|_| {
+        format!(
+            "model {} is not complete: the folder of its revision cannot be read",
+            model.name
+        )
+    })?;
     if files.is_empty() {
         return Err(missing(&model.snapshot));
     }

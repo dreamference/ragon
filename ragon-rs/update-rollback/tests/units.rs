@@ -3361,6 +3361,13 @@ fn a_model_that_is_not_there_refuses_before_the_version_is_left() {
         made["create"]["Env"],
         serde_json::json!(["HF_HUB_OFFLINE=1"])
     );
+    // What it needs is written down all the same, and its version cannot come back without that.
+    let words = ["serve", "b/named", "--revision", "harmless-fixture"];
+    assert_eq!(
+        keeps(&linux, &words, &[]),
+        Ok(vec!["b/named harmless-fixture".into()])
+    );
+    let saved = fs::read(linux.layout().state.join("saved/old/containers.json")).unwrap();
     docker(&["start", "b1"]).unwrap();
 
     // Docker keeps this cache itself, and the volume is what is checked. Without any cache, the variable names a
@@ -3370,6 +3377,20 @@ fn a_model_that_is_not_there_refuses_before_the_version_is_left() {
     });
     let words = ["--model-id", "c/none"];
     assert_eq!(keeps(&linux, &words, &["VISION_MODEL=c/none"]), Ok(vec![]));
+
+    let old = linux.generation("old");
+    let list = linux.layout().state.join("saved/old/containers.json");
+    fs::write(list, saved).unwrap();
+    linux.machine().guard_starts(true).unwrap();
+    fs::remove_dir_all(&folder).unwrap();
+    linux.goes_to(&old, "0.9.13");
+    let (started, said) = linux.started();
+    let said = said.unwrap_err();
+    assert!(
+        started.is_empty() && said.contains("model b/named is not complete"),
+        "{said}"
+    );
+    assert!(!said.contains("harmless-fixture"), "{said}");
 }
 
 /// Docker makes what a list says, with every right. One that a user could have written is not read, and the lock

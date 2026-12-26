@@ -362,13 +362,11 @@ impl Made {
         let starts = found.is_up(restart, notes);
         let named = models(&create)?;
         let names_one = !named.found.is_empty() || !named.missing.is_empty();
-        let (models, gone): (Vec<_>, Vec<_>) = named
-            .found
-            .into_iter()
-            .partition(|model| model.snapshot.is_dir());
+        let models = named.found;
         // Said without the revision: that can be what a user has written into the cache.
-        let gone = gone.into_iter().map(|model| model.name);
-        // One that stays down needs none, and it asks no hub if somebody starts it later.
+        let gone = models.iter().filter(|model| !model.snapshot.is_dir());
+        let gone = gone.map(|model| model.name.clone());
+        // One that stays down keeps no version from being left, and it asks no hub if somebody starts it later.
         if let Some(name) = named.missing.into_iter().chain(gone).next()
             && starts
         {
