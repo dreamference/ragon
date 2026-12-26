@@ -1234,6 +1234,16 @@ it.each(Object.entries(cases))("routes %s", async (type, scenario) => {
   }
 });
 
+it("automations/request asks the installed ragon for the machine's requirements file where no `ragon web` answers", async () => {
+  const f = fixture();
+  const fault = "/srv/policy/machine.toml could not be read, so what it can restrict is off: fixture";
+  const ragon = stubRagon(f.home, [["automations", "doctor", "--json"], JSON.stringify({ ok: false, issues: [fault] })]);
+  await expect(f.handle({ type: "automations/request", method: "GET", path: "/api/automations" }, f.own))
+    .resolves.toMatchObject({ automations: [], not_run_here: fault });
+  expect(desktop.execFile).toHaveBeenCalledExactlyOnceWith(ragon, ["automations", "doctor", "--json"],
+    expect.objectContaining({ env: expect.objectContaining({ CODEX_HOME: f.agent }) }), expect.any(Function));
+});
+
 it("open/editor starts the editor the message names, not the first one found", async () => {
   const f = fixture();
   // A second editor on the fixture's PATH, behind `code` where the app lists them.
