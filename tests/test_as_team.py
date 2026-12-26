@@ -1547,6 +1547,45 @@ def test_refresh_rbrb_data_checkout_defaults_to_the_cache(monkeypatch: pytest.Mo
     assert as_team.rbrb_data_dir() == Path("/elsewhere/rbrb")
 
 
+def test_refresh_rbrb_resolves_a_relative_data_directory(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setting = RbrbSetting(tmp_path, repo, "raise SystemExit('no data')\n")
+    monkeypatch.chdir(tmp_path)
+    as_team.refresh_rbrb(repo, Path("rel/rbrb-data"), str(setting.rbrb))
+    assert capsys.readouterr().out.startswith("rbrb refresh: ")
+    assert (tmp_path / "rel" / "rbrb-data" / ".git").exists()
+    assert not (tmp_path / "rel" / "rel").exists()
+
+
+def test_refresh_rbrb_prints_one_line_when_the_data_parent_is_unwritable(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    setting = RbrbSetting(tmp_path, repo, "raise SystemExit('no data')\n")
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file, not a directory", encoding="utf-8")
+    as_team.refresh_rbrb(repo, blocker / "rbrb-data", str(setting.rbrb))
+    out = capsys.readouterr().out
+    assert out.startswith("rbrb refresh: failed (") and out.count("\n") == 1
+
+
+def test_refresh_rbrb_prints_one_line_when_a_git_command_hangs(
+    tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    setting = RbrbSetting(tmp_path, repo, "raise SystemExit('no data')\n")
+    seen: list[Any] = []
+
+    def hung(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append(kwargs.get("timeout"))
+        raise subprocess.TimeoutExpired(argv, kwargs.get("timeout") or 0)
+
+    monkeypatch.setattr(as_team.subprocess, "run", hung)
+    as_team.refresh_rbrb(repo, tmp_path / "cache" / "rbrb-data", str(setting.rbrb))
+    out = capsys.readouterr().out
+    assert out.startswith("rbrb refresh: failed (") and out.count("\n") == 1
+    assert seen and all(seen)
+
+
 def test_the_contributor_check_exempts_every_team_bot_by_name():
     workflow = (ROOT / ".github" / "workflows" / "cla.yml").read_text()
     [allowlist] = re.findall(r"^ +allowlist: (\S+)$", workflow, re.MULTILINE)
