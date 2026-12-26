@@ -490,8 +490,14 @@ class Suite:
             yield
         finally:
             self.leave_all()
-            self.run(node["start"])
-            self.until("the node takes requests again", lambda: self.takes_requests(node_id))
+            # The way back has its own time, also when the scenario has none left; it is added to it.
+            deadline, began = self.deadline, time.monotonic()
+            self.deadline = math.inf
+            try:
+                self.run(node["start"])
+                self.until("the node takes requests again", lambda: self.takes_requests(node_id))
+            finally:
+                self.deadline = deadline + time.monotonic() - began
 
     def takes_requests(self, node_id: str) -> bool:
         """Whether the next request without a session went to the node."""
