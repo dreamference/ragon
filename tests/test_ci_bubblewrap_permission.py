@@ -124,6 +124,7 @@ def _run(
     ]
     programs, work, home = tmp_path / "programs", tmp_path / "work", tmp_path / "home"
     log, apparmor, loaded = (tmp_path / part for part in ("log", "apparmor.d", "loaded"))
+    log.touch()
     export = home / ".cache/dreamference/ragon-codex/src/codex-rs"
     folders = (programs, work / "scripts/ci", work / "scripts/qa", home / ".cargo/bin", export)
     for folder in (*folders, apparmor, loaded):
