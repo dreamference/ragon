@@ -1191,7 +1191,7 @@ describe("native IDE diffs and undo", () => {
     }, enabled, "win32"));
 
     test("a change that landed on a server is told only for the file it is", () => surface(async (fixture) => {
-      askedServers();
+      const asked = askedServers();
       const other = new TextEditor(Uri.file("c:\\ws\\open.txt"), "before\n");
       const mapped = new TextEditor(Uri.file("Z:\\a.txt"), "before\n");
       registered.editors.push(other, mapped);
@@ -1199,8 +1199,10 @@ describe("native IDE diffs and undo", () => {
       other.type("unsaved");
       fixture.item([update(ON_SERVER)], true);
       expect(registered.warnings).toEqual([]);
+      expect(asked).toEqual([]);
       mapped.type("unsaved");
-      fixture.item([update(ON_SERVER)], true);
+      fixture.item([update(ON_SERVER), update("\\\\other\\team\\b.txt")], true);
+      expect([...new Set(asked)]).toEqual(["files"]);
       expect(registered.warnings).toEqual([fillText(STRINGS.dirtyLanded, { files: mapped.document.uri.fsPath })]);
     }, enabled, "win32"));
 
