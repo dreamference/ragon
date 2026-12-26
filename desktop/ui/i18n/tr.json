@@ -132,6 +132,7 @@
   "admin.shell.en.tagSet": "Etiket ekle",
   "admin.shell.en.tagRemove": "Etiketi kaldır",
   "admin.shell.en.fleetRun": "Filo'da çalıştır",
+  "admin.shell.en.fleetSelected": "seçilen düğümler",
   "admin.shell.en.cleanStorage": "Depolamayı temizle",
   "admin.shell.en.backupNow": "Şimdi yedek al",
   "admin.shell.en.updateRun": "Düğümü güncelle",

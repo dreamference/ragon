@@ -132,6 +132,7 @@
   "admin.shell.en.tagSet": "Adicionar etiqueta",
   "admin.shell.en.tagRemove": "Remover etiqueta",
   "admin.shell.en.fleetRun": "Executar na frota",
+  "admin.shell.en.fleetSelected": "os nós selecionados",
   "admin.shell.en.cleanStorage": "Limpar armazenamento",
   "admin.shell.en.backupNow": "Fazer backup agora",
   "admin.shell.en.updateRun": "Atualizar nó",

@@ -132,6 +132,7 @@
   "admin.shell.en.tagSet": "إضافة وسم",
   "admin.shell.en.tagRemove": "إزالة وسم",
   "admin.shell.en.fleetRun": "تنفيذ على الأسطول",
+  "admin.shell.en.fleetSelected": "العُقد المحددة",
   "admin.shell.en.cleanStorage": "تنظيف التخزين",
   "admin.shell.en.backupNow": "نسخ احتياطي الآن",
   "admin.shell.en.updateRun": "تحديث العُقد",

@@ -132,6 +132,7 @@
   "admin.shell.en.tagSet": "Ƙara alama",
   "admin.shell.en.tagRemove": "Cire alama",
   "admin.shell.en.fleetRun": "Gyara a kan rukunin nodes",
+  "admin.shell.en.fleetSelected": "nodes da aka zaɓa",
   "admin.shell.en.cleanStorage": "Kyare ajiyar bayani",
   "admin.shell.en.backupNow": "Kaya abubuwa yanzu",
   "admin.shell.en.updateRun": "Saka sabon node",

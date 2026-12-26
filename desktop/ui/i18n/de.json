@@ -132,6 +132,7 @@
   "admin.shell.en.tagSet": "Schlagwort hinzufügen",
   "admin.shell.en.tagRemove": "Schlagwort entfernen",
   "admin.shell.en.fleetRun": "In der Flotte ausführen",
+  "admin.shell.en.fleetSelected": "ausgewählte Knoten",
   "admin.shell.en.cleanStorage": "Speicher bereinigen",
   "admin.shell.en.backupNow": "Sofort sichern",
   "admin.shell.en.updateRun": "Knoten aktualisieren",

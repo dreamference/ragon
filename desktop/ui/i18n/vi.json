@@ -132,6 +132,7 @@
   "admin.shell.en.tagSet": "Thêm nhãn",
   "admin.shell.en.tagRemove": "Xóa nhãn",
   "admin.shell.en.fleetRun": "Chạy trên cả cụm",
+  "admin.shell.en.fleetSelected": "các nút đã chọn",
   "admin.shell.en.cleanStorage": "Dọn dẹp bộ nhớ lưu trữ",
   "admin.shell.en.backupNow": "Sao lưu ngay",
   "admin.shell.en.updateRun": "Cập nhật nút",

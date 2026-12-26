@@ -132,6 +132,7 @@
   "admin.shell.en.tagSet": "添加标签",
   "admin.shell.en.tagRemove": "移除标签",
   "admin.shell.en.fleetRun": "在节点群上运行",
+  "admin.shell.en.fleetSelected": "所选节点",
   "admin.shell.en.cleanStorage": "清理存储",
   "admin.shell.en.backupNow": "立即备份",
   "admin.shell.en.updateRun": "更新节点",

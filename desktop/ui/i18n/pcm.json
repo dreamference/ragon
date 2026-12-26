@@ -132,6 +132,7 @@
   "admin.shell.en.tagSet": "Add tag",
   "admin.shell.en.tagRemove": "Remove tag",
   "admin.shell.en.fleetRun": "Run on the whole fleet",
+  "admin.shell.en.fleetSelected": "nodes wey you select",
   "admin.shell.en.cleanStorage": "Clean up storage",
   "admin.shell.en.backupNow": "Back up for now",
   "admin.shell.en.updateRun": "Update for this node",

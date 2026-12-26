@@ -132,6 +132,7 @@
   "admin.shell.en.tagSet": "టాగ్ చేర్చండి",
   "admin.shell.en.tagRemove": "టాగ్ తీసివేయండి",
   "admin.shell.en.fleetRun": "ఫ్లీట్‌పై రన్ చేయండి",
+  "admin.shell.en.fleetSelected": "ఎంచుకున్న నోడ్‌లు",
   "admin.shell.en.cleanStorage": "స్టోరేజ్ శుభ్రపరచండి",
   "admin.shell.en.backupNow": "ఇప్పుడే బ్యాకప్ తీయండి",
   "admin.shell.en.updateRun": "నోడ్ నవీకరించండి",
