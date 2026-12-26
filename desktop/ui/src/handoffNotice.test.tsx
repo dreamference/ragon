@@ -50,3 +50,39 @@ it("shows what the main process tells of a handoff that was interrupted, and not
     root = createRoot(host);
   }
 });
+
+it("keeps the line until the person dismisses it, however long and whatever else is said", async () => {
+  const lines = ["Ragon closed while it saved a chat handoff from /work.", "Ragon closed in the middle of a chat handoff to /other."];
+  const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
+  const told = [...lines];
+  window.electronBridge = {
+    sendMessageFromView: async (sent: unknown) => {
+      const { type, message } = sent as { type: string; message?: { id?: number; method: string } };
+      if (type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
+      // The main process tells each once.
+      if (type === "handoff/interrupted") return told.splice(0);
+      if (type !== "work/send" || message?.id === undefined) return null;
+      const result = message.method === "config/read" ? { config: {} } : { data: [], nextCursor: null };
+      queueMicrotask(() => say({ id: message.id, result }));
+      return undefined;
+    },
+  } as unknown as typeof window.electronBridge;
+  const shown = () => [...host.querySelectorAll(".toast")].filter((toast) => toast.textContent!.includes("handoff"));
+  vi.useFakeTimers();
+  try {
+    await act(async () => root.render(<App />));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(shown()).toHaveLength(2);
+    // Six other notices, past the five the window keeps, and more than the 15 seconds a toast stays.
+    for (let each = 0; each < 6; each++) await act(async () => say({ method: "warning", params: { threadId: null, message: `Warning ${each}` } }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(shown().map((toast) => toast.querySelector("span")?.textContent)).toEqual(lines);
+    // A click on the text, as when it is marked to be copied, is not a dismissal.
+    await act(async () => shown()[0].querySelector<HTMLElement>("span")!.click());
+    expect(shown()).toHaveLength(2);
+    await act(async () => shown()[0].querySelector<HTMLElement>("button")!.click());
+    expect(shown().map((toast) => toast.querySelector("span")?.textContent)).toEqual([lines[1]]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
