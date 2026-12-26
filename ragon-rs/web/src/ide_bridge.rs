@@ -137,7 +137,15 @@ pub fn vet_panel_line(policy: &Policy, host: &dyn Host, state: &Shared, line: &s
         policy.vet_outgoing(&value, &mut pending, prompts.as_ref())
     };
     match vetted {
-        Ok(message) => Ok((Some(message.to_string()), None)),
+        Ok(mut message) => {
+            // What the panel's card showed is not the server's to read.
+            if message.get("method").is_none()
+                && let Some(answer) = message.as_object_mut()
+            {
+                answer.remove("seen");
+            }
+            Ok((Some(message.to_string()), None))
+        }
         Err(reason) => Err(refusal(&reason, id.as_ref())),
     }
 }
@@ -622,6 +630,15 @@ mod tests {
 
     fn pairs<T>(case: &Value, key: &str, f: impl Fn(&Value) -> T) -> BTreeMap<String, T> {
         case.get(key).and_then(Value::as_object).map(|items| items.iter().map(|(k, v)| (k.clone(), f(v))).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn an_approval_reaches_the_server_without_what_its_card_showed() {
+        let state = Shared::default();
+        lock(&state.pending).insert("7".to_string());
+        let answer = json!({ "id": 7, "result": { "decision": "accept" }, "seen": { "method": "item/fileChange/requestApproval", "params": {}, "item": null } });
+        let (forward, _) = vet_panel_line(&Policy::embedded(), &VectorHost::default(), &state, &answer.to_string()).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&forward.unwrap()).unwrap(), json!({ "id": 7, "result": { "decision": "accept" } }));
     }
 
     /// Every case of `outgoing.json` through the bridge's own stdin-to-child path: an accepted message

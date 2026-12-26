@@ -37,6 +37,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message as UpstreamMessage;
 
+use crate::approvals::Asked;
 use crate::ask;
 use crate::chat_repos::ChatReposSettings;
 use crate::policy::Incoming;
@@ -94,6 +95,8 @@ pub struct Shared {
     pub tab_id: u64,
     /// Server requests waiting for this tab's answer.
     pub pending: Mutex<HashSet<String>>,
+    /// What each approval waiting asks for: held from the check of an answer until it is sent.
+    asked: Mutex<Asked>,
     /// Internal request IDs (`turn/steer`, `turn/interrupt`) issued by this tab and awaiting a response.
     pub internal_ids: Mutex<HashSet<i64>>,
     /// Thread openers whose new thread works in an Ask folder, by request id: answered, the folder
@@ -158,6 +161,7 @@ impl Shared {
         Self {
             tab_id,
             pending: Mutex::new(HashSet::new()),
+            asked: Mutex::default(),
             internal_ids: Mutex::new(HashSet::new()),
             openers: Mutex::new(HashMap::new()),
             answer_threads: Mutex::default(),
@@ -170,6 +174,15 @@ impl Shared {
             traces: Mutex::new(None),
             bridge: false,
             held: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Takes in one message of the server for the approvals it is about, before anything is withheld:
+    /// what a request ends is over, whoever answers the newer one, and the page is told so.
+    fn follow(&self, value: &Value, out: &mpsc::UnboundedSender<Value>) {
+        for ended in self.asked.lock().unwrap_or_else(|p| p.into_inner()).take(value) {
+            self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&ended.key);
+            let _ = out.send(event("work://message", ended.notice()));
         }
     }
 
@@ -372,6 +385,10 @@ pub fn receive(
         });
         tried
     };
+    // Now, not when it is handed over: a newer request may be here by then.
+    if let Some(value) = &request {
+        shared.follow(value, out);
+    }
     match turn_owner(server, &thread, &turn) {
         TurnOwner::Heartbeat => return,
         TurnOwner::Person if hand_over(server, shared, out, text, upstream_tx, &thread, &turn) => return,
@@ -790,6 +807,7 @@ impl Tab {
                 receive(&server, &shared, &out, tab, &text, &tx_deliver);
             }
             shared.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            shared.asked.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.held.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.answer_threads.lock().unwrap_or_else(|p| p.into_inner()).clear();
             shared.openers.lock().unwrap_or_else(|p| p.into_inner()).clear();
@@ -838,6 +856,7 @@ impl Tab {
                 if !crate::phone_hosts::on(&server) {
                     break;
                 }
+                shared.follow(&value, &out);
                 let mut pending = shared.pending.lock().unwrap_or_else(|p| p.into_inner());
                 match crate::phone_hosts::from_host(&value) {
                     FromHost::Hide => continue,
@@ -853,6 +872,7 @@ impl Tab {
                 let _ = out.send(event("work://message", value));
             }
             shared.pending.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            shared.asked.lock().unwrap_or_else(|p| p.into_inner()).clear();
             let _ = out.send(event("work://exit", Value::Null));
         }));
         Ok(json!({ "started": false }))
@@ -867,6 +887,11 @@ impl Tab {
         let Some(upstream_tx) = self.upstream_tx.as_ref() else {
             return Err("the linked computer is not connected".to_string());
         };
+        // This is the last of our side on the way to that computer.
+        let asked = self.shared.asked.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(refused) = asked.refusal(message) {
+            return Err(refused.into());
+        }
         let mut pending = self.shared.pending.lock().unwrap_or_else(|p| p.into_inner());
         let message = crate::phone_hosts::page_message(message, |id| pending.contains(id))?;
         upstream_tx.send(UpstreamMessage::text(message.to_string())).map_err(|_| "the linked computer is not connected".to_string())?;
@@ -961,15 +986,29 @@ impl Tab {
             prompts.owned_thread = message.pointer("/params/threadId").and_then(Value::as_str)
                 .filter(|id| owned.contains_key(*id)).map(str::to_owned);
         }
+        if message.get("method").is_none() {
+            // Held until the answer is sent: an approval is for what its card showed (`seen`), by the
+            // last message the server wrote. A refused one leaves the request waiting.
+            let asked = self.shared.asked.lock().unwrap_or_else(|p| p.into_inner());
+            // A phone bridge writes its question from the request and sends no `seen`.
+            let bridge = self.shared.bridge && message.get("seen").is_none();
+            if let Some(refused) = asked.refusal(&message).filter(|_| !bridge) {
+                return Err(refused.into());
+            }
+            let mut answer = message;
+            if let Some(answer) = answer.as_object_mut() {
+                answer.remove("seen");
+            }
+            let vetted = policy.vet_outgoing(&answer, &mut self.shared.pending.lock().unwrap_or_else(|p| p.into_inner()), &prompts)?;
+            if let Some(id) = vetted.get("id") {
+                self.server.chat_repos.resolve_pending_approval(&id.to_string());
+            }
+            return upstream_tx.send(UpstreamMessage::Text(vetted.to_string().into())).map_err(|err| format!("could not reach the agent's server: {err}"));
+        }
         let mut vetted = {
             let mut pending = self.shared.pending.lock().unwrap_or_else(|p| p.into_inner());
             policy.vet_outgoing(&message, &mut pending, &prompts)?
         };
-        if vetted.get("method").is_none()
-            && let Some(id) = vetted.get("id")
-        {
-            self.server.chat_repos.resolve_pending_approval(&id.to_string());
-        }
         check_bridge_repo_turn(&self.server, self.bridge, &vetted)?;
         if self.bridge && crate::phone_browser::on(&self.server.config.codex_home) {
             crate::phone_browser::name_thread(&mut vetted);
@@ -1478,6 +1517,10 @@ pub fn deliver(
         let _ = out.send(event("work://protocol-error", Value::String(text.to_string())));
         return false;
     };
+    // `receive` has taken in one it may have kept back.
+    if value["method"].as_str().and_then(|method| automation_request_turn(method, &value)).is_none() {
+        shared.follow(&value, out);
+    }
     if take_internal_id(shared, &value) || server.login.take_login_answer(&value) {
         return false;
     }
