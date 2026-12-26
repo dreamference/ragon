@@ -38,6 +38,8 @@ thread_local! {
     static TAGS: RefCell<BTreeSet<String>> = RefCell::default();
     /// What was started, by name.
     static STARTED: RefCell<Vec<String>> = RefCell::default();
+    /// What happens as soon as Docker has started the next container.
+    static MEANWHILE_START: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::default();
     /// The files whose content was flushed to the disk, as they were then.
     static FLUSHED: RefCell<BTreeMap<PathBuf, Vec<u8>>> = RefCell::default();
     /// What another program does before the first check of a file.
@@ -572,6 +574,9 @@ fn docker(args: &[&str]) -> Result<String> {
             });
             let name = config["Name"].to_string();
             STARTED.with_borrow_mut(|started| started.push(name.trim_matches(['"', '/']).into()));
+            if let Some(happens) = MEANWHILE_START.take() {
+                happens();
+            }
         }
         _ => return Err(format!("docker {args:?}")),
     }
@@ -3014,6 +3019,76 @@ fn a_policy_that_a_person_took_away_wins_over_what_was_written_down() {
     linux.machine().start_containers().unwrap();
     assert_eq!(STARTED.take(), Vec::<String>::new());
     assert!(!linux.layout().state.join("containers.wanted").exists());
+}
+
+/// `names` ran when they were written down, and the version is back.
+fn wait_for_their_start(linux: &Linux, names: &[(&str, &str)], restart: &str) -> Vec<PathBuf> {
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Stable);
+    let folders = names.iter().map(|(id, name)| {
+        let folder = linux.container(id, name, "no");
+        change(&folder, "config.v2.json", |config| {
+            config["Image"] = "sha256:one".into();
+            config["Config"]["Labels"] = serde_json::json!({"ragon.restart": restart});
+            config["State"]["Running"] = true.into();
+        });
+        folder
+    });
+    let folders = folders.collect();
+    linux
+        .machine()
+        .keep_containers(&linux.layout(), &linux.generation("0.9.13"))
+        .unwrap();
+    linux.goes_to(&linux.generation("new"), "0.9.13");
+    folders
+}
+
+const TWO: [(&str, &str); 2] = [("b1", "dreamference-matrix"), ("b2", "dreamference-stt")];
+
+/// The guard against a full memory stops the second container while the first one starts.
+fn stops_the_second_meanwhile(linux: &Linux) {
+    let stops = linux.layout().state.join("containers.stopped");
+    MEANWHILE_START.set(Some(Box::new(move || {
+        fs::write(stops, "dreamference-stt 2026-12-24T08:00:00Z\n").unwrap();
+    })));
+}
+
+/// #2022: the guard against a full memory, or a person, stops the second container while the first one is put
+/// back. The same in the ordinary start and in the undo.
+#[test]
+fn a_stop_while_another_container_starts_is_kept() {
+    let first = (vec![TWO[0].1.to_string()], Ok(()));
+    let linux = Linux::new();
+    wait_for_their_start(&linux, &TWO, "always");
+    stops_the_second_meanwhile(&linux);
+    assert_eq!(linux.started(), first);
+    assert!(!linux.layout().state.join("containers.wanted").exists());
+
+    for undo in [false, true] {
+        for by_a_person in [false, true] {
+            let linux = Linux::new();
+            linux.record(State::Stable);
+            for (id, name) in TWO {
+                linux.container(id, name, "always");
+            }
+            linux.machine().prepare_rescue(&linux.layout()).unwrap();
+            linux.machine().guard_starts(true).unwrap();
+            if by_a_person {
+                MEANWHILE_START.set(Some(Box::new(|| {
+                    docker(&["stop", "b2"]).unwrap();
+                })));
+            } else {
+                stops_the_second_meanwhile(&linux);
+            }
+            STARTED.take();
+            if undo {
+                linux.leave().unwrap();
+            } else {
+                linux.machine().start_containers().unwrap();
+            }
+            assert_eq!(STARTED.take(), first.0, "{undo} {by_a_person}");
+        }
+    }
 }
 
 /// #4156: the list of a version cannot be written. That is said before anything of the version is started.

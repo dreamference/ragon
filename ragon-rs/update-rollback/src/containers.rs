@@ -328,12 +328,14 @@ pub(crate) fn give_back(
     if done {
         lost.extend(launch::give_up(data, state, docker, &mut left)?);
     }
-    let mut notes = Notes::read(state)?;
     let mut faults = Vec::new();
     for found in all(data)? {
         if left.missing.contains_key(&found.name) {
             continue;
         }
+        let Some((found, mut notes)) = found.now(data, state)? else {
+            continue;
+        };
         let again = undone.failed.contains(&found.id);
         if undone.containers.contains(&found.id) && !again || undone.unsure(&found).is_some() {
             continue;
@@ -351,6 +353,8 @@ pub(crate) fn give_back(
                 faults.push(why);
                 undone.failed.insert(found.id.clone());
             }
+            // The start can have taken long enough for another stop.
+            let notes = Notes::read(state)?;
             if found.policy.starts().is_none() && !found.is_killed(&notes) {
                 undone.begun.insert(found.id.clone(), restart.clone());
                 write(&path, &undone)?;
@@ -424,11 +428,13 @@ pub(crate) fn start(
         mut faults,
         missing,
     } = launch::put_back(data, state, docker, &may)?;
-    let mut notes = Notes::read(state)?;
     for found in all(data)? {
         if missing.contains_key(&found.name) {
             continue;
         }
+        let Some((found, mut notes)) = found.now(data, state)? else {
+            continue;
+        };
         let Some(restart) = found.restart(&notes) else {
             continue;
         };
@@ -450,6 +456,15 @@ pub(crate) fn said(faults: &[String]) -> Result<()> {
 }
 
 impl Container {
+    /// The same one and the notes as they are now: since the look at all of them, the start of another one can
+    /// have taken minutes, and a person or the guard against a full memory can have stopped this one.
+    fn now(&self, data: &Path, state: &Path) -> Result<Option<(Container, Notes)>> {
+        let found = all(data)?.into_iter().find(|found| found.id == self.id);
+        found
+            .map(|found| Ok((found, Notes::read(state)?)))
+            .transpose()
+    }
+
     /// The policy without the set-up.
     fn restart(&self, notes: &Notes) -> Option<String> {
         let label = || self.config.config.labels.as_ref()?.get(LABEL).cloned();
