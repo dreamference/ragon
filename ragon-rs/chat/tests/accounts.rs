@@ -490,7 +490,10 @@ async fn whoami_names_the_account_and_node_of_the_chat_that_asks() {
     let expected = [
         ("matrix:!a:x", "Paired to ada on node-one".to_string()),
         ("matrix:!b:x", "Paired to bob on node-one".to_string()),
-        ("matrix:!nobody:x", ragon_chat::bindings::instruction("matrix")),
+        (
+            "matrix:!nobody:x",
+            "This matrix chat is not paired to a Ragon account. On a machine where you are signed in to Ragon, run `ragon pair matrix`, then send me the code it shows.".to_string(),
+        ),
     ];
     assert_eq!(replies, expected.map(|(chat, text)| (chat.to_string(), text)));
 }
