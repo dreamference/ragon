@@ -1,14 +1,16 @@
 //! How a question to a person writes out text that comes from somewhere else (the agent, a file's
 //! name, a messenger): the one way for every bridge, so that what is approved is what is read.
 //! A field of a card is one line (`field`), text of several lines says on each that it belongs
-//! together (`marked`), and what can not be seen is written out in both.
+//! together (`marked`), and what can not be seen is written out in both. The writing can be read
+//! back: two texts that differ in a character do not get the same card.
 
 use serde_json::Value;
 
-/// Whether `c` can not be seen and could move the cursor, turn the reading direction or hide text.
-/// The selectors U+FE00 to U+FE0F are left out: they only choose how the emoji before them looks.
+/// Whether `c` can not be seen, or looks like a space and is none: it could move the cursor, turn the
+/// reading direction, hide text or make two different texts look the same.
 pub fn unseen(c: char) -> bool {
     c.is_control()
+        || (c.is_whitespace() && c != ' ')
         || matches!(
             c,
             '\u{ad}'
@@ -20,54 +22,98 @@ pub fn unseen(c: char) -> bool {
                 | '\u{17b5}'
                 | '\u{180b}'..='\u{180f}'
                 | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}'
+                | '\u{202a}'..='\u{202e}'
                 | '\u{2060}'..='\u{206f}'
                 | '\u{2800}'
                 | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
                 | '\u{feff}'
                 | '\u{ffa0}'
-                | '\u{fff9}'..='\u{fffb}'
+                | '\u{fff0}'..='\u{fffb}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
                 | '\u{e0000}'..='\u{e0fff}'
         )
 }
 
-/// `text` with every character written out that can not be seen; its lines and tabs stay.
-pub fn visible(text: &str) -> String {
+/// Which characters of one line are written out besides those that can not be seen.
+#[derive(Clone, Copy, PartialEq)]
+enum Writes {
+    /// Nothing more: markup of the text keeps its meaning.
+    Unseen,
+    /// Every mark that could open or close a code block.
+    Fences,
+    /// Fences, and the spaces that a messenger may leave out: the first, and one after another.
+    FencesAndSpaces,
+}
+
+/// One line, written out so that it can be read back: a backslash is two, so that an escape written
+/// here never looks like the same characters in the text. A space at the end can not be seen.
+/// What only looks alike (a letter of another alphabet, an accent as a character of its own) stays.
+fn line(text: &str, writes: Writes) -> String {
+    let seen = text.trim_end_matches(' ').len();
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c != '\n' && c != '\t' && unseen(c) {
-            out.extend(c.escape_default());
-        } else {
-            out.push(c);
+    let mut rest = text;
+    let mut after_space = true;
+    while let Some(c) = rest.chars().next() {
+        let at = text.len() - rest.len();
+        let run = if matches!(c, '`' | '~') { rest.len() - rest.trim_start_matches(c).len() } else { 1 };
+        let mut taken = c.len_utf8();
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '`' | '~' if run >= 3 && writes != Writes::Unseen => {
+                (0..run).for_each(|_| out.extend(c.escape_unicode()));
+                taken = run;
+            }
+            '`' | '~' => {
+                out.push_str(&rest[..run]);
+                taken = run;
+            }
+            ' ' if at >= seen || (after_space && writes == Writes::FencesAndSpaces) => out.extend(c.escape_unicode()),
+            c if unseen(c) => out.extend(c.escape_default()),
+            c => out.push(c),
         }
+        after_space = c == ' ';
+        rest = &rest[taken..];
     }
     out
+}
+
+/// Lines of text, each written out. A line break at the start or the end is written out too: there
+/// it can not be seen.
+fn lines(text: &str, writes: Writes) -> String {
+    let inner = text.trim_matches('\n');
+    let before = text.len() - text.trim_start_matches('\n').len();
+    let after = if inner.is_empty() { 0 } else { text.len() - before - inner.len() };
+    let lines: Vec<String> = inner.split('\n').map(|text| line(text, writes)).collect();
+    format!("{}{}{}", "\\n".repeat(before), lines.join("\n"), "\\n".repeat(after))
+}
+
+/// `text` with every character written out that can not be seen; its lines and its markup stay.
+pub fn visible(text: &str) -> String {
+    let spaces = text.len() - text.trim_start_matches(' ').len();
+    format!("{}{}", "\\u{20}".repeat(spaces), lines(&text[spaces..], Writes::Unseen))
 }
 
 /// The same, and every mark written out that could open or close a code block.
 pub fn literal(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        let run = if matches!(c, '`' | '~') { rest.len() - rest.trim_start_matches(c).len() } else { c.len_utf8() };
-        if matches!(c, '`' | '~') && run >= 3 {
-            (0..run).for_each(|_| out.extend(c.escape_unicode()));
-        } else {
-            out.push_str(&visible(&rest[..run]));
-        }
-        rest = &rest[run..];
-    }
-    out
+    lines(text, Writes::Fences)
 }
 
-/// One field of a card: `literal`, on one line.
+/// One field of a card: the same on one line, and every space of it can be counted.
 pub fn field(text: &str) -> String {
-    literal(text).replace('\n', "\\n").replace('\t', "\\t")
+    text.split('\n').map(|text| line(text, Writes::FencesAndSpaces)).collect::<Vec<_>>().join("\\n")
 }
 
-/// Text of several lines, `literal`, with a mark on each that no field of a card begins with.
+/// Text of several lines, each written out as in `literal`, with a mark that no field of a card
+/// begins with.
 pub fn marked(text: &str) -> String {
-    literal(text).split('\n').map(|line| format!("│ {line}")).collect::<Vec<_>>().join("\n")
+    quoted(&text.split('\n').map(|text| line(text, Writes::Fences)).collect::<Vec<_>>().join("\n"))
+}
+
+/// The same mark on lines that are written out already.
+pub fn quoted(lines: &str) -> String {
+    lines.split('\n').map(|line| format!("│ {line}")).collect::<Vec<_>>().join("\n")
 }
 
 /// One file of a change that waits for approval, as the app-server names it.
@@ -141,10 +187,10 @@ mod tests {
 
     #[test]
     fn what_can_not_be_seen_is_written_out_and_the_rest_stays() {
-        for plain in ["", "a b\tc\nd", "naïve 日本語 ❤️ 👍🏽 🇩🇪", "`a` ``b`` ~~c~~ **d** __e__"] {
+        for plain in ["", "a b\nc\n\n  d  e", "naïve 日本語 ❤ 👍🏽 🇩🇪", "`a` ``b`` ~~c~~ **d** __e__"] {
             assert_eq!(literal(plain), plain);
         }
-        for c in ['\r', '\u{1b}', '\u{7f}', '\u{85}', '\u{ad}', '\u{61c}', '\u{180e}', '\u{200b}', '\u{200d}', '\u{202e}', '\u{2028}', '\u{2066}', '\u{206f}', '\u{3164}', '\u{feff}', '\u{e0041}'] {
+        for c in ['\t', '\r', '\u{1b}', '\u{7f}', '\u{85}', '\u{ad}', '\u{61c}', '\u{180e}', '\u{200b}', '\u{200d}', '\u{202e}', '\u{2028}', '\u{2066}', '\u{206f}', '\u{a0}', '\u{2003}', '\u{3000}', '\u{3164}', '\u{fe0f}', '\u{feff}', '\u{e0041}'] {
             let shown = field(&format!("a{c}b"));
             assert!(shown.starts_with("a\\") && shown.ends_with('b') && !shown.contains(c), "{shown:?}");
             assert_eq!(visible(&format!("a{c}b")), shown);
