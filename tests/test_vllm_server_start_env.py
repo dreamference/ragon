@@ -5,6 +5,7 @@ command line or the console; with no token the engine runs cache-only. A command
 Docker runs directly, without the memory-pressure watchdog that only a container can be killed by.
 """
 
+import contextlib
 import subprocess
 import time
 from pathlib import Path
@@ -320,3 +321,32 @@ def test_failed_late_preparation_starts_neither_memory_guard(monkeypatch, kind):
         assert record.read_text() == "0c" * 32
     assert started == []
     assert stopped == [True]
+
+
+@pytest.mark.parametrize("pressure", [None, (0.0, 0.0)], ids=["PSI stays away", "PSI returned"])
+def test_failed_late_preparation_keeps_the_server_of_another_port_guarded(monkeypatch, pressure):
+    """There is one unit for all servers, so it passes to the one that still runs."""
+    from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
+
+    _inaccessible("a file in the way")
+    kernel = Path.home() / "pressure"
+    kernel.write_text("")
+    monkeypatch.setattr(psi_watchdog, "PSI_MEMORY_PATH", str(kernel))
+    other, unit = "dreamference-vllm-8011", []
+    monkeypatch.setattr(PsiGuardUnit, "stop", classmethod(lambda cls: unit.append("stopped")))
+    monkeypatch.setattr(PsiGuardUnit, "start", classmethod(lambda cls, name: not unit.append(name)))
+    client = DockerClient()
+
+    def docker(argv):
+        if argv[:2] == ["docker", "rm"]:
+            monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: pressure)
+        if argv[:2] == ["docker", "ps"]:
+            return subprocess.CompletedProcess(argv, 0, stdout=f"{other}\n", stderr="")
+        return client(argv)
+
+    refused = (
+        pytest.raises(SystemExit, match="not started") if pressure else contextlib.nullcontext()
+    )
+    with refused:
+        _start(monkeypatch, ["docker", "run", DEFAULT_VLLM_IMAGE], docker)
+    assert unit == [other]
