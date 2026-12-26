@@ -467,7 +467,8 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             files::forget(&self.layout.reserve())?;
             files::forget(&self.layout.open_report())?;
             files::forget(&self.layout.answer())?;
-            files::forget(&self.layout.record())
+            files::forget(&self.layout.record())?;
+            files::forget(&self.layout.record_more())
         });
         if let Err(error) = undone {
             let message = format!(

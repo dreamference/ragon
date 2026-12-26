@@ -874,8 +874,9 @@ fn r1_a_record_without_the_marker_keeps_the_copy() {
     let mut machine = interrupted_by_an_old_updater(root.path(), 1);
     let record = fs::read(machine.layout.record()).unwrap();
     let mut record: serde_json::Value = serde_json::from_slice(&record).unwrap();
+    // The fields beside it belong to the record that this one replaces.
     record["state"] = "leaving".into();
-    record.as_object_mut().unwrap().remove("copy").unwrap();
+    assert!(record.get("copy").is_none());
     fs::write(machine.layout.record(), record.to_string()).unwrap();
     assert!(matches!(machine.resume(), Ok(Outcome::Kept(_))));
     assert_fallen_back(&machine, "no marker");
@@ -1228,11 +1229,14 @@ fn c5_an_undo_that_cannot_finish_says_so_and_is_tried_again() {
     assert_eq!(machine.adopt(true), Ok(Outcome::Restart));
     machine.old_updater(N2, 1).unwrap_err();
     // Power failed after the first generation was deleted, before the record was.
-    let record = fs::read_to_string(machine.layout.record()).unwrap();
-    let leaving = record
-        .replace("\"adopting\"", "\"leaving\"")
-        .replace("\"sealed\"", "\"removing\"");
-    fs::write(machine.layout.record(), leaving).unwrap();
+    let mut leaving = machine.record();
+    assert_eq!(leaving.copy, FirstCopy::Sealed);
+    (leaving.state, leaving.copy) = (State::Leaving, FirstCopy::Removing);
+    fs::write(
+        machine.layout.record(),
+        serde_json::to_vec(&leaving).unwrap(),
+    )
+    .unwrap();
     fs::remove_dir_all(machine.layout.generation(N)).unwrap();
     machine.restart();
     assert_eq!(machine.running.as_deref(), Some(N));
@@ -1311,9 +1315,10 @@ fn an_undo_that_loses_power_anywhere_is_finished_by_the_boot_job() {
         |machine, point| {
             machine.restart();
             match machine.resume() {
-                // The power went before the first write: nothing was undone.
+                // The power went before the first write of the record, which is after the one of the file
+                // beside it: nothing was undone.
                 Ok(Outcome::Nothing) => {
-                    assert_eq!(point, 0);
+                    assert!(point <= 2, "{point}");
                     assert!(machine.guarded && machine.closed);
                 }
                 outcome => {

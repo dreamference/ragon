@@ -376,9 +376,10 @@ fn a_command_at_an_old_path_is_not_stopped_by_what_a_user_wrote() {
         Ok(())
     }
     type Check = fn(&Path) -> Result<()>;
-    let users: [(&str, Check); 5] = [
+    let users: [(&str, Check); 6] = [
         ("state/501", |path| refuse(path, "state/501")),
         ("record.json", |path| refuse(path, "record.json")),
+        ("record-more.json", |path| refuse(path, "record-more.json")),
         ("place.json", |path| refuse(path, "place.json")),
         ("generations", |path| refuse(path, "generations")),
         ("generations/501", |path| refuse(path, "generations/501")),
@@ -386,6 +387,7 @@ fn a_command_at_an_old_path_is_not_stopped_by_what_a_user_wrote() {
     let folder = tempfile::tempdir().unwrap();
     let root = &folder.path().canonicalize().unwrap();
     let layout = set_up(root, &client(root, "501"), State::Stable);
+    fs::write(layout.state.join("record-more.json"), "[]").unwrap();
     let old = root.join("501/bin/ragon");
     let old = old.to_str().unwrap();
     let mut wrong = Vec::new();
