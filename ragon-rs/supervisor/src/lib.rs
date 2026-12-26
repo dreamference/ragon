@@ -37,6 +37,9 @@ pub mod line_word;
 pub mod macos_guard;
 pub mod macos_launchd;
 pub mod macos_power;
+pub mod memory_setup;
+#[cfg(windows)]
+pub mod memory_setup_windows;
 pub mod model_inbox;
 pub mod named_pipe;
 pub mod node_home;

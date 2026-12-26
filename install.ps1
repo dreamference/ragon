@@ -50,6 +50,10 @@ After "Add to my cluster", or with [features] node_pairing_v2 = true in the user
 Windows OpenSSH Server. Run -Role node -UndoSsh from an elevated local console to undo
 that choice. -NoSshd skips the offer.
 
+At its end a node install offers to set the graphics memory and the page file the Advisor needs. It
+asks once, and a yes restarts this PC once and closes the programs that are open. Without somebody to
+ask it changes nothing and says what is missing; -SetMemory sets them and restarts without asking.
+
 RAGON_RELEASE_REPO names another repository (a fork), RAGON_RELEASE_API another API root (a
 test's stand-in server), RAGON_INSTALL_DIR another install folder. GH_TOKEN or GITHUB_TOKEN, when
 set, raises GitHub's rate limit and reads a private fork.
@@ -71,7 +75,8 @@ param(
     [string]$WebPrimary = "",
     [string]$WebPrimaryUrl = "",
     [switch]$WhatIf,
-    [switch]$UndoSsh
+    [switch]$UndoSsh,
+    [switch]$SetMemory
 )
 
 $ErrorActionPreference = "Stop"
@@ -112,6 +117,7 @@ function Get-NodePaths([string]$ProgramFiles, [string]$ProgramData, [string]$Lin
         Advert = (Join-Path $State "advert"); Jobs = (Join-Path $State "jobs"); NodeId = (Join-Path $State "node-id")
         Rescue = (Join-Path $ProgramFiles "Ragon-Generations\ragon-rescue.exe")
         UpdateRecord = (Join-Path $ProgramData "Ragon-Update\record.json")
+        MemoryRecord = (Join-Path $ProgramFiles "Ragon-Node-Settings\memory.json")
         Watchdog = (Join-Path $ProgramFiles "Ragon-Primary-Watchdog\ragon-primary-watchdog.exe")
         WatchdogState = (Join-Path $ProgramData "Ragon-Primary-Watchdog")
         LinkRoot = $LinkRoot; LinkBin = $(if ($LinkRoot) { Join-Path $LinkRoot "bin" } else { "" })
@@ -297,7 +303,8 @@ $NodeInstallStepTexts = @(
     "check the release signature, the fit check and the node's folders",
     "place the client's programs and the engine, closed to users, and add the node's folder to the machine PATH",
     "create the job account and the ragon-node service, apply the state folder's access table",
-    "add the job account's block to sshd's configuration, start the service, wait for it to be healthy"
+    "add the job account's block to sshd's configuration, start the service, wait for it to be healthy",
+    "say which graphics memory and page file the Advisor needs, ask once, and only after a yes (or with -SetMemory) set them and restart this PC once"
 )
 
 # The ssh daemon's block for the job account (the text nw-pairing hands over): its own key file,
@@ -934,6 +941,17 @@ function Get-NodeServerUsage($Tools) {
     return ($script:NodeNativeOutput -join " ")
 }
 
+# The graphics memory and the page file for the Advisor (ragon-rs/supervisor/src/memory_setup.rs decides,
+# asks, writes the old values down and restarts). Only the placed ragon.exe, which no user can change, is
+# started. Its output goes to the console: it asks there. The exit code: 0 already right or restarting,
+# 1 failed, 3 nobody said yes, 4 something is missing, $null for a ragon.exe that does not know it.
+function Invoke-NodeMemory($Tools, [bool]$SetAndRestart, [bool]$CanAsk) {
+    if ((Get-NodeServerUsage $Tools) -notlike "*server memory*") { return $null }
+    $Words = "server memory"
+    if ($SetAndRestart) { $Words += " --set-and-restart" } elseif (-not $CanAsk) { $Words += " --plan" }
+    return Invoke-NodeLook $Tools.Ragon $Words
+}
+
 # The installing user's node choice (~\.config\dreamference\node-advertise.json), which `ragon web --lan`
 # reads: a DGX Spark gets it from `ragon-admin node enable`, a Windows node here. An existing file is
 # the user's and is never rewritten. No byte-order mark: the readers are JSON parsers.
@@ -1368,6 +1386,9 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
     & $Hooks.RemoveFirewall @("Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-Web", "Ragon-Node-$NodeServiceName-TCP",
         "Ragon-Node-$NodeServiceName-Front", "Ragon-Node-$NodeServiceName-Link")
     $Removed += "service"
+    if ($Paths.MemoryRecord -and (Test-Path -LiteralPath $Paths.MemoryRecord)) {
+        Write-Host "The graphics memory and the page file stay as Ragon set them; the values from before are in $($Paths.MemoryRecord)."
+    }
     Remove-NodeChoice $Choice
     if (-not $UsedConsent -and $SshdConfig -and (Test-Path $SshdConfig) -and ([IO.File]::ReadAllText($SshdConfig).Contains($NodeSshdBegin))) {
         Remove-NodeSshdBlock $SshdConfig
@@ -1497,6 +1518,7 @@ function Show-FitUnavailable([string]$Reason) {
 if ($Role -ne "node" -and ($Uninstall -or $RemoveData -or $UndoSsh)) {
     Fail "-Uninstall, -RemoveData and -UndoSsh belong to -Role node."
 }
+if ($SetMemory -and ($Role -ne "node" -or $Uninstall -or $UndoSsh)) { Fail "-SetMemory belongs to an install with -Role node." }
 if ($UndoSsh -and ($Uninstall -or $RemoveData -or $WhatIf)) { Fail "Use -UndoSsh on its own with -Role node." }
 
 if ($WhatIf -and ($Role -ne "node" -or $Uninstall)) {
@@ -2346,3 +2368,10 @@ Say "Next:"
 Say "  ragon node list          # the Ragon nodes (DGX Spark or another GB10) on your network"
 Say "  cd <your project>; ragon # start working; it finds the node by itself"
 Say "  ragon node use <address> # if your network is marked Public and discovery finds nothing"
+
+# Last: a yes restarts this PC, and everything above is done and said by then.
+if ($Role -eq "node") {
+    Say ""
+    $MemoryExit = Invoke-NodeMemory $NodeTools ([bool]$SetMemory) ([bool](& $NodeHooks.SshControl.CanAsk))
+    if ($SetMemory -and $MemoryExit -ne 0) { Fail "The node is installed, but its graphics memory and page file were not set." }
+}

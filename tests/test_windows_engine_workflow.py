@@ -419,3 +419,21 @@ def test_the_packager_starts_a_program_without_the_boxs_own_settings(tmp_path, e
         capture_output=True, text=True, timeout=120, check=False,
     )  # fmt: skip
     assert (done.returncode == 0) is accepted, done.stdout + done.stderr
+
+
+GRAPHICS_MEMORY = "ragon-graphics-memory.exe"
+
+
+@needs_pwsh
+def test_the_zip_has_the_program_that_sets_the_graphics_memory(tmp_path):
+    """Tracker #4440. No import table names it, so the packager has to."""
+    runner = Runner(tmp_path)
+    runner.stage(GRAPHICS_MEMORY, program())
+    code, said = runner.run("0.9.12", "0.9.12")
+    assert code == 0, said
+    assert GRAPHICS_MEMORY in runner.zipped("0.9.12")
+
+
+def test_the_node_starts_the_graphics_memory_program_from_the_installed_engine():
+    node = (ROOT / "ragon-rs/supervisor/src/memory_setup_windows.rs").read_text(encoding="utf-8")
+    assert rf"\Ragon\current\engine\{GRAPHICS_MEMORY}" in node

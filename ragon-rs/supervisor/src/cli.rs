@@ -52,7 +52,7 @@ pub const STALE_AFTER_S: u64 = 15;
 const USAGE: &str = "usage: server <start|stop|status|run|install|uninstall> [--name N] [--state-dir D] \
 [--host H] [--port P] [--wait S] [--start-timeout S] [--account A] [--service] [--jobs-dir D] \
 [--advertise NODE_ID] [--launchd daemon|agent] [--sidecars-dir D] [--windows-four-session-batch] \
-[-- <engine> [args...]]\n       server job <verb> ... (server job --help)\n       server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar <firewall|prepare> [--name N] [--state-dir D] [--sidecars-dir D]";
+[-- <engine> [args...]]\n       server job <verb> ... (server job --help)\n       server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar <firewall|prepare> [--name N] [--state-dir D] [--sidecars-dir D]\n       server memory [--plan | --set-and-restart]   (Windows)";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -281,6 +281,9 @@ pub fn run_with(args: &[String], hooks: &mut dyn NodeHooks) -> i32 {
     if args.first().map(String::as_str) == Some(crate::public_service::COMMAND) {
         return crate::public_service::run_cli(&args[1..]);
     }
+    if args.first().map(String::as_str) == Some("memory") {
+        return crate::memory_setup::run_cli(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("sidecar") {
         return crate::sidecar_run::request_cli(&args[1..], default_state_dir());
     }
@@ -348,6 +351,10 @@ pub fn run_args(opts: &Options, service: bool) -> Vec<String> {
 fn run_service(opts: &Options, mut hooks: Box<dyn NodeHooks + Send>) -> i32 {
     let owned = opts.clone();
     let log = opts.state_dir.join(SUPERVISOR_LOG);
+    // After the set-up's restart this program, which no user can replace, says whether both values hold.
+    for line in crate::memory_setup_windows::after_restart() {
+        append_log(&log, &format!("memory: {line}"));
+    }
     let body = Box::new(move |stop: Arc<AtomicBool>| {
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| supervise_with(&owned, &stop, hooks.as_mut()))) {
             Ok(code) => code,
@@ -1131,6 +1138,10 @@ fn status(opts: &Options) -> i32 {
         for line in lines.lines().filter(|l| !l.is_empty()) {
             println!("sidecar: {line}");
         }
+    }
+    #[cfg(windows)]
+    for line in crate::memory_setup_windows::after_restart() {
+        println!("memory: {line}");
     }
     #[cfg(target_os = "macos")]
     {

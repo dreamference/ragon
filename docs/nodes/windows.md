@@ -37,6 +37,21 @@ powershell -ExecutionPolicy Bypass -File .\fit.ps1
 - **A second Windows service (`ragon-node-jobs`)**: runs the jobs that other machines send, under an account that cannot read the node's keys. `ragon-node` starts and stops it.
 - **Terminal agent, web UI and desktop app**: `ragon`, `ragon web`, `ragon-app`, `ragon server start|stop|status` and `ragon audit egress` (checks what reaches the network) are installed for your Windows account.
 
+## Graphics memory and page file for the Advisor {#advisor-memory}
+
+A PC that carries one half of the Advisor needs 96 GB of graphics memory and a larger page file than Windows chooses. The node works without either. At its end the installer says what is there and what is needed, and asks once. Type `yes` and Ragon writes the old values down, sets both and restarts Windows once. The restart closes open programs, so save your work first. With any other answer nothing changes.
+
+If the graphics driver does not let Ragon set the graphics memory, nothing changes and the installer tells you what to choose under **Variable Graphics Memory** in AMD Software: Adrenalin Edition. To set both later, run in PowerShell as administrator:
+
+```powershell
+ragon server memory          # says what will change, asks, sets it and restarts
+ragon server memory --plan   # only says what would change
+```
+
+It also changes nothing, and gives the reason, when the PC has less than 128 GB of memory, the system drive has too little free space or is protected by BitLocker, or a value cannot be read. `ragon server status` says after the restart whether both values hold.
+
+An installation that nobody watches changes nothing and does not restart. Add `-SetMemory` to `install.ps1 -Role node` to allow both. The old values are in `Ragon-Node-Settings\memory.json` in the Program Files folder and stay there when you uninstall the node.
+
 ## SSH for pairing
 
 Node pairing is off by default. To try it, set `node_pairing_v2 = true` under `[features]` in `.config\dreamference\config.toml` in your user folder. The node installer then offers to configure and start Windows OpenSSH Server, if it is already installed and has been started once. It changes nothing unless you type `yes`; `-NoSshd` skips the question.
