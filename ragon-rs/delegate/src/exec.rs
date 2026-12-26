@@ -765,4 +765,70 @@ mod tests {
         assert!(ran.output.contains("done"), "{}", ran.output);
         assert!(waited < Duration::from_secs(15), "waited {waited:?}");
     }
+
+    /// Runs a command whose program starts another and ends after `middle_s`, within the time limit;
+    /// the other one first leaves with `leave` and, once it has another parent, writes its number
+    /// to `left.pid`. The command itself then does `rest`.
+    #[cfg(unix)]
+    fn run_orphaning(name: &str, leave: &str, middle_s: f32, rest: &str) -> (RunOutput, String) {
+        let dir = std::env::temp_dir().join(format!("ragon-exec-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = format!(
+            r#"use POSIX; my $middle = $$; if (fork) {{ select undef, undef, undef, {middle_s}; exit }} {leave};
+            select undef, undef, undef, 0.01 while getppid == $middle;
+            open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null";
+            open F, ">", "left.tmp"; print F $$; close F; rename "left.tmp", "left.pid"; sleep 60"#
+        );
+        let line = format!("perl -e '{program}'; while [ ! -f left.pid ]; do sleep 0.05; done; {rest}");
+        let ran = SystemRunner.run(&RunSpec::new(&["sh", "-c", &line], &dir, 5)).unwrap();
+        let pid = std::fs::read_to_string(dir.join("left.pid")).expect("the program lost its parent before the limit");
+        let _ = std::fs::remove_dir_all(&dir);
+        (ran, pid)
+    }
+
+    #[cfg(unix)]
+    fn ends_soon(pid: &str) -> bool {
+        let until = Instant::now() + Duration::from_secs(5);
+        while alive(pid) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let ended = !alive(pid);
+        let _ = Command::new("kill").args(["-KILL", pid]).stderr(Stdio::null()).status();
+        ended
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_timeout_ends_a_program_that_left_the_group_and_lost_its_parent_before() {
+        let (ran, pid) = run_orphaning("orphan-group", "setpgrp(0, 0)", 0.0, "sleep 60");
+        let ended = ends_soon(&pid);
+        assert!(ran.timed_out);
+        assert!(ended, "the program with another parent and a group of its own still runs");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_timeout_ends_a_program_that_left_the_session_and_lost_its_parent_before() {
+        // A Mac tells whose it was only while its parent lives.
+        let middle_s = if cfg!(target_os = "macos") { 1.0 } else { 0.0 };
+        let (ran, pid) = run_orphaning("orphan-session", "setsid()", middle_s, "sleep 60");
+        let ended = ends_soon(&pid);
+        assert!(ran.timed_out);
+        assert!(ended, "the program with another parent and a session of its own still runs");
+        assert_eq!(ran.output.contains("may still run"), cfg!(target_os = "macos"), "{}", ran.output);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_timeout_of_one_command_leaves_what_another_left_running() {
+        let (ended, left) = run_orphaning("other-ended", "setsid()", 0.0, "echo done");
+        assert_eq!((ended.exit, ended.timed_out), (Some(0), false));
+        let (late, pid) = run_orphaning("other-late", "setpgrp(0, 0)", 0.0, "sleep 60");
+        let left_runs = alive(&left);
+        let _ = Command::new("kill").args(["-KILL", &left]).status();
+        assert!(late.timed_out);
+        assert!(ends_soon(&pid));
+        assert!(left_runs, "the limit of one command ended what another had left");
+    }
 }

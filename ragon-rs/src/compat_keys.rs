@@ -401,6 +401,19 @@ mod tests {
     }
 
     #[test]
+    fn the_help_names_every_command_the_mode_answers() {
+        let Some(Enter::Say(help)) = enter_in_mode("/help", &dir()) else { panic!("help") };
+        let named: Vec<&str> = help.split(|c: char| c.is_whitespace() || "()".contains(c)).collect();
+        for command in [
+            "/memory", "/config", "/doctor", "/help", "/rewind", "/checkpoint", "/undo", "/add-dir", "/effort", "/reload-skills",
+            "/branch", "/keybindings", "/tasks", "/plugin", "/cost", "/stats", "/context",
+        ] {
+            assert!(enter_in_mode(command, &dir()).is_some(), "{command} is not answered");
+            assert!(named.contains(&command), "{command} is answered and not named:\n{help}");
+        }
+    }
+
+    #[test]
     fn missing_and_unplanned_commands_are_answered_here() {
         let Some(Enter::Say(help)) = enter_in_mode("/help", &dir()) else { panic!("help") };
         assert!(help.contains("/branch (/fork)"));
