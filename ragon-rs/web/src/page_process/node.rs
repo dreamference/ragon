@@ -142,7 +142,7 @@ impl Node<'_> {
 mod tests {
     use std::cell::RefCell;
 
-    use super::super::tests::{CLIENT, Fake, ME, NODE, OTHER, state, task};
+    use super::super::tests::{CLIENT, Fake, ME, NODE, OTHER, released, state, task};
     use super::*;
 
     const ROOT: &str = r"C:\Program Files\Ragon";
@@ -265,5 +265,56 @@ mod tests {
         let said = with(&dir, &machine, &refused, |node| [node.start(&page(None), Duration::ZERO), node.start(&page(Some(&own_task())), Duration::ZERO)]);
         assert!(said[0].contains("is not running: start it with `ragon web start --lan --port 3101`"), "{said:?}");
         assert!(said[1].contains("is not running (the task \"Ragon web (PC u)\": the task is no longer"), "{said:?}");
+    }
+
+    /// The process in the record cannot be looked at, so the list of what runs from the folder does not have it.
+    #[test]
+    fn a_recorded_process_that_cannot_be_looked_at_stops_the_update() {
+        for hidden in [false, true] {
+            let (dir, machine) = (state(10, Some(500)), Fake::default());
+            machine.add(10, 5, NODE, ME, 500);
+            machine.change(10, |program| program.closed = true);
+            // Another ragon.exe of the folder that nobody can look at, and no record of it.
+            if hidden {
+                std::fs::remove_file(dir.path().join("server.json")).unwrap();
+            }
+            let mut ended = Vec::new();
+            let why = with(&dir, &machine, &|_| panic!("no task"), |node| node.look().err().or_else(|| node.end(&mut ended).err())).expect("the update went on");
+            assert!(why.contains("rocess 10") && why.contains("`ragon web stop`"), "{why}");
+            assert!(ended.is_empty() && machine.runs(10));
+        }
+    }
+
+    /// Whether the page ended is what its own handle says: its number may be another program's a moment later.
+    #[test]
+    fn a_page_that_ended_is_kept_for_later_when_its_number_is_given_out_again() {
+        for stubborn in [false, true] {
+            let (dir, machine) = (state(10, Some(500)), Fake::default());
+            machine.add(10, 5, NODE, ME, 500);
+            machine.add(11, 10, NODE, ME, 510);
+            machine.change(11, |program| program.kept = stubborn);
+            machine.reused.set(true);
+            let mut ended = Vec::new();
+            let text = own_task();
+            let result = with(&dir, &machine, &|_| Ok(text.clone()), |node| node.end(&mut ended));
+            assert_eq!(result.is_err(), stubborn);
+            assert_eq!(ended, [page(Some(&text))]);
+        }
+    }
+
+    /// v0.9.11.1 made no task, and on a second computer its port names no process.
+    #[test]
+    fn the_released_page_is_ended_and_its_command_is_named() {
+        for says in [Some(10), None] {
+            let (dir, machine) = (released(10), Fake::default());
+            machine.add(10, 5, NODE, ME, 500);
+            machine.listens.borrow_mut().push((10, 3101));
+            machine.answers.set(says);
+            let mut ended = Vec::new();
+            with(&dir, &machine, &|_| Ok("null".into()), |node| node.end(&mut ended)).unwrap();
+            assert_eq!(ended, [page(None)]);
+            let said = with(&dir, &machine, &|_| panic!("no task"), |node| node.start(&ended[0], Duration::ZERO));
+            assert!(said.contains("is not running: start it with `ragon web start --lan --port 3101`"), "{said}");
+        }
     }
 }

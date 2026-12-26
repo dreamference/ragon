@@ -58,10 +58,12 @@ function Test-NodeProcesses {
         $Me = "S-1-5-21-1-2-3-1001"
         $Him = "S-1-5-21-1-2-3-1002"
         $File = Join-Path $State "server.json"
-        $W = @{ List = @(); Task = $null; Answer = 0; Stubborn = @(); Refuse = $false; Events = (New-Object Collections.Generic.List[string]); Gone = @{}; Restart = $null; Swap = @{} }
+        $W = @{ List = @(); Task = $null; Answer = 0; Stubborn = @(); Refuse = $false; Events = (New-Object Collections.Generic.List[string]); Gone = @{}; Restart = $null; Swap = @{}; Listens = @{}; After = $null }
         function New-Row($Id, $Parent, $Path, $Start, $Owner = $Me, $User = "u", $Service = $false) {
-            @{ Id = $Id; Parent = $Parent; Path = $Path; Start = "$Start"; Owner = $Owner; User = $User; Service = $Service }
+            @{ Id = $Id; Parent = $Parent; Path = $Path; Start = "$Start"; Owner = $Owner; User = $User; Service = $Service; Name = "$Path".Replace("\", "/").Split("/")[-1] }
         }
+        # A process whose program Windows does not say.
+        function New-Closed($Id, $Name, $Start = 1) { return (New-Row $Id 0 "" $Start "" "") + @{ Closed = $true } | ForEach-Object { $_.Name = $Name; $_ } }
         $Hooks = @{
             Me = { $Me }.GetNewClosure()
             WebState = { $State }.GetNewClosure()
@@ -77,10 +79,13 @@ function Test-NodeProcesses {
                     End = {
                         if ($World.Stubborn -contains $Id) { throw "Access is denied" }
                         $World.Events.Add("end $Id"); $World.Gone[$Id] = $true
+                        if ($World.After) { $Next = $World.After; $World.After = $null; & $Next }
                     }.GetNewClosure()
                 }
             }.GetNewClosure()
             Answers = { param($State, $Port) $W.Answer }.GetNewClosure()
+            Listens = { param($Id, $Port) $W.Listens[[int]$Port] -eq $Id }.GetNewClosure()
+            Sid = { param($Name) if ($Name -eq $NodeJobAccount) { "S-1-5-21-1-2-3-1009" } }.GetNewClosure()
             WebTask = { $W.Task }.GetNewClosure()
             RemoveTask = {
                 param($Task)
@@ -90,7 +95,7 @@ function Test-NodeProcesses {
             }.GetNewClosure()
         }
         function Reset($List, $Record) {
-            $W.List = @($List); $W.Answer = 0; $W.Stubborn = @(); $W.Refuse = $false; $W.Gone = @{}; $W.Restart = $null; $W.Swap = @{}
+            $W.List = @($List); $W.Answer = 0; $W.Stubborn = @(); $W.Refuse = $false; $W.Gone = @{}; $W.Restart = $null; $W.Swap = @{}; $W.Listens = @{}; $W.After = $null
             $W.Events.Clear()
             $W.Task = @{ Name = "Ragon web (PC u)"; Owner = $Me; Execute = "conhost.exe"; Arguments = "--headless `"$Linked`" web serve --lan --port 3101 --log `"$(Join-Path $State 'web.log')`"" }
             [IO.File]::WriteAllText($File, $Record)
@@ -130,6 +135,11 @@ function Test-NodeProcesses {
             @("a number that was given out again", @((New-Row 10 5 $Exe 999)), $Record, "process 10 "),
             @("a record without a time that nothing proves", $Page, '{"pid": 10, "port": 3101}', "process 10 .*process 11 "),
             @("a child older than the page", @((New-Row 10 5 $Exe 110), (New-Row 11 10 $Exe 90)), $Record, "process 11 "),
+            @("a page whose program is not listed", @((New-Closed 10 "ragon.exe" 110)), $Record, "process 10 "),
+            @("a program of the node that is not listed and is in no record", @((New-Closed 40 "RAGON.exe" 140)), "", "process 40 "),
+            @("the process of the record under any name", @((New-Closed 10 "System" 110)), $Record, "process 10 "),
+            @("another account with the name of the job account", @((New-Row 22 1 $Exe 122 $Him $NodeJobAccount)), $Record, "process 22 .*run by $NodeJobAccount"),
+            @("a record that cannot be read", $Page, '{"pid": 10', "server.json.*process 10 "),
             @("a process that cannot be opened", @(((New-Row 10 5 $Exe 110) + @{ Closed = $true })), $Record, "process 10 .*Access is denied")
         )
         foreach ($Case in $Refused) {
@@ -140,8 +150,46 @@ function Test-NodeProcesses {
 
         Reset $Page '{"pid": 10, "port": 3101}'
         $W.Answer = 10
+        $W.Listens = @{ 3101 = 10 }
         Stop-It
-        Check "a record without a time is proven by the server's answer" (Events) "removetask Ragon web (PC u)|end 10|end 11"
+        Check "a record without a time is proven by the process that listens on its port" (Events) "removetask Ragon web (PC u)|end 10|end 11"
+
+        # The record of v0.9.11.1, which made no task. On a second computer of the home its port sends
+        # everybody to the primary, so no answer names the process.
+        $Released = '{"https_urls":["https://pc.local:3101/"],"lan":true,"pid":10,"port":3101,"urls":["http://127.0.0.1:3101/"]}'
+        Reset $Page $Released
+        $W.Task = $null
+        $W.Listens = @{ 3101 = 10 }
+        Stop-It
+        Check "the released page on a second computer" "$(Events)|$(Test-Path -LiteralPath $File)" "end 10|end 11|False"
+
+        Reset $Page $Released
+        $W.Listens = @{ 3101 = 77 }
+        $W.Answer = 10
+        Stop-It
+        Check "an answer of another program on the port proves nothing" "$($W.Events.Count) $("$($W.Events[0])".Substring(0, 6))" "1 error:"
+
+        # Windows does not say the program of its own processes; none of them has a name of the node's.
+        Reset ($Page + (New-Closed 4 "System") + (New-Closed 100 "Registry") + (New-Closed 200 "Memory Compression") + (New-Closed 300 "vmmemWSL")) $Record
+        Stop-It
+        Check "Windows' own processes do not stop the uninstall" (Events) "removetask Ragon web (PC u)|end 10|end 11"
+
+        Reset $Page $Record
+        $Late = New-Row 16 10 $Exe 160
+        $W.After = { $W.List += $Late }.GetNewClosure()
+        Stop-It
+        Check "what the page started while it was ended goes too" (Events) "removetask Ragon web (PC u)|end 10|end 11|end 16"
+
+        Reset $Page $Record
+        $Next = '{"pid": 10, "port": 3101, "started": "990"}'
+        $W.After = { [IO.File]::WriteAllText($File, $Next) }.GetNewClosure()
+        Stop-It
+        Check "a record that was written after the look stays" "$(if (Test-Path -LiteralPath $File) { [IO.File]::ReadAllText($File) })" $Next
+
+        Reset ($Page + (New-Row 30 1 (Join-Path $Temp "cmd.exe") 130)) $Record
+        $Late = New-Row 31 30 $Exe 170
+        $W.After = { $W.List += $Late }.GetNewClosure()
+        Throws "a session that starts meanwhile stops the uninstall" { Uninstall-RagonNode $Paths @{} $Hooks "" $true } "process 31 .*removed.*web page was ended"
 
         Reset $Page $Record
         # Between the list and the handle the number went to a program elsewhere.
@@ -159,6 +207,18 @@ function Test-NodeProcesses {
             Stop-It
             Check "the task that the page's start writes goes" (Events) "removetask Ragon web (PC u)"
         }
+
+        # The installer's own list of processes, over a machine that is made up: a row without a creation date
+        # or a program stays in it.
+        $Table = @($Tree.FindAll({ param($Node) $Node -is [Management.Automation.Language.HashtableAst] -and @($Node.KeyValuePairs | Where-Object { "$($_.Item1)" -in "Processes", "RemoveTask" }).Count -eq 2 }, $true))[0]
+        $Asked = & {
+            function Get-CimInstance([string]$Class, [string]$Filter) {
+                if ($Class -eq "Win32_Service") { return [pscustomobject]@{ Name = $NodeServiceName; ProcessId = 20 } }
+                foreach ($Id in 4, 10, 20) { [pscustomobject]@{ ProcessId = $Id; ParentProcessId = 1; Name = "p$Id.exe"; ExecutablePath = $(if ($Id -eq 20) { $Exe }); CreationDate = $(if ($Id -ne 10) { [DateTime]::FromFileTimeUtc(500) }) } }
+            }
+            & (. ([scriptblock]::Create($Table.Extent.Text))).Processes
+        }
+        Check "every process is in the list" (@($Asked | ForEach-Object { "$($_.Id) $($_.Name) $($_.Start) $($_.Service)" }) -join "|") "4 p4.exe 500 False|10 p10.exe  False|20 p20.exe 500 True"
 
         # Tasks that are not this account's page for this node.
         $Task = { param($Owner, $Execute, $Arguments) @{ Name = "Ragon web (PC u)"; Owner = $Owner; Execute = $Execute; Arguments = $Arguments } }

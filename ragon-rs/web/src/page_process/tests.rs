@@ -27,6 +27,12 @@ pub struct Fake {
     pub answers: Cell<Option<u32>>,
     pub booted: Cell<Option<u64>>,
     pub ended: Rc<RefCell<Vec<u32>>>,
+    /// Who listens on which port of this machine.
+    pub listens: RefCell<Vec<(u32, u16)>>,
+    /// The parents a process list named that is older than what runs now.
+    pub listed: RefCell<BTreeMap<u32, u32>>,
+    /// The number of a program that has ended is another program's at once.
+    pub reused: Cell<bool>,
 }
 
 struct Open {
@@ -55,11 +61,16 @@ impl Held for Open {
 impl Machine for Fake {
     fn hold(&self, pid: u32) -> io::Result<Option<Box<dyn Held>>> {
         let programs = self.programs.borrow();
-        let Some(program) = programs.get(&pid).filter(|program| !program.gone.get()) else { return Ok(None) };
+        let Some(program) = programs.get(&pid) else { return Ok(None) };
+        if program.gone.get() {
+            let facts = Facts { started: program.facts.started + 1_000, image: r"C:\Tools\other.exe".into(), ..program.facts.clone() };
+            let next = Program { facts, gone: Rc::default(), ..program.clone() };
+            return Ok(self.reused.get().then(|| Box::new(Open { pid, program: next, ended: self.ended.clone() }) as Box<dyn Held>));
+        }
         Ok(Some(Box::new(Open { pid, program: program.clone(), ended: self.ended.clone() })))
     }
     fn processes(&self) -> io::Result<Vec<(u32, u32)>> {
-        Ok(self.programs.borrow().iter().filter(|(_, program)| !program.gone.get()).map(|(pid, program)| (*pid, program.parent)).collect())
+        Ok(self.programs.borrow().iter().filter(|(_, program)| !program.gone.get()).map(|(pid, program)| (*pid, self.listed.borrow().get(pid).copied().unwrap_or(program.parent))).collect())
     }
     fn account(&self) -> io::Result<String> {
         Ok(ME.into())
@@ -98,6 +109,14 @@ pub fn state(pid: u32, started: Option<u64>) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let record = serde_json::json!({"pid": pid, "port": 3101, "lan": true, "started": started.map(|time| time.to_string())});
     std::fs::write(dir.path().join("server.json"), record.to_string()).unwrap();
+    dir
+}
+
+/// A state folder with the record that v0.9.11.1 writes (`serve_command` there): no start time.
+pub fn released(pid: u32) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let text = format!(r#"{{"https_urls":["https://pc.local:3101/"],"lan":true,"pid":{pid},"port":3101,"urls":["http://127.0.0.1:3101/","http://pc.local:3101/"]}}"#);
+    std::fs::write(dir.path().join("server.json"), text).unwrap();
     dir
 }
 
@@ -350,4 +369,88 @@ fn a_command_line_is_read_back_into_the_words_it_was_written_from() {
         let line: Vec<String> = words_in.iter().map(|word| windows_quote(word)).collect();
         assert_eq!(words(&line.join(" ")), words_in);
     }
+}
+
+/// The page of v0.9.11.1. On a second computer of the home its port sends everybody to the primary or
+/// says that the primary is not found, so nothing there names the process.
+#[test]
+fn the_released_page_is_stopped_whatever_its_port_answers() {
+    for says in [Some(10), None] {
+        let (dir, machine) = (released(10), Fake::default());
+        machine.add(10, 1, NODE, ME, 500);
+        machine.add(11, 10, NODE, ME, 510);
+        machine.listens.borrow_mut().push((10, 3101));
+        machine.answers.set(says);
+        assert_eq!(stop(dir.path(), &machine), Ok(true), "{says:?}");
+        assert_eq!(*machine.ended.borrow(), [10, 11]);
+        assert!(!dir.path().join("server.json").exists());
+    }
+}
+
+/// Another program on the port can say any number.
+#[test]
+fn an_answer_that_names_the_process_does_not_prove_it() {
+    let (dir, machine) = (released(10), Fake::default());
+    machine.add(10, 1, NODE, ME, 500);
+    machine.add(77, 1, CLIENT, ME, 400);
+    machine.listens.borrow_mut().push((77, 3101));
+    machine.answers.set(Some(10));
+    let why = refused(&dir, &machine);
+    assert!(why.contains("could not be proven to be it"), "{why}");
+}
+
+/// A page that starts between the look and the end has a record of its own.
+#[test]
+fn a_record_written_after_the_look_stays() {
+    let shell = |_: &str| -> Result<String, String> { panic!("no task is asked about") };
+    let next = r#"{"pid": 50, "port": 3101, "lan": true, "started": "900"}"#;
+    for before in [None, Some(r#"{"pid": 10, "port": 3101, "lan": true, "started": "500"}"#)] {
+        let (dir, machine) = (tempfile::tempdir().unwrap(), Fake::default());
+        let file = dir.path().join("server.json");
+        if let Some(text) = before {
+            std::fs::write(&file, text).unwrap();
+        }
+        let running = Running::look(dir.path(), None, &machine, &shell).unwrap();
+        machine.add(50, 1, NODE, ME, 900);
+        std::fs::write(&file, next).unwrap();
+        assert_eq!(running.end(dir.path(), &machine), Ok(false));
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), Some(next), "{before:?}");
+        assert!(machine.runs(50));
+    }
+}
+
+#[test]
+fn a_record_that_cannot_be_read_stops_nothing() {
+    for text in ["", "{\"pid\": 10", "[]", r#"{"port": 3101}"#, r#"{"pid": "10", "port": 3101}"#, r#"{"pid": 10, "port": 3101, "started": "soon"}"#, r#"{"pid": 10, "port": 3101, "started": 500}"#] {
+        let (dir, machine) = (tempfile::tempdir().unwrap(), Fake::default());
+        machine.add(10, 1, NODE, ME, 500);
+        std::fs::write(dir.path().join("server.json"), text).unwrap();
+        let shell = |_: &str| -> Result<String, String> { panic!("the task is asked about") };
+        let why = Running::look(dir.path(), Some("Ragon web (PC u)"), &machine, &shell).err().unwrap_or_else(|| panic!("{text} was taken for no record"));
+        assert!(why.contains("server.json") && why.contains("`ragon web status`"), "{why}");
+        assert_eq!(std::fs::read_to_string(dir.path().join("server.json")).unwrap(), text);
+    }
+}
+
+/// The list named a child of the server; the program that has the number now was started by another.
+#[test]
+fn a_child_that_was_replaced_after_the_list_is_left_alone() {
+    let (dir, machine) = (state(10, Some(500)), Fake::default());
+    machine.add(10, 1, NODE, ME, 500);
+    machine.add(11, 40, NODE, ME, 700);
+    machine.listed.borrow_mut().insert(11, 10);
+    assert_eq!(stop(dir.path(), &machine), Ok(true));
+    assert_eq!(*machine.ended.borrow(), [10]);
+    assert!(machine.runs(11));
+}
+
+/// This account may end the server, and cannot look at a ragon.exe the server started.
+#[test]
+fn a_child_that_cannot_be_looked_at_stops_nothing() {
+    let (dir, machine) = (state(10, Some(500)), Fake::default());
+    machine.add(10, 1, NODE, ME, 500);
+    machine.add(11, 10, NODE, OTHER, 510);
+    machine.change(11, |program| program.closed = true);
+    let why = refused(&dir, &machine);
+    assert!(why.contains("process 11") && why.contains("`ragon web stop`"), "{why}");
 }

@@ -1497,6 +1497,8 @@ mod tests {
         for (name, states) in [
             ("advisor-ends", vec![Some("start_pending"), Some("stopped")]),
             ("advisor-ends-late", vec![Some("running"), Some("running"), Some("stopped")]),
+            // A second after it said it runs, as the service of tests/windows/web-page-native.ps1 does.
+            ("advisor-ends-after-a-second", vec![Some("running"), Some("running"), Some("running"), Some("running"), Some("running"), Some("stopped")]),
         ] {
             let end = ending(name, Some("running"), |host| {
                 host.failing_starts = vec![1];
