@@ -1,39 +1,59 @@
 #!/usr/bin/env bash
 # Let the named programs, and nothing else on a CI runner, make a user namespace (tracker #4269).
-# Each gets an AppArmor profile, is tried, and the runner-wide rule is read back: anything but 1, or
-# a failed read, ends the step. The rule is never set here.
+# Each is tried, gets an AppArmor profile only if it is refused and none confines it, and the
+# runner-wide rule is read back: anything but 1, or a failed read, ends the step. The rule is never set here.
 # Usage: userns_profiles.sh bwrap|unshare...
 set -euo pipefail
 dir=${APPARMOR_DIR:-/etc/apparmor.d}
 (($#)) || { echo "::error::userns_profiles.sh needs a program name"; exit 2; }
-scan_error() { echo "::error::cannot scan AppArmor profiles in $dir" >&2; exit 1; }
-[[ -d $dir && -r $dir && -x $dir ]] || scan_error
-shopt -s nullglob
+die() { echo "::error::$*" >&2; exit 1; }
+
+# What the kernel says confines a program: "unconfined", or the profile and its mode. Profile files
+# are not read for it: globs, variables, child profiles and rules make their text a poor witness.
+# The program is held at its first output, on a full pipe, while its label is read.
+label=
+read_label() {
+  local name=$1 held pid stat
+  label=
+  held=$(mktemp -d)
+  mkfifo "$held/full"
+  exec 3<>"$held/full"
+  rm -r "$held"
+  timeout 5 head -c 65536 /dev/zero >&3 || die "cannot hold $name to read its AppArmor label"
+  "$name" --help >&3 2>&1 &
+  pid=$!
+  # Its own name and asleep: past exec, so the label is the program's and no longer this shell's.
+  for ((i = 0; i < 100; i++)); do
+    stat=$(head -n 1 "/proc/$pid/stat" 2>/dev/null) || break
+    if [[ $stat == "$pid ($name) S "* ]]; then
+      label=$(cat "/proc/$pid/attr/apparmor/current" 2>/dev/null) || label=
+      break
+    fi
+    sleep 0.05
+  done
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  exec 3>&-
+  [[ -n $label ]] || die "cannot read which AppArmor profile confines $name"
+}
+
 for name; do
   case $name in
     bwrap) trial=(--ro-bind / / --dev /dev --proc /proc --unshare-net true) ;;
     unshare) trial=(-Urnm true) ;;
     *) echo "::error::userns_profiles.sh has no trial for $name"; exit 2 ;;
   esac
+  read_label "$name"
+  echo "$name: $label"
+  if "$name" "${trial[@]}"; then continue; fi
+  # A profile of the image's own stays the only one: a second would replace it, or attach neither.
+  [[ $label == unconfined ]] || die "$name is refused a user namespace under the profile $label"
   own="$dir/ragon-$name"
-  # A runner image may bring a profile for the program (Ubuntu 26.04 does for bwrap). AppArmor
-  # attaches neither of two profiles for one path, so none is added then; the trial still has to pass.
-  # Only a profile's header counts: "/usr/bin/unshare ix," in the sbuild profiles is a rule of theirs.
-  header="^[[:space:]]*(profile[[:space:]]+([^[:space:]]+[[:space:]]+)?)?(/usr/bin/$name|\"/usr/bin/$name\")"
-  header+='([[:space:]]+((flags|xattrs)=)?\([^)]*\))*[[:space:]]*([{#].*)?$'
-  image_profile=false
-  for file in "$dir"/*; do
-    if grep -d skip -E "$header" "$file" >/dev/null; then
-      if [[ $file != "$own" ]]; then image_profile=true; fi
-    else
-      [[ $? == 1 ]] || scan_error
-    fi
-  done
-  if [[ $image_profile == false ]]; then
-    printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' "profile ragon-$name /usr/bin/$name flags=(unconfined) {" '  userns,' '}' |
-      sudo tee "$own" > /dev/null
-    sudo apparmor_parser -r "$own"
-  fi
+  printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' "profile ragon-$name /usr/bin/$name flags=(unconfined) {" '  userns,' '}' |
+    sudo tee "$own" > /dev/null
+  sudo apparmor_parser -r "$own"
+  read_label "$name"
+  [[ $label == "ragon-$name (unconfined)" ]] || die "$name runs as $label, not under ragon-$name"
   "$name" "${trial[@]}"
 done
 rule="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" && [ "$rule" = 1 ] ||
