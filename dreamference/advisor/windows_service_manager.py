@@ -251,7 +251,9 @@ class WindowsServiceManager:
             stays = model_dir.is_dir() and WindowsAccessList.revoke_read(model_dir, self.sid())
             return model_dir if stays else None
         except OSError as error:
-            raise OSError(f"Could not revoke model access from {SERVICE_NAME}: {error}") from error
+            raise OSError(
+                f"Could not revoke model access from {SERVICE_NAME} on {model_dir}: {error}"
+            ) from error
 
     def sid(self) -> str:
         """The SID of the service's own account; it follows from the service's name, registered or not.
@@ -300,7 +302,10 @@ class WindowsServiceManager:
         return not self.exists() and (self.machine_path() / LINK_FOLDER).is_dir()
 
     def uninstall(self, setup: RegisteredStage, *, granted: bool = True) -> Path | None:
-        """Stop the stage, revoke its model grant, and confirm the registration is gone.
+        """Stop the stage, delete its service, and only then revoke its model grant.
+
+        A service that is still registered can be started again and needs the grant. A removal that
+        ended after the deletion is completed by the next, which finds the grant without the service.
 
         Args:
             setup: The registration that ends. One that another setup made since is left alone.
@@ -308,22 +313,41 @@ class WindowsServiceManager:
 
         Returns:
             Path | None: The model folder, if another entry of it still allows the account something.
+
+        Raises:
+            OSError: A step failed; none after it was done.
         """
+        model = setup.model
         if self.exists():
             found = self.configuration()
             own = bool(setup.setup_id) and found.setup_id == setup.setup_id
             if setup.setup_id is not None and not own:
                 return None
             self.stop()
-            stays = self._revoke_model_access(found.model) if granted else None
-            self._run("remove", "sc.exe", "delete", SERVICE_NAME, missing_ok=True)
-        else:
-            stays = self._revoke_model_access(setup.model) if granted else None
-        if self.exists():
-            raise OSError(f"Windows service {SERVICE_NAME} still exists. Retry removal.")
+            model = found.model
+            self._delete()
+        stays = self._revoke_model_access(model) if granted else None
         self.close_link_port()
         self.withdraw(_FOLDERS)
         return stays
+
+    def _delete(self) -> None:
+        """Deletes the service, and asks Windows whether it is gone.
+
+        Raises:
+            OSError: Windows refused, still has the service, as while a program holds it open, or did
+                not answer.
+        """
+        try:
+            self._run("remove", "sc.exe", "delete", SERVICE_NAME, missing_ok=True)
+            if self.exists():
+                raise OSError(
+                    f"Windows service {SERVICE_NAME} still exists; a program may hold it open."
+                )
+        except OSError as error:
+            raise OSError(
+                f"{error} Its access to the model folder was left as it was. Retry removal."
+            ) from error
 
     def withdraw(self, folders: tuple[str, ...] = (PAIR_FOLDER,)) -> None:
         """Deletes the pair's files of this box; without the offer it answers no node about the Advisor.
