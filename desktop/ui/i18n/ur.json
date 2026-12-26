@@ -132,6 +132,7 @@
   "admin.shell.en.tagSet": "ٹیگ شامل کریں",
   "admin.shell.en.tagRemove": "ٹیگ ہٹائیں",
   "admin.shell.en.fleetRun": "فلیٹ پر چلائیں",
+  "admin.shell.en.fleetSelected": "منتخب نوڈز",
   "admin.shell.en.cleanStorage": "اسٹوریج صاف کریں",
   "admin.shell.en.backupNow": "ابھی بیک اپ بنائیں",
   "admin.shell.en.updateRun": "نوڈ اپ ڈیٹ کریں",

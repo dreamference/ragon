@@ -298,7 +298,7 @@ export const en = localized({
   inviteLink: "Invite link", sampleInvite: "sample-invite-value", stepNeeded: "This action needs your password again.",
   jobLog: "Stopping the sample server.", channel: "Chat", sampleChannel: "sample-chat",
   uploadLimit: (bytes: number) => msg("Choose a file of at most {bytes} bytes.", { bytes: String(bytes) }),
-  tagSet: "Add tag", tagRemove: "Remove tag", fleetRun: "Run on fleet",
+  tagSet: "Add tag", tagRemove: "Remove tag", fleetRun: "Run on fleet", fleetSelected: "selected nodes",
   cleanStorage: "Clean storage", backupNow: "Back up now", updateRun: "Update node",
   tag: "Tag", targetNode: "Node", cleanKind: "Clean-up kind", fleetAction: "Fleet action",
   tagSetEffect: (tag: string, target: string) => msg("Add tag {tag} to {target}.", { tag, target }),

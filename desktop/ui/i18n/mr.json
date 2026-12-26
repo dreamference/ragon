@@ -132,6 +132,7 @@
   "admin.shell.en.tagSet": "टॅग जोडा",
   "admin.shell.en.tagRemove": "टॅग काढा",
   "admin.shell.en.fleetRun": "फ्लीटवर चालवा",
+  "admin.shell.en.fleetSelected": "निवडलेले नोड",
   "admin.shell.en.cleanStorage": "स्टोरेज स्वच्छ करा",
   "admin.shell.en.backupNow": "आता बॅकअप करा",
   "admin.shell.en.updateRun": "नोड अपडेट करा",

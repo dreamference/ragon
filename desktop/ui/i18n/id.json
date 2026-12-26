@@ -132,6 +132,7 @@
   "admin.shell.en.tagSet": "Tambahkan tag",
   "admin.shell.en.tagRemove": "Hapus tag",
   "admin.shell.en.fleetRun": "Jalankan di armada",
+  "admin.shell.en.fleetSelected": "node terpilih",
   "admin.shell.en.cleanStorage": "Bersihkan penyimpanan",
   "admin.shell.en.backupNow": "Cadangkan sekarang",
   "admin.shell.en.updateRun": "Perbarui node",

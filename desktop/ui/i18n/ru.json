@@ -132,6 +132,7 @@
   "admin.shell.en.tagSet": "Добавить метку",
   "admin.shell.en.tagRemove": "Удалить метку",
   "admin.shell.en.fleetRun": "Выполнить на флоте",
+  "admin.shell.en.fleetSelected": "выбранных узлах",
   "admin.shell.en.cleanStorage": "Очистить хранилище",
   "admin.shell.en.backupNow": "Создать резервную копию сейчас",
   "admin.shell.en.updateRun": "Обновить узел",

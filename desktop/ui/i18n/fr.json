@@ -132,6 +132,7 @@
   "admin.shell.en.tagSet": "Ajouter un tag",
   "admin.shell.en.tagRemove": "Supprimer un tag",
   "admin.shell.en.fleetRun": "Exécuter sur la flotte",
+  "admin.shell.en.fleetSelected": "les nœuds sélectionnés",
   "admin.shell.en.cleanStorage": "Nettoyer le stockage",
   "admin.shell.en.backupNow": "Créer une sauvegarde",
   "admin.shell.en.updateRun": "Mettre à jour le nœud",

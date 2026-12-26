@@ -20,7 +20,6 @@ const NOT_LOOKED_UP: Readonly<Record<string, readonly string[]>> = {
   "the first-run account step works without it: the node refuses it, it cannot hand its secret to a page (SECRET_OUTPUT, dreamference/admin/runner.py)": [
     "second-step.enrol", "second-step.confirm"],
   "the node refuses it: only the help text names it": ["cert.renew", "cert.revoke"],
-  "bug #4072": ["fleet.run"],
   "a job's name on the Jobs page": ["fleet.import", "forge.restore", "node.user.import"],
   "a kind of stored file, not the action": ["logs"],
 };
@@ -30,11 +29,14 @@ it("the real transport lists every action an Admin page looks up", async () => {
   // The node offers everything the released catalogue has, and has the sources the Developer page asks for.
   const node = { id: "n1", name: "One", state: "online", sources: { codex: true, desktop: true } };
   const transport = await connectAdmin(async message => ({ status: 200, body:
-    message.type === "admin/nodes" ? { primary: "n1", nodes: [node] }
+    message.type === "admin/nodes" ? { primary: "n1", nodes: [node, { ...node, id: "n2" }] }
       : message.type === "admin/catalogue" ? { actions } : {} }), true);
   const listed = new Set(transport.catalogue("n1").map(action => action.id));
   expect(Object.keys(sources).length).toBeGreaterThan(80);
   const named = Object.keys(actions).filter(id => Object.values(sources).some(text => text.includes(`"${id}"`)));
   expect(named).toContain("backup.now");
   expect(named.filter(id => !listed.has(id)).sort()).toEqual(Object.values(NOT_LOOKED_UP).flat().sort());
+  // Only the primary runs a fleet action.
+  expect(listed.has("fleet.run")).toBe(true);
+  expect(transport.catalogue("n2").some(action => action.id === "fleet.run")).toBe(false);
 });

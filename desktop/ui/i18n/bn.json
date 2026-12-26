@@ -132,6 +132,7 @@
   "admin.shell.en.tagSet": "ট্যাগ যোগ করুন",
   "admin.shell.en.tagRemove": "ট্যাগ মুছুন",
   "admin.shell.en.fleetRun": "ফ্লিটে চালাইন",
+  "admin.shell.en.fleetSelected": "নির্বাচিত নোডগুলি",
   "admin.shell.en.cleanStorage": "স্টোরেজ পরিচ্ছন্ন করুন",
   "admin.shell.en.backupNow": "এখনই ব্যাকআপ নিন",
   "admin.shell.en.updateRun": "নোড আপডেট করুন",

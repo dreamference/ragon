@@ -132,6 +132,7 @@
   "admin.shell.en.tagSet": "Ongeza lebo",
   "admin.shell.en.tagRemove": "Ondoa lebo",
   "admin.shell.en.fleetRun": "Chapisha kwenye nodi zote",
+  "admin.shell.en.fleetSelected": "nodi zilizochaguliwa",
   "admin.shell.en.cleanStorage": "Safisha hifadhi",
   "admin.shell.en.backupNow": "Sakafu sasa",
   "admin.shell.en.updateRun": "Sasisha nodi",

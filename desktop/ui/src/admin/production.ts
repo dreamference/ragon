@@ -50,7 +50,7 @@ import {
   keysActions,
   registerKeysHelp,
 } from "./pages/keys/keys";
-import { tagActions } from "./pages/dashboard/tagActions";
+import { fleetRunAction, tagActions } from "./pages/dashboard/tagActions";
 import { serverActions } from "./pages/server/serverActions";
 import { jobsText } from "./pages/jobs/english";
 import {
@@ -1031,7 +1031,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       ? String(nextInventory.primary)
       : nextNodes[0].id;
     actions = object(nextCatalogue.actions);
-    available = [...presentedActions(), ...tagActions, ...(accounts ? [adminKeyMintAction] : [])].filter(
+    available = [...presentedActions(), ...tagActions, fleetRunAction, ...(accounts ? [adminKeyMintAction] : [])].filter(
       action => Object.hasOwn(actions, action.id) && object(actions[action.id]).risk === action.risk
         && (SERVER_RUNS_POWER || !powerIds.has(action.id)),
     );
@@ -1269,7 +1269,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       sourceInFlight.set(node, pending);
       return pending;
     },
-    catalogue: node => available.filter(action => (action.id !== ADMIN_KEY_MINT || node === primary) && (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.upgrade", "node.primary", "fleet.nodes", "fleet.cap.set", "fleet.user-cap.set"].includes(action.id) || node === primary)
+    catalogue: node => available.filter(action => (action.id !== ADMIN_KEY_MINT || node === primary) && (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.upgrade", "node.primary", "fleet.nodes", "fleet.run", "fleet.cap.set", "fleet.user-cap.set"].includes(action.id) || node === primary)
       && (!["node.drain", "node.undrain"].includes(action.id) || !object(actions[action.id]).planned)
       && (action.id !== "placement.set" || Object.hasOwn(actions, "placement.show")) && (!action.id.startsWith("chat.group.") || node === inventory.primary) && allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
     adminKeyGrants: scope => Object.entries<AdminRoute>(ADMIN_ROUTES).filter(([id, route]) => {
