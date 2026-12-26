@@ -799,13 +799,19 @@ pub(crate) fn managed_plans(
     Ok(loaded.plans)
 }
 
-fn read_plans(dir: &Path, settings_path: &Path, tier: Tier, folders: &Folders) -> Result<(Loaded, Policy, Settings), String> {
+fn read_plans(
+    dir: &Path,
+    settings_path: &Path,
+    tier: Tier,
+    folders: &Folders,
+) -> Result<(Loaded, Policy, Settings), String> {
     let read = |p: &Path| std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()));
     let (policy, settings) = policy_and_settings(dir, settings_path)?;
     let mut names: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .map(|entry| entry.map(|e| e.path()))
-        .collect::<Result<Vec<_>, _>>().map_err(|e| format!("{}: {e}", dir.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("{}: {e}", dir.display()))?
         .into_iter()
         .filter(|p| p.extension().is_some_and(|x| x == "json") && p.file_name().is_some_and(|n| n != POLICY_FILE))
         .collect();

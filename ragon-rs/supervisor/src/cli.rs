@@ -1417,11 +1417,19 @@ fn install(opts: &Options) -> i32 {
         words.extend(run_args(opts, true));
         let command_line = windows_command_line(&words);
         let account = opts.account.clone().unwrap_or_else(|| format!(r"NT SERVICE\{}", opts.name));
-        let plans = match crate::sidecar_run::install_plans(&opts.state_dir, opts.sidecars_dir.as_deref(), &exe) {
+        let plans = match crate::sidecar_run::install_plans(
+            &opts.state_dir,
+            opts.sidecars_dir.as_deref(),
+            &exe,
+        ) {
             Ok(plans) => plans,
-            Err(e) => { eprintln!("server install: sidecar folders: {e}"); return 1; }
+            Err(e) => {
+                eprintln!("server install: sidecar folders: {e}");
+                return 1;
+            }
         };
-        let own_folders = crate::sidecar_run::own_folders(&opts.state_dir, plans.as_deref().unwrap_or_default());
+        let own_folders =
+            crate::sidecar_run::own_folders(&opts.state_dir, plans.as_deref().unwrap_or_default());
         if let Err(e) = crate::windows_service::install(&opts.name, &account, &command_line, &opts.state_dir, &own_folders) {
             eprintln!("server install: {e}");
             return 1;
