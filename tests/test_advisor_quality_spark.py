@@ -417,9 +417,12 @@ def test_the_program_ends_by_itself_when_its_time_is_over(pair: Spark) -> None:
 
 
 def test_a_killed_driver(pair: Spark) -> None:
+    """The boxes see it at once; they do not wait for the silence of a lost network."""
+    pair.times(silent_s=30)
+    assert pair("ship")[0] == 0
     driver = running(pair)
     driver.kill()
-    pair.back()
+    pair.back(15)
     pair.complete()
 
 
@@ -435,8 +438,9 @@ def test_a_driver_that_is_told_to_end_waits_for_the_servers(pair: Spark) -> None
 @pytest.mark.parametrize("who", ["guard", "worker"])
 def test_a_killed_holder(pair: Spark, stage: int, who: str) -> None:
     driver = running(pair)
-    pair.act()
     os.kill(pair.holders(stage)[who == "worker"], signal.SIGKILL)
+    if who == "guard":  # a worker alone may not go on: after it nobody would bring the server back
+        until(lambda: f"stage {stage}: the guard is gone" in (pair.root / "said").read_text(), 5)
     driver.kill()  # so that the box is alone with it
     pair.back()
     pair.complete()
