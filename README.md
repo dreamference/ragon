@@ -125,7 +125,7 @@ Inspect the diff before you approve it; Admin mode manages nodes, models, accoun
 
 ## Threads, side-by-side diffs and commits in one window
 
-Keep projects and conversations on the left, comment on a hunk or stage and revert lines on the right, and commit or push from the same screen. [Docs: desktop](https://ragon.dreamference.ai/docs/apps/desktop/use/)
+Keep projects and conversations on the left, comment on lines and stage or revert hunks or files on the right, and commit or push from the same screen. [Docs: desktop](https://ragon.dreamference.ai/docs/apps/desktop/use/)
 
 <img src="docs/assets/desktop/review.png" alt="A desktop window with a list of sessions and a diff" width="1280" height="800">
 
