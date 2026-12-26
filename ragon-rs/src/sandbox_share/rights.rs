@@ -413,8 +413,15 @@ mod tests {
     #[ignore = "requires an elevated session with a standard local user profile"]
     fn files_created_by_elevated_setup_in_a_real_profile_pass() {
         let rules = Rules::system();
-        let profile = std::path::PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
-        let account = rules.account_of(&profile).unwrap();
+        // The harness gives each case a temporary USERPROFILE, so Windows' own list names the real one.
+        let sid = ragon_supervisor::windows_service::current_user_sid().unwrap();
+        let profile: String = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+            .open_subkey(format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}"))
+            .unwrap()
+            .get_value("ProfileImagePath")
+            .unwrap();
+        let account = rules.account_of(Path::new(&profile)).unwrap();
+        assert_eq!(account, sid);
         let dir = tempfile::tempdir_in(&profile).unwrap();
         // Keep the profile's inherited entries and the creating token's default owner.
         let empty = File::create(dir.path().join("empty")).unwrap();
