@@ -13,3 +13,4 @@
 4056 desktop/ui/src/admin/pages/night/nightControls.test.tsx::shows in the field the hours changed elsewhere, once read again (bug #4056)
 4056 desktop/ui/src/admin/pages/night/nightControls.test.tsx::shows in the field the hours the node kept, not the typed ones (bug #4056)
 4063 tests/test_cli_controller_server_start.py::test_server_start_gives_the_engine_the_drafter_that_init_saved
+4075 desktop/ui/src/AppChatNavigation.test.tsx::lists the question the words were said in, and not a Work chat (#3118, bug #4075)
