@@ -143,6 +143,18 @@ def test_only_a_server_that_the_guard_can_act_on_goes_without_the_notice(
     assert ContainerRecord.read(NAME) == (recorded if recorded == OLD else None)
 
 
+def test_node_status_shows_the_unpaired_and_guard_notices_once(node):
+    from dreamference.node import NodeAdvertiser
+    from dreamference.node.unpaired_node import UnpairedNode
+
+    NodeSettings.write_value("unpaired", True)
+    unpaired = UnpairedNode.line()
+    assert unpaired
+    status = NodeAdvertiser.status()
+    assert status.count(unpaired) == status.count(SAID) == 1
+    assert status.index(unpaired) < status.index(SAID) < status.index("SearXNG published on")
+
+
 @pytest.mark.parametrize("without", ["unit", "PSI"])
 def test_a_machine_that_never_had_a_guard_is_not_told_of_one(node, monkeypatch, without):
     if without == "unit":
