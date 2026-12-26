@@ -16,7 +16,7 @@ import { App } from "./App";
 
 type Request = { id: number; method: string; params: Record<string, unknown> };
 /** What the window asks its main process; `work/send` carries a request to the app-server behind it. */
-type Message = { type: string; message?: Request; values?: Record<string, unknown> };
+type Message = { type: string; message?: Request; values?: Record<string, unknown>; id?: unknown };
 
 /** Folders the main process and the app-server name. */
 const HOME = "/home/me";
