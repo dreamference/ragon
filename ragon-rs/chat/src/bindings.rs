@@ -628,6 +628,24 @@ impl Primary {
     }
 }
 
+/// Drops the binding of `identity` when the primary says it was revoked (on the Account page, say),
+/// so that `/pair` can pair the account again. `true` when it was dropped: a primary that does not
+/// say drops nothing.
+pub async fn forget_revoked(dir: &Path, home: &Path, kind: &str, identity: &str) -> bool {
+    let Some(binding) = Bindings::load(dir).get(kind, identity).cloned() else { return false };
+    let Some(primary) = Primary::load(dir, home) else { return false };
+    if primary.stands(&binding.key).await != Some(false) {
+        return false;
+    }
+    // Read again: another chat may have paired while the primary was asked.
+    let mut bindings = Bindings::load(dir);
+    if bindings.get(kind, identity).is_none_or(|now| now.key != binding.key) {
+        return false;
+    }
+    bindings.remove(kind, identity);
+    bindings.save(dir).is_ok()
+}
+
 /// Binds `identity` to the user the code belongs to, through the primary, and saves the binding.
 /// The one call the adapters make when a message carries a code.
 ///

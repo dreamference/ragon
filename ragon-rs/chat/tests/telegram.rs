@@ -204,6 +204,48 @@ async fn a_paired_account_does_not_spend_a_code() {
     assert_eq!(stand.bodies("sendMessage").last().unwrap()["text"], "This Telegram account is already paired.");
 }
 
+/// A stand-in primary in `dir/primary.json`: the paired account's key is revoked, `ABC234` is the
+/// one fresh code. `home` is a scratch chat folder; the answer is one under it, as a user's is, so
+/// that the node's service key has a place.
+async fn revoked_primary(home: &std::path::Path) -> std::path::PathBuf {
+    let dir = home.join(".ragon").join("chat");
+    std::fs::create_dir_all(&dir).unwrap();
+    for entry in std::fs::read_dir(home).unwrap().map(Result::unwrap).filter(|entry| entry.file_type().unwrap().is_file()) {
+        std::fs::copy(entry.path(), dir.join(entry.file_name())).unwrap();
+    }
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/service-key"), "sk-ragon-service\n").unwrap();
+    let redeem = axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+        if body["code"] == "ABC234" {
+            (StatusCode::OK, axum::Json(json!({ "id": "b2", "username": "ada", "key": "sk-ragon-fresh" })))
+        } else {
+            (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": { "code": "invalid_code" } })))
+        }
+    });
+    let app = Router::new()
+        .route("/ragon/v1/bindings", axum::routing::get(|| async { StatusCode::UNAUTHORIZED }))
+        .route("/ragon/v1/bindings/redeem", redeem);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    ragon_chat::bindings::write_primary(&dir, &format!("http://{}", listener.local_addr().unwrap()), "node-one", None).unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    dir
+}
+
+/// An account unpaired on the Account page is not "already paired": a spent code stays refused, a
+/// fresh one pairs it again (#3860).
+#[tokio::test]
+async fn a_revoked_account_pairs_again_with_a_fresh_code() {
+    let (stand, api) = stand_in(default_answer()).await;
+    let dir = revoked_primary(&scratch("revoked")).await;
+    let (hub, _inbound) = mpsc::unbounded_channel();
+    let mut poller = Poller::new(api, dir.clone(), hub);
+    poller.handle(&private_message(111, "/pair OLD999")).await;
+    assert_eq!(stand.bodies("sendMessage").last().unwrap()["text"], ragon_chat::bindings::instruction("telegram"));
+    assert!(ragon_chat::bindings::Bindings::load(&dir).get("telegram", "111").is_none());
+    poller.handle(&private_message(111, "/pair ABC234")).await;
+    assert_eq!(ragon_chat::bindings::Bindings::load(&dir).get("telegram", "111").unwrap().key, "sk-ragon-fresh");
+}
+
 /// A message is judged by who sent it, not by the chat it is in.
 #[tokio::test]
 async fn a_message_from_a_stranger_is_refused_even_in_a_paired_users_chat() {

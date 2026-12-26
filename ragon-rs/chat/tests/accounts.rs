@@ -11,6 +11,7 @@ use axum::Router;
 use axum::extract::Path;
 use axum::routing::delete;
 use axum::routing::get;
+use axum::routing::post;
 use ragon_chat::agent::AgentCommand;
 use ragon_chat::agent::AgentHandle;
 use ragon_chat::agent::CONNECTED;
@@ -132,7 +133,16 @@ fn serve_primary(dir: &std::path::Path) -> Arc<Primary> {
     listener.set_nonblocking(true).unwrap();
     ragon_chat::bindings::write_primary(dir, &format!("http://{}", listener.local_addr().unwrap()), "node-one", None).unwrap();
     let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-    tokio::spawn(async move { axum::serve(listener, Router::new().route("/ragon/v1/bindings", bindings)).await.unwrap() });
+    // One code is fresh: it gets a new key. Every other one was spent or never made.
+    let redeem = post(|Json(body): Json<Value>| async move {
+        if body["code"] == "ABC234" {
+            (axum::http::StatusCode::OK, Json(json!({ "id": "b2", "username": "ada", "key": "key-ada-new" })))
+        } else {
+            (axum::http::StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "invalid_code" } })))
+        }
+    });
+    let app = Router::new().route("/ragon/v1/bindings", bindings).route("/ragon/v1/bindings/redeem", redeem);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     primary
 }
 
@@ -167,6 +177,8 @@ fn rig(tag: &str, owner: Option<&str>, bound: &[(&str, &str, &str, &str)], repli
         bindings.bind(kind, id, Binding { username: (*username).into(), key: (*key).into(), chat: (*chat).into() });
     }
     bindings.save(&dir).unwrap();
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/service-key"), "sk-ragon-service\n").unwrap();
     let primary = serve_primary(&dir);
     let owner_link = Link::default();
     let owner_handle = serve_link(&owner_link, ok_script());
@@ -405,6 +417,36 @@ async fn a_desk_task_is_started_only_from_the_owners_chat() {
     pause(400).await;
     assert!(notices(&all(&mut unknown.matrix)).iter().any(|n| n.contains("for the owner of this machine's account")));
     assert!(!started(&unknown.owner_link) && unknown.link("key-ada").is_none_or(|link| !started(&link)));
+}
+
+/// A chat unpaired on the Account page pairs again with a fresh code; a spent code stays refused,
+/// and a chat whose pairing stands, or whose primary says nothing, is still paired (#3860).
+#[tokio::test]
+async fn a_revoked_chat_pairs_again_with_a_fresh_code_and_an_old_code_stays_refused() {
+    let mut rig = rig("repair", Some("ada"), &BOUND, ok_script(), |_| {});
+    let said = |rig: &mut Rig| notices(&all(&mut rig.matrix));
+    let identity = |rig: &Rig| Bindings::load(&rig.dir).for_chat("matrix:!a:x").map(|b| b.key.clone());
+    rig.inbound.send(text("matrix:!a:x", "/pair ABC234")).unwrap();
+    pause(400).await;
+    assert_eq!(said(&mut rig), vec!["This chat is already paired."]);
+    rig.primary.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.inbound.send(text("matrix:!a:x", "/pair ABC234")).unwrap();
+    pause(400).await;
+    assert_eq!(said(&mut rig), vec!["This chat is already paired."]);
+    assert_eq!(identity(&rig).as_deref(), Some("key-ada"));
+    rig.primary.down.store(false, std::sync::atomic::Ordering::SeqCst);
+    rig.primary.revoked.lock().unwrap().push("key-ada".into());
+    rig.inbound.send(text("matrix:!a:x", "/pair OLD999")).unwrap();
+    pause(400).await;
+    assert_eq!(said(&mut rig), vec![ragon_chat::bindings::instruction("matrix")]);
+    assert_eq!(identity(&rig), None, "the revoked pairing left bindings.json and the old code bound nothing");
+
+    let mut rig = self::rig("repair-fresh", Some("ada"), &BOUND, ok_script(), |_| {});
+    rig.primary.revoked.lock().unwrap().push("key-ada".into());
+    rig.inbound.send(text("matrix:!a:x", "/pair ABC234")).unwrap();
+    pause(400).await;
+    assert_eq!(said(&mut rig), vec!["Paired to ada on node-one. Send a message to start."]);
+    assert_eq!(identity(&rig).as_deref(), Some("key-ada-new"));
 }
 
 fn rig_unknown() -> Rig {
