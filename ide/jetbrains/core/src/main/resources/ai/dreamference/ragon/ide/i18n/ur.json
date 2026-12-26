@@ -111,5 +111,22 @@
   "noAnswer": "Ragon نے پیغام کا جواب نہیں دیا",
   "tooManyRequests": "بہت زیادہ درخواستیں جواب کی منتظر ہیں",
   "couldNotStart": "{command} شروع نہیں ہو سکا: {message}",
-  "frameLimit": "Ragon کا ایک پیغام بہت بڑا تھا"
+  "frameLimit": "Ragon کا ایک پیغام بہت بڑا تھا",
+  "approvalUnshown": "یہ کارڈ پوری درخواست نہیں دکھا سکتا، اس لیے اسے یہاں قبول نہیں کیا جا سکتا۔",
+  "cardNotWhole": "پورا نہیں دکھایا گیا، اس لیے یہاں قبول نہیں کیا جا سکتا: {fields}",
+  "cardOtherField": "دیگر فیلڈ {name}: {value}",
+  "cardCut": "… (کٹا ہوا)",
+  "cardNetworkOn": "نیٹ ورک رسائی: آن، کسی بھی ہوسٹ تک",
+  "cardNetworkOff": "نیٹ ورک رسائی: بند",
+  "cardMayRead": "پڑھ سکتا ہے: {places}",
+  "cardMayWrite": "لکھ سکتا ہے: {places}",
+  "cardMayNotOpen": "نہیں کھول سکتا: {places}",
+  "cardGlobDepth": "پیٹرن کی پہنچ: {depth} فولڈر گہرائی تک",
+  "cardPattern": "{pattern} (پیٹرن)",
+  "placeRoot": "پوری ڈسک",
+  "placeMinimal": "سسٹم کی اپنی فائلیں",
+  "placeProjects": "پروجیکٹ کے فولڈر",
+  "placeTmpdir": "عارضی فولڈر ($TMPDIR)",
+  "cardStdin": "قسم: پہلے سے چلتے پروگرام کے لیے اِن پٹ",
+  "cardEnvironment": "ماحول: {environment}"
 }

@@ -111,5 +111,22 @@
   "noAnswer": "Ragon 没有回应该消息",
   "tooManyRequests": "等待回应的请求过多",
   "couldNotStart": "无法启动 {command}：{message}",
-  "frameLimit": "来自 Ragon 的一条消息过大"
+  "frameLimit": "来自 Ragon 的一条消息过大",
+  "approvalUnshown": "此卡片无法完整显示该请求，因此无法在此接受。",
+  "cardNotWhole": "未能完整显示，因此无法在此接受：{fields}",
+  "cardOtherField": "其他字段 {name}：{value}",
+  "cardCut": "…（已截断）",
+  "cardNetworkOn": "网络访问：开启，可连接任何主机",
+  "cardNetworkOff": "网络访问：关闭",
+  "cardMayRead": "可读取：{places}",
+  "cardMayWrite": "可写入：{places}",
+  "cardMayNotOpen": "不可打开：{places}",
+  "cardGlobDepth": "模式匹配深度：{depth} 层文件夹",
+  "cardPattern": "{pattern}（模式）",
+  "placeRoot": "整个磁盘",
+  "placeMinimal": "系统自身的文件",
+  "placeProjects": "项目的文件夹",
+  "placeTmpdir": "临时文件夹（$TMPDIR）",
+  "cardStdin": "类型：向正在运行的程序输入",
+  "cardEnvironment": "环境：{environment}"
 }

@@ -111,5 +111,22 @@
   "noAnswer": "Ragon haikujibu ujumbe",
   "tooManyRequests": "Maombi mengi mno yanasubiri jibu",
   "couldNotStart": "haikuweza kuanzisha {command}: {message}",
-  "frameLimit": "ujumbe mmoja kutoka Ragon ulikuwa mkubwa mno"
+  "frameLimit": "ujumbe mmoja kutoka Ragon ulikuwa mkubwa mno",
+  "approvalUnshown": "Kadi hii haiwezi kuonyesha ombi zima, kwa hivyo haliwezi kukubaliwa hapa.",
+  "cardNotWhole": "Halijaonyeshwa lote, kwa hivyo haliwezi kukubaliwa hapa: {fields}",
+  "cardOtherField": "Sehemu nyingine {name}: {value}",
+  "cardCut": "… (imekatwa)",
+  "cardNetworkOn": "Ufikiaji wa mtandao: umewashwa, kwa seva yoyote",
+  "cardNetworkOff": "Ufikiaji wa mtandao: umezimwa",
+  "cardMayRead": "Inaweza kusoma: {places}",
+  "cardMayWrite": "Inaweza kuandika: {places}",
+  "cardMayNotOpen": "Haiwezi kufungua: {places}",
+  "cardGlobDepth": "Ruwaza zinafika kina cha folda {depth}",
+  "cardPattern": "{pattern} (ruwaza)",
+  "placeRoot": "diski nzima",
+  "placeMinimal": "faili za mfumo wenyewe",
+  "placeProjects": "folda za mradi",
+  "placeTmpdir": "folda ya muda ($TMPDIR)",
+  "cardStdin": "Aina: ingizo kwa programu ambayo tayari inaendeshwa",
+  "cardEnvironment": "Mazingira: {environment}"
 }
