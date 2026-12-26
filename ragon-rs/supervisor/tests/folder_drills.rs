@@ -1199,7 +1199,7 @@ fn a_right_kept_from_before_opens_nothing_that_an_update_or_an_install_closed() 
         );
         claims.that(
             &format!("{how} beside a right kept on {name} is accepted or asks for a restart"),
-            done || text.contains("restart the computer"),
+            done || text.to_lowercase().contains("restart the computer"),
             &text,
         );
         if done {
@@ -1229,7 +1229,8 @@ fn a_right_kept_from_before_opens_nothing_that_an_update_or_an_install_closed() 
                 "it is not",
             );
         }
-        let names = std::fs::read_dir(node.root()).unwrap();
+        let folders = [node.root(), node.root().parent().unwrap()];
+        let names = folders.iter().flat_map(|at| std::fs::read_dir(at).unwrap());
         let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
         let left: Vec<String> = names
             .filter(|name| name.contains(".new-") || name.contains(".old-"))

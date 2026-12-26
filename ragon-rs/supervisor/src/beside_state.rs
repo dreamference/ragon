@@ -1398,6 +1398,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         let (root, state) = (base.join("Ragon"), base.join("Ragon").join("node"));
         let me = std::env::var("USERNAME").unwrap();
+        // The folder that the node makes for itself is `Ragon` in `ProgramData`.
+        let usual = std::env::var_os("ProgramData").unwrap();
+        // SAFETY: the box proof runs this test alone, and nothing else reads the environment meanwhile.
+        unsafe { std::env::set_var("ProgramData", &base) };
         close(&state, &me, &[]).unwrap();
         close(&state, &me, &[]).unwrap();
         use crate::sidecar::SETTINGS_FILE;
@@ -1461,6 +1465,8 @@ mod tests {
         );
         std::fs::remove_dir(&web).unwrap();
         // The folder above admits others, and is not the one that the node makes for itself.
+        // SAFETY: as above.
+        unsafe { std::env::set_var("ProgramData", usual) };
         run(
             "icacls",
             &[&named(&root), "/grant", "*S-1-5-32-545:(OI)(CI)M"],
