@@ -2,6 +2,7 @@
 // Shortcuts for chats in the whole window (test gaps #3621, #3622, #3623, #3624, #3625): the keys a user
 // presses, as the window's own listener reads them (App.tsx `keys.current`), and what each one does,
 // taken from the requests that leave the window, from the clipboard and from what the window shows.
+import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -66,6 +67,7 @@ function fakeBridge(pinned: string[], more: Record<string, unknown> = {}) {
       }
       asked.push(message);
       switch (message.type) {
+        case "account/state": return ACCOUNT_FREE_NODE;
         case "work/start": return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
         case "work/target": return { cwd: FOLDER, thread: null };
         // No summaries: three seconds after start the window reads an old chat for one, which on a
