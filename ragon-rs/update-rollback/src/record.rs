@@ -135,6 +135,21 @@ pub struct Record {
 }
 
 impl Record {
+    /// Also a record from before `prepared` (tracker #1860). That version named the boot of an unfinished
+    /// set-up with its last step, so there a boot says that only the restart is missing. The other fields
+    /// it did not have are unknown.
+    fn parse(bytes: &[u8]) -> serde_json::Result<Self> {
+        let mut record: serde_json::Value = serde_json::from_slice(bytes)?;
+        if let Some(fields) = record.as_object_mut()
+            && !fields.contains_key("prepared")
+        {
+            let named = |name: &str| fields.get(name).and_then(serde_json::Value::as_str);
+            let prepared = named("state") == Some("adopting") && named("boot").is_some();
+            fields.insert("prepared".into(), prepared.into());
+        }
+        serde_json::from_value(record)
+    }
+
     /// `None` when this machine was never adopted.
     pub fn read(layout: &Layout) -> Result<Option<Self>> {
         let path = layout.record();
@@ -148,7 +163,7 @@ impl Record {
                 ));
             }
         };
-        let record: Self = serde_json::from_slice(&bytes).map_err(|error| {
+        let record = Self::parse(&bytes).map_err(|error| {
             format!(
                 "the update record {} cannot be read: {error}",
                 path.display()
