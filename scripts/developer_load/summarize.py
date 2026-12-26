@@ -34,7 +34,7 @@ def seats(rows):
     for row in checked(rows):
         prefix = row["level"], row["round"], row["seat"]
         if row["phase"] == "background":
-            background[prefix] = background.get(prefix, []) + [row]
+            background.setdefault(prefix, []).append(row)
             continue
         key = (*prefix, row["turn"])
         if key in records or (row["phase"], row["turn"] == 0) not in {
@@ -64,6 +64,12 @@ def seats(rows):
             groups = []
             for seat in range(10 if level == 1 else level):
                 turns = [records[level, rnd, seat, t] for t in range(1, 6)]
+                previous = records[level, rnd, seat, 0]
+                for turn in turns:
+                    gap = turn["start"] - previous["end"] - turn["pause_s"]
+                    if gap < -0.001 or (turn["turn"] > 1 and gap > 1):
+                        raise ValueError("recorded tool pause differs")
+                    previous = turn
                 controls = [records[1, rnd, seat, t] for t in range(1, 6)]
                 over = sum(wait(a) > 1.25 * wait(b) for a, b in zip(turns, controls))
                 slow = sum(pace(a) < 0.75 * pace(b) for a, b in zip(turns, controls))
