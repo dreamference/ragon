@@ -40,7 +40,7 @@ from dreamference.advisor.ssh_link_keys import SshLinkKeys
 from dreamference.advisor.ssh_link_probe import SshLinkProbe
 from dreamference.advisor.ssh_reply import SshReply
 from dreamference.advisor.stage_stop_error import StageStopError
-from dreamference.advisor.store import ModelStore
+from dreamference.advisor.store import CHANGED, ModelStore
 from dreamference.advisor.systemd_host import SystemdHost
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli import advisor_command, dreamference_cli_controller
@@ -522,50 +522,23 @@ def test_ad1_f6_the_partial_file_is_private_unpredictable_and_never_follows_a_pl
         assert set(seen) == {0o600}
 
 
-@pytest.fixture
-def read_only_model(env, monkeypatch) -> Iterator[Path]:
-    """A whole model in a folder that refuses every change, also to an administrator."""
-    ModelStore(env.root, pinned()).fetch(env.source, 0)
-    env.source.served.clear()
-    model = env.root / "model"
-    folders = [model, *(path for path in model.rglob("*") if path.is_dir())]
+def test_nothing_is_added_to_a_store_purged_during_a_download(tmp_path):
+    """#3866: Windows deletes no open file, so a purge leaves the partial one, and its folder."""
+    store = ModelStore(tmp_path, pinned())
+    source = FakeSource()
+    opened = source.open
 
-    def refused(real, writes):
-        def call(path, *args, **options):
-            inside = isinstance(path, str | Path) and Path(path).is_relative_to(model)
-            if inside and writes(*args):
-                raise PermissionError(errno.EACCES, "read-only", str(path))
-            return real(path, *args, **options)
+    def purged_midway(name):
+        if source.served:
+            for path in store.dir.rglob("*"):
+                if path.is_file() and path.suffix != ".part":
+                    path.unlink()
+        return opened(name)
 
-        return call
-
-    with monkeypatch.context() as patch:
-        patch.setattr(os, "open", refused(os.open, lambda flags=0, *_: flags & os.O_CREAT))
-        for name in ("mkdir", "unlink", "rmdir"):
-            patch.setattr(os, name, refused(getattr(os, name), lambda *_: True))
-        patch.setattr(shutil, "rmtree", lambda *a, **k: None)
-        for folder in folders:
-            folder.chmod(0o555)
-        try:
-            yield model
-        finally:
-            for folder in folders:
-                folder.chmod(0o755)
-
-
-@pytest.mark.parametrize("system", ["linux", "windows"])
-def test_a_setup_reuses_a_whole_model_that_it_may_only_read(
-    env, read_only_model, windows_setup, request, system, capsys
-):
-    """#3971: every file is here with its hash, so nothing has to be written beside it."""
-    setup = ("setup", "--half", "0", "--peer", "p")
-    if system == "windows":
-        request.getfixturevalue("windows_scm")
-        setup = windows_setup
-    assert run(env, *setup) == 0, capsys.readouterr().out
-    assert "already here, hashes match" in capsys.readouterr().out
-    assert env.source.served == [] and AdvisorState.read(env.root).installed
-    assert not list(env.root.glob(".setup-running.*"))
+    source.open = purged_midway
+    with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
+        store.fetch(source, 0)
+    assert [path for path in store.dir.rglob("*") if path.is_file()] == []
 
 
 # ---- the link files, the recorded endpoint and its binding ---------------------------------

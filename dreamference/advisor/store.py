@@ -130,6 +130,10 @@ class ModelStore:
                     out.write(chunk)
             if digest.hexdigest() != entry.sha256:
                 raise ModelHashError(f"hash mismatch for {entry.name}")
+            # A purge beside this download: Windows leaves the open file and its folder, and the
+            # file must not be added to what the purge could not delete (#3866).
+            if not self.intact():
+                raise RuntimeError(CHANGED)
             mark = self._mark(tmp)
             tmp.replace(path)
             self._verified[path] = mark

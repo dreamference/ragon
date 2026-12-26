@@ -1461,18 +1461,22 @@ def test_a_purge_during_the_download_ends_it(box, engine_stage, monkeypatch) -> 
     # The download ends before a stage would start, so no stage program has to run here.
     monkeypatch.setattr(one.engine, "unavailable", lambda: "")
     source = one.service.env.source
-    opened, served = source.open, []
+    opened, served, removed = source.open, [], []
 
     def purged_midway(name: str):
         served.append(name)
         if len(served) == 2:
-            assert one.service.remove(purge=True) == 0
+            removed.append(one.service.remove(purge=True))
         return opened(name)
 
     source.open = purged_midway
     assert one.service.setup(0, "peer") == 1, one.lines
+    # Windows deletes no open file: the one being written outlasts the purge, which says so (#3866).
+    assert removed == [1 if sys.platform == "win32" else 0], one.lines
     assert len(served) == 2  # no hours of download for a model that cannot be complete
     assert one.service.status() == 3 and one.engine._pid() is None
+    assert one.service.remove(purge=True) == 0, one.lines  # nothing holds it any more
+    assert not one.service.store.dir.exists()
 
 
 @needs_proc
