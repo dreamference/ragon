@@ -82,6 +82,23 @@ fn committed_edits_count_too() {
     assert!(out.contains("heuristic (text) shapes/extra.py:3"), "{out}");
 }
 
+/// Records that the graph was indexed at HEAD, with `path` as it is now.
+fn graph_reindexed_after(f: &common::Fixture, path: &str) {
+    let head = git(&f.repo.root, &["rev-parse", "HEAD"]);
+    let stamp = ragon_code::manifest::FileStamp::of(&f.repo.root.join(path)).unwrap();
+    rusqlite::Connection::open(&f.graph_db)
+        .unwrap()
+        .execute(
+            "UPDATE file_hashes SET sha256 = ?1, mtime_ns = ?2, size = ?3 WHERE rel_path = ?4",
+            rusqlite::params![stamp.sha256, stamp.mtime_ns, stamp.size as i64, path],
+        )
+        .unwrap();
+    let dir = f.repo.scip_dir();
+    let mut graph = ragon_code::manifest::GraphSnapshot::load(&dir).unwrap();
+    graph.commit = Some(head);
+    graph.save(&dir).unwrap();
+}
+
 #[test]
 fn a_file_stale_for_scip_but_fresh_for_the_graph_is_still_searched() {
     // The graph has been re-indexed since report.py changed, and still has no edge for
@@ -90,19 +107,7 @@ fn a_file_stale_for_scip_but_fresh_for_the_graph_is_still_searched() {
     let f = fixture();
     f.append("shapes/report.py", "\n# edited after the SCIP snapshot\n");
     f.commit("edit report");
-    let head = git(&f.repo.root, &["rev-parse", "HEAD"]);
-    let stamp = ragon_code::manifest::FileStamp::of(&f.repo.root.join("shapes/report.py")).unwrap();
-    rusqlite::Connection::open(&f.graph_db)
-        .unwrap()
-        .execute(
-            "UPDATE file_hashes SET sha256 = ?1, mtime_ns = ?2, size = ?3 WHERE rel_path = 'shapes/report.py'",
-            rusqlite::params![stamp.sha256, stamp.mtime_ns, stamp.size as i64],
-        )
-        .unwrap();
-    let dir = f.repo.scip_dir();
-    let mut graph = ragon_code::manifest::GraphSnapshot::load(&dir).unwrap();
-    graph.commit = Some(head);
-    graph.save(&dir).unwrap();
+    graph_reindexed_after(&f, "shapes/report.py");
     let (_, out) = f.run(&["refs", "geometry.Circle.area"]);
     assert!(
         out.contains("changed since snapshot: 1 files, all searched"),
@@ -313,6 +318,66 @@ fn output_is_bounded_and_pages_are_stable() {
     );
     // Tokens: a full page stays under about 1,000 tokens (four characters a token).
     assert!(out.len() / 4 < 1000, "{} chars", out.len());
+}
+
+/// `--exact-only` keeps the compiler-exact rows and nothing else: the text matches in the edited
+/// files are on the page without it and gone with it (tracker #3496).
+#[test]
+fn exact_only_drops_the_text_rows_and_keeps_the_exact_ones() {
+    // report.py changed and the graph has been re-indexed since, the SCIP snapshot has not: its
+    // calls are graph rows. extra.py is in neither: its calls are text rows.
+    let f = fixture();
+    f.append(
+        "shapes/report.py",
+        "\n\ndef extra():\n    return make_circle(2.0)\n",
+    );
+    f.commit("edit report");
+    graph_reindexed_after(&f, "shapes/report.py");
+    f.write(
+        "shapes/extra.py",
+        "from shapes.geometry import make_circle\n\nCIRCLE = make_circle(5.0)\n",
+    );
+    let (code, all) = f.run(&["refs", "make_circle"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(!rows(&all, "exact").is_empty(), "{all}");
+    assert!(
+        all.contains("heuristic (text) shapes/extra.py:3"),
+        "the fixture has no text row to drop: {all}"
+    );
+    assert!(
+        all.lines()
+            .any(|l| l.starts_with("heuristic shapes/report.py:")),
+        "the fixture has no graph row to drop: {all}"
+    );
+    let (code, only) = f.run(&["refs", "make_circle", "--exact-only"]);
+    assert_eq!(code, 0, "{only}");
+    assert!(rows(&only, "heuristic").is_empty(), "{only}");
+    assert_eq!(rows(&only, "exact"), rows(&all, "exact"), "{only}");
+}
+
+/// `code_index_row_limit` in the user's configuration is the page size of a query that names none,
+/// on the command line and over MCP (tracker #3499).
+#[test]
+fn row_limit_setting_is_the_default_page_size() {
+    let f = fixture();
+    let config = f.home.join(".config/dreamference");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "code_index_row_limit = 2\n").unwrap();
+
+    let (code, out) = f.run(&["refs", "make_circle"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(rows(&out, "exact").len(), 2, "{out}");
+    assert!(out.contains("showing 2 from 0; next: --offset 2 "), "{out}");
+    // A page size on the command line still wins.
+    let (_, out) = f.run(&["refs", "make_circle", "--limit", "3"]);
+    assert_eq!(rows(&out, "exact").len(), 3, "{out}");
+
+    let answers = mcp_session(
+        &f,
+        &[br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"code_refs","arguments":{"name":"make_circle"}}}"#],
+    );
+    let text = answers[0]["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(rows(text, "exact").len(), 2, "{text}");
 }
 
 #[test]
@@ -635,6 +700,140 @@ fn mcp_session(f: &common::Fixture, requests: &[&[u8]]) -> Vec<serde_json::Value
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect()
+}
+
+/// One `tools/call` over `ragon-code mcp`: the text the model reads.
+fn mcp_tool(f: &common::Fixture, name: &str, arguments: serde_json::Value) -> String {
+    let request = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": name, "arguments": arguments } })
+    .to_string();
+    let lines = mcp_session(f, &[request.as_bytes()]);
+    let result = &lines[0]["result"];
+    assert!(result["isError"].is_null(), "{result}");
+    result["content"][0]["text"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn the_status_tool_reports_both_layers_over_mcp() {
+    let f = fixture();
+    let text = mcp_tool(&f, "code_status", serde_json::json!({}));
+    assert!(
+        text.contains(&format!(
+            "universal: codebase-memory, project {}",
+            f.project
+        )),
+        "{text}"
+    );
+    assert!(text.contains("scip-python"), "{text}");
+}
+
+#[test]
+fn the_callers_tool_names_the_callers_over_mcp() {
+    let f = fixture();
+    let text = mcp_tool(
+        &f,
+        "code_callers",
+        serde_json::json!({ "name": "geometry.Circle.area" }),
+    );
+    assert!(
+        text.contains("exact shapes/cli.py:9  in shapes.cli.main"),
+        "{text}"
+    );
+    assert!(
+        text.contains("exact shapes/report.py:9  in shapes.report.summary"),
+        "{text}"
+    );
+    // `path` narrows the rows to the one file.
+    let narrowed = mcp_tool(
+        &f,
+        "code_callers",
+        serde_json::json!({ "name": "geometry.Circle.area", "path": "shapes/cli.py" }),
+    );
+    assert!(narrowed.contains("exact shapes/cli.py:9"), "{narrowed}");
+    assert!(!narrowed.contains("exact shapes/report.py:9"), "{narrowed}");
+}
+
+#[test]
+fn the_callees_tool_names_what_a_definition_calls_over_mcp() {
+    let f = fixture();
+    let text = mcp_tool(&f, "code_callees", serde_json::json!({ "name": "summary" }));
+    for callee in [
+        "make_circle",
+        "geometry.Square",
+        "Circle.area",
+        "Square.area",
+    ] {
+        assert!(text.contains(callee), "{callee}: {text}");
+    }
+}
+
+#[test]
+fn the_impl_tool_lists_implementations_over_mcp() {
+    let f = fixture();
+    let text = mcp_tool(&f, "code_impl", serde_json::json!({ "name": "Shape" }));
+    assert!(text.contains("exact geom/src/shapes.rs:7"), "{text}");
+    assert!(text.contains("exact geom/src/shapes.rs:23"), "{text}");
+}
+
+#[test]
+fn the_impact_tool_follows_callers_of_callers_over_mcp() {
+    let f = fixture();
+    let text = mcp_tool(
+        &f,
+        "code_impact",
+        serde_json::json!({ "name": "make_circle" }),
+    );
+    assert!(
+        text.starts_with("impact shapes.geometry.make_circle"),
+        "{text}"
+    );
+    assert!(text.contains("to depth 3;"), "{text}");
+    assert!(
+        text.contains("exact shapes/cli.py:8  depth 2: in shapes.cli.main"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_outline_tool_lists_a_files_definitions_over_mcp() {
+    let f = fixture();
+    let text = mcp_tool(
+        &f,
+        "code_outline",
+        serde_json::json!({ "file": "shapes/report.py" }),
+    );
+    assert!(
+        text.contains("shapes/report.py:6  function shapes.report.summary (to 9)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_search_tool_finds_a_definition_by_words_over_mcp() {
+    let f = fixture();
+    let text = mcp_tool(&f, "code_search", serde_json::json!({ "words": "circle" }));
+    assert!(
+        text.contains("shapes/geometry.py:26  function shapes.geometry.make_circle"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_show_tool_prints_source_and_pages_it_over_mcp() {
+    let f = fixture();
+    let text = mcp_tool(&f, "code_show", serde_json::json!({ "name": "summary" }));
+    assert!(
+        text.contains("    9      return circle.area() + square.area()"),
+        "{text}"
+    );
+    // `offset` and `limit` page the body's lines: the second page of one line is line 7.
+    let page = mcp_tool(
+        &f,
+        "code_show",
+        serde_json::json!({ "name": "summary", "offset": 1, "limit": 1 }),
+    );
+    assert!(page.contains("    7  "), "{page}");
+    assert!(!page.contains("    9      return"), "{page}");
 }
 
 #[test]

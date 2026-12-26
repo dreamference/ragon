@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+from dreamference.advisor.stage_record import StageRecord
+
 
 class StubAdvisorEngine:
     """Remembers what it was asked; loads nothing."""
@@ -10,6 +12,7 @@ class StubAdvisorEngine:
         """Starts unloaded and healthy-when-loaded."""
         self.loaded_half: int | None = None
         self.fail_health = False
+        self.records: dict[int, StageRecord | None] = {}
 
     def unavailable(self) -> str:
         """The stub always runs."""
@@ -26,6 +29,10 @@ class StubAdvisorEngine:
     def healthy(self) -> bool:
         """True while a half is loaded and `fail_health` is off."""
         return self.loaded_half is not None and not self.fail_health
+
+    def stages(self) -> dict[int, StageRecord | None]:
+        """The records it was given."""
+        return self.records
 
     def identity(self) -> tuple[str, str]:
         """A fixed build and split."""

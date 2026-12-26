@@ -11,7 +11,7 @@ import { REMOVED_ADDRESSES, takeOut } from "./src/ide/addresses";
 const absent = fileURLToPath(new URL("./src/ide/absent.tsx", import.meta.url));
 
 /** What the panel does not carry: see src/ide/absent.tsx. */
-const ABSENT =
+export const ABSENT =
   /^(?:mermaid|pdfjs-dist(?:\/.*)?|\.\/(?:TerminalView|SettingsDialog|ExtensionsView|ScheduledView|WelcomeDialog|PetView|QuickView|docslink)|\.\/admin\/(?:AdminShell|transport|production|ask\/connect))$/;
 
 function editorPanel(): Plugin {
