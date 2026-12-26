@@ -160,3 +160,11 @@ def test_the_setup_page_promises_an_earlier_setup_back_only_where_setup_restores
     ]
     assert "On Windows an earlier setup is not: " in setup
     assert "nothing is set up on that box until a setup succeeds" in setup
+
+
+def test_the_developer_page_promises_an_answer_only_by_the_exit_status() -> None:
+    """The last text on the screen is no success yet: a skip counts until the command's last check."""
+    dev = (REPO / "docs" / "dev" / "advisor.md").read_text(encoding="utf-8")
+
+    assert "a skip after it is written comes too late" not in dev
+    assert "Only the end of the command with status 0 does." in dev
