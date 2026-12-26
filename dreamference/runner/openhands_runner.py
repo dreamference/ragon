@@ -6,6 +6,7 @@ and launches the OpenHands web UI.
 """
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ from typing import Final
 
 from dreamference.config import DreamferenceConfig
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.node.service_key import ServiceKey
 from dreamference.runner.openhands_installer import OPENHANDS_IMAGE, OpenHandsInstaller
 from dreamference.runner.vllm_readiness_waiter import VLLMReadinessWaiter
 from dreamference.vllm_server import VLLMServerManager
@@ -138,6 +140,7 @@ class OpenHandsRunner:
 
         api_base = DockerBridge.container_vllm_url(self.config.vllm_host)
 
+        env = {**os.environ, "LLM_API_KEY": ServiceKey.read() or ""}
         cmd: list[str] = [
             "docker",
             "run",
@@ -151,7 +154,7 @@ class OpenHandsRunner:
             "-e",
             f"LLM_BASE_URL={api_base}",
             "-e",
-            "LLM_API_KEY=gb10-local-token",
+            "LLM_API_KEY",  # by name: the key is read from the environment of docker, not shown in ps
             "-e",
             f"WORKSPACE_BASE={cwd}",
             # For the libraries in it; OpenHands itself reads none of these names.
@@ -191,7 +194,7 @@ class OpenHandsRunner:
         _say(f"   Workspace Dir:   {cwd}\n")
 
         try:
-            return subprocess.call(cmd)
+            return subprocess.call(cmd, env=env)
         except OSError as e:
             _say(f"❌ Failed to launch OpenHands: {e}")
             return 1
