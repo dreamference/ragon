@@ -1,6 +1,5 @@
 //! `ragon advise --hook <event>`: the gate, the packet, one bounded call, the answer as hook output.
-//! A failed consult lets the turn continue. A question over the size limit always says so; with the
-//! time limit enabled every other failure shows a general notice.
+//! A failed consult lets the turn continue and reports a specific reason when one is available.
 use crate::client::{self, CallError, Endpoint, Probe};
 use crate::gate::{self, Consult};
 use crate::packet::{self, Inputs};
@@ -251,15 +250,15 @@ struct Ended {
     outcome: &'static str,
     reason: String,
     user_skipped: bool,
-    /// The question was too long to send: the advisor was never asked, so the person is told that.
-    too_long: bool,
+    /// This failure has a specific, user-facing explanation.
+    show_reason: bool,
     /// Git took the whole wait limit: the advisor was never asked, which is said also without the time limit.
     in_git: bool,
 }
 
 impl Ended {
     fn notice(&self, env: &Env) -> Option<&str> {
-        if self.too_long {
+        if self.show_reason {
             return Some(&self.reason);
         }
         if env.chain {
@@ -276,8 +275,12 @@ impl Ended {
     }
 }
 
+fn incomplete_reasoning() -> Ended {
+    Ended { show_reason: true, ..ended("error", "The advisor was still reasoning when its response ended.") }
+}
+
 fn ended(outcome: &'static str, reason: impl Into<String>) -> Ended {
-    Ended { outcome, reason: reason.into(), user_skipped: false, too_long: false, in_git: false }
+    Ended { outcome, reason: reason.into(), user_skipped: false, show_reason: false, in_git: false }
 }
 
 fn skipped_by_user() -> Ended {
@@ -295,7 +298,7 @@ fn consult(
     if !env.set_up {
         return Err(ended("skipped", "advisor is not set up"));
     }
-    let mut user_text = user.ok_or_else(|| Ended { too_long: true, ..ended("skipped", "advisor packet exceeds the size limit") })?;
+    let mut user_text = user.ok_or_else(|| Ended { show_reason: true, ..ended("skipped", "advisor packet exceeds the size limit") })?;
     let url = env.url.as_deref().ok_or_else(|| ended("skipped", "no advisor node"))?;
     if env.airgap && !env.paired {
         return Err(ended("skipped", "air-gap is on: only the paired local node is consulted"));
@@ -345,6 +348,7 @@ fn consult(
         };
         let result = crate::stream::consult(&endpoint, &model, &user_text, effort, env, deadline, display);
         return result.map_err(|error| match error {
+            crate::stream::Error::IncompleteReasoning => incomplete_reasoning(),
             crate::stream::Error::Cancelled => skipped_by_user(),
             crate::stream::Error::Busy => ended("skipped", "advisor busy: queue wait limit reached"),
             crate::stream::Error::Invalid { content, .. } => ended("invalid", format!("invalid answer after one retry: {content}")),
@@ -366,6 +370,7 @@ fn consult(
         loop {
             let content = match client::complete_with_timeout(&endpoint, &model, system, &user_text, 700, effort, remaining()?) {
                 Ok(content) => content,
+                Err(CallError::IncompleteReasoning) => return Err(incomplete_reasoning()),
                 Err(CallError::Busy) if limit.is_some() => return Err(ended("skipped", "advisor busy")),
                 Err(CallError::Busy) if Instant::now() < queue_deadline => {
                     std::thread::sleep(poll);
