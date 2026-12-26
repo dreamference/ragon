@@ -904,11 +904,11 @@ impl Api {
         };
         let dropped = parsed.get("decision").and_then(Value::as_str) == Some("dropped");
         let fallback = mtime_ms.unwrap_or(0);
-        let sched_ms = night_history_ms(&parsed, Some("queued"))
-            .or_else(|| night_history_ms(&parsed, None))
+        let sched_ms = night_history_ms(parsed, Some("queued"))
+            .or_else(|| night_history_ms(parsed, None))
             .unwrap_or(fallback);
-        let start_ms = night_history_ms(&parsed, Some("running")).unwrap_or(sched_ms);
-        let end_ms = night_history_ms(&parsed, None).unwrap_or(fallback.max(start_ms));
+        let start_ms = night_history_ms(parsed, Some("running")).unwrap_or(sched_ms);
+        let end_ms = night_history_ms(parsed, None).unwrap_or(fallback.max(start_ms));
 
         let chosen = result
             .and_then(|r| r.get("best_of"))
