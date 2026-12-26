@@ -5,35 +5,49 @@ import re
 from pathlib import Path
 from typing import Final
 
-LINE_CHARS: Final[int] = 200
-TAIL_BYTES: Final[int] = 64 * 1024  # the last message is in there; the log only ever grows
+TAIL_BYTES: Final[int] = 64 * 1024  # only read the end of this start's log
 IN_LOG: Final[str] = "the reason is in the log"
-# How the messages of the two stage programs start, and the one of stage 0's front that is known word for
-# word. Anything else in the log is another program's text.
-OWN: Final[re.Pattern[str]] = re.compile(
-    r"(?:ragon-mac-stage|ragon-glm53-pair|memory guard): |stage \d+(?:: | listening on port )"
-    r"|OSError: \[Errno \d+\] Address already in use$"
-)
-ADDRESS: Final[str] = "<address>"
-PORT: Final[str] = r"(?::\d+)?"
-ADDRESSES: Final[re.Pattern[str]] = re.compile(
-    rf"(?<![\w.])\d{{1,3}}(?:\.\d{{1,3}}){{3}}(?![\w.]*\w){PORT}"
-    # IPv6, also in brackets or with a zone: at least two colons, and none of a word before it.
-    r"|(?<![\w:])\[?(?:[0-9A-Fa-f]{0,4}:){2,7}(?:[0-9A-Fa-f.]*[0-9A-Fa-f]|(?<=::))(?:%\w+)?"
-    rf"(?:\]{PORT})?"
-)
-HOMES: Final[re.Pattern[str]] = re.compile(
-    r"(?:[A-Za-z]:)?[\\/](?:home|Users)[\\/][^\\/\s:;,'\"]+|/root(?![\w.-])"
+PROGRAM: Final[str] = r"ragon-(?:mac-stage|glm53-pair): "
+# A log line chooses a sentence. Only bounded decimal fields may fill its placeholders.
+REFUSALS: Final = (
+    (
+        r"ragon-mac-stage: refused: the Mac advisor chain is switched off "
+        r"\(RAGON_ADVISOR_MAC_CHAIN=1 turns it on\)",
+        "the Mac advisor chain is switched off. Set RAGON_ADVISOR_MAC_CHAIN=1 to turn it on",
+    ),
+    (
+        PROGRAM + r"refused: (?:advisor stage [012] needs|the stage plans) "
+        r"([0-9]{1,12}) MiB and must leave ([0-9]{1,12}) MiB available(?:, but only .*)?",
+        "not enough free memory. The stage needs {} MiB and must leave {} MiB free",
+    ),
+    (
+        r"memory guard: (?:[0-9]+ MiB available, below 16 GiB; deferring stage"
+        r"|MemAvailable [0-9]+ MiB is below the [0-9]+ MiB floor; the stage exits .*)",
+        "not enough free memory. Close other programs and try again",
+    ),
+    (
+        r"(?:OSError: \[Errno [0-9]+\] |" + PROGRAM + r"cannot listen on \S+ port [0-9]+: )"
+        r"Address already in use",
+        "the listening port is already in use",
+    ),
+    (
+        PROGRAM + r"(?:cannot open (?:config\.json|model\.safetensors\.index\.json|.+\.safetensors)"
+        r"|config\.json: .*|truncated shard .*|bad header length in .*|the index lacks .*)",
+        "check that the model files are present and match the configured model",
+    ),
+    (
+        r"stage [01]: stage ([12]) is not there: .*",
+        "cannot reach stage {}. Check that it is running",
+    ),
 )
 
 
 class StageLog:
     """The log of one start: what was written before it is an earlier start's."""
 
-    def __init__(self, path: Path, peer: str = "") -> None:
-        """Marks where this start begins; `peer` is the host its stage connects to, "" for none."""
+    def __init__(self, path: Path) -> None:
+        """Marks where this start begins."""
         self.path = path
-        self._peer = peer
         self._start = path.stat().st_size if path.exists() else 0
 
     @property
@@ -52,20 +66,11 @@ class StageLog:
         except FileNotFoundError:
             return b""
 
-    def said(self) -> str:
-        """The last line when it is a stage program's own message, `IN_LOG` when not, "" for none.
-
-        People copy what setup prints into bug reports. So the line has no address and no home folder.
-        """
+    def reason(self) -> str:
+        """Describe a recognized refusal without copying stage text to the terminal."""
         lines = self.tail().decode("utf-8", "replace").split("\n")
         last = next((line.strip() for line in reversed(lines) if line.strip()), "")
-        if last and not OWN.match(last):
-            return IN_LOG
-        return self._cleaned(last)[:LINE_CHARS]
-
-    def _cleaned(self, line: str) -> str:
-        line = re.sub(rf"{re.escape(str(Path.home()))}(?![\w.-])", "~", line)
-        line = ADDRESSES.sub(ADDRESS, HOMES.sub("~", line))
-        if not self._peer:
-            return line
-        return re.sub(rf"(?<![\w.-]){re.escape(self._peer)}(?![\w-]){PORT}", ADDRESS, line)
+        for pattern, sentence in REFUSALS:
+            if match := re.fullmatch(pattern, last):
+                return sentence.format(*(int(value) for value in match.groups()))
+        return IN_LOG
