@@ -12,8 +12,10 @@ export interface AutomationCreateCardProps {
   params: Record<string, unknown>;
   defaultCwd: string | null;
   airgappedOn: boolean;
+  /** Null until `config/read` has answered. */
   userConfig: Record<string, unknown> | null;
-  requirements: { allowedApprovalPolicies?: readonly string[] | null; allowedSandboxModes?: readonly string[] | null } | null;
+  /** Undefined until `configRequirements/read` has answered; null says that there are none. */
+  requirements: { allowedApprovalPolicies?: readonly string[] | null; allowedSandboxModes?: readonly string[] | null } | null | undefined;
   onAnswer: (result: unknown) => void;
 }
 
@@ -45,7 +47,7 @@ export function AutomationCreateCard(props: AutomationCreateCardProps) {
 
   const { op } = parsed;
   const { summary } = op;
-  const permissions = resolvedAutomationPermissions(userConfig, requirements, airgappedOn);
+  const permissions = userConfig === null || requirements === undefined ? null : resolvedAutomationPermissions(userConfig, requirements, airgappedOn);
 
   const confirm = async () => {
     const req = mutationRequest(op);
@@ -72,10 +74,14 @@ export function AutomationCreateCard(props: AutomationCreateCardProps) {
       </p>
       {summary.cwds.length > 0 ? <p>Projects: {summary.cwds.join(", ")}</p> : null}
       <pre>{summary.prompt}</pre>
-      <p className={permissions.elevatedRisk || permissions.skippedAirgapped ? "warn" : "planned-note"}>
-        Permissions: <code>{permissions.sandbox}</code> · approval <code>{permissions.approval}</code>. {permissions.advice}
-        {permissions.skippedAirgapped ? " Airgapped is on: full-access runs are skipped while /airgapped is on." : ""}
-      </p>
+      {permissions ? (
+        <p className={permissions.elevatedRisk || permissions.skippedAirgapped ? "warn" : "planned-note"}>
+          Permissions: <code>{permissions.sandbox}</code> · approval <code>{permissions.approval}</code>. {permissions.advice}
+          {permissions.skippedAirgapped ? " Airgapped is on: full-access runs are skipped while /airgapped is on." : ""}
+        </p>
+      ) : (
+        <p className="planned-note">Permissions: not known yet</p>
+      )}
       {notRun ? <p className="warn" role="alert">This automation cannot be created here. {notRun}</p> : null}
       {error ? (
         <p className="warn" role="alert">

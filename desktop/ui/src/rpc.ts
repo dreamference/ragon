@@ -168,8 +168,11 @@ export class RpcClient {
       if ("error" in m && m.error) {
         const error = m.error as { code?: number; message?: string };
         waiting.reject(new RpcError(error.code ?? -1, error.message ?? "the server refused the request"));
-      } else {
+      } else if ("result" in m) {
         waiting.resolve(m.result);
+      } else {
+        // `result: null` is an answer; a message with neither says nothing about the request.
+        waiting.reject(new RpcError(-1, "the server answered with neither a result nor an error"));
       }
     }
   }

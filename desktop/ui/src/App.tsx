@@ -79,7 +79,7 @@ import { PullRequestsTab } from "./PullRequestsTab";
 import { pullRequestDescription } from "./prtext";
 import { SubagentsPanel } from "./SubagentsPanel";
 import { AutomationRunBanner } from "./AutomationRunBanner";
-import { badgeRuns, resolveAutomationPermissions, scheduledViewOn, type AutomationRun, type AutomationView } from "./automations";
+import { badgeRuns, readRequirements, resolveAutomationPermissions, scheduledViewOn, type AutomationRun, type AutomationView } from "./automations";
 import { AutomationsPanel, SavedAutomationsNote } from "./AutomationsPanel";
 import { ScheduledView } from "./ScheduledView";
 import { markRead, prunedNight, unreadRuns } from "./nightinbox";
@@ -511,7 +511,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   useEffect(() => {
     if (HOST === "electron") bridge.appLanguage(language.locale).catch(() => {});
   }, [language.locale]);
-  const [configRequirements, setConfigRequirements] = useState<{ allowedApprovalPolicies?: readonly string[] | null; allowedSandboxModes?: readonly string[] | null } | null>(null);
+  /** Undefined until this connection's `configRequirements/read` has given a valid answer; null says that there are none. */
+  const [configRequirements, setConfigRequirements] = useState<{ allowedApprovalPolicies?: readonly string[] | null; allowedSandboxModes?: readonly string[] | null } | null | undefined>(undefined);
+  /** Whether `userConfig` is this connection's answer: one from before a reconnect says nothing about the permissions of now. */
+  const [configKnown, setConfigKnown] = useState(false);
   /** The bell's activity view in the sidebar (R13), and the search palette (R14). */
   const [activitySide, setActivitySide] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -770,6 +773,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }).catch(() => setApproveForMe(false));
       // Asked before the window can send: the first task needs it. A reconnect reads it afresh.
       configRead.current = null;
+      setConfigKnown(false);
+      setConfigRequirements(undefined);
       const configured = readUserConfig();
       dispatch({ type: "server", status: "ready" });
       const [list, permissions, level, launchTarget, stored] = await Promise.all([
@@ -806,6 +811,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       // The worktree settings the codex-worktree crate reads too ([desktop] in config.toml).
       configured.then((config) => {
         setUserConfig(config);
+        setConfigKnown(true);
         const desktop = (config as { desktop?: Record<string, unknown> | null } | null)?.desktop;
         setWtSettings(worktreeSettings(desktop));
         // Local or Worktree for new threads: the user's choice, shared with `/worktree on|off`.
@@ -813,7 +819,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         setBoard({ on: boardOn(config), sqliteHome: sqliteHome(config) });
       }).catch(() => {});
       client.request("configRequirements/read", undefined).then((answer) => {
-        setConfigRequirements((answer as { requirements?: { allowedApprovalPolicies?: string[] | null; allowedSandboxModes?: string[] | null } | null }).requirements ?? null);
+        setConfigRequirements(readRequirements(answer));
       }).catch(() => {});
       // Plan mode, when the server offers it (`collaborationMode/list`).
       client.request("collaborationMode/list", {}).then((answer) => setPlanAvailable(((answer as { data?: { mode: string | null }[] }).data ?? []).some((mask) => mask.mode === "plan"))).catch(() => setPlanAvailable(false));
@@ -1052,8 +1058,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const automationPermissions = useCallback(async (cwd: string | null) => {
     const [config, requirements] = await Promise.all([
       client.request("config/read", cwd ? { cwd } : {}),
-      client.request("configRequirements/read", undefined).catch(() => null),
+      client.request("configRequirements/read", undefined),
     ]);
+    if (typeof (config as { config?: unknown } | null)?.config !== "object" || !(config as { config: unknown }).config) throw new Error("The configuration could not be read.");
     return resolveAutomationPermissions({ config: config as Record<string, unknown>, requirements, airgappedOn: airgap?.level === "on" });
   }, [client, airgap?.level]);
   useEffect(() => { if (!scheduledOpen) setAutomationAsked(null); }, [scheduledOpen]);
@@ -4170,7 +4177,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
                   request={request}
                   airgappedOn={airgap?.level === "on"}
                   defaultCwd={state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null}
-                  userConfig={userConfig}
+                  userConfig={configKnown ? userConfig : null}
                   requirements={configRequirements}
                   phoneRepo={phoneRepo}
                   browserCards={HOST !== "web" && view !== "ask"}
@@ -5098,7 +5105,7 @@ function Approval(props: {
           defaultCwd={props.defaultCwd ?? null}
           airgappedOn={props.airgappedOn}
           userConfig={props.userConfig ?? null}
-          requirements={props.requirements ?? null}
+          requirements={props.requirements}
           onAnswer={onAnswer}
         />
       );

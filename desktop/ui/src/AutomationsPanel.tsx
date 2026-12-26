@@ -4,7 +4,7 @@
 // The automations come from `ragon web` or this computer's store; the runs from `ragon web` alone
 // (desktop/electron/src/automations.ts).
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { AutomationForm } from "./AutomationForm";
 import { AutomationRunBanner } from "./AutomationRunBanner";
@@ -16,7 +16,6 @@ import {
   folderName,
   isConsecutiveSkipAlert,
   isNightAutomation,
-  resolveAutomationPermissions,
   runSummaryLine,
   sortAllRuns,
   stampWords,
@@ -220,7 +219,9 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
   const [refused, setRefused] = useState<string | null>(null);
   const [form, setForm] = useState<{ editing: AutomationView | null } | null>(props.openCreate ? { editing: null } : null);
   const [told, setTold] = useState<string | null>(null);
-  const [permissions, setPermissions] = useState<ResolvedAutomationPermissions>(() => resolveAutomationPermissions({}));
+  const [permissions, setPermissions] = useState<ResolvedAutomationPermissions | null>(null);
+  /** Counts the questions for them: only the answer to the last one is shown. */
+  const permissionsAsked = useRef(0);
 
   const load = useCallback(async () => {
     const [listed, ran] = await Promise.allSettled([bridge.automations.list(), bridge.automations.runs()]);
@@ -238,7 +239,11 @@ export function AutomationsPanel(props: AutomationsPanelProps) {
   useEffect(() => { onRuns?.(runs); }, [runs, onRuns]);
   useEffect(() => { if (props.openCreate) setForm({ editing: null }); }, [props.openCreate]);
 
-  const showPermissions = useCallback((cwd: string | null) => { resolve(cwd).then(setPermissions).catch(notice); }, [resolve, notice]);
+  const showPermissions = useCallback((cwd: string | null) => {
+    const asked = ++permissionsAsked.current;
+    setPermissions(null);
+    resolve(cwd).then((answer) => { if (asked === permissionsAsked.current) setPermissions(answer); }, (error: unknown) => { if (asked === permissionsAsked.current) notice(error); });
+  }, [resolve, notice]);
   const updated = useCallback((run: AutomationRun) => setRuns((all) => all.map((entry) => (entry.run_id === run.run_id ? run : entry))), []);
   const mark = (marked: readonly AutomationRun[], what: "read" | "archive", value: boolean) => {
     void Promise.allSettled(marked.map((run) => bridge.automations.mark(run.run_id, what, value))).then((answers) => {

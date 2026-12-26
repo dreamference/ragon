@@ -277,10 +277,18 @@ export interface ResolvedAutomationPermissions {
   presetHint: string;
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** What `configRequirements/read` said: the requirements, null when there are none, undefined when the answer says neither. */
+export function readRequirements(answer: unknown): Record<string, unknown> | null | undefined {
+  if (!isObject(answer)) return undefined;
+  return answer.requirements === null || isObject(answer.requirements) ? answer.requirements : undefined;
+}
+
 /**
  * Computes the unattended run permissions from `config/read`, `configRequirements/read`, and the
  * machine's `/airgapped` state, alongside upstream's advice (§0.2, §1.1 row 17, §5, §9).
- * `requirements` is the whole answer, or null when the question failed; left out, it was not asked yet.
+ * `requirements` is the whole answer; null or left out, nobody has answered and nothing is allowed.
  */
 export function resolveAutomationPermissions(options: {
   config?: Record<string, unknown> | null;
@@ -292,10 +300,9 @@ export function resolveAutomationPermissions(options: {
     : options.config) ?? {};
   // As the runner reads it (automations-runner/src/permissions.rs): only `{requirements: null}` says that
   // there are none, and an answer of any other shape allows nothing.
-  const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-  const answer = options.requirements === undefined ? { requirements: null } : options.requirements;
-  const understood = isObject(answer) && (answer.requirements === null || isObject(answer.requirements));
-  const reqRoot = understood && isObject(answer.requirements) ? answer.requirements : {};
+  const read = readRequirements(options.requirements);
+  const understood = read !== undefined;
+  const reqRoot = read ?? {};
 
   const rawMode = typeof cfg.sandbox_mode === "string" && cfg.sandbox_mode ? cfg.sandbox_mode : "workspace-write";
   const wsWrite = cfg.sandbox_workspace_write && typeof cfg.sandbox_workspace_write === "object"

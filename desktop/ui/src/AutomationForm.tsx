@@ -30,7 +30,8 @@ export interface AutomationFormProps {
   machine: string | null;
   projects: string[];
   defaultProject: string | null;
-  permissions: ResolvedAutomationPermissions;
+  /** Null until the question for the shown project is answered. */
+  permissions: ResolvedAutomationPermissions | null;
   timezone?: string;
   nowMs?: number;
   onProjectFocus?: (cwd: string | null) => void;
@@ -437,21 +438,27 @@ export function AutomationForm(props: AutomationFormProps) {
       </details>
 
       <div
-        className={`automation-permissions${permissions.elevatedRisk ? " elevated-risk" : ""}`}
+        className={`automation-permissions${permissions?.elevatedRisk ? " elevated-risk" : ""}`}
         role="note"
         aria-label="Unattended permissions"
       >
-        <div>
-          <strong>Unattended permissions:</strong> sandbox <code>{permissions.sandbox}</code> · approvals <code>{permissions.approvalPolicy}</code>
-        </div>
-        {permissions.automationsDisabledByRequirements ? (
-          <p className="automation-error">Admin requirements set <code>in_app_local_automation = false</code>: scheduled runs will not fire.</p>
-        ) : null}
-        {permissions.airgappedBlocked ? (
-          <p className="automation-error">At <code>/airgapped on</code>, full access is refused: runs with this default will be skipped.</p>
-        ) : null}
-        <p className="planned-note">{permissions.advice}</p>
-        <p className="planned-note">{permissions.presetHint}</p>
+        {permissions ? (
+          <>
+            <div>
+              <strong>Unattended permissions:</strong> sandbox <code>{permissions.sandbox}</code> · approvals <code>{permissions.approvalPolicy}</code>
+            </div>
+            {permissions.automationsDisabledByRequirements ? (
+              <p className="automation-error">Admin requirements set <code>in_app_local_automation = false</code>: scheduled runs will not fire.</p>
+            ) : null}
+            {permissions.airgappedBlocked ? (
+              <p className="automation-error">At <code>/airgapped on</code>, full access is refused: runs with this default will be skipped.</p>
+            ) : null}
+            <p className="planned-note">{permissions.advice}</p>
+            <p className="planned-note">{permissions.presetHint}</p>
+          </>
+        ) : (
+          <div><strong>Unattended permissions:</strong> not known yet</div>
+        )}
       </div>
 
       <footer className="schedule-actions">
