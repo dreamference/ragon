@@ -449,6 +449,21 @@ async fn a_revoked_chat_pairs_again_with_a_fresh_code_and_an_old_code_stays_refu
     assert_eq!(identity(&rig).as_deref(), Some("key-ada-new"));
 }
 
+/// `/desk` while the accounts server does not answer says so, not that desk work is someone else's,
+/// and the next call asks again at once (#3863).
+#[tokio::test]
+async fn a_desk_task_says_when_the_accounts_server_did_not_answer() {
+    let mut rig = rig("desk-down", Some("ada"), &BOUND, ok_script(), |config| config.settings.desk_work = true);
+    rig.primary.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.inbound.send(text("matrix:!a:x", "/desk summarise notes.docx")).unwrap();
+    pause(400).await;
+    assert_eq!(notices(&all(&mut rig.matrix)), vec!["The accounts server did not answer; try again in a moment."]);
+    rig.primary.down.store(false, std::sync::atomic::Ordering::SeqCst);
+    rig.inbound.send(text("matrix:!a:x", "/desk summarise notes.docx")).unwrap();
+    pause(400).await;
+    assert!(rig.link("key-ada").expect("the owner's chat has its link").requests.lock().unwrap().iter().any(|m| m == "thread/start"));
+}
+
 fn rig_unknown() -> Rig {
     rig("desk-unknown", None, &BOUND, ok_script(), |config| config.settings.desk_work = true)
 }

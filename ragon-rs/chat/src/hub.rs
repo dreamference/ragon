@@ -2446,9 +2446,30 @@ impl Hub {
             self.notice(chat, "Say the task after the command: /desk make a one-page summary of notes.docx");
             return;
         }
-        if self.chat_refused(chat) || self.owner_chats(vec![chat.to_string()]).await.is_none_or(|chats| chats.is_empty()) {
-            self.notice(chat, "Desk work from the phone is for the owner of this machine's account.");
-            return;
+        // Asked here and now, not through `owner_chats`: a person is waiting, so the silence a
+        // background push ran into does not answer for the primary.
+        let owners = !self.chat_refused(chat) && self.owner_bound(chat);
+        let stands = if owners && self.factory.is_some() {
+            let key = crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(chat)).map(|binding| binding.key.clone());
+            let stands = match key {
+                Some(key) => self.binding_stands(&key).await,
+                None => Some(false),
+            };
+            self.primary_silent = stands.is_none().then(Instant::now);
+            stands
+        } else {
+            Some(owners)
+        };
+        match stands {
+            Some(true) => {}
+            Some(false) => {
+                self.notice(chat, "Desk work from the phone is for the owner of this machine's account.");
+                return;
+            }
+            None => {
+                self.notice(chat, "The accounts server did not answer; try again in a moment.");
+                return;
+            }
         }
         if self.airgapped {
             self.notice(chat, "The air gap is on, so desk work from the phone is off: its files could not be sent back.");
