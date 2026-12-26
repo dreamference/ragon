@@ -450,6 +450,43 @@ class RemoteHooks:
         return isinstance(settings, dict) and settings.get("enabled") is False
 
     @staticmethod
+    def open_without_name(record: dict[str, Any]) -> bool:
+        """Whether a record without a hooks name has a cleanup record that does not say closed.
+
+        Args:
+            record: `remote.json`.
+
+        Returns:
+            bool: True for a contradictory record: its certificate is not renewed, and only
+            `hooks off` clears it. A cleanup record that was never active (`on --staging`) is none.
+        """
+        journal = record.get(JOURNAL)
+        if record.get(RECORD_KEY) or not journal:
+            return False
+        return not isinstance(journal, dict) or bool(journal.get("active"))
+
+    @classmethod
+    def confirmed_closed(cls) -> bool:
+        """Whether nothing is left that can say the hooks name is open, as `off` leaves it.
+
+        Returns:
+            bool: True only for a readable `remote.json` with neither the name nor a cleanup record,
+            whatever they hold, and a listener switch that is off or was never written.
+        """
+        with cls.lock():
+            record = RemoteSettings.read()
+            if record is None or RECORD_KEY in record or JOURNAL in record:
+                return False
+            try:
+                text = RemoteSettings.path(SETTINGS_FILE).read_text(encoding="utf-8")
+                settings = json.loads(text)
+            except FileNotFoundError:
+                return True
+            except (OSError, ValueError):
+                return False
+            return isinstance(settings, dict) and settings.get("enabled") is False
+
+    @staticmethod
     def reopen_hint(record: dict[str, Any]) -> str:
         """What to do with a name that `stays_closed`.
 
@@ -675,6 +712,10 @@ class RemoteHooks:
             int: 0 when everything is closed; 1 while anything remains (`off` can be repeated).
         """
         with cls.lock():
+            journal = (RemoteSettings.read() or {}).get(JOURNAL)
+            if journal and not (isinstance(journal, dict) and journal.get("name")):
+                _say("❌ The hooks cleanup record in remote.json is broken; nothing was changed.")
+                return 1
             return cls._off()
 
     @classmethod
@@ -685,6 +726,8 @@ class RemoteHooks:
         if not name:
             _say("The hooks name is not on.")
             return 0
+        if cls.open_without_name(record):  # closed like any other, also when `off` is repeated
+            record[RECORD_KEY] = name
         left: list[str] = []
         if journal:
             journal["active"] = False
@@ -843,11 +886,12 @@ class RemoteHooks:
         """
         with cls.lock():
             current_record = RemoteSettings.read() or {}
-            if current_record.get(RECORD_KEY) and not current_record.get(JOURNAL):
+            journal = current_record.get(JOURNAL)
+            if current_record.get(RECORD_KEY) and not journal:
                 _say(f"❌ {current_record[RECORD_KEY]}: {cls.reopen_hint(current_record)}.")
             if current_record.get(RECORD_KEY) != record.get(RECORD_KEY) or not (
-                current_record.get(JOURNAL) or {}
-            ).get("active"):
+                isinstance(journal, dict) and journal.get("active")
+            ):
                 return False
             return cls._renew(current_record)
 

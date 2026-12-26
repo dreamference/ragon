@@ -1034,13 +1034,18 @@ class RemoteAccess:
             int: The exit status.
         """
         failed = False
-        unreadable = "❌ remote.json cannot be read, so the renewal is not confirmed."
         with RemoteHooks.lock():
             record = RemoteSettings.read()
             if record is None and RemoteSettings.path("remote.json").exists():
-                print(unreadable)
+                print("❌ remote.json cannot be read, so the renewal is not confirmed.")
                 return 1
-            if record is None or not (
+            if record is not None and RemoteHooks.open_without_name(record):
+                print(
+                    "❌ remote.json has a hooks cleanup record but no hooks name, so the hooks "
+                    "certificate is not renewed: run `ragon-admin remote hooks off`."
+                )
+                failed = True
+            elif record is None or not (
                 record.get("public_certificate")
                 or record.get("relay_name")
                 or record.get("hooks_name")
@@ -1057,14 +1062,12 @@ class RemoteAccess:
                     print("✅ The relay's certificate is current on the box.")
                 else:
                     failed = True
-        # Takes the lock itself; a name that the newest record shows closed is no failure.
+        # Takes the lock itself; a name closed meanwhile, with nothing left that says open, is no failure.
         if record.get("hooks_name"):
             if RemoteHooks.renew(record):
                 print("✅ The hooks certificate is current on the node.")
-            elif (latest := RemoteSettings.read()) is None:
-                print(unreadable)
-                failed = True
-            elif latest.get("hooks_name"):
+            elif not RemoteHooks.confirmed_closed():
+                print("❌ The hooks certificate was not renewed, and its name is not shown closed.")
                 failed = True
         return 1 if failed else 0
 
