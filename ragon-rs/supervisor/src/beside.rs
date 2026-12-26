@@ -16,6 +16,7 @@
 use std::io;
 use std::num::NonZeroU32;
 use std::path::Path;
+use std::time::Duration;
 
 use crate::installed_node::{Registered, registered};
 use crate::job_service::{Work, command_line, foreign, foreign_node, is_ours, missing, node_of};
@@ -41,11 +42,11 @@ pub trait Manager {
     /// # Errors
     /// It did not start.
     fn start(&self, service: &str) -> io::Result<()>;
-    /// Stops only the identified process. A different process or no service means it already ended.
+    /// Opens it to be stopped, and to be started again; `Ok(None)` when it is not installed.
     ///
     /// # Errors
-    /// It still runs, or could not be asked.
-    fn stop(&self, service: &str, pid: NonZeroU32) -> io::Result<()>;
+    /// One of the two is not allowed, or it could not be asked.
+    fn open(&self, service: &str) -> io::Result<Option<Box<dyn Opened + '_>>>;
     /// Makes `beside`, with its rights, whole or not at all.
     ///
     /// # Errors
@@ -61,6 +62,67 @@ pub trait Manager {
     /// # Errors
     /// It starts as before.
     fn guard(&self, service: &str) -> io::Result<()>;
+}
+
+/// A service's state and process, as the service manager says them.
+#[derive(Clone, Debug)]
+pub struct Query {
+    /// `stopped`, `start_pending`, `stop_pending`, `running`, ...
+    pub state: &'static str,
+    pub pid: u32,
+}
+
+impl Query {
+    /// The service manager supplies a reliable PID only in these four states.
+    pub fn process(&self) -> Option<u32> {
+        match self.state {
+            "stopped" => None,
+            "running" | "paused" | "pause_pending" | "continue_pending" => Some(self.pid),
+            _ => Some(0),
+        }
+    }
+}
+
+/// One service, open: a registration that is made anew under the same name is another one.
+pub trait Opened {
+    /// # Errors
+    /// It could not be asked.
+    fn query(&self) -> io::Result<Query>;
+    /// Sends one stop to whichever process the service has by then, and returns the status that the
+    /// service manager hands back with it. `Ok(None)`: no process took it.
+    ///
+    /// # Errors
+    /// It was not sent.
+    fn stop(&self) -> io::Result<Option<Query>>;
+    /// # Errors
+    /// It did not start.
+    fn start(&self) -> io::Result<()>;
+    /// Waits between two looks.
+    fn pause(&self) {
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// How often a stop looks: 25 s, in which the runner kills what runs and records it.
+const LOOKS: u32 = 100;
+
+/// Stops the process `pid` of `service`.
+///
+/// # Errors
+/// It may still run.
+pub fn stop_process(service: &dyn Opened, pid: NonZeroU32) -> io::Result<()> {
+    let mut sent = false;
+    for _ in 0..LOOKS {
+        let now = service.query()?;
+        match now.process() {
+            Some(0) if now.state == "stop_pending" => {}
+            Some(0) => return Err(waits("service process is pending".into())),
+            Some(process) if process == pid.get() => sent = sent || service.stop()?.is_some(),
+            _ => return Ok(()),
+        }
+        service.pause();
+    }
+    Err(io::Error::new(io::ErrorKind::TimedOut, "the service did not stop in time"))
 }
 
 /// A service to make.
@@ -225,7 +287,9 @@ impl Held {
         let Some(seen) = self.seen else { return Ok(false) };
         let name = self.name();
         if let Some(pid) = NonZeroU32::new(seen) {
-            manager.stop(&name, pid)?;
+            if let Some(service) = manager.open(&name)? {
+                stop_process(service.as_ref(), pid)?;
+            }
         } else if manager.process(&name)?.is_some() {
             return Err(waits(format!("{name} has no identified process yet")));
         }
@@ -298,7 +362,13 @@ pub(crate) mod tests {
         pub unreadable: Flag<bool>,
         pub no_guard: Flag<bool>,
         pub no_stop: Flag<bool>,
+        /// Another process takes the place of the worker: before the stop looks, or after its last
+        /// look and before the control.
         pub replace_on_stop: Flag<bool>,
+        pub replace_at_control: Flag<bool>,
+        /// The service manager names no process with the stop.
+        pub unnamed: Flag<bool>,
+        pub no_start: Flag<bool>,
         /// Services that are still starting: their process is not known.
         pub starting: Flag<bool>,
         last: Flag<u32>,
@@ -325,6 +395,35 @@ pub(crate) mod tests {
         }
     }
 
+    /// Only what Windows does: a stop goes to whatever process the service has by then.
+    struct Open<'a>(&'a Stand, String);
+
+    impl Opened for Open<'_> {
+        fn query(&self) -> io::Result<Query> {
+            Ok(match self.0.running.borrow().get(&self.1) {
+                None => Query { state: "stopped", pid: 0 },
+                Some(_) if self.0.starting.get() => Query { state: "start_pending", pid: 0 },
+                Some(pid) => Query { state: "running", pid: *pid },
+            })
+        }
+        fn stop(&self) -> io::Result<Option<Query>> {
+            let Open(stand, service) = self;
+            if stand.replace_at_control.replace(false) {
+                stand.run(service);
+            }
+            let Some(pid) = stand.running.borrow().get(service).copied() else { return Ok(None) };
+            stand.did("stop", service);
+            if !stand.no_stop.get() {
+                stand.running.borrow_mut().remove(service);
+            }
+            Ok(Some(if stand.unnamed.get() { Query { state: "stopped", pid: 0 } } else { Query { state: "stop_pending", pid } }))
+        }
+        fn start(&self) -> io::Result<()> {
+            self.0.start(&self.1)
+        }
+        fn pause(&self) {}
+    }
+
     impl Manager for Stand {
         fn registration(&self, service: &str) -> io::Result<Option<Registration>> {
             if self.unreadable.get() {
@@ -337,24 +436,17 @@ pub(crate) mod tests {
         }
         fn start(&self, service: &str) -> io::Result<()> {
             self.did("start", service);
+            if self.no_start.get() {
+                return Err(io::Error::other("it is disabled"));
+            }
             self.run(service);
             Ok(())
         }
-        fn stop(&self, service: &str, pid: NonZeroU32) -> io::Result<()> {
+        fn open(&self, service: &str) -> io::Result<Option<Box<dyn Opened + '_>>> {
             if self.replace_on_stop.replace(false) {
                 self.run(service);
             }
-            match self.process(service)? {
-                Some(0) => return Err(waits("process pending".into())),
-                Some(now) if now == pid.get() => {}
-                _ => return Ok(()),
-            }
-            self.did("stop", service);
-            if self.no_stop.get() {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "it did not stop in time"));
-            }
-            self.running.borrow_mut().remove(service);
-            Ok(())
+            Ok(Some(Box::new(Open(self, service.to_string()))))
         }
         fn make(&self, beside: &Beside) -> io::Result<()> {
             self.did("make", &beside.name);
@@ -702,6 +794,91 @@ pub(crate) mod tests {
         stand.replace_on_stop.set(true);
         assert!(worker.start(&stand, || panic!("service is occupied")).is_err());
         assert!(stand.take().is_empty());
+    }
+
+    /// Tracker #4391: the worker is exchanged between the last look and the stop, which Windows sends to
+    /// the service and not to a process.
+    #[test]
+    fn a_stop_that_reaches_a_newer_worker_starts_it_again_and_says_so() {
+        for work in WORKS {
+            let name = work.name("ragon-node");
+            for registered in [Guarded, Foreign] {
+                for (what, end) in ENDS {
+                    let cell = format!("{work:?} {what}: {registered:?}");
+                    let stand = machine(Plain);
+                    set(&stand, work, Guarded);
+                    let mut worker = held(work);
+                    let old = worker.start(&stand, || Ok(())).unwrap();
+                    set(&stand, work, registered);
+                    if registered == Guarded && what == "look" {
+                        // Nothing is stopped then.
+                        continue;
+                    }
+                    stand.take();
+                    stand.replace_at_control.set(true);
+                    let said = end(&mut worker, &stand).expect_err(&cell);
+                    assert_eq!(said.kind(), io::ErrorKind::Interrupted, "{cell}");
+                    let wanted = format!("{name}: the stop reached a newer worker (process {}), which was started again", old + 100);
+                    assert_eq!(said.to_string(), wanted, "{cell}");
+                    assert_eq!(stand.take(), [format!("stop {name}"), format!("start {name}")], "{cell}");
+                    let again = stand.process(&name).unwrap();
+                    assert_eq!(again, Some(old + 200), "{cell}");
+                    if registered == Foreign {
+                        // It is the other program's: no later operation touches it.
+                        for (_, end) in ENDS {
+                            assert!(!end(&mut worker, &stand).unwrap(), "{cell}");
+                        }
+                        assert!(stand.take().is_empty(), "{cell}");
+                        assert_eq!(stand.process(&name).unwrap(), again, "{cell}");
+                    } else {
+                        // It is this node's: seen from now on, and stopped as any other.
+                        worker.stop(&stand).unwrap();
+                        assert_eq!(stand.take(), [format!("stop {name}")], "{cell}");
+                        assert_eq!(stand.process(&name).unwrap(), None, "{cell}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_newer_worker_that_does_not_come_back_is_said() {
+        let name = "ragon-node-night";
+        let exchanged = || {
+            let stand = machine(Plain);
+            set(&stand, Work::Night, Guarded);
+            let mut worker = held(Work::Night);
+            worker.start(&stand, || Ok(())).unwrap();
+            set(&stand, Work::Night, Foreign);
+            stand.take();
+            stand.replace_at_control.set(true);
+            (stand, worker)
+        };
+        // It does not start.
+        let (stand, mut worker) = exchanged();
+        stand.no_start.set(true);
+        let said = worker.stop(&stand).unwrap_err().to_string();
+        assert!(said.ends_with("which did not start again: it is disabled"), "{said}");
+        // It stops only later: a later look starts it, once.
+        let (stand, mut worker) = exchanged();
+        stand.no_stop.set(true);
+        let said = worker.stop(&stand).unwrap_err().to_string();
+        assert!(said.ends_with("which is started again when it has stopped"), "{said}");
+        stand.starting.set(true);
+        assert!(worker.runs(&stand, false).is_err());
+        assert_eq!(stand.take(), [format!("stop {name}")]);
+        stand.running.borrow_mut().clear();
+        let said = worker.runs(&stand, false).unwrap_err().to_string();
+        assert!(said.ends_with("was started again"), "{said}");
+        assert_eq!(stand.take(), [format!("start {name}")]);
+        assert!(!worker.runs(&stand, false).unwrap());
+        assert!(stand.take().is_empty());
+        // The service manager does not say who took it: that is said, and nothing is started.
+        let (stand, mut worker) = exchanged();
+        stand.unnamed.set(true);
+        let said = worker.stop(&stand).unwrap_err().to_string();
+        assert!(said.contains("it is not known which worker the stop reached"), "{said}");
+        assert_eq!(stand.take(), [format!("stop {name}")]);
     }
 
     #[test]

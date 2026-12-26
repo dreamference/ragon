@@ -498,7 +498,7 @@ mod registered {
     #[ignore = "makes and removes a Windows service: needs an administrator"]
     fn a_stop_request_is_bound_to_the_observed_service_process() {
         use std::num::NonZeroU32;
-        use ragon_supervisor::beside::Manager;
+        use ragon_supervisor::beside::{Manager, stop_process};
         use ragon_supervisor::job_service::Installed;
 
         let setup = Setup::new("observed", |s| {
@@ -509,9 +509,9 @@ mod registered {
         let pid = NonZeroU32::new(Installed.process(&setup.name).unwrap().unwrap()).unwrap();
         let other = NonZeroU32::new(std::process::id()).unwrap();
         assert_ne!(pid, other);
-        Installed.stop(&setup.name, other).unwrap();
+        stop_process(Installed.open(&setup.name).unwrap().unwrap().as_ref(), other).unwrap();
         assert_eq!(Installed.process(&setup.name).unwrap(), Some(pid.get()));
-        Installed.stop(&setup.name, pid).unwrap();
+        stop_process(Installed.open(&setup.name).unwrap().unwrap().as_ref(), pid).unwrap();
         setup.gone();
     }
 

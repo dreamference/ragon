@@ -253,21 +253,16 @@ pub use windows::{Installed, ensure, hold, program, remove};
 #[cfg(windows)]
 mod windows {
     use std::io;
-    use std::num::NonZeroU32;
     use std::path::Path;
     use std::sync::atomic::AtomicBool;
-    use std::time::Duration;
 
     use super::{Removal, Work, hold_with, name, split_command_line};
-    use crate::beside::{Beside, Done, Held, Manager, Registration};
+    use crate::beside::{Beside, Done, Held, Manager, Opened, Registration};
     use crate::jobs::Store;
     use crate::model_inbox::service_sid;
     use crate::night_service::refuse_link;
     use crate::start_guard;
     use crate::windows_service as services;
-
-    /// How long a stop may take: the runner kills what runs and records it.
-    const STOP: Duration = Duration::from_secs(25);
 
     /// The service manager of this machine.
     pub struct Installed;
@@ -287,8 +282,8 @@ mod windows {
             services::start(service)
         }
 
-        fn stop(&self, service: &str, pid: NonZeroU32) -> io::Result<()> {
-            services::stop_process(service, pid, STOP)
+        fn open(&self, service: &str) -> io::Result<Option<Box<dyn Opened + '_>>> {
+            Ok(services::opened(service)?)
         }
 
         fn make(&self, beside: &Beside) -> io::Result<()> {

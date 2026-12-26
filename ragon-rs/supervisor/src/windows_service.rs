@@ -11,7 +11,6 @@
 
 use std::ffi::OsStr;
 use std::io;
-use std::num::NonZeroU32;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
@@ -30,19 +29,22 @@ use windows_sys::Win32::Security::{
     TokenUser,
 };
 use windows_sys::Win32::System::Services::{
-    ChangeServiceConfig2W, CloseServiceHandle, ControlService, CreateServiceW, DeleteService, OpenSCManagerW,
+    ChangeServiceConfig2W, CloseServiceHandle, ControlService, ControlServiceExW, CreateServiceW, DeleteService, OpenSCManagerW,
     OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW, QueryServiceStatusEx, RegisterServiceCtrlHandlerExW, SC_ACTION, SC_ACTION_RESTART,
     SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE, SC_STATUS_PROCESS_INFO, SERVICE_ACCEPT_SHUTDOWN,
     SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION,
     SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONFIG_SERVICE_SID_INFO, SERVICE_CONTROL_INTERROGATE,
-    SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_DEMAND_START, SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL,
+    SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STATUS_REASON_INFO, SERVICE_CONTROL_STATUS_REASON_PARAMSW, SERVICE_CONTROL_STOP, SERVICE_DEMAND_START, SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL,
     SERVICE_FAILURE_ACTIONSW, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_SID_INFO,
     SERVICE_SID_TYPE_UNRESTRICTED, SERVICE_START, SERVICE_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOP,
-    SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
+    SERVICE_STOP_PENDING, SERVICE_STOP_REASON_FLAG_PLANNED, SERVICE_STOP_REASON_MAJOR_SOFTWARE,
+    SERVICE_STOP_REASON_MINOR_NONE, SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS,
     SetServiceObjectSecurity, SetServiceStatus, StartServiceCtrlDispatcherW, StartServiceW,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
+pub use crate::beside::Query;
+use crate::beside::Opened;
 use crate::job_service::Work;
 
 const DELETE: u32 = 0x0001_0000;
@@ -89,24 +91,6 @@ fn open(name: &str, access: u32) -> io::Result<Option<Sc>> {
         return Err(io::Error::new(e.kind(), format!("OpenService {name}: {e}")));
     }
     Ok(Some(Sc(h)))
-}
-
-#[derive(Clone, Debug)]
-pub struct Query {
-    /// `stopped`, `start_pending`, `stop_pending`, `running`, ...
-    pub state: &'static str,
-    pub pid: u32,
-}
-
-impl Query {
-    /// SCM supplies a reliable PID only in these four states.
-    pub(super) fn process(&self) -> Option<u32> {
-        match self.state {
-            "stopped" => None,
-            "running" | "paused" | "pause_pending" | "continue_pending" => Some(self.pid),
-            _ => Some(0),
-        }
-    }
 }
 
 fn state_name(state: u32) -> &'static str {
@@ -187,11 +171,16 @@ pub fn query(name: &str) -> io::Result<Option<Query>> {
 pub fn start(name: &str) -> io::Result<()> {
     let service = open(name, SERVICE_START | SERVICE_QUERY_STATUS)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("service {name} is not installed")))?;
+    start_handle(&service).map_err(|e| io::Error::new(e.kind(), format!("service {name}: {e}")))
+}
+
+/// Starts it; one that runs is fine.
+fn start_handle(service: &Sc) -> io::Result<()> {
     // SAFETY: valid service handle, no arguments.
     if unsafe { StartServiceW(service.0, 0, std::ptr::null()) } == 0 {
         let e = io::Error::last_os_error();
         if e.raw_os_error() != Some(ERROR_SERVICE_ALREADY_RUNNING as i32) {
-            return Err(io::Error::new(e.kind(), format!("StartService {name}: {e}")));
+            return Err(io::Error::new(e.kind(), format!("StartService: {e}")));
         }
     }
     Ok(())
@@ -219,22 +208,10 @@ fn after_refusal(refusal: Option<i32>, state: &str) -> AfterRefusal {
     AfterRefusal::Fail
 }
 
-fn stop_handle(service: &Sc, timeout: Duration, expected: Option<NonZeroU32>) -> io::Result<()> {
+fn stop_handle(service: &Sc, timeout: Duration) -> io::Result<()> {
     let until = Instant::now() + timeout;
     let mut sent = false;
     while Instant::now() < until {
-        if let Some(pid) = expected {
-            let current = query_handle(service)?;
-            if current.state == "stop_pending" {
-                std::thread::sleep(Duration::from_millis(250));
-                continue;
-            }
-            match current.process() {
-                Some(0) => return Err(io::Error::new(io::ErrorKind::WouldBlock, "service process is pending")),
-                Some(now) if now == pid.get() => {}
-                _ => return Ok(()),
-            }
-        }
         if !sent {
             // SAFETY: valid handle; the status buffer is ours.
             let mut status: SERVICE_STATUS = unsafe { std::mem::zeroed() };
@@ -261,13 +238,45 @@ fn stop_handle(service: &Sc, timeout: Duration, expected: Option<NonZeroU32>) ->
 pub fn stop(name: &str, timeout: Duration) -> io::Result<()> {
     let service = open(name, SERVICE_STOP | SERVICE_QUERY_STATUS)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("service {name} is not installed")))?;
-    stop_handle(&service, timeout, None)
+    stop_handle(&service, timeout)
 }
 
-/// Check the expected PID on the same service handle used for every stop control.
-pub(super) fn stop_process(name: &str, pid: NonZeroU32, timeout: Duration) -> io::Result<()> {
-    let Some(service) = open(name, SERVICE_STOP | SERVICE_QUERY_STATUS)? else { return Ok(()) };
-    stop_handle(&service, timeout, Some(pid))
+/// The service for a stop of one process ([`crate::beside::stop_process`]). Without the right to start it
+/// again, it is not opened.
+pub(super) fn opened(name: &str) -> io::Result<Option<Box<dyn Opened>>> {
+    Ok(open(name, SERVICE_STOP | SERVICE_START | SERVICE_QUERY_STATUS)?.map(|service| Box::new(service) as Box<dyn Opened>))
+}
+
+impl Opened for Sc {
+    fn query(&self) -> io::Result<Query> {
+        query_handle(self)
+    }
+
+    fn stop(&self) -> io::Result<Option<Query>> {
+        // This control hands back the service's status, with the process, from the same call.
+        let mut told = SERVICE_CONTROL_STATUS_REASON_PARAMSW {
+            dwReason: SERVICE_STOP_REASON_FLAG_PLANNED | SERVICE_STOP_REASON_MAJOR_SOFTWARE | SERVICE_STOP_REASON_MINOR_NONE,
+            pszComment: std::ptr::null_mut(),
+            // SAFETY: plain numbers, for which zero is a value.
+            ServiceStatus: unsafe { std::mem::zeroed() },
+        };
+        // SAFETY: valid handle; the structure is that of the information level and outlives the call.
+        let sent = unsafe {
+            ControlServiceExW(self.0, SERVICE_CONTROL_STOP, SERVICE_CONTROL_STATUS_REASON_INFO, (&mut told as *mut SERVICE_CONTROL_STATUS_REASON_PARAMSW).cast())
+        };
+        if sent != 0 {
+            return Ok(Some(Query { state: state_name(told.ServiceStatus.dwCurrentState), pid: told.ServiceStatus.dwProcessId }));
+        }
+        let e = io::Error::last_os_error();
+        match after_refusal(e.raw_os_error(), query_handle(self)?.state) {
+            AfterRefusal::Done | AfterRefusal::Wait => Ok(None),
+            AfterRefusal::Fail => Err(io::Error::new(e.kind(), format!("ControlServiceEx(stop): {e}"))),
+        }
+    }
+
+    fn start(&self) -> io::Result<()> {
+        start_handle(self)
+    }
 }
 
 /// The SID string (`S-1-5-21-...`) of the user running this process: its token's, not `USERNAME`,
@@ -467,7 +476,7 @@ pub fn uninstall(name: &str) -> io::Result<()> {
         return Ok(());
     };
     if query_handle(&service)?.state != "stopped" {
-        stop_handle(&service, Duration::from_secs(UNINSTALL_STOP_S), None)?;
+        stop_handle(&service, Duration::from_secs(UNINSTALL_STOP_S))?;
     }
     // SAFETY: valid handle with DELETE access.
     if unsafe { DeleteService(service.0) } == 0 {
