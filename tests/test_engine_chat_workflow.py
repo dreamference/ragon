@@ -406,14 +406,17 @@ class HandRun:
     def write(self, results: bytes, runs: object = None, **changes: object) -> None:
         """Record these results, with a true checksum unless a change says otherwise; None leaves a field out."""
         pytests = json.dumps([pytest_run(name) for name in CONTRACTS] if runs is None else runs)
-        program = {"ragon_build_key": self.key, "ragon_sha256": PROGRAM}
+        program = {
+            "server_sha256": SERVER,
+            "ragon_build_key": self.key,
+            "ragon_sha256": PROGRAM,
+        }
         proven = " ".join(str((program | changes)[name]) for name in program)
         self.sha256 = hashlib.sha256(results + f"{pytests}{proven}\n".encode()).hexdigest()
         record = (
             program
             | {
                 "engine_commit": self.pin,
-                "server_sha256": SERVER,
                 "tests": list(CONTRACTS),
                 "results_sha256": self.sha256,
                 "ctest_exit": 0,
@@ -1229,7 +1232,7 @@ needs_ctest = pytest.mark.skipif(LACKING, reason="not installed: " + ", ".join(L
 
 @needs_ctest
 def test_a_complete_hand_run_becomes_the_record(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     built = Build(tmp_path, CONTRACT)
     monkeypatch.setenv("PYTEST_ADDOPTS", "-k reply")  # must not narrow the run
@@ -1239,6 +1242,7 @@ def test_a_complete_hand_run_becomes_the_record(
     record = json.loads((folder / "record.json").read_text())
     assert record["ctest_exit"] == 0
     assert (record["ragon_build_key"], record["ragon_sha256"]) == (program_key(), PROGRAM)
+    assert record["server_sha256"] == SERVER
     results = (folder / "results.xml").read_text()
     runs = json.loads((folder / "pytest.json").read_text())
     names = ['test_reply[<a> "b" & c]', "test_reply[short test summary info]", "test_contract"]
@@ -1248,6 +1252,23 @@ def test_a_complete_hand_run_becomes_the_record(
     assert "x" * 2048 in results
     assert str(Path.home()) not in results and socket.gethostname() not in results
     assert built.gate() is None
+    command = [
+        "check",
+        str(built.records),
+        built.commit,
+        str(built.engine),
+        "--build",
+        str(built.build),
+    ]
+    assert hand_run.main(command) == 0
+    server = built.build / "server/ragon-serve"
+    server.write_text("another")
+    another = hashlib.sha256(b"another").hexdigest()
+    assert hand_run.main(command) == 1
+    assert f"has SHA-256 {another}, not {SERVER}" in capsys.readouterr().out
+    server.unlink()
+    assert hand_run.main(command) == 1
+    assert "the server of the run cannot be compared" in capsys.readouterr().out
     # A proven record is never replaced by another run.
     assert "exists already" in built.run()[0]
     assert (folder / "results.xml").read_text() == results
