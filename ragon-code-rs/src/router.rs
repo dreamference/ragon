@@ -1879,6 +1879,13 @@ impl Context {
                 build("ragon-code index")
             )),
         }
+        if indexing {
+            lines.extend(crate::submodules::too_many_files(
+                &self.repo,
+                &self.settings,
+                &self.submodules,
+            ));
+        }
         if !self.changed.is_empty() || !self.deleted.is_empty() {
             let listed: Vec<String> = self
                 .changed

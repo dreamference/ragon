@@ -276,6 +276,84 @@ fn layers_exact_builds_no_graph() {
     );
 }
 
+/// What a plan says of a repository over `code_index_max_files`.
+fn held_for_its_files(repo: &Repo) -> bool {
+    let settings = ragon_code::config::Settings::load(&repo.root);
+    let (plan, skipped) = plan::build(repo, &settings, false);
+    let held = skipped.iter().any(|s| s.contains("code_index_max_files"));
+    assert!(!held || plan.runs.is_empty(), "held, and yet planned");
+    assert!(
+        held || plan::Tools::find().codebase_memory.is_none() || !plan.runs.is_empty(),
+        "nothing planned, for no reason given: {skipped:?}"
+    );
+    held
+}
+
+/// `code_index_max_files` in the settings file: a repository of that many files is planned, one
+/// with a file more is not, and a file git does not track yet counts (tracker #3424).
+#[test]
+fn a_repository_over_code_index_max_files_is_never_planned() {
+    let _env = env();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    for name in ["a.py", "b.py"] {
+        std::fs::write(root.join(name), "x = 1\n").unwrap();
+    }
+    let limit = |n: usize| {
+        let line = format!("code_index_max_files = {n}\n");
+        std::fs::write(root.join("dreamference.toml"), line).unwrap();
+    };
+    limit(3);
+    let repo = git_repo(&root);
+    assert!(!held_for_its_files(&repo), "three files, three allowed");
+    limit(2);
+    assert!(held_for_its_files(&repo), "three files, two allowed");
+    limit(3);
+    std::fs::write(root.join("new.py"), "x = 1\n").unwrap();
+    assert!(held_for_its_files(&repo), "an untracked file counts");
+    std::fs::write(root.join(".git/info/exclude"), "new.py\n").unwrap();
+    assert!(!held_for_its_files(&repo), "an ignored file does not");
+}
+
+/// Without git the tree itself is counted; Ragon's own state is no part of it.
+#[test]
+fn a_folder_without_git_is_held_to_code_index_max_files_too() {
+    let _env = env();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::fs::create_dir_all(root.join(".dreamference")).unwrap();
+    for name in ["a.py", "sub/b.py", ".dreamference/state"] {
+        std::fs::write(root.join(name), "x = 1\n").unwrap();
+    }
+    let repo = Repo {
+        root: root.clone(),
+        main_root: root.clone(),
+        is_git: false,
+    };
+    let settings = root.join("dreamference.toml");
+    std::fs::write(&settings, "code_index_max_files = 3\n").unwrap();
+    assert!(!held_for_its_files(&repo), "three files, three allowed");
+    std::fs::write(&settings, "code_index_max_files = 2\n").unwrap();
+    assert!(held_for_its_files(&repo), "three files, two allowed");
+}
+
+/// Files that cannot be counted are no permission to index.
+#[test]
+fn a_repository_whose_files_cannot_be_counted_is_not_planned() {
+    let _env = env();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.py"), "x = 1\n").unwrap();
+    // git fails here: there is no repository to list.
+    let repo = Repo {
+        root: dir.path().to_path_buf(),
+        main_root: dir.path().to_path_buf(),
+        is_git: true,
+    };
+    assert!(held_for_its_files(&repo));
+}
+
 #[test]
 fn the_sandbox_holds_against_a_hostile_build_script() {
     let env = env();
@@ -1523,6 +1601,23 @@ fn index_gives_exact_python_answers() {
     cli.index(&[], "scip-python");
     cli.answers("def", "area", "exact pkg/__init__.py:1");
     cli.answers("refs", "area", "exact main.py:5");
+}
+
+/// `ragon-code index` as the user types it says why it indexes nothing, and `status` repeats it
+/// (tracker #3424).
+#[test]
+#[cfg(target_os = "linux")]
+fn index_refuses_a_repository_over_code_index_max_files() {
+    let Some(cli) = Cli::new() else { return };
+    cli.write("a.py", "def area(r):\n    return r\n");
+    cli.write("dreamference.toml", "code_index_max_files = 1\n");
+    git_repo(&cli.repo);
+    let why = "repository: more than 1 files, never indexed";
+    let out = cli.run(&["index", "--wait"]);
+    assert!(out.contains(&format!("skipped: {why}")), "{out}");
+    assert!(!out.contains("codebase-memory"), "{out}");
+    let status = cli.run(&["status"]);
+    assert!(status.contains(why), "{status}");
 }
 
 /// The real scip-typescript, from the command to an exact answer (tracker #3443).
