@@ -6,8 +6,8 @@ machine with neither is a primary with no nodes, as it was. The network is asked
 whether another machine has the accounts, which must then keep the cluster's name for itself.
 
 `ragon-admin node upgrade` decides, before the installer opens the door. With `--notice` it says
-what changed, after it, and whether the running model server lost its memory guard; `--guard` says
-only the latter. All may run again and change nothing then.
+what changed, after it, and whether the running model server lost its memory guard. Both may run
+again and change nothing then.
 """
 
 import socket
@@ -62,13 +62,12 @@ class ClusterUpgrade:
     """Decides what an updated machine is, and tells the person."""
 
     @classmethod
-    def run(cls, *, notice: bool = False, name: str | None = None, guard: bool = False) -> int:
+    def run(cls, *, notice: bool = False, name: str | None = None) -> int:
         """Carries out `ragon-admin node upgrade`.
 
         Args:
             notice: Only say what changed.
             name: Take this node into the cluster instead (on the primary).
-            guard: Only say whether the running model server lost its memory guard.
 
         Returns:
             int: 0; `NO_DOOR` when this machine is to open no door; 1 when `name` stays as it is.
@@ -77,23 +76,14 @@ class ClusterUpgrade:
             from dreamference.node.old_way_nodes import OldWayNodes
 
             return OldWayNodes.pair(name)
-        if guard:
-            cls.tell_guard()
-            return 0
         if not notice:
             return cls.decide()
+        from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
+
         try:
             return cls.tell()
         finally:
-            cls.tell_guard()  # On every machine, whatever its role, and last.
-
-    @staticmethod
-    def tell_guard() -> None:
-        """Says that the running model server has no memory guard any more; nothing if it has one."""
-        from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
-
-        if (lost := PsiGuardUnit.notice()) is not None:
-            sys.stdout.write(f"{lost}\n")
+            PsiGuardUnit.tell()  # On every machine, whatever its role, and last.
 
     @classmethod
     def decide(cls) -> int:
