@@ -82,7 +82,7 @@ export interface WorkTarget {
 export const WINDOW_COMMANDS = [
   "newChat", "temporaryChat", "openFolder", "closeTab", "settings", "logOut", "shortcuts",
   "toggleSidebar", "bottomPanel", "terminal", "fileTree", "chatTabsToggle", "findInChat", "previousChat", "nextChat",
-  "back", "forward", "fontBigger", "fontSmaller", "fontReset",
+  "back", "forward", "fontBigger", "fontSmaller", "fontReset", "fullScreen",
 ] as const;
 export type WindowCommand = (typeof WINDOW_COMMANDS)[number];
 
