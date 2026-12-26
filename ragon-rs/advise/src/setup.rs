@@ -19,6 +19,9 @@ pub struct Setup {
     /// address or CA), copied from elsewhere, or left over after the pairing keys changed does not
     /// verify. It covers both boxes' keys, so another peer at the same address is another identity.
     pub pair: Option<String>,
+    /// The advisor is the chain of Macs (`[features] advisor_mac_chain`): the setup recorded the
+    /// machines of its stages. A pair records only its peer.
+    pub chain: bool,
 }
 
 /// The folder of `state.json`: `RAGON_ADVISOR_STATE_DIR`, else `~/.local/share/dreamference/advisor`
@@ -71,7 +74,8 @@ pub fn read(dir: &Path) -> Setup {
     let text_of = |key: &str| data.get(key).and_then(Value::as_str).unwrap_or("").to_string();
     let (peer, url, ca_file) = (text_of("peer"), text_of("url"), text_of("ca_file"));
     let pair = if peer.is_empty() { None } else { bound(dir, &peer, &url, &ca_file) };
-    Setup { installed: data.get("installed").and_then(Value::as_bool) == Some(true), url, ca_file, pair }
+    let chain = data.get("machines").and_then(Value::as_array).is_some_and(|machines| !machines.is_empty());
+    Setup { installed: data.get("installed").and_then(Value::as_bool) == Some(true), url, ca_file, pair, chain }
 }
 
 /// The variables the launcher exports for a session: none unless the advisor is set up and has an

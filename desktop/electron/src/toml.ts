@@ -18,7 +18,7 @@ export function parseToml(text: string) {
 
 // What the text is cut into, so that a `=` or a line break inside a string or a comment is left alone.
 const TOKEN =
-  /("""(?:[^\\"]|\\[\s\S]|"(?!""))*"{3,5}|'''(?:[^']|'(?!''))*'{3,5}|"(?:[^\\"\n]|\\.)*"|'[^'\n]*')|(#(?:[^\x00-\x08\x0a-\x1f\x7f]|\r(?!\n))*(?=\r?\n|$))|(\r?\n|[ \t]+)|([^\s"'#{}[\],=]+|[\s\S])/g;
+  /("""(?:[^\\"]|\\[\s\S]|"(?!""))*"{3,5}|'''(?:[^']|'(?!''))*'{3,5}|"(?:[^\\"\n]|\\.)*"|'[^'\n]*')|(#(?:[^\x00-\x08\x0a-\x1f\x7f])*(?=\r?\n|$))|(\r?\n|[ \t]+)|([^\s"'#{}[\],=]+|[\s\S])/g;
 
 /**
  * Takes out the line breaks and comments beside a `=` in an inline table. The Rust parser and

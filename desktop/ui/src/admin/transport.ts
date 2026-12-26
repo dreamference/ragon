@@ -1,3 +1,4 @@
+import { serverActions } from "./pages/server/serverActions";
 import type { MoveTransport } from "./pages/nodes/move/moveFlow";
 import type { Authority } from "./pages/nodes/authority/authority";
 import type { PairingApi } from "./pages/nodes/pairing/api";
@@ -83,6 +84,15 @@ export function canAdmin(s: Session | null): s is Session {
   return !!s?.reachable && !s.apiKey && (s.accounts ? s.signedIn && !!s.user && s.role === "admin" : s.local);
 }
 
+/**
+ * The desktop app opens no Admin on a node without accounts: the server admits Admin there only to the owner
+ * session of the node itself, which the app's own session is not. The node says so (accounts off), so the app
+ * shows one sentence instead of asking the primary and ending in "Primary unreachable".
+ */
+export function adminOnlyInBrowser(host: "electron" | "web" | string, s: Session | null): boolean {
+  return host === "electron" && !!s?.reachable && !s.apiKey && s.accounts === false;
+}
+
 // Installed by the web bridge on the node's page. Native sessions use their own transport.
 const deviceSession = () => (globalThis as typeof globalThis & {
   ragonDeviceSession?: { check(): Promise<{ token: string | null; refused: boolean }> };
@@ -160,6 +170,9 @@ export interface Request {
   node: string; action: string; inputs: Inputs; ask?: AskSubmission;
   /** The node's name as typed on the page's confirmation of a protection switched off (`typedNodeName`). */
   nodeName?: string;
+  /** The primary this was made for (`madeForPrimary`): what concerns the whole fleet is refused when another one, or
+   * none, is known by the time it is sent. Left out, it is made at the call. An empty string: none was known. */
+  primary?: string;
 }
 /** A protection switched off (owner Q76b): its confirmation also asks for the node's name, typed, with the
  * password when accounts are on. The server's list is `TYPED_NODE_NAME` in ragon-rs/web/src/admin/mod.rs. */
@@ -273,6 +286,8 @@ export type ReadAction = "audit.search" | "audit.export" | "dashboard.summary" |
 export interface AdminTransport {
   nodes: NodeInfo[];
   primary: string;
+  /** The node names no primary: what concerns the whole fleet is not offered. */
+  primaryUnknown?: boolean;
   /** The node pairing queue of the primary; absent where accounts are off. */
   pairing?: PairingApi;
   catalogue(node: string): Action[];
@@ -291,6 +306,8 @@ export interface AdminTransport {
   cancelJob?(id: string): Promise<void>;
   idleLock?(): IdleLockState;
   watchIdleLock?(listener: () => void): () => void;
+  /** Tells when another primary, or none, is known: the pages are drawn again for it. */
+  watchPrimary?(listener: () => void): () => void;
   unlock?(password: string): Promise<boolean>;
   dismissIdleLock?(): void;
   reopenIdleLock?(): void;
@@ -332,6 +349,33 @@ export interface AdminTransport {
   askCancel?(which: AskCancelTarget): Promise<AskCancelResult>;
 }
 
+/** The primary a page drawn now is made for; empty while none is known. */
+export const primaryNow = (transport: AdminTransport): string => transport.primaryUnknown ? "" : transport.primary;
+
+const madeFor = new WeakMap<AdminTransport, { primary: string; made: AdminTransport }>();
+const made = new WeakSet<AdminTransport>();
+/**
+ * The transport as a page drawn now uses it: every request it sends, however long it waited in a dialog, carries the
+ * primary the page was drawn for. The same object until the primary changes; one already made stays what it is.
+ */
+export function madeForPrimary(transport: AdminTransport): AdminTransport {
+  if (made.has(transport)) return transport;
+  const primary = primaryNow(transport);
+  const held = madeFor.get(transport);
+  if (held?.primary === primary) return held.made;
+  const stamped: Pick<AdminTransport, "run" | "stepUp"> = {
+    run: (request, ...token: [string?]) => transport.run({ primary, ...request }, ...token),
+    stepUp: (request, proof) => transport.stepUp({ primary, ...request }, proof),
+  };
+  // A view, not an object with two methods: a page that spreads it (`ServerPage`, `ForgePage`) gets everything.
+  const next = new Proxy(transport, {
+    get: (target, key) => Object.hasOwn(stamped, key) ? stamped[key as keyof typeof stamped] : Reflect.get(target, key) as unknown,
+  });
+  made.add(next);
+  madeFor.set(transport, { primary, made: next });
+  return next;
+}
+
 export const inputRisk = (action: Action, inputs: Inputs): Action["risk"] => action.when?.(inputs) ?? action.risk;
 
 const energyClock = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -358,12 +402,7 @@ registerKeysHelp(helpEn);
 const actions: Action[] = [
   { id: "status", area: "dashboard", label: en.summary, risk: "read", inputs: {},
     effect: node => en.page(en.summary, node), command: () => "ragon-admin status" },
-  { id: "server.start", area: "server", label: en.startServer, risk: "risky", cuts: true, inputs: {},
-    effect: en.startEffect, command: inputs => `ragon-admin server start${inputs.port ? ` --port ${Number(inputs.port)}` : ""}${inputs.maxContext ? ` --max-context ${Number(inputs.maxContext)}` : ""}${inputs.noDraft === true ? " --no-draft" : ""}${inputs.engine === "ragon" || inputs.engine === "sglang" ? ` --engine ${inputs.engine}` : ""}${inputs.noGate === true ? " --no-gate" : ""}` },
-  { id: "server.stop", area: "server", label: en.stop, risk: "risky", cuts: true,
-    inputs: { port: { label: en.port, kind: "port?" } },
-    effect: (node, inputs) => en.stopEffect(node, Number(inputs.port)),
-    command: inputs => `ragon-admin server stop${inputs.port ? ` --port ${Number(inputs.port)}` : ""}` },
+  ...serverActions,
   { id: "node.user.reset", area: "accounts", label: en.reset, risk: "danger",
     inputs: { name: { label: en.name, kind: "pick:node.user.list" }, channel: { label: en.channel, kind: "pick:node.user.channels?" } },
     effect: (node, inputs) => en.resetEffect(String(inputs.name), node),

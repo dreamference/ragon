@@ -110,6 +110,7 @@
   "admin.shell.en.startOtherPortEffect": "{node} düğümünde model sunucusunu kullanımdaki bağlantı noktası yerine {port} bağlantı noktasında başlatır. Eski bağlantı noktasını kullanan istemciler yenisine yönlendirilmelidir.",
   "admin.shell.en.startRetryNoGate": "Model ağ geçidi kapalı olacak.",
   "admin.shell.en.serverControlsUnavailable": "Bu düğümde sunucu yaşam döngüsü işleri kullanılamıyor.",
+  "admin.shell.en.primaryUnknown": "Bu düğüm hangi düğümün birincil olduğunu belirtmiyor; bu nedenle tüm filoya yönelik eylemler sunulmuyor.",
   "admin.shell.en.serverUnsafe": "Ana bilgisayar güvenlik denetimi modeli yüklemeyi reddetti.",
   "admin.shell.en.port": "Sunucu bağlantı noktası",
   "admin.shell.en.name": "Hesap",
@@ -132,6 +133,7 @@
   "admin.shell.en.tagSet": "Etiket ekle",
   "admin.shell.en.tagRemove": "Etiketi kaldır",
   "admin.shell.en.fleetRun": "Filo'da çalıştır",
+  "admin.shell.en.fleetSelected": "seçilen düğümler",
   "admin.shell.en.cleanStorage": "Depolamayı temizle",
   "admin.shell.en.backupNow": "Şimdi yedek al",
   "admin.shell.en.updateRun": "Düğümü güncelle",
@@ -1777,9 +1779,12 @@
   "admin.night.night.window": "Aralık (SS:DD-SS:DD)",
   "admin.night.night.windowBad": "22:00-06:00 biçimini kullanın.",
   "admin.night.night.setHours": "Saatleri ayarla",
+  "admin.night.night.hoursSet": "Saatler ayarlandı.",
   "admin.night.night.enabled": "Gece Vardiyası açık.",
   "admin.night.night.disabled": "Gece Vardiyası kapalı.",
   "admin.night.night.pause": "Duraklat",
+  "admin.night.night.paused": "Gece Vardiyası duraklatıldı.",
+  "admin.night.night.resumed": "Gece Vardiyası sürdürülüyor.",
   "admin.night.night.pausedUntil": "{when} zamanına kadar duraklatıldı.",
   "admin.night.night.duration": "Şu süreyle duraklat",
   "admin.night.night.reports": "Raporlar",
@@ -2117,5 +2122,6 @@
   "admin.messageLog.messageLogText.older": "Daha eski mesajlar",
   "admin.messageLog.messageLogText.newer": "Daha yeni mesajlar",
   "admin.messageLog.messageLogText.loading": "Mesaj günlüğü okunuyor…",
-  "admin.messageLog.messageLogText.failed": "Mesaj günlüğü okunamadı."
+  "admin.messageLog.messageLogText.failed": "Mesaj günlüğü okunamadı.",
+  "admin.shell.en.browserOnlyAdmin": "Bu düğümün Admin sayfası, düğümün kendisinde tarayıcıda açılır."
 }

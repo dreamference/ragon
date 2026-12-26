@@ -26,9 +26,14 @@ REPO = "dreamference/ragon"
 REPO_ID = 1
 
 
+def workflow_files() -> list[Path]:
+    """Every workflow GitHub runs: it reads both endings."""
+    return sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
+
+
 def test_every_action_is_pinned_to_a_commit_with_its_tag_in_a_comment() -> None:
     unpinned = []
-    for path in sorted(WORKFLOWS.glob("*.yml")):
+    for path in workflow_files():
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
             match = re.match(r"\s*(?:-\s+)?uses:\s*(\S+)(.*)$", line)
             if not match or match.group(1).startswith("./"):
@@ -38,6 +43,93 @@ def test_every_action_is_pinned_to_a_commit_with_its_tag_in_a_comment() -> None:
             ):
                 unpinned.append(f"{path.name}:{number}: {line.strip()}")
     assert unpinned == []
+
+
+def privileged(workflow: dict[str, object], job: dict[str, object]) -> bool:
+    """A job that can hold a signing identity, another secret, or a token that writes."""
+    permissions = job.get("permissions", workflow.get("permissions"))
+    if permissions is None or permissions == "write-all":
+        return True
+    if isinstance(permissions, dict) and "write" in permissions.values():
+        return True
+    text = yaml.safe_dump([workflow.get("env"), job])
+    return bool(job.get("environment")) or bool(re.search(r"secrets\.(?!GITHUB_TOKEN\b)", text))
+
+
+# What fetches from a package index or feed without a lock of what it fetches. `npm ci` installs
+# what package-lock.json names by hash. apt-get is the runner image's own signed archive.
+UNLOCKED = re.compile(
+    r"\bnpm\s+(?:install|i|add|update|exec)\b|\bnpx\b(?![^\n]*--no-install)|\b(?:yarn|pnpm)\s+add\b"
+    r"|\b(?:pipx|uvx|uv\s+(?:pip|tool|add))\b"
+    r"|\b(?:brew|choco|winget|gem|go|cargo|dotnet\s+tool)\s+install\b|\bInstall-(?:Module|Package)\b"
+)
+PIP = re.compile(r"""\bpip3?(?:\.exe)?["']?\s+(?:install|download|wheel)\b""")
+# Faults on file that this rule reaches: (workflow, job, command).
+OWED = {
+    # Tracker #3944: Homebrew has no lock; the engine's build has to leave the signing job.
+    ("mac-engine.yml", "build", "brew install --quiet ninja"),
+    (
+        "mac-engine.yml",
+        "build",
+        'brew list --formula "$formula" > /dev/null 2>&1 || brew install --quiet "$formula"',
+    ),
+}
+
+
+def locked(command: str) -> bool:
+    if UNLOCKED.search(command):
+        return False
+    if not PIP.search(command):
+        return True
+    if re.search(r"\s-e\s", command):
+        # The checkout itself and nothing else: nothing resolved, no build backend fetched.
+        rest = PIP.split(command)[1].split()
+        return sorted(rest) == ["--no-build-isolation", "--no-deps", "-e", "."]
+    return "--require-hashes" in command
+
+
+def commands(job: dict[str, object]) -> list[str]:
+    """The lines of a job's run steps, a continued line joined, comments left out."""
+    runs = "\n".join(str(step.get("run", "")) for step in job.get("steps", []))
+    lines = re.sub(r"[\\`]\n\s*", " ", runs).splitlines()
+    return [line.strip() for line in lines if not line.strip().startswith("#")]
+
+
+def test_a_job_that_can_sign_or_write_installs_only_locked_packages() -> None:
+    """Tracker #3903, #3902: package index code beside a signing identity can use it."""
+    found = set()
+    for path in workflow_files():
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        for name, job in workflow["jobs"].items():
+            if privileged(workflow, job):
+                found |= {(path.name, name, line) for line in commands(job) if not locked(line)}
+    assert sorted(found - OWED) == []
+
+
+@pytest.mark.parametrize("ending", ["yml", "yaml"])
+@pytest.mark.parametrize(
+    "check",
+    [
+        test_every_action_is_pinned_to_a_commit_with_its_tag_in_a_comment,
+        test_a_job_that_can_sign_or_write_installs_only_locked_packages,
+    ],
+)
+def test_the_checks_read_workflows_with_either_ending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, check, ending: str
+) -> None:
+    """Tracker #3903: GitHub runs .yml and .yaml alike, so a new signing job may be either."""
+    (tmp_path / f"new-signing.{ending}").write_text(
+        "jobs:\n"
+        "  sign:\n"
+        "    environment: release\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@v4\n"
+        "      - run: pip install cryptography\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(globals(), "WORKFLOWS", tmp_path)
+    with pytest.raises(AssertionError, match=f"new-signing.{ending}"):
+        check()
 
 
 def another_run_step() -> str:

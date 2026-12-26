@@ -143,6 +143,10 @@ pub trait Host {
     fn services(&self) -> Vec<String>;
     fn model_loads(&self, launch: &Launch) -> bool;
     fn needs_administrator(&self) -> bool;
+    /// Whether nobody but an administrator can change `path`; an error says why. Asked for a file in the
+    /// state folder before it is told to a person: a user's own file stays theirs in a folder that was
+    /// closed later.
+    fn trusted(&self, path: &Path) -> Result<()>;
     /// Every service starts through its guarded entry, boot recovery is enabled, and no container
     /// restarts on its own (§7). An error refuses before the first hold.
     fn guards(&self) -> Result<()>;

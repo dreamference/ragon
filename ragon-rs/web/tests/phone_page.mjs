@@ -22,7 +22,7 @@ const flush = async () => {
 };
 
 async function page({ reject, holdDecision, holdTurn, taskResponse, browser, hash, csrf, release = { notifications: true } }) {
-  const els = { notify: Object.assign(new El(), { hidden: /<button id="notify" hidden>/.test(html) }) };
+  const els = Object.fromEntries(["notify", "back"].map((id) => [id, Object.assign(new El(), { hidden: html.includes(`<button id="${id}" hidden>`) })]));
   const document = {
     getElementById: (id) => (els[id] ||= new El()),
     createElement: () => new El(),
@@ -408,6 +408,14 @@ for (const [name, change] of [["revoked", (p) => { p.node.refuse = true; }], ["o
   assert.match(p.els.route.textContent, /not connected any more/);
   await click(p.els.back);
   assert.deepEqual([p.context.location.hash, p.context.location.reloads], ["", 1]);
+  // Loaded again at the address Back left, in the same browser: this node's list, no thread open, no Back.
+  const list = await page({ browser: on({ node: { linked: new Set(["h1"]) } }), hash: p.context.location.hash });
+  assert.deepEqual(list.socket.sent[0].message, { type: "work/start" });
+  assert.deepEqual(list.els.sessions.children.map((row) => row.textContent), ["one", "two"]);
+  assert.deepEqual(resumed(list), []);
+  assert.equal(list.els.back.hidden, true);
+  await click(list.els.sessions.children[1]);
+  assert.deepEqual(resumed(list), ["t2"]);
 }
 // A linked computer that is not this account's now, or is no longer: its thread opens nowhere, and
 // never on this node under the same id.

@@ -9,7 +9,7 @@ type AdminMessage = Parameters<Parameters<typeof connectAdmin>[0]>[0];
 
 export type Risk = "read" | "change" | "risky" | "danger";
 export interface Received { action: string; inputs: Record<string, unknown>; stepUp?: string }
-export interface Outcome { summary: string; once?: Record<string, string>; ok?: boolean }
+export interface Outcome { summary: string; once?: Record<string, string>; ok?: boolean; greyed?: boolean; reason?: string }
 
 export const PRIMARY = "11111111-1111-4111-8111-111111111111";
 
@@ -45,7 +45,9 @@ export function fakeNode(options: {
     received.push({ action, inputs, ...(stepUp && { stepUp }) });
     events.push(`do:${action}`);
     const outcome = options.act(action, inputs);
-    return reply({ ok: true, result: { ok: outcome.ok ?? true, ...outcome } });
+    // The web server repeats the node's own `ok` on the outside, so a refused change is `ok: false` twice.
+    const ok = outcome.ok ?? true;
+    return reply({ ok, result: { ...outcome, ok } });
   };
   return { send, received, events };
 }
