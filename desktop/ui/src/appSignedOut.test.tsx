@@ -35,6 +35,8 @@ let sent: Message[];
 let answers: Record<string, (message: Message) => unknown>;
 /** Runs before the app-server's answer to a request, when the test says so. */
 let beforeAnswer: (method: string) => void;
+/** The projects the app-server has. */
+let projects: unknown[];
 /** What the page asked for by itself, not through the main process. */
 let fetched: string[];
 
@@ -43,7 +45,7 @@ function mainProcess(): void {
     "thread/list": { data: [THREAD], nextCursor: null }, "thread/resume": { thread: THREAD }, "thread/read": { thread: THREAD },
     "thread/start": { thread: { ...THREAD, id: "thread-2" } }, "turn/start": { turn: { id: "turn-1", items: [], status: "inProgress", error: null } },
     "permissionProfile/list": { data: [] }, "model/list": { data: [] }, "config/read": { config: {} }, "configRequirements/read": { requirements: null },
-    "collaborationMode/list": { data: [] }, "project/list": { data: [] }, "project/create": { project: PROJECT }, "fs/readDirectory": { entries: [] },
+    "collaborationMode/list": { data: [] }, "project/list": { data: projects }, "project/create": { project: PROJECT }, "project/read": { project: { ...PROJECT, roots: [] } }, "fs/readDirectory": { entries: [] },
   };
   window.ragonWindowType = "electron";
   window.electronBridge = {
@@ -95,6 +97,7 @@ beforeEach(() => {
   answers = {};
   beforeAnswer = () => {};
   fetched = [];
+  projects = [];
   account = OUT;
   target = { cwd: FOLDER };
   window.location.hash = "#work";
@@ -518,6 +521,32 @@ describe("a new project saved while another account signs in (#4288)", () => {
     expect(sent.filter((message) => message.type === "project/folder-create")).toEqual([]);
     expect(requests("project/create")).toEqual([]);
     expect(document.querySelector<HTMLTextAreaElement>(".project-instructions")!.value).toBe("A private plan");
+  });
+
+  it("makes no folder for a project while it is not known who is signed in, and does after", async () => {
+    account = ANN;
+    projects.push({ ...PROJECT, roots: [] });
+    answers["project/folder-create"] = () => "/projects/delta";
+    await open();
+    const made = () => sent.filter((message) => message.type === "project/folder-create");
+    const add = async () => {
+      await click(document.querySelector<HTMLButtonElement>('button[aria-label="Project Delta"]')!);
+      await click(labelled("Add folder"));
+      await settle();
+    };
+    account = new Error("busy");
+    await accountChanged();
+    await settle();
+    expect(gate()).toBeNull();
+    await add();
+    expect(made()).toEqual([]);
+    expect(page()).toContain("It could not be read which account is signed in");
+    account = ANN;
+    await accountChanged();
+    await settle();
+    await add();
+    expect(made()).toHaveLength(1);
+    expect(requests("project/update")).toHaveLength(1);
   });
 
   it("sends it for the same account", async () => {
