@@ -441,12 +441,19 @@ def test_without_a_hub_cache_folder_there_is_nothing_to_delete_and_the_record_go
 
 def test_a_list_that_cannot_be_changed_keeps_the_adapter_installed(monkeypatch, capsys):
     """The gate would go on serving it, so the command does not call it removed."""
-    folder = AdapterInstaller.folder_of(install("rust"))
+    entry = install("rust")
+    folder = AdapterInstaller.folder_of(entry)
+    AdapterServing.publish(BASE, [entry], {"max_loaded_loras": 2})
+    real = Path.open
 
-    def refused(_name):
-        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+    def denied(path, *args, **kwargs):
+        if path.name == "adapters.json.lock":
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+        return real(path, *args, **kwargs)
 
-    monkeypatch.setattr(AdapterServing, "withdraw", refused)
+    monkeypatch.setattr(Path, "open", denied)
     assert remove("rust") == 1
     assert "rust is not removed" in capsys.readouterr().out
     assert AdapterStore.get("rust") is not None and folder.is_dir()
+    record = json.loads((AdapterServing.gate_dir() / "adapters.json").read_text(encoding="utf-8"))
+    assert list(record["adapters"]) == ["rust"]
