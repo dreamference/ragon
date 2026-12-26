@@ -18,7 +18,8 @@
 //! place. The wrapper reads the definition again, checks its approval, expands `${VAR}` and
 //! `${VAR:-default}` in `command`, `args` and `env` (Codex forwards only the variables named in
 //! `env_vars`, so the values never appear on a command line), and replaces itself with the server.
-//! At `/airgapped on` it runs the server under `bwrap --unshare-net`, so it has no network; without
+//! At `/airgapped on` it runs the server under `bwrap --unshare-net`, so it has no network (and, where
+//! the system allows it, a process space that ends with `bwrap`); without
 //! `bwrap` the server is not started.
 //!
 //! **HTTP servers** (`type: http` or `streamable-http`) are connected by Codex itself. A header
@@ -468,9 +469,7 @@ pub fn run_server(args: &[String]) -> i32 {
         }
     };
     let mut process = if offline {
-        let mut process = std::process::Command::new("bwrap");
-        process.args(["--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", "--"]).arg(&command).args(&arguments);
-        process
+        offline_command(&command, &arguments, bwrap_owns_processes())
     } else {
         let mut process = std::process::Command::new(&command);
         process.args(&arguments);
@@ -494,6 +493,32 @@ pub fn run_server(args: &[String]) -> i32 {
             }
         }
     }
+}
+
+/// `command` under `bwrap` without network, in every variant. With `own_processes` it and what it
+/// starts are in a process space of their own whose first process is bwrap's, which ends them all
+/// when bwrap ends: `--die-with-parent` alone does not reach past an AppArmor profile change at the
+/// command's start, nor to what the command started.
+fn offline_command(command: &str, arguments: &[String], own_processes: bool) -> std::process::Command {
+    let mut process = std::process::Command::new("bwrap");
+    process.args(["--dev-bind", "/", "/", "--unshare-net", "--die-with-parent"]);
+    if own_processes {
+        process.args(["--unshare-pid", "--proc", "/proc"]);
+    }
+    process.arg("--").arg(command).args(arguments);
+    process
+}
+
+/// Whether this system lets `bwrap` give a command a process space of its own: a container may
+/// refuse the new `/proc`.
+fn bwrap_owns_processes() -> bool {
+    use std::process::Stdio;
+    offline_command("true", &[], true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
 }
 
 /// `ragon compat mcp [list | approve <name>|--all | revoke <name>]`, for the folder it runs in.
@@ -727,6 +752,49 @@ mod tests {
         assert!(sse.contains("SSE"));
         let odd = setting(&server(json!({"type": "carrier-pigeon"})), exe, root, false, true).unwrap_err();
         assert!(odd.contains("carrier-pigeon"));
+    }
+
+    /// Whether a process whose command line has `word` in it still runs.
+    #[cfg(target_os = "linux")]
+    fn runs(word: &str) -> bool {
+        std::fs::read_dir("/proc").unwrap().flatten().any(|entry| {
+            std::fs::read(entry.path().join("cmdline")).is_ok_and(|line| String::from_utf8_lossy(&line).contains(word))
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_offline_server_has_no_network_and_nothing_it_started_outlives_bwrap() {
+        use std::io::BufRead;
+        use std::process::Stdio;
+        let works = |own| offline_command("true", &[], own).stderr(Stdio::null()).status().is_ok_and(|status| status.success());
+        if !works(false) {
+            eprintln!("skipped: bwrap cannot make a sandbox here");
+            return;
+        }
+        let interfaces = "tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '";
+        for own in [false, works(true)] {
+            let listed = offline_command("sh", &["-c".to_string(), interfaces.to_string()], own).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&listed.stdout).trim(), "lo", "own processes: {own}");
+        }
+        // A sleep length no other process has.
+        let nap = format!("300.{}", std::process::id());
+        let script = format!("sleep {nap} >/dev/null 2>&1 & echo up; wait");
+        let mut server = offline_command("sh", &["-c".to_string(), script], bwrap_owns_processes())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line, "up\n");
+        // SIGKILL: nothing gets to clean up after itself.
+        server.kill().unwrap();
+        server.wait().unwrap();
+        let started = std::time::Instant::now();
+        while runs(&format!("sleep\0{nap}")) && started.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!runs(&format!("sleep\0{nap}")), "what the server started still runs");
     }
 
     #[test]
