@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// What the whole window still does while nobody is signed in, or it is not known who is (#4314, #4289):
+// What the whole window still does while nobody is signed in, or it is not known who is (#4314, #4289, #4288):
 // <App /> against a fake main process whose account the test changes. Each test comes to the window as a user or
 // the main process does (a key, a link, a click) and reads which requests left it for the app-server.
 import { act, type ReactNode } from "react";
@@ -15,6 +15,7 @@ const OUT: AccountState = {
   node: "box", primary: "box", signedIn: false, user: null, role: null, apiKey: false, error: null, replaced: null,
 };
 const ANN: AccountState = { ...OUT, signedIn: true, user: "ann", role: "user" };
+const BOB: AccountState = { ...ANN, user: "bob" };
 const AWAY: AccountState = { ...OUT, reachable: false, accounts: false, error: "box does not answer." };
 
 const FOLDER = "/scratch/project";
@@ -22,6 +23,7 @@ const THREAD = {
   id: "thread-1", preview: "Audit", cwd: FOLDER, createdAt: 1, updatedAt: 1, name: "Audit", turns: [],
   status: { type: "idle" }, modelProvider: "ragon", source: "vscode",
 };
+const PROJECT = { id: "p1", name: "Delta", roots: [{ path: "/projects/delta" }], metadata: {}, position: 0, createdAt: 1, updatedAt: 1, recencyAt: null };
 
 interface Message { type: string; message?: { id?: number; method: string; params?: Record<string, unknown> }; [key: string]: unknown }
 type Reading = AccountState | Error | Promise<AccountState>;
@@ -37,7 +39,7 @@ function mainProcess(): void {
     "thread/list": { data: [THREAD], nextCursor: null }, "thread/resume": { thread: THREAD }, "thread/read": { thread: THREAD },
     "thread/start": { thread: { ...THREAD, id: "thread-2" } }, "turn/start": { turn: { id: "turn-1", items: [], status: "inProgress", error: null } },
     "permissionProfile/list": { data: [] }, "model/list": { data: [] }, "config/read": { config: {} }, "configRequirements/read": { requirements: null },
-    "collaborationMode/list": { data: [] }, "project/list": { data: [] }, "fs/readDirectory": { entries: [] },
+    "collaborationMode/list": { data: [] }, "project/list": { data: [] }, "project/create": { project: PROJECT }, "fs/readDirectory": { entries: [] },
   };
   window.ragonWindowType = "electron";
   window.electronBridge = {
@@ -291,5 +293,37 @@ describe("a reading of the account that fails (#4289)", () => {
     account = ANN;
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     expect(document.querySelector(".avatar-button .avatar")?.textContent).toBe("A");
+  });
+});
+
+describe("a new project saved while another account signs in (#4288)", () => {
+  /** Opens the dialog as ann, writes the project and presses Create; the folder is not made yet. */
+  async function create(): Promise<(folder: string) => Promise<void>> {
+    account = ANN;
+    let made: (folder: string) => void = () => {};
+    answers["project/folder-create"] = () => new Promise((resolve) => { made = resolve; });
+    await open();
+    await act(async () => { document.querySelector<HTMLButtonElement>('button[aria-label="Add new project"]')!.click(); });
+    await write(document.querySelector<HTMLInputElement>('.project-dialog input[aria-label="Name"]')!, "Delta");
+    await write(document.querySelector<HTMLTextAreaElement>(".project-instructions")!, "Ann's private plan");
+    await act(async () => { document.querySelector<HTMLButtonElement>(".project-buttons .primary")!.click(); });
+    await settle();
+    expect(sent.some((message) => message.type === "project/folder-create")).toBe(true);
+    return async (folder) => { await act(async () => made(folder)); await settle(); };
+  }
+
+  it.each([["another account", BOB], ["nobody", OUT], ["an account that cannot be read", new Error("busy")]])("does not send its text for %s", async (_who, now) => {
+    const finish = await create();
+    account = now;
+    await finish("/projects/delta");
+    expect(requests("project/create")).toEqual([]);
+    expect(sent.filter((message) => message.type === "project/folder-remove").map((message) => message.folder)).toEqual(["/projects/delta"]);
+    expect(document.querySelector<HTMLTextAreaElement>(".project-instructions")!.value).toBe("Ann's private plan");
+  });
+
+  it("sends it for the same account", async () => {
+    const finish = await create();
+    await finish("/projects/delta");
+    expect(requests("project/create").map((message) => message.message!.params!.metadata)).toEqual([{ "ragon.instructions": "Ann's private plan" }]);
   });
 });

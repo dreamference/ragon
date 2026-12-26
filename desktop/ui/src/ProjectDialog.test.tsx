@@ -55,7 +55,7 @@ afterEach(() => {
 function renderDialog(overrides: Partial<DialogProps> = {}): DialogProps {
   const props: DialogProps = {
     client: { request } as unknown as RpcClient, project: null, names: ["Alpha"],
-    onSaved: vi.fn(), onClose: vi.fn(), notice: vi.fn(), ...overrides,
+    onSaved: vi.fn(), onClose: vi.fn(), notice: vi.fn(), account: { read: async () => "ann", last: () => "ann" }, ...overrides,
   };
   act(() => root.render(<ProjectDialog {...props} />));
   return props;
@@ -131,6 +131,26 @@ describe("ProjectDialog", () => {
     await act(async () => button("Create project").click());
     expect(folders.write).toHaveBeenCalledTimes(1);
     expect(folders.write.mock.calls[0].slice(0, 2)).toEqual(["/srv/ragon-projects/ann/delta", "notes.md"]);
+  });
+
+  it("copies no more files once the window is another account's (#4288)", async () => {
+    let last = "ann";
+    folders.write.mockImplementationOnce(async (_folder, path) => { last = "bob"; return path; });
+    const props = renderDialog({ account: { read: async () => last, last: () => last } });
+    type("Name", "Delta");
+    choose([new File(["a"], "notes.md"), new File(["b"], "plan.pdf")]);
+    await act(async () => button("Create project").click());
+    expect(folders.write.mock.calls.map((call) => call[1])).toEqual(["notes.md"]);
+    expect(props.notice).toHaveBeenCalledWith("The project was made, but 1 file was not added.");
+  });
+
+  it("changes no project for a window that is another account's by now (#4288)", async () => {
+    let now = "ann";
+    const props = renderDialog({ project: SAMPLE, account: { read: async () => now, last: () => now } });
+    now = "bob";
+    await act(async () => button("Save").click());
+    expect(request).not.toHaveBeenCalled();
+    expect(props.onSaved).not.toHaveBeenCalled();
   });
 
   it("leaves out a file over the limit and says so", () => {
