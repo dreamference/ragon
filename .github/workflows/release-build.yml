@@ -1069,11 +1069,15 @@ jobs:
         env:
           RAGON_BROWSER_EXECUTABLE: ${{ steps.chromium.outputs.executable }}
           RAGON_REQUIRE_CHROME: "1"
+          # Tracker #4177: a test that needs the built launcher fails without it, never skips.
+          RAGON_REQUIRE_BUILT: "1"
         run: |
           # The node reads the images people send a bridge with Tesseract (ragon-rs/web/src/ocr.rs).
           sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
-          RAGON_TEST_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')" \
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          RAGON_TEST_BIN="$RAGON_BIN" \
           RAGON_ADMIN_PYTHON="$(command -v python)" RAGON_ADMIN_REPO="$GITHUB_WORKSPACE" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \

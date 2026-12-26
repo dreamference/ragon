@@ -1210,6 +1210,7 @@
 /tests/test_release_build_bridge_approval_gate.py       @dreamference/quality
 /tests/test_release_build_code_index_gate.py            @dreamference/quality
 /tests/test_release_build_code_index_credentials.py     @dreamference/quality
+/tests/test_release_build_crate_tests_gate.py           @dreamference/quality
 /tests/test_release_build_local_session_resume_gate.py  @dreamference/quality
 /tests/test_local_session_resume_built.py               @dreamference/quality
 /tests/test_release_build_messenger_round_trip_gate.py  @dreamference/quality
