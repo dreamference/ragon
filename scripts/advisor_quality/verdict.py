@@ -242,6 +242,9 @@ def main(argv: list[str]) -> int:
     if argv not in (["gate"], ["night"]):
         print(__doc__)
         return 2
+    if name := records.broken_seal(HERE):
+        print(f"WRONG {name} is not the kit's file; nothing was judged\nFAIL")
+        return CODE["FAIL"]
     facts, found = read(HERE / "kit.json"), records.load(HERE, argv[0])
     try:
         report(found, facts)

@@ -46,10 +46,8 @@ class Pair:
 
     def __init__(self) -> None:
         """Checks the kit's own files first."""
-        for line in (HERE / "MANIFEST").read_text(encoding="utf-8").splitlines():
-            want, name = line.split(maxsplit=1)
-            if sha256(HERE / name) != want:
-                raise SystemExit(f"{name} is not the kit's file; nothing was started")
+        if name := records.broken_seal(HERE):
+            raise SystemExit(f"{name} is not the kit's file; nothing was started")
         self.kit, self.boxes = read(HERE / "kit.json"), read(HERE / "boxes.json")
 
     def words(self, stage: int, *words: str) -> list[str]:

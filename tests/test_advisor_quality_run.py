@@ -2,7 +2,9 @@
 
 import hashlib
 import json
+import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -41,7 +43,7 @@ for one in map(Path, local[:-1]):
     target = Path(local[-1]) / one.name
     shutil.copytree(one, target) if one.is_dir() else shutil.copy(one, target)
 """
-# The lines are those of src/advisor/packed_chain.hpp and tools/ragon_advisor_packed.cu of the engine (4516d035).
+# The lines are those of src/advisor/packed_chain.hpp and tools/ragon_advisor_packed.cu of the engine.
 ENGINE = """#!{python}
 import hashlib, json, os, sys, time
 from pathlib import Path
@@ -68,6 +70,7 @@ if act.get("no_link"):
     say(state="down", why="refused")
     sys.stdin.read()
     sys.exit(0)
+say(state="down", why="")
 say(state="up")
 answers = json.loads((here / "answers.json").read_text())
 for count, line in enumerate(sys.stdin):
@@ -170,7 +173,7 @@ class Kit:
         }  # fmt: skip
         self.facts(**facts)
         program = hashlib.sha256((self.root / "box0/engine").read_bytes()).hexdigest()
-        self.write("boxes.json", {"program": program, "address": "10.0.0.2:7", "boxes": boxes})
+        self.write("boxes.json", {"program": program, "address": "stage-1:7", "boxes": boxes})
         self.answers({n: text("B") for n in GATE + NIGHT})
         return self
 
@@ -215,6 +218,10 @@ class Kit:
         own = self.home / "kit.json"
         old = json.loads((own if own.exists() else SOURCE / "kit.json").read_text())
         self.write("kit.json", old | more)
+        self.reseal()
+
+    def reseal(self) -> None:
+        """Writes MANIFEST for the files as they are."""
         files = (
             p for p in sorted(self.home.rglob("*")) if p.is_file() and "records" not in p.parts
         )
@@ -336,6 +343,7 @@ def test_a_hold_and_its_pause_keep_the_lanes_rule() -> None:
 def test_nothing_about_right_or_wrong_is_said_before_the_last_pair(copy: Kit) -> None:
     refs = copy.home / "refs/night.jsonl"
     dump(refs, records.rows(refs)[:385])
+    copy.reseal()
     code, said = copy("verdict", "night")
     assert (code, last(said)) == (2, "OPEN"), said
     assert "pairs: 385 of 600; Spark reference 385, Windows pair 600" in said
@@ -372,7 +380,7 @@ def test_answers_that_leave_the_references_fail_the_gate(kit: Kit) -> None:
 
 @pytest.mark.parametrize("where", ["questions", "reference"])
 def test_120_answers_that_are_not_60_and_60_are_refused(copy: Kit, where: str) -> None:
-    """#3321: the count of 120 alone was taken."""
+    """A count of 120 alone would take 59 and 61."""
     path = copy.home / ("gate.jsonl" if where == "questions" else "refs/gate.jsonl")
     lines = records.rows(path)
     if where == "questions":
@@ -380,6 +388,7 @@ def test_120_answers_that_are_not_60_and_60_are_refused(copy: Kit, where: str) -
     else:
         lines[0] |= {"prompt_id": "q-xx", "effort": "high"}
     dump(path, lines)
+    copy.reseal()
     assert len(lines) == 120
     code, said = copy("verdict", "gate")
     assert (code, last(said)) == (1, "FAIL"), said
@@ -832,6 +841,7 @@ def test_a_later_reference_proves_itself_by_its_overlap(copy: Kit, fault: str) -
         more[50]["run"] = {"build": "c"}
     (copy.home / "refs/more").mkdir()
     dump(copy.home / "refs/more/second.jsonl", more)
+    copy.reseal()
     _, said = copy("verdict", "night")
     assert last(said) == ("PASS" if fault == "none" else "FAIL"), said
     words = {"none": "added reference", "answer": "other answers than recorded", "program": "another program",
@@ -851,6 +861,7 @@ def test_an_answer_is_read_from_its_last_line() -> None:
 
 def test_a_comparison_that_contradicts_itself_is_no_pass(copy: Kit) -> None:
     (copy.home / "compare.py").write_text(COMPARE.replace("sys.exit(0 if", "sys.exit(1 if"))
+    copy.reseal()
     code, said = copy("verdict", "gate")
     assert (code, last(said)) == (1, "FAIL"), said
     assert "exit code and its lines disagree" in said
@@ -859,6 +870,7 @@ def test_a_comparison_that_contradicts_itself_is_no_pass(copy: Kit) -> None:
 def test_a_night_with_another_number_of_questions_is_refused(copy: Kit) -> None:
     path = copy.home / "night.jsonl"
     dump(path, [*records.rows(path), job("mmlu-600 high")])
+    copy.reseal()
     code, said = copy("verdict", "night")
     assert (code, last(said)) == (1, "FAIL"), said
     assert "the set has 601 questions, not 600" in said
@@ -870,6 +882,7 @@ def test_a_reference_to_another_prompt_or_limit_is_no_pair(copy: Kit, field: str
     lines = records.rows(path)
     lines[7][field] = "0"
     dump(path, lines)
+    copy.reseal()
     code, said = copy("verdict", "night")
     assert (code, last(said)) == (1, "FAIL"), said
     assert f"{NIGHT[7]}: the reference answered another prompt" in said
@@ -877,6 +890,7 @@ def test_a_reference_to_another_prompt_or_limit_is_no_pair(copy: Kit, field: str
 
 def test_a_scorer_that_stops_says_why(copy: Kit) -> None:
     (copy.home / "refs/gold.json").write_text("{}")
+    copy.reseal()
     code, said = copy("verdict", "night")
     assert (code, last(said)) == (1, "FAIL"), said
     assert "WRONG the scorer stopped: KeyError" in said
@@ -912,3 +926,44 @@ def test_the_lock_of_a_killed_run_goes_back(kit: Kit) -> None:
         (lane / "label.txt").write_text("quality-gate-1")
     kit.good("unlock", "gate-1")
     assert not list(kit.root.glob("box*/lane"))
+
+
+@pytest.mark.parametrize(
+    "name", ["compare.py", "gate.jsonl", "refs/gate.jsonl", "refs/gold.json", "refs/more/new.jsonl"]
+)
+def test_nothing_is_judged_with_a_file_that_is_not_the_kits(copy: Kit, name: str) -> None:
+    (copy.home / "refs/more").mkdir()
+    with (copy.home / name).open("a") as file:
+        file.write("\n")
+    for which in ("gate", "night"):
+        code, said = copy("verdict", which)
+        assert (code, last(said)) == (1, "FAIL"), said
+        assert f"WRONG {name} is not the kit's file" in said
+
+
+def pass_chance(pairs: int, differing: float, loss: float) -> float:
+    """How often the rule says PASS when `differing` of the pairs differ and the true net loss is `loss`."""
+    lost, total = (differing + loss) / 2 / differing, 0.0
+    for n in range(pairs + 1):
+        ways = math.comb(pairs, n) * differing**n * (1 - differing) ** (pairs - n)
+        if ways > 1e-6:
+            good = [k for k in range(n + 1) if verdict.night_rule(n - k, k, pairs) == "PASS"]
+            total += ways * sum(math.comb(n, k) * lost**k * (1 - lost) ** (n - k) for k in good)
+    return total
+
+
+def test_the_table_of_chances_in_the_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    table = re.findall(
+        r"^\| \**(\d+)\** \| ([\d.]+) %[^|]*\|(.*)\|$",
+        (SOURCE / "RULE.md").read_text(),
+        re.MULTILINE,
+    )
+    assert len(table) == 6
+    for pairs, differing, chances in table:
+        monkeypatch.setattr(verdict, "PAIRS", int(pairs))
+        share = 24 / 385 if differing == "6.2" else float(differing) / 100
+        for loss, said in zip((0, 0.01, 0.03, 0.05), chances.split("|"), strict=True):
+            chance = 100 * pass_chance(int(pairs), share, loss)
+            assert (
+                chance < 1 if "under 1 %" in said else abs(chance - float(said.strip(" %"))) < 0.6
+            ), (pairs, loss, chance)

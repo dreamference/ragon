@@ -47,6 +47,16 @@ def rows(path: Path) -> list[Row]:
     return [json.loads(line) for line in text.splitlines()]
 
 
+def broken_seal(kit: Path) -> str | None:
+    """The first file that is not as MANIFEST has it; a set is neither asked nor judged with another file."""
+    lines = (kit / "MANIFEST").read_text(encoding="utf-8").splitlines()
+    named = {name: want for want, name in (line.split(maxsplit=1) for line in lines)}
+    there = {
+        path.relative_to(kit).as_posix() for path in (kit / "refs").rglob("*") if path.is_file()
+    }
+    return next((n for n in sorted({*named, *there}) if sha256(kit / n) != named.get(n)), None)
+
+
 def ledger(kit: Path) -> list[Row]:
     """Every start, end and pack reading, in their order."""
     return rows(kit / LEDGER)

@@ -13,7 +13,7 @@ One folder holds the programs of this directory and:
 | `refs/rented.jsonl.gz`, `refs/prompts.jsonl`, `refs/gold.json` | the two providers' answers, the gate's questions, the right answers of the night |
 | `refs/more/*.jsonl` | later Spark answers (section 5) |
 | `compare.py`, `tokenizer.json` | the engine's comparison and the model's tokenizer |
-| `MANIFEST` | SHA-256 of every file above; `run.py` starts nothing when one differs |
+| `MANIFEST` | SHA-256 of every file above; `run.py` starts nothing and `verdict.py` says FAIL when one differs |
 | `boxes.json` | written on the day, see section 2; its hash is kept with each block |
 
 `prepare.py PROMPTS TOKENIZER REFERENCE OUT --max-new low=2048 high=4096` refuses to write a file when a prompt is not the recorded one, token for token. After an addition to `refs/more`, add its line to `MANIFEST`.
@@ -40,7 +40,7 @@ Before the first block, on each box:
 3. The folder of `boxes.json` exists. Python 3.11 or later is on the box; no packages are needed.
 4. `typeperf` with the exact counters above prints three numbers a line. Its counter names follow the language of Windows, and `ADAPTER` is the AMD adapter's own instance (`typeperf -qx "GPU Adapter Memory"` lists them): a second adapter gives a fourth column, and `verdict.py` then says so.
 
-**Not proven yet:** `stage.py` has run on Linux only, with a stand-in program. The first block on Windows is therefore a trial of the kit too: use `run.py block gate-1 gate` and look at `verdict.py gate` before `run.py loop`.
+**Not proven yet:** `stage.py` has run on Linux only, with a stand-in program that prints the real one's lines; only its `pack` command has read the real pack (both halves whole, 1,359 and 1,348 files, 6 minutes with both on one disk). The first block on Windows is therefore a trial of the kit too: use `run.py block gate-1 gate` and look at `verdict.py gate` before `run.py loop`.
 
 ## 3. The run
 
