@@ -479,10 +479,13 @@ describe("the approval card", () => {
       await press(label);
       expect(answerOf(id)!.result).toEqual({ decision });
     }
-    // A rule beside one that is not understood stays usable; what cannot be seen in it is written out.
-    await receive({ id: "both", method: RUN, params: { ...ids, command: "make", availableDecisions: [{ ...prefix, unsandboxed: true }, { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["ma\u202eke"] } }] } });
+    // A rule beside one that is not understood is no approval either: the list cannot be read (tracker #4062).
+    await receive({ id: "both", method: RUN, params: { ...ids, command: "make", availableDecisions: [{ ...prefix, unsandboxed: true }, { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["ma\u202eke"] } }, "decline"] } });
+    await onlyRefuses("both", "Deny");
+    // What cannot be seen in a rule is written out.
+    await receive({ id: "unseen", method: RUN, params: { ...ids, command: "make", availableDecisions: [{ acceptWithExecpolicyAmendment: { execpolicy_amendment: ["ma\u202eke"] } }, "decline"] } });
     expect(lasting()).toEqual(["Always allow ma\\u{202e}ke …"]);
     await press(lasting()[0]!);
-    expect(answerOf("both")!.result).toEqual({ decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["ma\u202eke"] } } });
+    expect(answerOf("unseen")!.result).toEqual({ decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["ma\u202eke"] } } });
   });
 });
