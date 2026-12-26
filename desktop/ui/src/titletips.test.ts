@@ -21,7 +21,7 @@ describe("a title's own tooltip", () => {
   it("shows after a moment, holds the title away meanwhile and gives it back", () => {
     over(get("a").firstElementChild!);
     expect(tip()).toBeNull();
-    expect(get("a").hasAttribute("title")).toBe(false);
+    expect(get("a").getAttribute("title")).toBe("");
     wait();
     expect(tip()!.textContent).toBe("Hide sidebar");
     over(get("c"));
@@ -60,9 +60,57 @@ describe("a title's own tooltip", () => {
     get("a").setAttribute("title", "Show sidebar");
     await vi.advanceTimersByTimeAsync(0);
     expect(tip()!.textContent).toBe("Show sidebar");
-    expect(get("a").hasAttribute("title")).toBe(false);
+    expect(get("a").getAttribute("title")).toBe("");
     over(get("c"));
     expect(get("a").getAttribute("title")).toBe("Show sidebar");
+  });
+
+  it("does not come back once the app took the title away under the pointer", async () => {
+    over(get("a")); over(get("b")); wait();
+    expect(tip()!.textContent).toBe("Two\nlines");
+    get("b").removeAttribute("title");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tip()).toBeNull();
+    expect(get("b").hasAttribute("aria-description")).toBe(false);
+    over(get("c"));
+    expect(get("b").hasAttribute("title")).toBe(false);
+    over(get("b")); wait();
+    expect(tip()).toBeNull();
+  });
+
+  it("does not come back when the pointer leaves in the same moment, nor when the app emptied the title", async () => {
+    over(get("a"));
+    get("a").removeAttribute("title");
+    over(get("b"));
+    expect(get("a").hasAttribute("title")).toBe(false);
+    get("b").setAttribute("title", "");
+    over(get("c"));
+    expect(get("b").getAttribute("title")).toBe("");
+  });
+
+  it("follows a title the app gives back under the pointer, and leaves the app's own name alone", async () => {
+    over(get("a")); wait();
+    get("a").removeAttribute("title");
+    get("a").setAttribute("aria-label", "Sidebar");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tip()).toBeNull();
+    expect(get("a").getAttribute("aria-label")).toBe("Sidebar");
+    get("a").setAttribute("title", "Show sidebar");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get("a").getAttribute("title")).toBe("");
+    expect(get("a").getAttribute("aria-description")).toBe("Show sidebar");
+    expect(tip()!.textContent).toBe("Show sidebar");
+    over(get("c"));
+    expect(get("a").getAttribute("title")).toBe("Show sidebar");
+    expect(get("a").getAttribute("aria-label")).toBe("Sidebar");
+    expect(get("a").hasAttribute("aria-description")).toBe(false);
+  });
+
+  it("stays while the pointer moves inside its element", () => {
+    over(get("a")); wait();
+    const shown = tip();
+    over(get("a").firstElementChild!); over(get("a"));
+    expect(tip()).toBe(shown);
   });
 
   it("shows on a focus the Tab key made, not on one a click or the app made", () => {
