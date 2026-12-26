@@ -857,8 +857,10 @@ def test_a_passage_on_company_sign_in_says_where_it_works(site: SiteIndex, tmp_p
 def test_a_passage_on_what_stays_comes_with_what_goes_out(site: SiteIndex, tmp_path: Path) -> None:
     says = re.compile(r"telemetry|processed there|stays? on your own", re.IGNORECASE)
     passages = [one for one in site.core if says.search(one.text)]
-    # The website's "sends nothing" is in BLANKET, so it is no passage.
-    assert {one.title for one in passages} == {"Ragon for companies: What each plan includes"}
+    assert {one.title for one in passages} == {
+        "Privacy: What Ragon does not send",
+        "Ragon for companies: What each plan includes",
+    }
     for one in passages:
         text = _alone(site, one, tmp_path)
         assert (
@@ -1114,14 +1116,20 @@ def test_a_passage_the_site_has_in_english_only_says_so(site: SiteIndex, tmp_pat
     import languages
 
     number = _number(site, "What reaches the network", "Ask Ragon to search the web")
-    passage = site.core[number - 1]
+    passages = site.together([site.core[number - 1]])
+    # The list speaks of the air gap, so the section on it comes along; each passage has the line.
+    assert [one.title.split(": ")[1] for one in passages] == [
+        "What reaches the network, and when",
+        "Air-gapped sessions",
+    ]
     for code in CODES:
         if code == "en":
             continue
         model = FakeModel(chooses=str(number), reads=f"{code}: Where do my searches go?")
         events = list(_assistant(tmp_path, model, site).answer("¿?", code))
-        line, _, rest = _text(events).partition("\n")
-        assert line == languages.ENGLISH_ONLY[code] and rest == f"{passage.title}\n{passage.text}"
+        assert _text(events) == "\n\n".join(
+            f"{languages.ENGLISH_ONLY[code]}\n{one.title}\n{one.text}" for one in passages
+        )
 
 
 @pytest.mark.parametrize("claim", CLAIMS)
