@@ -257,6 +257,7 @@ class Pair:
             for good, text in (
                 (box["keys"], "no link keys"),
                 (box["ckpt"], "no checkpoint"),
+                (box["loads"], "the program does not start; is a library missing?"),
                 (
                     box["disk_mb"] >= self.facts["disk_mb"],
                     f"only {box['disk_mb']} MB of disk are free",
