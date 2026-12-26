@@ -471,6 +471,40 @@ mod tests {
         assert_eq!(fields["items"][0]["settings"]["connectedAccounts"], 2);
         assert_eq!(fields["items"][1]["settings"]["model"], SPEECH_MODEL);
     }
+
+    /// #1700: only sentences this server knows go to the page, and the reason is never lost.
+    #[test]
+    fn why_an_air_gap_is_not_confirmed_is_one_of_the_known_sentences() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../vectors/airgap-unconfirmed.json")).unwrap();
+        let answer = |level: &str, configured: &str, said: Option<&str>| {
+            let mut fields = serde_json::json!({ "level": level, "configured": configured, "configWritable": true });
+            if let Some(said) = said {
+                fields["unconfirmed"] = said.into();
+            }
+            let mut wire = serde_json::json!({ "ok": true, "result": {
+                "ok": true, "summary": said.unwrap_or("/home/user/private/summary"), "fields": fields,
+            } });
+            sanitize_admin_sidecar_response("airgap.status", &mut wire);
+            wire
+        };
+        for case in vectors["cases"].as_array().unwrap() {
+            let times = case["repeat"].as_u64().unwrap_or(1) as usize;
+            let said = case["reason"].as_str().map(|why| {
+                format!("Air-gap is set to on for this node, but not confirmed: {}.", why.repeat(times))
+            });
+            let wire = answer("off", "on", said.as_deref());
+            assert_eq!(wire["result"]["fields"]["unconfirmed"], case["shown"], "{}", case["name"]);
+            assert_eq!(wire["result"]["summary"], case["shown"], "{}", case["name"]);
+            assert!(!wire.to_string().contains("/home/user"), "{wire}");
+        }
+        for (level, configured) in [("on", "on"), ("off", "off")] {
+            let wire = answer(level, configured, Some("/home/user/private/reason"));
+            assert!(wire["result"]["fields"].get("unconfirmed").is_none(), "{wire}");
+            assert_eq!(wire["result"]["summary"], format!("Air-gap is {level} for this node."));
+            assert!(!wire.to_string().contains("/home/user"), "{wire}");
+        }
+    }
 }
 
 #[cfg(test)]

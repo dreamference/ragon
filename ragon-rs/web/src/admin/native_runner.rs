@@ -2892,6 +2892,118 @@ mod tests {
 
     use super::*;
 
+    fn projected_policy_writable(home: &Path) -> bool {
+        let result = run_one(home, &json!({"action":"airgap.status"}));
+        assert_eq!(result["ok"], true, "{result}");
+        let mut answer = json!({"ok":true,"result":result});
+        crate::sidecars::sanitize_admin_sidecar_response("airgap.status", &mut answer);
+        answer["result"]["fields"]["configWritable"]
+            .as_bool()
+            .unwrap()
+    }
+
+    #[test]
+    fn native_airgap_status_projects_policy_writability() {
+        let home = tempfile::tempdir().unwrap();
+        let policy = user_config_path(home.path());
+        let writable = || projected_policy_writable(home.path());
+        std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+        assert!(writable());
+        assert!(!policy.exists());
+        std::fs::write(&policy, b"").unwrap();
+        assert!(writable());
+        std::fs::remove_file(&policy).unwrap();
+        std::fs::create_dir(&policy).unwrap();
+        assert!(!writable());
+    }
+
+    fn set_policy_on_for_test(home: &Path) -> Value {
+        let inputs = json!({"level":"on"});
+        if keeps_its_state(home) {
+            return run_one(home, &json!({"action":"airgap.set","inputs":inputs}));
+        }
+        // Keep exporter state out of the host profile when the platform stores it outside home.
+        set_air_gap(home, &inputs, |_| Ok(()), |_| unreachable!())
+    }
+
+    #[test]
+    fn airgap_replacement_of_a_readonly_policy() {
+        let home = tempfile::tempdir().unwrap();
+        let policy = user_config_path(home.path());
+        std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+        let before = "keep = 7\nragon_airgapped = \"off\"\n";
+        std::fs::write(&policy, before).unwrap();
+        let original_mode = policy.metadata().unwrap().permissions();
+        #[cfg(unix)]
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o444);
+        #[cfg(windows)]
+        let mode = {
+            let mut mode = original_mode.clone();
+            mode.set_readonly(true);
+            mode
+        };
+        std::fs::set_permissions(&policy, mode).unwrap();
+
+        let writable = projected_policy_writable(home.path());
+        let result = set_policy_on_for_test(home.path());
+        let saved = std::fs::read_to_string(&policy).unwrap();
+        std::fs::set_permissions(&policy, original_mode).unwrap();
+        assert_eq!(writable, cfg!(unix));
+        assert_eq!(result["ok"], writable, "{result}");
+        if writable {
+            let table: toml::Table = saved.parse().unwrap();
+            assert_eq!(table["ragon_airgapped"].as_str(), Some("on"));
+            assert_eq!(table["keep"].as_integer(), Some(7));
+        } else {
+            assert_eq!(result["refused"], "config_unwritable");
+            assert_eq!(saved, before);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn airgap_replacement_in_a_shared_sticky_directory() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let home = tempfile::tempdir().unwrap();
+        let policy = user_config_path(home.path());
+        let dir = policy.parent().unwrap();
+        let before = "fixture = \"sticky policy replacement test\"\n";
+        if let Some(fixture) = std::env::var_os("RAGON_TEST_FOREIGN_STICKY_DIR") {
+            // The multi-user gate supplies a disposable directory and file owned by a second uid.
+            std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(fixture, dir).unwrap();
+            let uid = home.path().metadata().unwrap().uid();
+            assert_ne!(dir.metadata().unwrap().uid(), uid);
+            let file = policy.symlink_metadata().unwrap();
+            assert!(file.is_file());
+            assert_eq!(file.mode() & 0o777, 0o660);
+            assert_ne!(file.uid(), uid);
+        } else {
+            // With a single uid, use an indeterminate target in the same kind of directory.
+            std::fs::create_dir_all(dir).unwrap();
+            let other = home.path().join("other.toml");
+            std::fs::write(&other, before).unwrap();
+            std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o660)).unwrap();
+            std::os::unix::fs::symlink(&other, &policy).unwrap();
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        }
+        assert_eq!(dir.metadata().unwrap().mode() & 0o7777, 0o1777);
+        assert!(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&policy)
+                .is_ok()
+        );
+        assert_eq!(std::fs::read_to_string(&policy).unwrap(), before);
+        let writable = projected_policy_writable(home.path());
+        let result = set_policy_on_for_test(home.path());
+        assert!(!writable, "{result}");
+        assert_eq!(result["refused"], "config_unwritable", "{result}");
+        assert_eq!(std::fs::read_to_string(&policy).unwrap(), before);
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    }
+
     #[test]
     fn a_file_that_admin_does_not_write_holds_the_air_gap_and_says_so() {
         let dir = tempfile::tempdir().unwrap();
@@ -3002,6 +3114,32 @@ mod tests {
         crate::sidecars::sanitize_admin_sidecar_response("airgap.status", &mut wire);
         let fields = &wire["result"]["fields"];
         assert_eq!(fields["configWritable"], true, "{wire}");
+        assert_eq!(fields["unconfirmed"], wire["result"]["summary"], "{wire}");
+        // A policy that cannot be replaced: the reason stays, and the button does not offer it (#4112).
+        let policy = user_config_path(home.path());
+        #[cfg(unix)]
+        let kept = home.path().join("kept.toml");
+        #[cfg(unix)]
+        {
+            std::fs::rename(&policy, &kept).unwrap();
+            std::os::unix::fs::symlink(&kept, &policy).unwrap();
+        }
+        #[cfg(windows)]
+        let mode = policy.metadata().unwrap().permissions();
+        #[cfg(windows)]
+        {
+            let mut readonly = mode.clone();
+            readonly.set_readonly(true);
+            std::fs::set_permissions(&policy, readonly).unwrap();
+        }
+        let mut wire = json!({ "ok": true, "result": air_gap_status(home.path(), |_| why()) });
+        #[cfg(unix)]
+        std::fs::rename(&kept, &policy).unwrap();
+        #[cfg(windows)]
+        std::fs::set_permissions(&policy, mode).unwrap();
+        crate::sidecars::sanitize_admin_sidecar_response("airgap.status", &mut wire);
+        let fields = &wire["result"]["fields"];
+        assert_eq!(fields["configWritable"], false, "{wire}");
         assert_eq!(fields["unconfirmed"], wire["result"]["summary"], "{wire}");
         let status = air_gap_status(home.path(), |_| None);
         assert!(status["fields"].get("unconfirmed").is_none(), "{status}");
