@@ -3623,6 +3623,48 @@ describe("worktrees", { timeout: 120_000 }, () => {
       expect(rows()).toEqual([]);
     });
 
+    /** Words for the agent that are typed outside the composer: how their field is opened, and the field. */
+    const fields: Record<string, { show: () => Promise<void>; field: string }> = {
+      "a goal": { show: async () => { await openChatNamed("thread-0"); await sendNow("/goal"); }, field: 'input[aria-label="Goal objective"]' },
+      "an answer to a question": {
+        show: async () => {
+          await openChatNamed("thread-0");
+          await act(async () => say({ id: 77, method: "item/tool/requestUserInput", params: { threadId: "thread-0", turnId: "turn-1", itemId: "item-1", questions: [{ id: "q1", header: "Which one", question: "Which one?", isOther: false, isSecret: false, options: null }] } }));
+        },
+        field: ".approval.questions input",
+      },
+      "a scheduled task": {
+        show: async () => {
+          await follow({ page: "night" });
+          await until(() => host.querySelector(".template-card"), "the scheduled tasks are shown");
+          await click([...host.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === "New task"), "New task");
+        },
+        field: ".schedule-instructions",
+      },
+      "a project's instructions": { show: () => click(button("Add new project"), "Add new project"), field: ".project-instructions" },
+    };
+    it.each(Object.keys(fields))("%s that is being written is not another account's", async (what) => {
+      const { show, field } = fields[what];
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await show();
+      await until(() => host.querySelector(field), "the field is shown");
+      const box = host.querySelector<HTMLInputElement | HTMLTextAreaElement>(field)!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, words);
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      const written = () => [...host.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")].filter((entry) => entry.value.includes(words));
+      expect(written()).toHaveLength(1);
+      // The same account, read again, goes on writing.
+      await accountIs(as("ann"));
+      expect(written()).toHaveLength(1);
+      await accountIs(as("bob"));
+      expect(written()).toEqual([]);
+      expect(host.textContent).not.toContain(words);
+    });
+
     // A window that is loaded again, or started again: what it kept was only its own memory.
     const loadedAgain = async () => {
       expect(JSON.stringify({ ...localStorage })).not.toContain(words);
