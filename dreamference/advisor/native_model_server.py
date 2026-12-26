@@ -43,6 +43,11 @@ class NativeModelServer:
         return sys.platform in (WINDOWS, MACOS)
 
     @staticmethod
+    def windows() -> bool:
+        """Windows has the native supervisor alone; a Mac can also run containers."""
+        return sys.platform == WINDOWS
+
+    @staticmethod
     def _command(operation: str) -> subprocess.CompletedProcess[str]:
         if sys.platform == WINDOWS:
             program = WindowsServiceManager.node_folder() / "bin" / "ragon.exe"
