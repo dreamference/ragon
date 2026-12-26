@@ -824,7 +824,7 @@ async fn a_public_session_lists_attaches_approves_and_interrupts() {
         if method == "thread/resume" {
             let asked = relayed(&mut stream, |payload| payload["id"] == "ap-1").await;
             assert_eq!(asked["method"], "item/commandExecution/requestApproval");
-            let decision = json!({ "id": "ap-1", "result": { "decision": "accept" } });
+            let decision = json!({ "id": "ap-1", "result": { "decision": "accept" }, "seen": { "method": asked["method"], "params": asked["params"], "item": null } });
             assert!(call(&mut sink, &mut stream, 20, json!({ "type": "work/send", "message": decision })).await.get("error").is_none());
             let got = tokio::time::timeout(std::time::Duration::from_secs(10), received.recv()).await.unwrap().unwrap();
             assert_eq!((&got["id"], &got["result"]["decision"]), (&json!("ap-1"), &json!("accept")));

@@ -492,6 +492,65 @@ async fn a_subscription_needs_the_persons_own_sign_in_near_the_node_and_a_known_
     }
 }
 
+/// One case of the shared orders with request ids and items of its own.
+fn order(index: usize, value: &Value) -> Value {
+    let id = 100 + index * 2;
+    let text = value.to_string().replace("\"f1\"", &format!("\"f-{index}\"")).replace("\"c1\"", &format!("\"c-{index}\""))
+        .replace("\"id\":7,", &format!("\"id\":{id},")).replace("\"id\":8,", &format!("\"id\":{},", id + 1)).replace("\"requestId\":7,", &format!("\"requestId\":{id},")).replace("\"requestId\":7}", &format!("\"requestId\":{id}}}"));
+    serde_json::from_str(&text).unwrap()
+}
+
+/// The page may not have heard the last messages yet; the connection to the linked computer has.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_reaches_a_linked_host_only_for_what_its_request_asks_now() {
+    let node = Node::start().await;
+    let host = node.world.host.clone();
+    let mut page = node.page().await;
+    assert!(page.call(json!({ "type": "work/start", "host": "h1" })).await.get("error").is_none());
+    page.work(json!({ "id": 1, "method": "thread/resume", "params": { "threadId": "t1" } })).await;
+    page.frame(|frame| frame["event"]["payload"]["id"] == 1).await;
+    let vectors: Value = serde_json::from_str(include_str!("../vectors/approval-scope.json")).unwrap();
+    let mut accepted = Vec::new();
+    for (index, case) in vectors["orders"].as_array().unwrap().iter().enumerate() {
+        let id = json!(100 + index * 2);
+        let own = order(index, case);
+        let accept = json!({ "id": id, "result": { "decision": "accept" }, "seen": own["seen"] });
+        for part in ["before", "after"] {
+            for message in own[part].as_array().unwrap() {
+                host.says.send(message.clone()).unwrap();
+            }
+            let tag = format!("{part}-{index}");
+            host.says.send(json!({ "method": "said", "params": { "tag": tag } })).unwrap();
+            let over = std::cell::Cell::new(false);
+            page.frame(|frame| {
+                let payload = &frame["event"]["payload"];
+                if payload["method"] == "serverRequest/resolved" && payload["params"]["requestId"] == id {
+                    over.set(true);
+                }
+                payload["params"]["tag"] == tag.as_str()
+            }).await;
+            if part == "before" {
+                assert!(page.work(json!({ "id": id, "result": { "decision": "accept" } })).await["error"].is_string(), "{}", case["name"]);
+                if case["approve"] == false {
+                    assert!(page.work(accept.clone()).await["error"].is_string(), "{}", case["name"]);
+                }
+            } else if case["waits"] == false {
+                assert!(over.get(), "{}", case["name"]);
+            }
+        }
+        assert!(page.work(json!({ "id": id, "result": { "decision": "accept" } })).await["error"].is_string(), "{}: afterwards, without what was shown", case["name"]);
+        let answered = page.work(accept).await;
+        assert_eq!(answered.get("error").is_none(), case["passes"] == true, "{}: {answered}", case["name"]);
+        if case["passes"] == true {
+            accepted.push(json!({ "id": id, "result": { "decision": "accept" } }));
+        }
+    }
+    let answers = || host.seen.lock().unwrap().iter().filter(|m| m.get("result").is_some()).cloned().collect::<Vec<Value>>();
+    until("the answers", || answers().len() >= accepted.len()).await;
+    assert!(accepted.len() > 5);
+    assert_eq!(answers(), accepted);
+}
+
 /// The tap: the page opened on the linked host reaches exactly that host's thread and answers there.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_page_opens_the_thread_on_its_own_linked_host_and_on_no_other() {
@@ -511,7 +570,9 @@ async fn the_page_opens_the_thread_on_its_own_linked_host_and_on_no_other() {
     assert_eq!(shown["event"]["payload"]["id"], "ap", "another client's request is not shown");
     assert!(page.work(json!({ "id": "other", "result": { "decision": "accept" } })).await["error"].is_string());
     assert!(page.work(json!({ "id": 2, "method": "config/read" })).await["error"].is_string());
-    assert!(page.work(json!({ "id": "ap", "result": { "decision": "accept" } })).await.get("error").is_none());
+    assert!(page.work(json!({ "id": "ap", "result": { "decision": "accept" } })).await["error"].is_string(), "it does not say what it showed");
+    let seen = json!({ "method": "item/commandExecution/requestApproval", "params": { "threadId": "t1", "command": "make" }, "item": null });
+    assert!(page.work(json!({ "id": "ap", "result": { "decision": "accept" }, "seen": seen })).await.get("error").is_none());
     until("the answer", || host.seen.lock().unwrap().iter().any(|m| m["result"]["decision"] == "accept")).await;
     assert_eq!(host.methods(), ["thread/resume"]);
     assert_eq!(host.seen.lock().unwrap()[0]["params"], json!({ "threadId": "t1" }));
