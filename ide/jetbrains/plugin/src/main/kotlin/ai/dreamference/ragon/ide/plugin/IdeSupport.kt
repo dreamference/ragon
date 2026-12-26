@@ -131,11 +131,12 @@ object DiffOpener {
         project: Project,
         coordinator: ApprovalCoordinator,
         threadId: String,
+        turnId: String,
         itemId: String,
         isCurrent: () -> Boolean,
         accept: (String, ApprovalCoordinator.Preview) -> Unit,
     ): Boolean {
-        val preview = coordinator.preview(threadId, itemId) ?: return false
+        val preview = coordinator.preview(threadId, turnId, itemId) ?: return false
         val view = preview.view
         val factory = DiffContentFactory.getInstance()
         val files = (view as? ApprovalCoordinator.DiffView.Files)?.files ?: emptyList()

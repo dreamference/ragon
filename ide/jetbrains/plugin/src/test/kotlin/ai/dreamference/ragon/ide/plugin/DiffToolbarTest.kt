@@ -1,0 +1,212 @@
+package ai.dreamference.ragon.ide.plugin
+
+import ai.dreamference.ragon.ide.Json
+import ai.dreamference.ragon.ide.Messages
+import com.intellij.diff.DiffDialogHints
+import com.intellij.diff.DiffManager
+import com.intellij.diff.DiffRequestPanel
+import com.intellij.diff.chains.DiffRequestChain
+import com.intellij.diff.merge.MergeRequest
+import com.intellij.diff.requests.DiffRequest
+import com.intellij.diff.util.DiffUserDataKeys
+import com.intellij.ide.impl.OpenProjectTask
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.project.ex.ProjectManagerEx
+import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.SystemInfo
+import com.intellij.testFramework.TestActionEvent
+import com.intellij.testFramework.TestApplicationManager
+import com.intellij.testFramework.replaceService
+import org.testng.SkipException
+import java.awt.Window
+import java.io.File
+import java.nio.file.Files
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/**
+ * The toolbar of the diff windows as the plugin installs it, in a headless IDE: the project's own service talks to a
+ * stand-in bridge, opens the windows, and what the toolbar's actions send is read where the bridge reads it.
+ */
+class DiffToolbarTest {
+    /** Keeps the windows the plugin opens; the IDE would draw them. */
+    private class Windows : DiffManager() {
+        val opened = ArrayList<DiffRequest>()
+        override fun showDiff(project: Project?, request: DiffRequest) { opened.add(request) }
+        override fun showDiff(project: Project?, request: DiffRequest, hints: DiffDialogHints) { opened.add(request) }
+        override fun showDiff(project: Project?, requests: DiffRequestChain, hints: DiffDialogHints) = error("not used")
+        override fun createRequestPanel(project: Project?, parent: Disposable, window: Window?): DiffRequestPanel = error("not used")
+        override fun showMerge(project: Project?, request: MergeRequest) = error("not used")
+    }
+
+    private val diff = "@@ -1,2 +1,2 @@\n a\n-b\n+B\n"
+    private val ids = mapOf<String, Any?>("threadId" to "t1", "turnId" to "u1", "itemId" to "i1")
+    private fun change(path: String) = mapOf("path" to path, "kind" to mapOf("type" to "update"), "diff" to diff)
+
+    private fun waitFor(what: String, met: () -> Boolean) {
+        val end = System.nanoTime() + 20_000_000_000
+        while (!met()) {
+            assertTrue(System.nanoTime() < end, "waited 20 s for $what")
+            Thread.sleep(10)
+        }
+    }
+
+    private inner class Ide(val project: Project, private val dir: File, private val windows: Windows) {
+        val service: RagonProjectService = project.getService(RagonProjectService::class.java)
+        val approvals get() = assertNotNull(service.approvals)
+        private var told = 0
+
+        /** What the bridge read after the start of the session: the answers. */
+        fun sent(): List<Map<String, Any?>> = File(dir, "sent").readLines().map { Json.asObject(Json.parse(it))!! }.filter { it["method"] == null }
+
+        /** The server says this; back once the plugin has read it. */
+        fun server(vararg messages: Map<String, Any?>) {
+            val mark = "read-${++told}"
+            val after = mapOf("method" to "thread/started", "params" to mapOf("threadId" to mark))
+            File(dir, "feed").appendText((messages.toList() + after).joinToString("") { Json.stringify(it) + "\n" })
+            waitFor(mark) { service.approvals?.lastThread == mark }
+        }
+
+        fun changes(vararg paths: String) = mapOf("method" to "item/started", "params" to ids + ("item" to
+            mapOf("type" to "fileChange", "id" to "i1", "status" to "inProgress", "changes" to paths.map(::change))))
+
+        fun asks(vararg more: Pair<String, Any?>) = mapOf("id" to 7, "method" to "item/fileChange/requestApproval", "params" to ids + more)
+
+        /** The windows the card's "Open diff" opens. */
+        fun open(): List<DiffRequest> {
+            windows.opened.clear()
+            assertTrue(service.openDiff(approvals, "t1", "u1", "i1"))
+            return windows.opened.toList()
+        }
+    }
+
+    private fun inTheIde(test: Ide.() -> Unit) {
+        if (SystemInfo.isWindows) throw SkipException("the stand-in bridge is a shell script")
+        TestApplicationManager.getInstance()
+        val app = ApplicationManager.getApplication()
+        val dir = Files.createTempDirectory("ragon-diff").toFile().canonicalFile
+        for (file in listOf("a.txt", "b.txt")) File(dir, file).writeText("a\nb\n")
+        val bridge = File(dir, "ragon")
+        // Answers `initialize`, then passes on what the test writes to `feed` and keeps what the plugin sends in `sent`.
+        bridge.writeText(
+            """
+            #!/bin/sh
+            cd "$(dirname "$0")" || exit 1
+            echo '{"__ragonIdeFeatures":{"jetbrains_plugin":true}}'
+            read -r line
+            id=$(printf '%s' "${'$'}line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+            echo '{"id":"'"${'$'}id"'","result":{"userAgent":"stand-in"}}'
+            tail -n +1 -f feed &
+            trap 'kill $!' EXIT
+            cat > sent
+            """.trimIndent() + "\n",
+        )
+        assertTrue(bridge.setExecutable(true))
+        File(dir, "feed").createNewFile()
+        val windows = Windows()
+        val replaced = Disposer.newDisposable()
+        app.replaceService(DiffManager::class.java, windows, replaced)
+        val settings = RagonSettings.getInstance()
+        settings.executable = bridge.path
+        val project = ProjectManagerEx.getInstanceEx().openProject(dir.toPath(), OpenProjectTask { isNewProject = true; runConfigurators = false })!!
+        try {
+            val ide = Ide(project, dir, windows)
+            ide.service.ensureStarted()
+            waitFor("the session: ${ide.service.state}") { ide.service.approvals != null && File(dir, "sent").exists() }
+            ide.test()
+        } finally {
+            settings.executable = ""
+            app.invokeAndWait { ProjectManagerEx.getInstanceEx().forceCloseProject(project) }
+            Disposer.dispose(replaced)
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun toolbar(window: DiffRequest): List<AnAction> = window.getUserData(DiffUserDataKeys.CONTEXT_ACTIONS).orEmpty()
+    private fun label(action: AnAction) = action.templatePresentation.text
+    private fun labels(window: DiffRequest) = toolbar(window).map(::label)
+    private fun action(window: DiffRequest, key: String) = toolbar(window).single { label(it) == Messages.text(key) }
+
+    /** What the toolbar does at each of its updates. */
+    private fun enabled(action: AnAction): Boolean = TestActionEvent.createTestEvent(action).let { event ->
+        action.update(event)
+        event.presentation.isEnabled && event.presentation.isVisible
+    }
+
+    private fun press(action: AnAction) = action.actionPerformed(TestActionEvent.createTestEvent(action))
+
+    private val both get() = listOf(Messages.text("accept"), Messages.text("decline"))
+    private fun answer(decision: String) = mapOf("id" to 7L, "result" to mapOf("decision" to decision))
+
+    @Test fun acceptInAWindowThatShowsTheWholeRequestSendsOneAnswer() = inTheIde {
+        server(changes("a.txt"), asks())
+        val window = open().single()
+        assertEquals(both, labels(window))
+        val accept = action(window, "accept")
+        assertTrue(enabled(accept))
+        press(accept)
+        press(accept)
+        press(action(window, "decline"))
+        assertFalse(enabled(accept))
+        waitFor("the answer") { sent().isNotEmpty() }
+        // Whatever the presses after the first sent comes before this one.
+        server(changes("a.txt"), asks() + ("id" to 8))
+        press(action(open().single(), "decline"))
+        waitFor("the last answer") { sent().any { Json.stringify(it["id"]) == "8" } }
+        assertEquals(Json.stringify(listOf(answer("accept"), answer("decline") + ("id" to 8L))), Json.stringify(sent()))
+    }
+
+    @Test fun aWindowThatDoesNotShowTheWholeRequestHasNoAccept() = inTheIde {
+        for ((name, messages) in listOf(
+            "two files" to arrayOf(changes("a.txt", "b.txt"), asks()),
+            "a reason" to arrayOf(changes("a.txt"), asks("reason" to "to save")),
+            "an answer that is not offered" to arrayOf(changes("a.txt"), asks("availableDecisions" to listOf("decline"))),
+        )) {
+            server(*messages)
+            for (window in open()) {
+                assertEquals(listOf(Messages.text("decline")), labels(window), name)
+                assertTrue(enabled(action(window, "decline")), name)
+            }
+        }
+        assertEquals(emptyList(), sent())
+        press(action(open().single(), "decline"))
+        waitFor("the answer") { sent().isNotEmpty() }
+        assertEquals(Json.stringify(listOf(answer("decline"))), Json.stringify(sent()))
+    }
+
+    @Test fun acceptGoesOffInAWindowWhoseRequestChanged() = inTheIde {
+        for ((name, news) in listOf(
+            "another change list" to changes("a.txt", "b.txt"),
+            "the same request again" to asks(),
+            "a request that cannot be read" to (asks() + ("params" to emptyMap<String, Any?>())),
+            "resolved by the server" to mapOf("method" to "serverRequest/resolved", "params" to mapOf("requestId" to 7)),
+        )) {
+            server(changes("a.txt"), asks())
+            val window = open().single()
+            val accept = action(window, "accept")
+            assertTrue(enabled(accept), name)
+            server(news)
+            assertFalse(enabled(accept), name)
+            press(accept)
+            press(action(window, "decline"))
+        }
+        server(changes("a.txt"), asks() + ("id" to 8))
+        press(action(open().single(), "decline"))
+        waitFor("the last answer") { sent().isNotEmpty() }
+        assertEquals(Json.stringify(listOf(answer("decline") + ("id" to 8L))), Json.stringify(sent()))
+    }
+
+    @Test fun aWindowOfAnAppliedChangeHasNoButtons() = inTheIde {
+        File(project.basePath!!, "a.txt").writeText("a\nB\n")
+        val started = changes("a.txt")
+        val item = Json.asObject(Json.asObject(started["params"])!!["item"])!! + ("status" to "completed")
+        server(started + mapOf("method" to "item/completed", "params" to ids + ("item" to item)))
+        assertEquals(emptyList(), labels(open().single()))
+    }
+}

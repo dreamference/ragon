@@ -51,7 +51,7 @@ class ApprovalScopeTest {
             else c.answerFileChange(card, "accept")
     }
 
-    private fun shown(card: PendingApproval) = ApprovalText.cardLines(card).joinToString("\n")
+    private fun shown(card: PendingApproval) = cardLines(card).joinToString("\n")
 
     private val profile = mapOf(
         "network" to mapOf("enabled" to true),
@@ -134,10 +134,10 @@ class ApprovalScopeTest {
         val card = Rig().ask(command, mapOf("additionalPermissions" to profile))
         assertEquals(
             listOf(
-                "Ragon wants to run ls", "Network access: on, to any host", "May read: /seen/read",
-                "May write: /seen/write\n/tmp", "May not open: /seen/**/*.env (pattern)", "Patterns reach: 37 folders deep",
+                "Ragon requests command approval", "\u27e6ls\u27e7", "Network access: on, to any host", "May read: /seen/read",
+                "May write: /seen/write", "/tmp", "May not open: /seen/**/*.env (pattern)", "Patterns reach: 37 folders deep",
             ),
-            ApprovalText.cardLines(card),
+            cardLines(card),
         )
         assertEquals(emptyList(), card.scope.unshown)
     }
@@ -161,14 +161,14 @@ class ApprovalScopeTest {
         val card = Rig().ask(command, mapOf("additionalPermissions" to mapOf("fileSystem" to mapOf("entries" to listOf(
             mapOf("path" to mapOf("type" to "new_kind", "at" to "x".repeat(2000)), "access" to "write"),
         )))))
-        val line = ApprovalText.cardLines(card).single { it.startsWith("Other field additionalPermissions.fileSystem.entries: ") }
+        val line = cardLines(card).single { it.startsWith("Other field additionalPermissions.fileSystem.entries: ") }
         assertTrue(line.endsWith("… (cut)") && line.length < 600, line)
         assertTrue(card.acceptDisabled)
     }
 
     @Test fun unseenCharactersAreWrittenOut() {
         val card = Rig().ask(command, mapOf("command" to "ls\u202e", "cwd" to "/a\nReason: fine"))
-        assertEquals(listOf("Ragon wants to run ls\\u{202e}", "Working directory: /a\\nReason: fine"), ApprovalText.cardLines(card))
+        assertEquals(listOf("Ragon requests command approval", "\u27e6ls\\u{202e}\u27e7", "Working directory: /a\\nReason: fine"), cardLines(card))
     }
 
     @Test fun aRequestThatDoesNotSayWhatWouldRunIsNotAccepted() {

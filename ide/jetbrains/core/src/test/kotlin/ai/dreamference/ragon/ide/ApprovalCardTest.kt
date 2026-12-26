@@ -1,7 +1,6 @@
 package ai.dreamference.ragon.ide
 
 import java.awt.BorderLayout
-import java.awt.Container
 import java.awt.Dimension
 import javax.swing.JComponent
 import javax.swing.JPanel
@@ -45,11 +44,6 @@ class ApprovalCardTest {
         command = (1..lines).joinToString("\n") { "line $it" }, cwd = "/work/p",
     )
 
-    private fun lay(c: Container) {
-        c.doLayout()
-        c.components.forEach { if (it is Container) lay(it) }
-    }
-
     /** The tool window around the pane: the status line above, the composer below. */
     private fun window(width: Int, height: Int, cards: List<JComponent>): ApprovalsPane {
         val pane = ApprovalsPane(JScrollPane(JTextArea()))
@@ -79,7 +73,7 @@ class ApprovalCardTest {
         val shown = rig.coordinator.pendingFileApprovals().single()
         val answers = ArrayList<AnswerResult>()
         val card = ApprovalCard(shown) { answers.add(rig.coordinator.answerFileChange(shown, it)) }
-        assertEquals(ApprovalText.saveOrRevertFirst("f.txt"), ApprovalText.cardLines(shown).first())
+        assertEquals(ApprovalText.saveOrRevertFirst("f.txt"), cardLines(shown).first())
 
         card.accept.doClick()
         assertEquals("dirtyBuffer", (answers.single() as AnswerResult.Lost).reason)
@@ -116,18 +110,27 @@ class ApprovalCardTest {
         assertInView("the scroll hint", card.more)
     }
 
-    @Test fun aLongCommandOpensAtItsStartAndScrollsToItsEnd() = onEdt {
-        val card = ApprovalCard(command(60)) { }
-        window(420, 900, listOf(card))
-        assertInView("the scroll hint", card.more)
-        assertEquals(0, card.scroll.viewport.viewPosition.y)
-        val text = card.scroll.viewport.view as JTextArea
-        assertEquals(0, text.caretPosition)   // a window on a display scrolls to the caret
-        assertTrue(text.text.contains("line 60\nWorking directory: /work/p"))
-        val bar = card.scroll.verticalScrollBar
-        assertTrue(bar.isVisible)
-        bar.value = bar.maximum
-        assertEquals(text.height, card.scroll.viewport.viewPosition.y + card.scroll.viewport.height)
+    @Test fun aLongCommandOpensAtItsStartAndScrollsToItsEnd() {
+        lateinit var card: ApprovalCard
+        onEdt {
+            card = ApprovalCard(command(60)) { }
+            window(420, 900, listOf(card))
+        }
+        // A new text asks for its caret to be seen only after it was made: let that run.
+        onEdt {
+            assertInView("the scroll hint", card.more)
+            assertEquals(0, card.scroll.viewport.viewPosition.y)
+            assertTrue(areasOf(card).all { it.caretPosition == 0 })
+            // Nor does a text further down move the card when nobody is in it.
+            areasOf(card).last().scrollRectToVisible(java.awt.Rectangle(0, 0, 1, 1))
+            assertEquals(0, card.scroll.viewport.viewPosition.y)
+            assertTrue(textOf(card).contains("line 60\nWorking directory: /work/p"))
+            val bar = card.scroll.verticalScrollBar
+            assertTrue(bar.isVisible)
+            bar.value = bar.maximum
+            assertEquals(card.scroll.viewport.view.height, card.scroll.viewport.viewPosition.y + card.scroll.viewport.height)
+            assertInView("the last line", areasOf(card).last())
+        }
     }
 
     @Test fun aShortCommandIsShownWhole() = onEdt {
