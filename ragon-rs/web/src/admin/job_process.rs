@@ -222,10 +222,28 @@ impl Held {
         State::Since(u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
     }
 
-    /// Ends the process and those it started.
+    /// Ends the process and, where taskkill may, those it started. In a session over the network
+    /// without administrator rights taskkill refuses every process, also one this account may end.
     pub(super) fn end(&self) -> Result<(), &'static str> {
         self.taskkill(&["/T", "/F"]);
+        self.terminate();
         Ok(())
+    }
+
+    /// Ends the process itself, without taskkill. The open handle keeps the number its own, so the
+    /// second handle, with the right to end it, is of the same process.
+    fn terminate(&self) -> bool {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+        // SAFETY: a handle the first call returns is new and closed with `handle`.
+        unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE, 0, self.pid);
+            if handle == 0 {
+                return false;
+            }
+            let handle = OwnedHandle::from_raw_handle(handle as _);
+            TerminateProcess(handle.as_raw_handle() as _, 1) != 0
+        }
     }
 
     fn taskkill(&self, how: &[&str]) -> bool {
@@ -320,6 +338,18 @@ pub(super) mod tests {
         let _ = held.end();
         assert!(next.alive(), "a process that only has the number was ended");
         assert!(held.ended_within(Duration::ZERO));
+    }
+
+    /// Where taskkill refuses (a session over the network without administrator rights), this
+    /// alone ends the job.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_process_ends_without_taskkill() {
+        let mut process = Running::start(false);
+        let held = Held::open(process.0.id()).ok().unwrap();
+        assert!(held.terminate(), "{}", std::io::Error::last_os_error());
+        assert!(held.ended_within(WAIT));
+        assert!(!process.alive());
     }
 
     /// Windows keeps the number for the held process, also once it has ended.
