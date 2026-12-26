@@ -371,3 +371,50 @@ test("SIGTERM quits the app while a read of the user's folders hangs", async () 
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });
+
+/** The app window on Ask, up and past its agent's start, with the message box holding the keys. */
+async function windowForKeys(prefix: string) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const app = await launch({
+    args: [main],
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: standIn(home) },
+  });
+  const page = await app.firstWindow();
+  await expect(page.getByPlaceholder("Ask anything…")).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => runs(home).some((args) => args.includes("app-server")), { timeout: 30_000 }).toBe(true);
+  await page.getByPlaceholder("Ask anything…").click();
+  return { home, app, page };
+}
+
+test("F11 makes the real window full screen, and the next press leaves it (#3073)", async () => {
+  const { home, app, page } = await windowForKeys("ragon-app-e2e-f11-");
+  const fullScreen = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen());
+  try {
+    expect(await fullScreen()).toBe(false);
+    await page.keyboard.press("F11");
+    await expect.poll(fullScreen).toBe(true);
+    await page.keyboard.press("F11");
+    await expect.poll(fullScreen).toBe(false);
+  } finally {
+    await closeApp(app);
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("the quit key ends the app's process (#3077)", async () => {
+  const { home, app, page } = await windowForKeys("ragon-app-e2e-quit-");
+  const child = app.process();
+  try {
+    // A quit within a second of the agent's start never ends under Playwright (see apps.ts).
+    await page.waitForTimeout(3_000);
+    expect(child.exitCode).toBeNull();
+    // The app can be gone before Playwright hears the key go up.
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+q" : "Control+q").catch((error: Error) => {
+      if (!/has been closed/.test(error.message)) throw error;
+    });
+    await expect.poll(() => child.exitCode !== null || child.signalCode !== null, { timeout: 15_000 }).toBe(true);
+  } finally {
+    await closeApp(app);
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
