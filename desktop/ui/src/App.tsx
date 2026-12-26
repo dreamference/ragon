@@ -17,6 +17,7 @@ import { mayLackLocalNetwork, modelWait, needsNodeChoice, otherNodeChoices, pick
 import { copyText } from "./clipboard";
 import { NO_CLOUD_TASKS, StartRow, withOlderTasks, type CloudTaskList, type StartNode } from "./StartRow";
 import { TitleRow } from "./TitleRow";
+import { ACCOUNT_HIDDEN, AccountKnown, Kept, outOfSight } from "./Kept";
 import { Composer, PermissionPicker, permissionText, type ComposerAttachment } from "./ComposerView";
 import { advisorLine } from "./advisor";
 import { PromptHistory, browserMentioned, browserState, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, hasEffortLevels, isLongPaste, isServed, keyAnswer, mentionPath, modelFallbackLine, parseShell, parseSlash, pasteLabel, rememberModel, servedModels, turnErrorText, turnModel, userTexts, type SlashCommand } from "./composer";
@@ -272,6 +273,8 @@ interface Info {
 
 let nextPendingId = 1;
 const NO_FILES: PendingFile[] = [];
+/** What the arrow keys bring back while it is not known who is signed in: nothing. */
+const NOT_RECALLED = new PromptHistory();
 /** A chat keeps the project it was chosen for, or is not started: one that is gone is not left silently (#3795). */
 const PROJECT_GONE = "The project chosen for this chat is not there any more. Choose a folder or a project for this chat first.";
 /** What to do with a message whose own place is missing. */
@@ -365,6 +368,24 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** Whose the words and files are that this window keeps, and what a change of that does (`accountIs`). */
   const keeping = useMemo(() => new Keeping(), []);
   const [tenure, setTenure] = useState(keeping.now);
+  /** Whether it is known who is signed in (`keeping.sure`, as drawn). While it is not, what is kept is out of sight (Kept.tsx). */
+  const [known, setKnown] = useState(true);
+  /** Where the user was typing when it went out of sight. */
+  const typingAt = useRef<{ field: HTMLInputElement | HTMLTextAreaElement; from: number | null; to: number | null } | null>(null);
+  const showKept = useCallback((sure: boolean) => {
+    const field = document.activeElement;
+    if (!sure && (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)) typingAt.current = { field, from: field.selectionStart, to: field.selectionEnd };
+    setKnown(sure);
+  }, []);
+  useLayoutEffect(() => {
+    if (!known) return;
+    const at = typingAt.current;
+    typingAt.current = null;
+    // Not when it was thrown away, or the user went on elsewhere.
+    if (!at?.field.isConnected || (document.activeElement && document.activeElement !== document.body)) return;
+    at.field.focus();
+    if (at.from !== null) at.field.setSelectionRange(at.from, at.to);
+  }, [known]);
   const accountIsRef = useRef<(key: string | null) => void>(() => {});
   const readAccount = useCallback(async (refresh = false) => {
     const seq = ++accountRead.current;
@@ -389,8 +410,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** Reads the account after a sign-in or a sign-out, here or anywhere else: what is on its way waits for the answer. */
   const accountChanged = useCallback((refresh = false) => {
     keeping.changing();
+    showKept(false);
     return readAccount(refresh);
-  }, [keeping, readAccount]);
+  }, [keeping, readAccount, showKept]);
   const accountChangedRef = useRef(accountChanged);
   accountChangedRef.current = accountChanged;
   useEffect(() => {
@@ -499,7 +521,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [activeCloudTask, applyCloudTask] = useState<bridge.CloudTaskSnapshot | null>(null);
   // It is in the composer or in the list, never in both and never in neither: whatever else is put in front, it is listed again.
   const openedMessage = opened && !state.selected && !(view === "work" && activeCloudTask) && opened.turn === windowNext.turn
-    ? unsent.find((message) => message.id === opened.id && keeping.whose(message.tenure) === "here" && message.view === view && missingFor(message) === null) ?? null : null;
+    ? unsent.find((message) => message.id === opened.id && message.tenure === tenure && message.view === view && missingFor(message) === null) ?? null : null;
   const left = opened !== null && openedMessage === null;
   // And it stays there: it does not come back by itself, over what is written by then.
   useEffect(() => { if (left) setOpened(null); }, [left]);
@@ -512,7 +534,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** The draft of the chat `threadId`, or of a new one in `where`: the present account's, unless a message brings its own. */
   const keyOf = (where: View, threadId: string | null, of = keeping.now) => draftKeyOf(where, threadId, of);
   const draftKey = openedMessage ? unsentKeyOf(openedMessage.id, openedMessage.tenure) : keyOf(view, state.selected, tenure);
-  const draft = drafts[draftKey] ?? "";
+  const draft = known ? drafts[draftKey] ?? "" : "";
   const draftKeyRef = useRef(draftKey);
   draftKeyRef.current = draftKey;
   /** The same without waiting for a render, as `attachedRef` below. */
@@ -523,7 +545,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     draftsRef.current = withDraft(draftsRef.current, key, value);
     setDrafts(draftsRef.current);
   }, [keeping]);
-  const setDraft = useCallback((value: string | ((current: string) => string)) => setDraftFor(draftKeyRef.current, value), [setDraftFor]);
+  const setDraft = useCallback((value: string | ((current: string) => string)) => {
+    // Nothing takes the place of words that are out of sight; what is added to them is.
+    if (keeping.sure || typeof value === "function") setDraftFor(draftKeyRef.current, value);
+  }, [keeping, setDraftFor]);
   const [search, setSearch] = useState("");
   const [found, setFound] = useState<{ thread: Thread; snippet: string }[] | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
@@ -531,7 +556,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [attachedTo, showAttached] = useState<Record<string, PendingFile[]>>({});
   /** The same without waiting for a render: a second Send at once finds the files gone with the first. */
   const attachedRef = useRef(attachedTo);
-  const pending = attachedTo[draftKey] ?? NO_FILES;
+  const pending = known ? attachedTo[draftKey] ?? NO_FILES : NO_FILES;
   const setFilesFor = useCallback((key: string, change: (list: PendingFile[]) => PendingFile[]) => {
     if (keeping.whoseKey(key) === "gone") return;
     attachedRef.current = { ...attachedRef.current, [key]: change(attachedRef.current[key] ?? NO_FILES) };
@@ -843,7 +868,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   promptHistoryRef.current = promptHistory;
   /** Keeps a message that was sent for the arrow keys, which bring it back in every chat: none of an incognito question. */
   const recallLater = (words: string, of: number, asked: Thread | null = null) => {
-    if (keeping.whose(of) === "here" && !asked?.ephemeral) promptHistoryRef.current.push(words);
+    // Its own account's, also when that is not known at this moment: the composer that recalls is out of sight then.
+    if (of === keeping.now && !asked?.ephemeral) promptHistoryRef.current.push(words);
   };
   const fileInput = useRef<HTMLInputElement>(null);
   // Dictation (specs/DREAMFERENCE_RAGON_ASK.md §7): only where the page may record at all.
@@ -1965,6 +1991,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const sentFrom = (key: string, written: string) => setDraftFor(key, (current) => (current === written ? "" : current));
   /** A message that was not sent goes back into the draft `key`, before what was typed there since. */
   const giveBack = (key: string, message: string) => setDraftFor(key, (current) => (current.trim() && current.trim() !== message ? `${message}\n\n${current}` : message));
+  /** A link's words take the place of the new chat's; while what it holds is out of sight, they come after it. */
+  const fromLink = (where: View, prompt: string) => setDraftFor(keyOf(where, null), (current) => (keeping.sure || !current.trim() ? prompt : `${current}\n\n${prompt}`));
   /** The files of draft `key`, for the message being sent from it: they are that message's from now on (#3795). */
   const takeFiles = (key: string): PendingFile[] => {
     const files = attachedRef.current[key] ?? NO_FILES;
@@ -1979,7 +2007,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const stillTheirs = async (of: number, to: Thread | null = null): Promise<void> => {
     await keeping.settled();
     const whose = keeping.whose(of, to?.id);
-    if (whose !== "here") throw new Error(whose === "away" ? ACCOUNT_LEFT : goneWith(of));
+    if (whose !== "here") throw new Error(whose === "gone" ? goneWith(of) : keeping.sure ? ACCOUNT_LEFT : ACCOUNT_UNKNOWN);
   };
   /** Why a message belongs to nobody any more. */
   const goneWith = (of: number) => (keeping.whose(of) === "gone" ? ACCOUNT_CHANGED : INCOGNITO_LEFT);
@@ -2084,7 +2112,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     setUnsent((list) => list.filter((entry) => entry.id !== message.id));
   };
   /** What the list shows: not the one in the composer, and none whose words and files were sent or taken out. */
-  const listedUnsent = unsent.filter((message) => message.id !== openedMessage?.id && keeping.whose(message.tenure) === "here"
+  const listedUnsent = unsent.filter((message) => known && message.id !== openedMessage?.id && keeping.whose(message.tenure) === "here"
     && (drafts[unsentKeyOf(message.id, message.tenure)]?.trim() || attachedTo[unsentKeyOf(message.id, message.tenure)]?.length));
 
   const sendWork = async (message: string, mode: "default" | "steer" | "queue") => {
@@ -2270,7 +2298,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** Why nothing may be sent from what is on screen yet, or null: the new chat's place is not known (#3795, #3874). It is asked of
    * the state itself and of what is on screen, so an answer that came a moment ago does not let a message go to the place before it. */
   const heldBecause = () => {
-    if (openedMessage && !keeping.sure) return ACCOUNT_UNKNOWN;
+    if (!keeping.sure) return ACCOUNT_UNKNOWN;
     // An opened message is only in the composer while its own place is there.
     if (selected || openedMessage) return null;
     const held = view === "work" ? destination.current.held ?? next.held : null;
@@ -2282,7 +2310,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (sending) return;
     const slash = parseSlash(message);
     // `/chat` and `/project` choose another place, which is what a message that is held needs.
-    const held = slash?.command.name === "chat" || slash?.command.name === "project" ? null : heldBecause();
+    const held = keeping.sure && (slash?.command.name === "chat" || slash?.command.name === "project") ? null : heldBecause();
     if (held) return notice(held);
     if (slash) {
       setDraft("");
@@ -2830,6 +2858,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   accountIsRef.current = (key) => {
     const before = keeping.now;
     keeping.read(key);
+    showKept(keeping.sure);
     if (keeping.now === before) return;
     setTenure(keeping.now);
     if (dropGone()) notice(ACCOUNT_CHANGED);
@@ -2865,8 +2894,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const open = sideRef.current;
     if (!open) return false;
     const words = open.asked ? text : firstMessage(text, open.title, open.recap);
+    const of = keeping.now;
     setSide({ ...open, asked: true });
     try {
+      await stillTheirs(of);
       await sendMessage(client, { threadId: open.id, activeTurnId: stateRef.current.threads[open.id]?.activeTurnId ?? null, input: turnInput(words, []), followUp: prefs.followUp });
       return true;
     } catch (error) {
@@ -2945,7 +2976,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       // The new question's own draft: `setDraft` would still write the one shown before `showView`.
       else if (target.prompt) {
         setOpened(null);
-        setDraftFor(keyOf("ask", null), target.prompt);
+        fromLink("ask", target.prompt);
       }
       return;
     }
@@ -2981,7 +3012,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     showView(front, "work");
     if (target.prompt) {
       setOpened(null);
-      setDraftFor(keyOf("work", null), target.prompt);
+      fromLink("work", target.prompt);
     }
     // A link's folder only when it is an absolute folder that exists; a remote names the open project it belongs to. Either one is
     // where the next chat starts, not a named project that was chosen. Until it is found nothing is sent from the new chat, and
@@ -3389,7 +3420,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** Enter or Esc on the first open approval of the shown thread. */
   const answerByKey = (key: "approve" | "decline") => {
     const request = threadRequests[0];
-    if (!request || !composerHere) return false;
+    // Nor one that is out of sight: whoever was typing there still types.
+    if (!request || !composerHere || !known) return false;
     const result = keyAnswer(request.method, key, request.params as Record<string, unknown>);
     if (!result) return false;
     answer(request, result);
@@ -3690,13 +3722,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     sshProjectOpen ||
     editingEnv;
   const closeEscapeLayers = () => {
+    // What has words in it that are out of sight stays: they would go with it.
+    if (known) {
+      setScheduledOpen(false);
+      setSettingsOpen(false);
+    }
     setFileSearch(null);
     setBoardOpen(false);
     setActivityOpen(false);
-    setScheduledOpen(false);
     setExtensions(null);
     setPicker("closed");
-    setSettingsOpen(false);
     setMenuOpen(false);
     setFindOpen(false);
     setRowMenu(null);
@@ -3704,16 +3739,18 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
   const closeDialogLayers = () => {
     closeEscapeLayers();
+    if (known) {
+      setSyncedOpen(false);
+      setProjectDialog(null);
+      setSshProjectOpen(false);
+    }
     setScheduledRun(null);
     setPluginFocus(null);
     setContinuing(null);
     setLinkAsked(null);
-    setSyncedOpen(false);
     setAskFilesOpen(false);
     setPathMenu(null);
     setExporting(null);
-    setProjectDialog(null);
-    setSshProjectOpen(false);
     setEditingEnv(false);
   };
   const activeBackTarget = backTarget({
@@ -4205,6 +4242,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const signOutNow = () => {
     setSigningOut(true);
     keeping.changing();
+    showKept(false);
     void bridge.account.signOut().then((done) => { if (!done.ok && done.message) notice(new Error(done.message)); })
       .catch(notice).finally(() => { setSigningOut(false); void accountChanged(); });
   };
@@ -4246,6 +4284,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   );
 
   return (
+    <AccountKnown.Provider value={known}>
     <DesktopLanguage.Provider value={language.locale}>
     {titleRow ? (
       <TitleRow mac={macKeys()} onMenu={(name, x, y) => void bridge.appMenu(name, x, y).catch(notice)} onMaximize={() => void bridge.windowControl("maximize").catch(() => {})}>
@@ -4644,7 +4683,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               }}
             />
           ) : null}
-          {selected ? selected.turns.map((turn, index) => (
+          {!known && incognitoShown ? null : selected ? selected.turns.map((turn, index) => (
             <Turn key={turn.id} turn={turn} last={index === selected.turns.length - 1} commandOutput={plainWork && detailsOpen ? "running" : prefs.commandOutput} plain={plainWork && !detailsOpen}
               onFork={selected.thread.ephemeral ? null : (where) => void forkFrom(turn, where)}
               onRevert={() => void revertTurn(turn).catch(notice)}
@@ -4694,7 +4733,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           const plain = desk.approvals && deskRoot && !phoneRepo ? plainApproval(request.method, request.params, deskRoot, selected ? fileChangePaths(selected.turns, request.params) : [], airgap?.level === "on", { undoCovered: false, offerDeny: prefs.shellApprovalDeny }) : null;
           return (
             // Mirrored read-only while another window holds the thread's composer: that window answers.
-            <div key={`${tenure}/${JSON.stringify(request.id)}`} className={composerHere ? "approval-host" : "approval-host mirrored"} inert={!composerHere}>
+            <div key={`${tenure}/${JSON.stringify(request.id)}`} className={composerHere ? "approval-host" : "approval-host mirrored"} inert={!composerHere} {...(known ? {} : outOfSight)}>
               {plain ? <DeskApprovalCard view={plain} onAnswer={(decision) => answer(request, { decision })} /> : (
                 <Approval
                   request={request}
@@ -4756,8 +4795,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           );
         })()}
         {selected ? (
-          <GoalRow key={`${tenure}/${selected.thread.id}`} goal={state.goals[selected.thread.id] ?? null} editing={goalEditing} setEditing={setGoalEditing}
-            onSet={(objective) => setGoal({ objective, status: "active" })} onStatus={(status) => setGoal({ status })} onClear={clearGoal} />
+          <Kept key={`${tenure}/${selected.thread.id}`}><GoalRow goal={state.goals[selected.thread.id] ?? null} editing={goalEditing} setEditing={setGoalEditing}
+            onSet={(objective) => setGoal({ objective, status: "active" })} onStatus={(status) => setGoal({ status })} onClear={clearGoal} /></Kept>
         ) : null}
         {view === "work" && browserCard ? (
           <BrowserFirstRunCard note={browserCard} onDismiss={() => updatePrefs({ browserFirstRunSeen: withSeen(prefs.browserFirstRunSeen, browserCard.key) })} />
@@ -4809,6 +4848,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               onUseHere={!selected && view === message.view && !(view === "work" && activeCloudTask) ? () => useHere(message) : null} />)}
           </div>
         ) : null}
+        {known ? null : (
+          <div className="composer-mirror" role="status">
+            <span>{ACCOUNT_HIDDEN}</span>
+            <span className="spacer" />
+            <button className="link-button" onClick={() => void readAccount(true)}>Try again</button>
+          </div>
+        )}
         {canCompose && !composerHere && selected ? (
           // Another window holds this thread's composer (several windows, §13): this one follows the thread read-only.
           <div className="composer-mirror" role="status">
@@ -4818,15 +4864,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <button className="primary" onClick={() => void bridge.windows.take(selected.thread.id).then(setWindowsState).catch(notice)}>Use the composer here</button>
           </div>
         ) : canCompose && !(view === "work" && !selected && activeCloudTask) ? (
-          <Composer key={tenure}
+          <Composer key={tenure} away={!known}
             draft={draft} setDraft={setDraft} placeholder={placeholder}
-            prediction={selected && !selected.activeTurnId ? suggestions[selected.thread.id]?.[0] ?? null : null}
+            prediction={known && selected && !selected.activeTurnId ? suggestions[selected.thread.id]?.[0] ?? null : null}
             running={Boolean(selected?.activeTurnId)} sending={sending}
             enterBehaviour={prefs.enterBehaviour} followUp={prefs.followUp}
             root={view === "work" ? composeRoot : null}
             browser={view === "work" && browserComposer !== null ? browserState(browserNote !== null, browserSwitchable, selected?.thread.id ?? null, browserChats, sendsAsAsk) : null}
             context={{ view, hasThread: selected !== null }} contextCount={contextCount}
-            history={promptHistory} threadTexts={userTexts(selected)}
+            history={known ? promptHistory : NOT_RECALLED} threadTexts={known ? userTexts(selected) : []}
             attachments={attachments} onRemoveAttachment={removeFile}
             queue={queue}
             onSteerQueued={(item) => selected && steerQueued(client, selected.thread.id, selected.activeTurnId, item).then(() => refreshQueue(selected.thread.id)).catch(notice)}
@@ -4942,20 +4988,20 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           render={(tab) => tab.kind === "terminal" ? (
             <TerminalView hub={hub} processId={tab.processId} visible={paneActive?.key === tab.key} focus={front?.id === tab.processId ? front.tick : 0} />
           ) : tab.kind === "prs" ? (
-            <PullRequestsTab key={tenure} root={composeRoot} thread={selected?.thread.id ?? null} notice={notice} airgapOn={airgap?.level === "on"} draftDefault={prefs.draftPullRequests}
+            <Kept key={tenure}><PullRequestsTab root={composeRoot} thread={selected?.thread.id ?? null} notice={notice} airgapOn={airgap?.level === "on"} draftDefault={prefs.draftPullRequests}
               describe={(root, title, diff) => pullRequestDescription(client, listen, root, chosenModel ?? servedModel, diff, title, prefs.pullRequestPrompt ?? undefined)}
-              onCompose={(text) => setDraft((draft) => (draft.trim() ? `${draft.trimEnd()}\n\n${text}` : text))} />
+              onCompose={(text) => setDraft((draft) => (draft.trim() ? `${draft.trimEnd()}\n\n${text}` : text))} /></Kept>
           ) : tab.kind === "preview" ? (
-            <PreviewTab key={tenure} id={tab.id} url={tab.url} thread={selected?.thread.id ?? null} cwd={composeRoot} devTools={prefs.previewDevTools}
-              visible={tabsShown && tab.key === paneActive?.key && !overlayOpen}
+            <Kept key={tenure}><PreviewTab id={tab.id} url={tab.url} thread={selected?.thread.id ?? null} cwd={composeRoot} devTools={prefs.previewDevTools}
+              visible={known && tabsShown && tab.key === paneActive?.key && !overlayOpen}
               layoutKey={`${prefs.layout}|${prefs.sidebarHidden}|${prefs.fontScale}|${treeShown}|${prefs.bottomPanel}|${tabs.length}`}
               onTitle={(title, url) => setTabs((list) => list.map((entry) => (entry.key === tab.key && entry.kind === "preview" ? { ...entry, title, url: url || entry.url } : entry)))}
               onAlways={(site, choice) => updatePrefs({ previewSites: { ...prefsRef.current.previewSites, [site]: choice } })}
               onComment={(text) => setDraft((draft) => (draft.trim() ? `${draft.trimEnd()}\n\n${text}` : text))}
               onShortcut={(action) => commands[action === "closeTab" ? "closeTab" : action === "previewOpen" ? "previewOpen" : ""]?.()}
-              notice={notice} />
+              notice={notice} /></Kept>
           ) : tab.kind === "review" ? (
-            <ReviewPane key={tenure}
+            <Kept key={tenure}><ReviewPane
               cwd={composeRoot} threadId={selected?.thread.id ?? null}
               turnDiff={lastTurnDiff(selected)} findings={reviewFindings}
               airgapOn={airgap?.level === "on"}
@@ -4970,7 +5016,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               forcePushDefault={prefs.forcePush}
               notice={notice}
               onOpenFile={openFile}
-            />
+            /></Kept>
           ) : (
             artifactKind(tab.path) && !tab.line ? (
               <ArtifactView path={tab.path} line={tab.line} root={composeRoot} client={client} listen={listen} editor={prefs.editor} notice={notice}
@@ -5016,7 +5062,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           ) : /Linux/.test(navigator.userAgent) ? null : <SavedAutomationsNote />}
           openRun={scheduledRun} onQueued={(said) => { if (selected && view === "work") updatePrefs({ nightThreads: tieTask(prefsRef.current.nightThreads, said, selected.thread.id) }); }} />
       ) : null}
-      {syncedOpen && synced.status ? <SyncedView key={tenure} status={synced.status} onClose={() => setSyncedOpen(false)} onChanged={synced.refresh} notice={notice} /> : null}
+      {syncedOpen && synced.status ? <Kept key={tenure}><SyncedView status={synced.status} onClose={() => setSyncedOpen(false)} onChanged={synced.refresh} notice={notice} /></Kept> : null}
       {askFilesOpen ? (
         <AskFiles client={client} questions={Object.values(state.threads).map((entry) => entry.thread).filter((thread) => isAskThread(thread, askRoot))} titleOf={askTitle}
           onClose={() => setAskFilesOpen(false)}
@@ -5046,9 +5092,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           onAction={(action) => void pathAction(action, pathMenu.path)} />
       ) : null}
       {exporting ? <ExportDialog client={client} thread={exporting.thread} title={exporting.title} home={exporting.home} notice={notice} onClose={() => setExporting(null)} /> : null}
-      {sshProjectOpen ? <SshProjectDialog key={tenure} onClose={() => setSshProjectOpen(false)} /> : null}
+      {sshProjectOpen ? <Kept key={tenure}><SshProjectDialog onClose={() => setSshProjectOpen(false)} /></Kept> : null}
       {projectDialog ? (
-        <ProjectDialog key={tenure} client={client} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}
+        <Kept key={tenure}><ProjectDialog client={client} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}
           onKnowledgeChange={() => setKnowledgeChanges((count) => count + 1)}
           onSaved={(saved) => void projectSaved(projectDialog, saved)}
           onCreate={() => {
@@ -5064,7 +5110,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               if (front.holds()) newChatFor(front, saved, "work");
               else destination.chooseBehind(turn, placeOf(saved, "work"));
             };
-          }} />
+          }} /></Kept>
       ) : null}
       {searchOpen ? (
         <SearchPalette
@@ -5127,6 +5173,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       ) : null}
     </div>
     </DesktopLanguage.Provider>
+    </AccountKnown.Provider>
   );
 }
 

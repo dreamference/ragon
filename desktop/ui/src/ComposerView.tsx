@@ -12,6 +12,7 @@ import {
   BROWSER_MENTION, activeTrigger, applyCompletion, browserChipText, browserCompletion, browserMentioned, type BrowserUse, effortChoices, effortWord, hasEffortLevels, enterSends, modelChipLabel, modelChipParts, type EnterBehaviour, matchCommands, matchSkills, mentionPath, modelEntries, slashSkills,
   THIRD_PARTY_ADAPTER_WARNING, type CommandContext, type ModelEntry, type PromptHistory, type SlashCommand, type Trigger,
 } from "./composer";
+import { outOfSight } from "./Kept";
 import { Icon, type IconName } from "./icons";
 import { acceptsPrediction } from "./suggestions";
 import { keyAction, keyLabel, matches, shortcutLabel } from "./keymap";
@@ -106,6 +107,8 @@ export interface ComposerProps {
   /** Plan mode for the next turn; null when the server offers none. */
   plan: boolean | null;
   onTogglePlan: () => void;
+  /** It is not known who is signed in: out of sight, and what is being written in it goes on after that (Kept.tsx). */
+  away?: boolean;
 }
 
 const DOUBLE_ESCAPE_MS = 600;
@@ -294,7 +297,7 @@ export function Composer(props: ComposerProps) {
   const voice = !props.sending && !draft.trim() && props.attachments.length === 0 ? props.onVoice ?? null : null;
 
   return (
-    <footer className="composer">
+    <footer className="composer" {...(props.away ? outOfSight : {})}>
       {props.queue.length > 0 ? (
         <div className="queue" aria-label={desktopText("queuedFollowUps")}>
           {props.queue.map((item, index) => (
@@ -314,7 +317,7 @@ export function Composer(props: ComposerProps) {
                       setEditingQueued(null);
                     }
                   }}
-                  onBlur={() => setEditingQueued(null)} />
+                  onBlur={() => { if (!props.away) setEditingQueued(null); }} />
               ) : (
                 <span className="queued-text">{queuedText(item)}</span>
               )}

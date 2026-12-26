@@ -13,7 +13,11 @@ export const unsentKeyOf = (id: number, tenure = FIRST): string => `${tenure}/un
 /** The first tenure of a window: whoever wrote before an account was known. */
 const FIRST = 1;
 
-/** Whether something kept is for who is in front of the window now, for an account that is signed out, or for nobody any more. */
+/**
+ * Whose something kept is. `here`: of the account that is confirmed to be signed in now; only this is shown, recalled and sent.
+ * `away`: its account is signed out, or it is not known now who is signed in: hidden and not sent, and kept for its return.
+ * `gone`: of another account, or of a question that was left: thrown away.
+ */
 export type Whose = "here" | "away" | "gone";
 
 /**
@@ -25,7 +29,7 @@ export type Whose = "here" | "away" | "gone";
 export class Keeping {
   /** The tenure of now. */
   now = FIRST;
-  /** Whether it is known who is signed in. While it is not, nothing kept is taken up again. */
+  /** Whether it is known who is signed in. While it is not, nothing kept is `here`. */
   sure = true;
   /** The last account known, and its tenure. */
   private name: string | null = null;
@@ -54,7 +58,6 @@ export class Keeping {
 
   /** What the account was read as: its key (account.ts `accountKey`), "" when nobody is signed in, null when that cannot be told. */
   read(key: string | null): void {
-    const changed = this.change !== null;
     this.unread = key === null;
     if (key) {
       if (this.name === null && this.first) this.name = key;
@@ -63,7 +66,8 @@ export class Keeping {
         this.own = ++this.count;
       }
       this.now = this.own;
-    } else if (this.name !== null && this.now === this.own && (key === "" || changed)) this.now = ++this.count;
+    } else if (key === "" && this.name !== null && this.now === this.own) this.now = ++this.count;
+    // null ends no tenure: the account may be there still, and what holds its words goes on when it is confirmed.
     // A window that never knew an account has nobody to mistake for another.
     this.sure = key !== null || this.name === null;
     this.change?.end();
@@ -77,7 +81,8 @@ export class Keeping {
 
   whose(tenure: number, threadId: string | null = null): Whose {
     if (threadId !== null && this.left.has(threadId)) return "gone";
-    return tenure === this.now ? "here" : tenure === this.own ? "away" : "gone";
+    if (tenure === this.now && this.sure) return "here";
+    return tenure === this.now || tenure === this.own ? "away" : "gone";
   }
 
   /** The same for a draft, by its key. */

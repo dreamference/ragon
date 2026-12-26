@@ -13,6 +13,7 @@ import { Fragment, useCallback, useEffect, useState, type ReactNode } from "reac
 import * as bridge from "./bridge";
 import { type Cadence, cadenceWords, toggleDay, WEEKDAYS } from "./cadence";
 import { Icon } from "./icons";
+import { Kept } from "./Kept";
 import { renderMarkdown } from "./markdown";
 import { NIGHT_TEMPLATES, type NightTemplate } from "./nighttemplates";
 import { NightArchive } from "./NightArchive";
@@ -245,7 +246,7 @@ export function ScheduledView(props: {
             <button className="pill" title={runNowTitle} onClick={runNow}>Run now</button>
           </div>
         </div>
-        {props.automations}
+        <Kept note>{props.automations}</Kept>
         <div className="template-grid" role="list" aria-label="Templates">
           {NIGHT_TEMPLATES.map((entry) => (
             <button key={entry.id} role="listitem" className="template-card" onClick={() => compose(entry)}>
@@ -323,7 +324,7 @@ export function ScheduledView(props: {
         ) : null}
         <NightArchive notice={notice} onOpenThread={openThread} />
       </section>
-      {composing ? dialog : null}
+      {composing ? <Kept note>{dialog}</Kept> : null}
     </>
   );
 }

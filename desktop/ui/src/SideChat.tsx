@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Icon } from "./icons";
+import { useOutOfSight } from "./Kept";
 import { renderMarkdown } from "./markdown";
 import type { SideMessage } from "./sidechatstate";
 
@@ -36,7 +37,7 @@ export function SideChat(props: SideChatProps) {
     void props.onSend(text).then((sent) => { if (!sent) setDraft((since) => (since.trim() ? `${text}\n\n${since}` : text)); });
   };
   return (
-    <aside className="side-chat" aria-label="Side chat">
+    <aside className="side-chat" aria-label="Side chat" {...useOutOfSight()}>
       <header>
         <Icon name="messageSquare" size={14} />
         <strong>Side chat</strong>

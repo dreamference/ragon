@@ -5,7 +5,7 @@
 // Personalization (memory, then custom instructions), Mini & Pets, Keyboard shortcuts (§2.19), Your documents,
 // Profile, Suggested prompts, Browser, Git, Worktrees, Agents, Archived chats, Notifications, Connections (the nodes), Hooks and Import.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { commandText, noteText } from "./i18n/commandText";
 import { DesktopLanguageSetting, desktopLabel, desktopLine, useDesktopText } from "./i18n/desktop";
@@ -13,6 +13,7 @@ import type { DesktopMessage } from "./i18n/desktopMessages";
 import type { AdminLocale } from "./i18n";
 import * as bridge from "./bridge";
 import { Icon, RagonMark, type IconName } from "./icons";
+import { AccountKnown, Kept } from "./Kept";
 import { chordOf, conflicts, keyLabel, KEYMAP, shortcutLabel, type KeyAction } from "./keymap";
 import { boardOn } from "./board";
 import { cleanAppearance, READABLE_FONT, type Appearance, type AppearanceColours, type Prefs } from "./prefs";
@@ -132,12 +133,14 @@ export function settingsNavigation(query: string, desktop: boolean, locale: Admi
 export function SettingsDialog(props: SettingsProps) {
   const [query, setQuery] = useState("");
   const { text: t, shared } = useDesktopText();
+  const known = useContext(AccountKnown);
   const groups = settingsNavigation(query, bridge.git.available(), props.language?.locale, props.reviewSettings);
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented) props.onClose(); };
+    // Not while words in it are out of sight: they would go with it.
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !event.defaultPrevented && known) props.onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [props.onClose]);
+  }, [props.onClose, known]);
   return (
     <section className="settings-view" aria-label={shared("admin.shell.areas.settings")}>
       <aside className="sidebar settings-sidebar">
@@ -811,8 +814,8 @@ function Personalization(props: SettingsProps) {
           <button aria-label={t("editPersonal")} disabled={!loaded} onClick={() => setEditing(true)}>{text ? t("editKey") : t("write")}</button>
         </SettingRow>
       </SettingCard>
-      {editing ? <TextDialog title={t("personalInstructions")} note={t("personalDialogNote")} value={text} placeholder={t("personalExample")}
-        onSave={(next) => void bridge.writePersonal(next).then(() => { setText(next); setSaved(true); setEditing(false); }).catch(notice)} onClose={() => setEditing(false)} /> : null}
+      {editing ? <Kept note><TextDialog title={t("personalInstructions")} note={t("personalDialogNote")} value={text} placeholder={t("personalExample")}
+        onSave={(next) => void bridge.writePersonal(next).then(() => { setText(next); setSaved(true); setEditing(false); }).catch(notice)} onClose={() => setEditing(false)} /></Kept> : null}
     </>
   );
 }
@@ -844,7 +847,9 @@ function TextDialog({ title, note, value, placeholder, onSave, onClose }: { titl
   const { text: t } = useDesktopText();
   const dialog = useRef<HTMLDialogElement>(null);
   const [text, setText] = useState(value);
-  useEffect(() => { dialog.current?.showModal?.(); }, []);
+  const known = useContext(AccountKnown);
+  // A modal dialog that is only not displayed would keep the rest of the window from being used.
+  useEffect(() => { if (known) dialog.current?.showModal?.(); else dialog.current?.close?.(); }, [known]);
   const leave = () => { if (text === value || window.confirm(t("closeWithoutSaving"))) onClose(); };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -862,7 +867,7 @@ function TextDialog({ title, note, value, placeholder, onSave, onClose }: { titl
   return (
     <dialog ref={dialog} className="dialog ssh-add-dialog text-dialog" aria-label={title}
       onCancel={(event) => { event.preventDefault(); leave(); }}
-      onClose={onClose}>
+      onClose={() => { if (known && !dialog.current?.open) onClose(); }}>
       <h2>{title}</h2>
       <p className="dialog-note">{note}</p>
       <textarea rows={12} aria-label={title} value={text} placeholder={placeholder} onChange={(event) => setText(event.target.value)} />
@@ -947,7 +952,7 @@ function ConnectionsPage({ notice, prefs, onChange, onClose, connection, setConn
       {connection?.addAlias !== undefined ? (
         <AddSshDialog alias={connection.addAlias} onClose={() => setConnection?.({ pane: "ssh" })} />
       ) : null}
-      {!pane || pane === "devices" ? <RemoteSessions notice={notice} onClose={onClose} /> : null}
+      {!pane || pane === "devices" ? <Kept note><RemoteSessions notice={notice} onClose={onClose} /></Kept> : null}
       {!pane || pane === "devices" ? (
         <StatusBlock kind="devices" title={t("pairingAndRemote")} notice={notice}
           note={t("pairingAndRemoteNote")}
@@ -1024,9 +1029,8 @@ function SshConnectionsPane({ notice }: { notice: (error: unknown) => void }) {
 function AddSshDialog({ alias, onClose }: { alias: string; onClose: () => void }) {
   const { text: t } = useDesktopText();
   const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    dialog.current?.showModal();
-  }, []);
+  const known = useContext(AccountKnown);
+  useEffect(() => { if (known) dialog.current?.showModal(); else dialog.current?.close(); }, [known]);
   return (
     <dialog
       ref={dialog}
@@ -1193,12 +1197,12 @@ function Git({ prefs, onChange }: SettingsProps) {
         <SwitchRow title={t("pullTab")} note={t("pullTabNote")}
           checked={prefs.pullRequests} onChange={(value) => onChange({ pullRequests: value })} />
         <SettingRow title={t("commitInstructions")} note={t("commitInstructionsNote")} stacked>
-          <textarea rows={4} defaultValue={prefs.commitPrompt ?? ""} aria-label={t("commitInstructions")} placeholder={t("emptyRagonsOwn")}
-            onBlur={(event) => onChange({ commitPrompt: event.target.value.trim() || null })} />
+          <Kept note><textarea rows={4} defaultValue={prefs.commitPrompt ?? ""} aria-label={t("commitInstructions")} placeholder={t("emptyRagonsOwn")}
+            onBlur={(event) => onChange({ commitPrompt: event.target.value.trim() || null })} /></Kept>
         </SettingRow>
         <SettingRow title={t("pullInstructions")} note={t("pullInstructionsNote")} stacked>
-          <textarea rows={4} defaultValue={prefs.pullRequestPrompt ?? ""} aria-label={t("pullInstructions")} placeholder={t("emptyRagonsOwn")}
-            onBlur={(event) => onChange({ pullRequestPrompt: event.target.value.trim() || null })} />
+          <Kept note><textarea rows={4} defaultValue={prefs.pullRequestPrompt ?? ""} aria-label={t("pullInstructions")} placeholder={t("emptyRagonsOwn")}
+            onBlur={(event) => onChange({ pullRequestPrompt: event.target.value.trim() || null })} /></Kept>
         </SettingRow>
       </SettingCard>
     </>
@@ -1296,7 +1300,7 @@ function MemoryBlock({ readConfig, writeConfig, notice, memoryStatus, resetMemor
             checked={prefs.recallQuestions} onChange={(value) => onChange({ recallQuestions: value })} />
         </SettingCard>
       ) : null}
-      {bridge.memoryFiles.available() ? <MemoryFiles notice={notice} /> : null}
+      {bridge.memoryFiles.available() ? <Kept note><MemoryFiles notice={notice} /></Kept> : null}
       <SettingCard>
         <SettingRow title={t("deleteMemories")} note={status ? status.v2ConsolidatedThreads === 1 ? t(status.v2Ready ? "oneRemembered" : "oneRememberedPending") : line(status.v2Ready ? "manyRemembered" : "manyRememberedPending", { n: status.v2ConsolidatedThreads }) : undefined}>
           <button className="danger-button" aria-label={t("deleteMemories")} onClick={() => window.confirm(t("deleteMemoriesAsk")) && resetMemories().then(() => memoryStatus().then(setStatus)).catch(notice)}><Icon name="trash" size={14} />{t("deleteKey")}</button>
@@ -1422,8 +1426,8 @@ function Voice({ prefs, onChange }: SettingsProps) {
           <button aria-label={t("manageWords")} onClick={() => setEditing(true)}>{t("manage")}</button>
         </SettingRow>
       </SettingCard>
-      {editing ? <TextDialog title={t("wordsToSpell")} note={t("wordsDialogNote")} value={prefs.dictationWords.join("\n")} placeholder={"Ragon\nfetcher/client.py\nConnectionError"}
-        onSave={(text) => { onChange({ dictationWords: wordsFromText(text) }); setEditing(false); }} onClose={() => setEditing(false)} /> : null}
+      {editing ? <Kept note><TextDialog title={t("wordsToSpell")} note={t("wordsDialogNote")} value={prefs.dictationWords.join("\n")} placeholder={"Ragon\nfetcher/client.py\nConnectionError"}
+        onSave={(text) => { onChange({ dictationWords: wordsFromText(text) }); setEditing(false); }} onClose={() => setEditing(false)} /></Kept> : null}
     </>
   );
 }

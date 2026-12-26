@@ -300,7 +300,7 @@ button.worked-for:hover { background: none; color: var(--text); }
 .ask-file-kind { color: var(--faint); font-size: 12px; }
 
 /* The side chat (DESKTOP §16 B37): a column at the thread's right edge, the thread narrowed beside it. */
-.thread-pane:has(> .side-chat) { position: relative; padding-right: min(380px, 45%); }
+.thread-pane:has(> .side-chat:not([inert])) { position: relative; padding-right: min(380px, 45%); }
 .side-chat { position: absolute; top: 0; right: 0; bottom: 0; width: min(380px, 45%); display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--panel); z-index: 2; }
 .side-chat > header { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .side-chat > header .spacer { flex: 1; }
