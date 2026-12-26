@@ -311,6 +311,7 @@ def test_enable_is_refused_when_the_served_account_file_names_nobody(
 def test_enable_takes_the_account_the_page_serves_or_refuses(page: Page, shape) -> None:
     """#2986: one table with ragon-rs/web/tests/auth_login.rs, which holds `ragon web` to it."""
     assert shape["enable"] in (None, shape["listener"]), "never an account the page does not serve"
+    assert shape["enable"] in (None, shape.get("listener_any_number", shape["listener"]))
     home = Path.home() / ".ragon"
     for file, key in (
         (home / "web" / "served-account.json", "served"),

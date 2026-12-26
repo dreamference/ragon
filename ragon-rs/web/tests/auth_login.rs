@@ -987,6 +987,8 @@ fn the_served_account_of_every_record_shape_is_the_table_s() {
     let _scratch = Scratch(dir.clone());
     let cases = table["cases"].as_array().unwrap();
     assert!(!cases.is_empty());
+    // `arbitrary_precision`: off in this crate alone, on when it is built with one that asks for it.
+    let any_number = serde_json::from_str::<Value>("1e999").is_ok();
     for (number, case) in cases.iter().enumerate() {
         let home = dir.join(number.to_string());
         let state = home.join("web");
@@ -996,7 +998,8 @@ fn the_served_account_of_every_record_shape_is_the_table_s() {
                 std::fs::write(path, text).unwrap();
             }
         }
-        assert_eq!(server::served_account_in(&state, &home).as_deref(), case["listener"].as_str(), "{}", case["name"]);
+        let listener = case.get("listener_any_number").filter(|_| any_number).unwrap_or(&case["listener"]);
+        assert_eq!(server::served_account_in(&state, &home).as_deref(), listener.as_str(), "{}", case["name"]);
     }
 }
 
