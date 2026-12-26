@@ -1468,8 +1468,12 @@ class MovePrimary:
     @classmethod
     def node_seal(cls, inputs: Mapping[str, Any]) -> Answer:
         """The new primary drops the old primary's key and its copies: no other node commands it now."""
+        from dreamference.accounts.accounts_migrate import AccountsMigrate
+        from dreamference.node.node_leave import NodeLeave
+
         folder = cls.copy_dir(inputs)
-        cls.paths()["primaryKey"].unlink(missing_ok=True)
+        NodeLeave.end_for_primary(cls.paths()["primaryKey"])
+        AccountsMigrate.follow_role()
         shutil.rmtree(folder, ignore_errors=True)
         return {"ok": True}
 

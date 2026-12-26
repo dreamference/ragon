@@ -749,13 +749,15 @@ class NodeServe:
         Returns:
             int: How many were removed.
         """
-        try:
-            lines = cls.authorized_keys().read_text(encoding="utf-8").splitlines()
-        except FileNotFoundError:
-            return 0
-        tags = {key.tag for line in lines if (key := KeyLine.read(line))}
+        tags = cls.paired_keys()
         for tag in tags:
-            cls.revoke_push(tag) if PAIRING_PROBE_PREFIX not in tag else cls.unauthorize(tag)
+            if tag.startswith(PAIRING_PROBE_PREFIX):
+                cls.unauthorize(tag)
+            else:
+                cls.drop_push(tag)
+        with cls.keys_lock():
+            # A lost authorized_keys file can leave wipe tokens with no matching line.
+            cls.wipe_tokens().unlink(missing_ok=True)
         return len(tags)
 
     @classmethod

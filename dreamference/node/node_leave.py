@@ -64,6 +64,29 @@ class NodeLeave:
         ]
 
     @classmethod
+    def clear_credentials(cls, pin: Path) -> None:
+        """Deletes the old cluster's credentials while the caller still holds its pin lock."""
+        from dreamference.node.node_admin_runtime import NodeAdminRuntime
+
+        primary = NodeSettings.pinned_primary()
+        if not primary and pin.is_file():
+            try:
+                primary = NodeAdminRuntime.read_pin(pin)[0]
+            except ValueError:
+                primary = None
+        for path in cls.files(primary or ""):
+            path.unlink(missing_ok=True)
+
+    @classmethod
+    def end_for_primary(cls, pin: Path) -> None:
+        """Ends incoming pairings before a local promotion or a move's final seal."""
+        from dreamference.node.node_serve import NodeServe
+
+        NodeServe.revoke_all()
+        cls.clear_credentials(pin)
+        pin.unlink(missing_ok=True)
+
+    @classmethod
     def leave(cls, pin: Path, key_tag: str) -> None:
         """Stops the advisor stage, deletes the cluster's secrets and stops following its primary.
 
@@ -89,12 +112,9 @@ class NodeLeave:
     def _forget_cluster(cls, pin: Path) -> None:
         from dreamference.accounts.accounts_migrate import AccountsMigrate
         from dreamference.node.move_primary import STATE_DIR
-        from dreamference.node.node_admin_runtime import NodeAdminRuntime
 
         if pin.is_file():
-            primary = NodeSettings.pinned_primary() or NodeAdminRuntime.read_pin(pin)[0]
-            for path in cls.files(primary):
-                path.unlink(missing_ok=True)
+            cls.clear_credentials(pin)
             # Copies of accounts and signing keys that a move of the primary left here.
             copies = Path.home() / STATE_DIR
             if copies.is_dir():
@@ -136,13 +156,19 @@ class NodeLeave:
         """
         from dreamference.advisor.stage_unproven_error import StageUnprovenError
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
+        from dreamference.node.node_primary_only import CLOSED
 
         try:
             sent = json.loads(source.read(MAX_BYTES))
             with NodeAdminRuntime.pin_lock() as pin:
                 # Without a pin and a role this node has left already, but for the caller's own
                 # SSH key, which any caller may give up (`unpair`).
-                if pin.is_file() or not NodeSettings.primary_unchosen():
+                if (
+                    pin.exists()
+                    or not NodeSettings.primary_unchosen()
+                    or NodeSettings.read_value(CLOSED) is True
+                    or any(path.exists() for path in cls.files(""))
+                ):
                     cls._check(sent, pin)
                 cls.leave(pin, key_tag)
         except (ClusterTlsError, OSError, ValueError) as error:

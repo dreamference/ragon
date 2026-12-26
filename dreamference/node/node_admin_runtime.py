@@ -100,6 +100,8 @@ class NodeAdminRuntime:
     def choose_primary(cls, primary: str | None) -> bool:
         """Sets the chosen role. Clears prior Admin trust before a role change can take effect."""
         from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
+        from dreamference.node.node_leave import NodeLeave
+        from dreamference.node.node_primary_only import CLOSED, NodePrimaryOnly
 
         with cls.pin_lock() as path:
             follows = NodeSettings.pinned_primary()
@@ -117,7 +119,19 @@ class NodeAdminRuntime:
                 if primary and primary == bound and NodeSettings.primary_unchosen():
                     same = True
                 cleared = not same or bool(primary and bound and bound != primary)
-            if cleared:
+            if (
+                primary is None
+                and not same
+                and (
+                    cleared
+                    or follows
+                    or NodeSettings.unpaired()
+                    or NodePrimaryOnly.on()
+                    or NodeSettings.read_value(CLOSED) is True
+                )
+            ):
+                NodeLeave.end_for_primary(path)
+            elif cleared:
                 NodeCertificateReceiver.remove()  # the old primary's port closes with its trust
                 path.unlink()
             if cleared or not same:

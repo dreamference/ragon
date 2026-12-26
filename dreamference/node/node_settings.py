@@ -339,7 +339,7 @@ class NodeSettings:
     @classmethod
     def set_self_primary(cls) -> None:
         """Makes this node the primary: `auth=primary` is advertised, no other id is pinned."""
-        cls._write({"auth": AUTH_PRIMARY, "primary": None, PAIRING_ID: None})
+        cls._write({"auth": AUTH_PRIMARY, "primary": None, PAIRING_ID: None, UNPAIRED: None})
 
     @classmethod
     def set_pinned_primary(cls, node_id: str) -> None:
