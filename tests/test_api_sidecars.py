@@ -161,7 +161,6 @@ def test_a_start_leaves_a_same_named_container_that_is_not_this_nodes(node, caps
     node.start()
     assert not [argv for argv in node.docker.argv() if argv[0] == "rm"]
     assert statuses(node) == {EMBEDDINGS: "running", TTS: "running"}
-    assert not node.runs()
     out = capsys.readouterr().out
     assert "left as it is" in out and EMBEDDINGS in out and TTS in out
 

@@ -119,6 +119,12 @@ class ApiSidecars:
                 return "its model is not on this node. Fetch it with `ragon-admin docs setup`"
         if not SidecarNetwork.ensure():
             return f"the Docker network {SIDECAR_NETWORK} could not be created"
+        if cls.state(sidecar) and not cls.started_here(sidecar):
+            return (
+                f"the container {sidecar.container} was left as it is: it does not carry this "
+                f"node's mark, so it may belong to something else. If it is yours to take, run "
+                f"`docker rm -f {sidecar.container}`"
+            )
         cls.remove(sidecar)
         command = cls.run_command(sidecar)
         if not pull:
@@ -137,8 +143,11 @@ class ApiSidecars:
 
     @classmethod
     def remove(cls, sidecar: ApiSidecar) -> None:
-        """Removes the container if there is one; a volume keeps its model."""
-        if cls.state(sidecar):
+        """Removes this node's container if there is one; a volume keeps its model.
+
+        A container of that name that this node did not create is left alone.
+        """
+        if cls.state(sidecar) and cls.started_here(sidecar):
             cls._docker("rm", "-f", sidecar.container)
 
     @classmethod
