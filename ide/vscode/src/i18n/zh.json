@@ -43,6 +43,7 @@
   "approvalNotOffered": "此请求不提供这个答复选项，因此无法在此这样答复。",
   "approvalUnshown": "此卡片无法完整显示该请求，因此无法在此接受。",
   "approvalPartial": "此差异未显示完整的请求，因此无法在此接受。请在 Ragon 面板中答复。",
+  "approvalReplaced": "此请求已被较新的请求取代，因此答复未发送。请答复当前显示的请求，或拒绝它。",
   "approvalAccept": "接受",
   "approvalDecline": "拒绝",
   "dirtyLanded": "Ragon 更改了磁盘上的 {files}。您未保存的编辑仍在编辑器中；保存它们会覆盖该更改。",

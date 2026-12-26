@@ -95,7 +95,7 @@ test("the manifest declares the view and the command that activation registers",
     ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND,
   ]);
   expect(manifest.contributes.menus["editor/title"].map((c: { when: string }) => c.when)).toEqual([
-    "resource in ragon.acceptableDiffs || ragon.activeDiffAcceptable && resourceScheme == multi-diff-editor",
+    "resource in ragon.acceptableDiffs || ragon.multiDiffAcceptable && resourceScheme == multi-diff-editor",
     "ragon.approvalPending && resourceScheme =~ /^(ragon-proposed|multi-diff-editor)$/",
   ]);
 });
@@ -932,8 +932,17 @@ describe("native IDE diffs and undo", () => {
         id, method: "item/fileChange/requestApproval",
         params: { threadId: "thread", turnId: "turn", itemId, startedAtMs: 1, ...extra },
       });
-    const reply = (fixture: ReturnType<typeof withSurface>, decision: string, id: number | string = 7) =>
-      fixture.bridge.sendMessageFromView({ type: "work/send", message: { id, result: { decision } } });
+    type Card = { method: string; params: unknown };
+    /** What a card drawn now shows: the newest request the page got under the id. */
+    const card = (fixture: ReturnType<typeof withSurface>, id: number | string = 7): Card => {
+      const { method, params } = fixture.view.webview.posted.map((frame) => (frame as { payload?: Card & { id?: unknown } }).payload)
+        .filter((payload) => payload?.method !== undefined && payload.id === id).at(-1)!;
+      return { method, params };
+    };
+    const send = (fixture: ReturnType<typeof withSurface>, message: object) =>
+      fixture.bridge.sendMessageFromView({ type: "work/send", message });
+    const reply = (fixture: ReturnType<typeof withSurface>, decision: string, id: number | string = 7, seen: object = card(fixture, id)) =>
+      send(fixture, { id, result: { decision }, seen });
     const answers = (child: { written: Record<string, unknown>[] }) => child.written.filter((frame) => !("method" in frame));
     const run = (id: string, ...args: unknown[]) => registered.commands.get(id)!(...args);
     const pendingKey = () => registered.executions.filter(({ id, args }) => id === "setContext" && args[0] === "ragon.approvalPending").at(-1)?.args[1];
@@ -968,6 +977,17 @@ describe("native IDE diffs and undo", () => {
       fixture.item([update("file.txt")], true);
       expect(registered.warnings).toEqual([]);
       expect(pendingKey()).toBeUndefined();
+    }, null));
+
+    test("off: an answer for a replaced request is refused there too", () => surface(async (fixture) => {
+      fixture.start();
+      ask(fixture);
+      const old = card(fixture);
+      fixture.child.emit({ id: 7, method: "item/commandExecution/requestApproval", params: { threadId: "thread", turnId: "turn", itemId: "other", command: "ls" } });
+      await expect(reply(fixture, "accept", 7, old)).rejects.toThrow(STRINGS.approvalReplaced);
+      expect(answers(fixture.child)).toEqual([]);
+      await reply(fixture, "accept");
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
     }, null));
 
     test.each(["accept", "acceptForSession", "somethingNew"])("the panel's %s waits for unsaved edits, Decline does not", (decision) =>
@@ -1037,6 +1057,7 @@ describe("native IDE diffs and undo", () => {
       await run(OPEN_DIFF_COMMAND);
       expect(registered.tabs.at(-1)!.input.textDiffs).toHaveLength(2);
       expect(offered()).toEqual([[], once]);
+      expect(contextKey("ragon.multiDiffAcceptable") ?? false).toBe(once);
       await run(ACCEPT_DIFF_COMMAND);
       expect(newly()).toEqual(once ? ["accept"] : []);
     }));
@@ -1051,12 +1072,20 @@ describe("native IDE diffs and undo", () => {
       ask(fixture, 7, { availableDecisions: ["decline"] });
       expect(pendingKey()).toBe(true);
       expect(offered()).toEqual([[], false]);
-      // The request is sent again with another list.
+      // Another request under the id ends the first and its diff; a diff opened for it has its Accept.
       ask(fixture, 7, { availableDecisions: ["accept", "decline"] });
-      expect(offered()).toEqual([[right], true]);
+      expect(registered.tabs).toEqual([]);
+      expect(offered()).toEqual([[], false]);
+      await run(OPEN_DIFF_COMMAND);
+      const next = registered.tabs[0].input.modified!.toString();
+      expect(next).not.toBe(right);
+      expect(offered()).toEqual([[next], true]);
+      // The same request sent again is still the same.
+      ask(fixture, 7, { availableDecisions: ["accept", "decline"] });
+      expect(offered()).toEqual([[next], true]);
       registered.tabs.push({ isDirty: false, input: { uri: Uri.file("/elsewhere.txt") } });
       registered.tabsChanged.fire();
-      expect(offered()).toEqual([[right], false]);
+      expect(offered()).toEqual([[next], false]);
       ask(fixture, 8);
       expect(offered()).toEqual([[], false]);
     }));
@@ -1115,6 +1144,155 @@ describe("native IDE diffs and undo", () => {
         else await expect(reply(fixture, "accept", index)).rejects.toThrow(STRINGS.approvalUnshown);
       }
       expect(answers(fixture.child).map(({ id }) => id)).toEqual([0, 1, 2]);
+    }));
+
+    const command = { command: "ls", cwd: "/work", itemId: "other" };
+    const replacements: [string, (fixture: ReturnType<typeof withSurface>) => void][] = [
+      ["another kind", (fixture) => fixture.child.emit({
+        id: 7, method: "item/commandExecution/requestApproval", params: { threadId: "thread", turnId: "turn", ...command },
+      })],
+      ["another thread", (fixture) => ask(fixture, 7, { threadId: "thread-2" })],
+      ["another turn", (fixture) => ask(fixture, 7, { turnId: "turn-2" })],
+      ["the same change, asked again", (fixture) => ask(fixture, 7, { startedAtMs: 2 })],
+      ["the same change after the first was answered elsewhere", (fixture) => {
+        fixture.emit("serverRequest/resolved", { threadId: "thread", requestId: 7 });
+        ask(fixture, 7, { startedAtMs: 2 });
+      }],
+    ];
+
+    test.each(replacements)("a control kept from a replaced request answers nothing, the current one answers once: %s", (_name, replace) =>
+      surface(async (fixture) => {
+        local(fixture, "file.txt");
+        fixture.start();
+        fixture.start("thread-2", "turn");
+        fixture.start("thread", "turn-2");
+        fixture.item([update("file.txt")], false);
+        fixture.item([update("file.txt")], false, "thread-2", "turn");
+        fixture.item([update("file.txt")], false, "thread", "turn-2");
+        ask(fixture);
+        await run(OPEN_DIFF_COMMAND);
+        const kept = registered.tabs[0].input.modified!;
+        const old = card(fixture);
+        expect(offered()).toEqual([[kept.toString()], true]);
+        replace(fixture);
+        expect(offered()).toEqual([[], false]);
+        registered.warnings.length = 0;
+        for (const id of [ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND]) await run(id, kept);
+        expect(registered.warnings).toEqual([STRINGS.approvalGone, STRINGS.approvalGone]);
+        // The old card says what it showed. One that does not say it could be either.
+        await expect(reply(fixture, "accept", 7, old)).rejects.toThrow(STRINGS.approvalReplaced);
+        await expect(reply(fixture, "acceptForSession", 7, old)).rejects.toThrow(STRINGS.approvalReplaced);
+        await expect(send(fixture, { id: 7, result: { decision: "accept" } })).rejects.toThrow(STRINGS.approvalReplaced);
+        expect(answers(fixture.child)).toEqual([]);
+        await reply(fixture, "accept");
+        await expect(reply(fixture, "accept")).rejects.toThrow();
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+      }));
+
+    test("a card that names the files it showed is held to the newest list", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      ask(fixture);
+      const seen = (...paths: string[]) => ({ ...card(fixture), item: { changes: paths.map((name) => ({ path: name, kind: { type: "update", move_path: null } })) } });
+      fixture.item([update("file.txt"), update("other.txt")], false);
+      await expect(reply(fixture, "accept", 7, seen("file.txt"))).rejects.toThrow(STRINGS.approvalReplaced);
+      expect(answers(fixture.child)).toEqual([]);
+      await reply(fixture, "accept", 7, seen("file.txt", "other.txt"));
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+    }));
+
+    test("files the host cannot name are not accepted, with nothing unsaved anywhere", () => surface(async (fixture) => {
+      // The thread was never announced, so a relative path has no folder.
+      fixture.item([update("file.txt")], false, "unknown");
+      ask(fixture, 7, { threadId: "unknown" });
+      for (const decision of ["accept", "acceptForSession"]) {
+        await expect(reply(fixture, decision)).rejects.toThrow(STRINGS.approvalUnshown);
+      }
+      expect(answers(fixture.child)).toEqual([]);
+      const absolute = local(fixture, "file.txt");
+      fixture.item([update(absolute)], false, "unknown");
+      await reply(fixture, "accept");
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+    }));
+
+    /** Whether a `when` clause of the manifest holds, for the few operators it uses. */
+    const holds = (when: string, resource: string): boolean => when.split(" || ").some((all) => all.split(" && ").every((term) => {
+      const scheme = resource.split(":")[0];
+      const [left, operator, right] = /^(\S+)(?: (==|=~|in) (.+))?$/.exec(term)!.slice(1);
+      if (operator === "==") return left === "resourceScheme" && scheme === right;
+      if (operator === "=~") return left === "resourceScheme" && new RegExp(right.slice(1, -1)).test(scheme);
+      if (operator === "in") return left === "resource" && ((contextKey(right) as string[] | undefined) ?? []).includes(resource);
+      return contextKey(left) === true;
+    }));
+    /** The buttons above each group's open tab. The editor gives a diff of several files an address of its own, which no tab says. */
+    const titles = () => window.tabGroups.all.map(({ activeTab }) => {
+      const resource = activeTab?.input.textDiffs ? "multi-diff-editor:made-by-the-editor" : String(activeTab?.input.modified ?? activeTab?.input.uri);
+      return (manifest.contributes.menus["editor/title"] as { command: string; when: string }[])
+        .filter(({ when }) => holds(when, resource)).map(({ command }) => command);
+    });
+    const both = [ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND];
+    const above = () => Uri.from({ scheme: "multi-diff-editor", path: "made-by-the-editor" });
+
+    test.each([["the left one", 0], ["the right one", 1]])("two groups with diffs of several files, active: %s", (_name, active) => surface(async (fixture) => {
+      for (const name of ["a.txt", "b.txt", "c.txt"]) local(fixture, name);
+      fixture.start("thread", "turn");
+      fixture.start("thread-2", "turn");
+      fixture.item([update("a.txt"), update("b.txt")], false);
+      fixture.item([update("b.txt"), update("c.txt")], false, "thread-2", "turn");
+      ask(fixture, 1);
+      ask(fixture, 2, { threadId: "thread-2", availableDecisions: ["decline"] });
+      await run(OPEN_DIFF_COMMAND);
+      expect(titles()).toEqual([both]);
+      registered.activeGroup = 1;
+      const pick = vi.spyOn(window, "showQuickPick").mockImplementation(async (items: readonly unknown[]) => items.at(3) as never);
+      await run(OPEN_DIFF_COMMAND);
+      pick.mockRestore();
+      registered.activeGroup = active;
+      registered.tabsChanged.fire();
+      expect(window.tabGroups.all.map(({ activeTab }) => activeTab!.input.textDiffs!.length)).toEqual([2, 2]);
+      // Nothing says which of the two a button is above: neither has Accept, and a press answers nothing.
+      expect(titles()).toEqual([[DECLINE_DIFF_COMMAND], [DECLINE_DIFF_COMMAND]]);
+      for (const id of both) {
+        registered.warnings.length = 0;
+        await run(id, above());
+        expect(registered.warnings).toEqual([STRINGS.approvalGone]);
+      }
+      expect(answers(fixture.child)).toEqual([]);
+      // The right one goes: the left one's button answers for it, also while another tab beside it is active.
+      registered.tabs.pop();
+      registered.tabs.push({ isDirty: false, group: 1, input: { uri: Uri.file("/elsewhere.txt") } });
+      registered.tabsChanged.fire();
+      expect(titles()).toEqual([both, []]);
+      await run(ACCEPT_DIFF_COMMAND, above());
+      expect(answers(fixture.child)).toEqual([{ id: 1, result: { decision: "accept" } }]);
+    }));
+
+    test("a diff of several files that is not ours beside one that is: no Accept, and none sent", () => surface(async (fixture) => {
+      for (const name of ["a.txt", "b.txt"]) local(fixture, name);
+      fixture.start();
+      fixture.item([update("a.txt"), update("b.txt")], false);
+      ask(fixture);
+      await run(OPEN_DIFF_COMMAND);
+      registered.tabs.push({ isDirty: false, group: 1, input: { textDiffs: [{ original: Uri.file("/x"), modified: Uri.file("/y") }] } });
+      registered.tabsChanged.fire();
+      expect(titles()).toEqual([[DECLINE_DIFF_COMMAND], [DECLINE_DIFF_COMMAND]]);
+      await run(ACCEPT_DIFF_COMMAND, above());
+      expect(registered.warnings).toEqual([STRINGS.approvalGone]);
+      expect(answers(fixture.child)).toEqual([]);
+    }));
+
+    test("an address that is no diff of ours answers nothing for the active tab", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      ask(fixture);
+      await run(OPEN_DIFF_COMMAND);
+      for (const uri of [Uri.file("/elsewhere.txt"), registered.tabs[0].input.original, null, "text"]) {
+        for (const id of both) await run(id, uri);
+      }
+      expect(registered.warnings).toEqual(Array(8).fill(STRINGS.approvalGone));
+      expect(answers(fixture.child)).toEqual([]);
     }));
 
     test("the diff answers the request it shows, and closes; the panel's later answer is refused", () => surface(async (fixture) => {

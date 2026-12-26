@@ -5,6 +5,7 @@
 // thread whose folder is "ASK/<id>", and "WORK/..." is a Work folder. A case's pending server requests
 // reach the filter the way the child sends them, as server requests on its stdout.
 
+import { stringsFor } from "./strings";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -232,6 +233,63 @@ describe("the extension's policy", () => {
     filter.fromServer(JSON.stringify({ id: 9, method: "item/commandExecution/requestApproval", params: {} }));
     filter.reset();
     expect(filter.fromPanel({ id: 9, result: {} }, editor(false))).toHaveProperty("refuse");
+  });
+
+  describe("which request an answer is for", () => {
+    const file = { method: "item/fileChange/requestApproval", params: { threadId: "t", turnId: "u", itemId: "i" } };
+    const command = { method: "item/commandExecution/requestApproval", params: { threadId: "t", turnId: "u", itemId: "i", command: "ls" } };
+    const accept = (seen?: unknown) => ({ id: 7, result: { decision: "accept" }, ...(seen === undefined ? {} : { seen }) });
+    const asked = (...requests: object[]) => {
+      const filter = new PolicyFilter();
+      for (const request of requests) filter.fromServer(JSON.stringify({ id: 7, ...request }));
+      return filter;
+    };
+    const replaced = { refuse: { [FAILED]: stringsFor("en").approvalReplaced } };
+
+    it("holds an answer to the request its card says it saw, and does not send that on", () => {
+      const filter = asked(file, command);
+      for (const seen of [file, { ...command, params: { ...command.params, command: "rm" } }, { method: command.method }, null, "x", 7]) {
+        expect(filter.fromPanel(accept(seen), editor(false)), JSON.stringify(seen)).toEqual(replaced);
+      }
+      // The request still waits, and takes one answer.
+      expect(sent(filter.fromPanel(accept(command), editor(false)))).toEqual(accept());
+      expect(filter.fromPanel(accept(command), editor(false))).toHaveProperty("refuse");
+    });
+
+    it("takes an answer that does not say it only while the id has had one request", () => {
+      expect(sent(asked(file).fromPanel(accept(), editor(false)))).toEqual(accept());
+      expect(sent(asked(file, file).fromPanel(accept(), editor(false)))).toEqual(accept());
+      expect(asked(file, command).fromPanel(accept(), editor(false))).toEqual(replaced);
+      // Also when the first was answered, or ended elsewhere.
+      const answered = asked(file);
+      answered.fromPanel(accept(), editor(false));
+      const ended = asked(file);
+      ended.fromServer(JSON.stringify({ method: "serverRequest/resolved", params: { threadId: "t", requestId: 7 } }));
+      for (const filter of [answered, ended]) {
+        filter.fromServer(JSON.stringify({ id: 7, ...command }));
+        expect(filter.fromPanel(accept(), editor(false))).toEqual(replaced);
+        expect(filter.fromPanel({ id: 7, result: { permissions: {}, scope: "turn" } }, editor(false))).toEqual(replaced);
+      }
+    });
+
+    it("does not take a card left open by a child that ended for the next child's request", () => {
+      const open = asked(file);
+      open.reset();
+      open.fromServer(JSON.stringify({ id: 7, ...command }));
+      expect(open.fromPanel(accept(), editor(false))).toEqual(replaced);
+      expect(sent(open.fromPanel(accept(command), editor(false)))).toEqual(accept());
+      const closed = asked(file);
+      closed.fromPanel(accept(), editor(false));
+      closed.reset();
+      closed.fromServer(JSON.stringify({ id: 7, ...command }));
+      expect(sent(closed.fromPanel(accept(), editor(false)))).toEqual(accept());
+    });
+
+    it.each([{ result: { decision: "decline" } }, { result: { decision: "cancel" } }, { result: { decision: "denied" } }, { error: { code: -1, message: "no" } }])(
+      "sends a refusal whatever its card saw: %j", (answer) => {
+        expect(sent(asked(file, command).fromPanel({ id: 7, ...answer }, editor(false)))).toEqual({ id: 7, ...answer });
+        expect(sent(asked(file, command).fromPanel({ id: 7, ...answer, seen: file }, editor(false)))).toEqual({ id: 7, ...answer });
+      });
   });
 
   it("drops every dropped thread field from a thread opener", () => {
