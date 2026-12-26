@@ -172,7 +172,7 @@ Remove the model server's container.
 
 #### `ragon-admin server guard`
 
-Say if the running model server lost its memory guard, and how to guard it again.
+Report a lost memory guard and how to check the container identity.
 
 #### `ragon-admin server logs`
 

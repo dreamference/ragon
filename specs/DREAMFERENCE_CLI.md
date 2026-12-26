@@ -242,7 +242,7 @@ ragon-admin server guard
 
 - `stop` runs `docker stop` on both `dreamference-vllm-<port>` and `dreamference-diffusion-<diffusion-port>` (and stops/removes `dreamference-gate-<port>`).
 - `remove` runs `docker rm -f` on both (and `dreamference-gate-<port>`).
-- `guard` prints one line if the running model server lost its memory guard, as after an update from a version that kept no record of its container, with the command that guards it again; nothing otherwise.
+- `guard` prints one line if the running model server lost its memory guard, as after an update from a version that kept no record of its container, with a read-only command to check container identities; nothing otherwise.
 
 Both are safe no-ops when the containers don't exist.
 
