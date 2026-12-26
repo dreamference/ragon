@@ -763,12 +763,10 @@ fn known_runtime_dir() -> RuntimeDir {
 /// [`runtime_dir`] for who has to know what it did not find.
 #[cfg(not(windows))]
 fn known_runtime_dir() -> RuntimeDir {
-    match (configured_runtime_dir(), login_runtime_dir()) {
-        (Some(dir), _) if dir.is_dir() => RuntimeDir::There(dir),
-        (Some(_), _) => RuntimeDir::NotKnown,
-        (None, Some(dir)) if dir.is_dir() => RuntimeDir::There(dir),
-        (None, Some(dir)) if !is_missing(&dir) => RuntimeDir::NotKnown,
-        (None, _) => RuntimeDir::Nowhere,
+    match configured_runtime_dir().or_else(login_runtime_dir) {
+        Some(dir) if dir.is_dir() => RuntimeDir::There(dir),
+        None if !cfg!(target_os = "linux") => RuntimeDir::Nowhere,
+        _ => RuntimeDir::NotKnown,
     }
 }
 
@@ -1167,13 +1165,9 @@ fn step(time: std::time::Duration) -> std::time::Duration {
 
 /// The time that a change in the disk `disk` gets now, as that disk keeps it: of a file made for the
 /// question. On Linux it is one without a name in one of `folders`, which leaves nothing behind; else
-/// one in a folder of [`clock_folders`] or in the root of the disk, never in a folder that is
-/// `watched`, by its number: it would never be older than the clock, and what another session saw there
-/// would end. A root above them may be used: no system moves it, and [`FileState::stayed`] lets what
-/// comes and goes in it be.
-///
-/// So there is no answer on macOS and Windows for a disk on which neither may be written, or whose
-/// root is itself where the session works.
+/// a named sample in an unwatched directory on that disk. If the usual scratch directories and
+/// volume root are unavailable, a writable workspace can host a dedicated observation directory.
+/// Creating that directory precedes the baseline. Subsequent samples change only its contents.
 fn clock_of(
     disk: u64,
     folders: &[(PathBuf, u64)],
@@ -1187,18 +1181,50 @@ fn clock_of(
     static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let is_a_root = |folder: &&PathBuf| FileState::of(folder).ok().flatten().is_some_and(|state| is_root(folder, &state));
     let roots = folders.iter().filter(|(_, of)| *of == disk).map(|(folder, _)| folder).filter(is_a_root).cloned();
-    clock_folders(sessions).into_iter().chain(roots).find_map(|folder| {
+    let workspaces = sessions.iter().filter_map(|workspace| {
+        if FileState::of(workspace).ok()??.id?.0 != disk {
+            return None;
+        }
+        let folder = workspace.join(".ragon-clock");
+        match std::fs::create_dir(&folder) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(_) => return None,
+        }
+        // A pre-existing file or redirect is not our observation directory.
+        let meta = std::fs::symlink_metadata(&folder).ok()?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 { // FILE_ATTRIBUTE_REPARSE_POINT
+                return None;
+            }
+        }
+        meta.is_dir().then_some(folder)
+    });
+    clock_folders(sessions).into_iter().chain(roots).chain(workspaces).find_map(|folder| {
         let id = FileState::of(&folder).ok()??.id?;
         if id.0 != disk || watched.contains(&Some(id)) {
             return None;
         }
         let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let file = folder.join(format!(".ragon-clock-{}-{count}", std::process::id()));
-        std::fs::File::create_new(&file).ok()?;
-        let state = FileState::of(&file);
-        std::fs::remove_file(&file).ok()?;
-        let state = state.ok()??;
-        (state.id?.0 == disk).then_some(state.changed)
+        let path = folder.join(format!(".ragon-clock-{}-{count}", std::process::id()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.read(true).custom_flags(0x0400_0000); // FILE_FLAG_DELETE_ON_CLOSE
+        }
+        let file = options.open(&path).ok()?;
+        #[cfg(not(windows))]
+        std::fs::remove_file(&path).ok()?;
+        // Read the file we created, even if a directory entry changes meanwhile.
+        #[cfg(windows)]
+        let (changed, id) = windows_change_and_id(&file).ok()?;
+        #[cfg(not(windows))]
+        let (changed, id) = changed_and_id(&path, &file.metadata().ok()?).ok()?;
+        (id?.0 == disk).then(|| step(changed))
     })
 }
 
@@ -1270,6 +1296,19 @@ fn changed_and_id(
     _: &std::fs::Metadata,
 ) -> std::io::Result<(std::time::Duration, Option<(u64, u128)>)> {
     use std::os::windows::fs::OpenOptionsExt;
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000; // A folder opens only with it.
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    windows_change_and_id(&file)
+}
+
+#[cfg(windows)]
+fn windows_change_and_id(
+    file: &std::fs::File,
+) -> std::io::Result<(std::time::Duration, Option<(u64, u128)>)> {
     use std::os::windows::io::AsRawHandle;
     #[repr(C)]
     #[derive(Default)]
@@ -1297,14 +1336,8 @@ fn changed_and_id(
     }
     const FILE_BASIC_INFO: i32 = 0;
     const FILE_ID_INFO: i32 = 18;
-    const FILE_READ_ATTRIBUTES: u32 = 0x80;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000; // A folder opens only with it.
     /// 100 ns steps between 1601 and the Unix epoch.
     const EPOCH: i64 = 116_444_736_000_000_000;
-    let file = std::fs::OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)?;
     let mut basic = BasicInfo::default();
     // SAFETY: the handle is open, and the structure is the one of this class, with its size.
     let read = unsafe {
