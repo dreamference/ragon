@@ -1411,6 +1411,12 @@ def test_primary_choice_reaches_disk_while_pairing_keys_are_locked(machine, adde
         attempted.set()
         return lock()
 
+    late_lines = [
+        NodePairing.authorized_line(
+            "ssh-ed25519 AAAA", f"node serve-job --key {tag}", primary=owner
+        )
+        for tag, owner in [("b" * 16, PRIMARY), ("probe-" + "c" * 16, new)]
+    ]
     with ThreadPoolExecutor(1) as pool:
         with lock():
             monkeypatch.setattr(NodeServe, "keys_lock", staticmethod(observed_lock))
@@ -1420,11 +1426,7 @@ def test_primary_choice_reaches_disk_while_pairing_keys_are_locked(machine, adde
             assert saved["primary"] == new and added.tag in saved["retiring_primary"]["tags"]
             # The in-flight writer publishes its lines after the unlocked snapshot.
             with NodeServe.authorized_keys().open("a") as keys:
-                for tag, owner in [("b" * 16, PRIMARY), ("probe-" + "c" * 16, new)]:
-                    line = NodePairing.authorized_line(
-                        "ssh-ed25519 AAAA", f"node serve-job --key {tag}", primary=owner
-                    )
-                    keys.write(line + "\n")
+                keys.write("\n".join(late_lines) + "\n")
         assert choice.result(10)
     assert NodeServe.paired_keys() == {"probe-" + "c" * 16: new}
     assert NodeSettings.retirement() is None
@@ -1440,6 +1442,7 @@ def test_primary_choice_reaches_disk_while_pairing_keys_are_locked(machine, adde
         ("certified", "false"),
         ("files", []),
         ("files", {"ca.pem": []}),
+        ("files", {"ca.pem": "invalid stamp"}),
     ],
 )
 def test_malformed_retirement_names_recovery(machine, field, value):

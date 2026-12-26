@@ -12,6 +12,7 @@ settings and models. Afterwards the machine is a node that is not paired (OP39).
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -93,30 +94,35 @@ class NodeLeave:
     @classmethod
     def change_primary(cls, pin: Path, former: str, primary: str, *, certified: bool) -> None:
         """Commits the new choice before retiring any credentials of the previous membership."""
-        from dreamference.node.node_serve import NodeServe
-
         waited = NodeSettings.unpaired()
         files = {
             path.name: stamp
             for path in (*cls.files(former), pin)
             if (stamp := cls._stamp(path)) is not None
         }
-        with NodeServe.keys_lock():
-            keys = NodeServe.paired_keys()
-            tokens = NodeServe.token_tags()
-            tags = sorted(tag for tag in keys.keys() | tokens if keys.get(tag) != primary)
-            record = {
-                "primary": former or UNKNOWN_PRIMARY,
-                "certified": certified,
-                "tags": tags,
-                "files": files,
-            }
-            NodeSettings.set_pinned_primary(primary, retiring=record)
+        # A renewal holding the keys lock must see the choice before it retires another key.
+        record = {
+            "primary": former or UNKNOWN_PRIMARY,
+            "certified": certified,
+            "tags": sorted(cls._retiring_tags(primary)),
+            "files": files,
+        }
+        NodeSettings.set_pinned_primary(primary, retiring=record)
         try:
             cls.finish_retirement(pin)
         finally:
             if waited:
                 NodeSettings.waiting_changed()
+
+    @staticmethod
+    def _retiring_tags(primary: str | None) -> set[str]:
+        """Collects pairing and token tags, excluding the primary being kept."""
+        from dreamference.node.node_serve import NodeServe
+
+        keys = NodeServe.paired_keys()
+        return (keys.keys() | NodeServe.token_tags()) - {
+            tag for tag, owner in keys.items() if owner == primary
+        }
 
     @staticmethod
     def _stamp(path: Path) -> str | None:
@@ -141,16 +147,42 @@ class NodeLeave:
     @classmethod
     def finish_retirement(cls, pin: Path) -> None:
         """Under the pin lock, finish the previous switch before another role decision."""
+        from dreamference.node.key_line import TAG
+        from dreamference.node.node_pairing import NODE_ID
         from dreamference.node.node_serve import NodeServe
 
         record = NodeSettings.retirement()
         if record is None:
             return
-        former = record["primary"]
         target = NodeSettings.pinned_primary()
-        faults = cls._retire_files(pin, former, record["files"])
+        retry = f"Run `ragon-admin node primary {target or '--self'}` again."
+        former, files, tags = record.get("primary"), record.get("files"), record.get("tags")
+        if not (
+            isinstance(former, str)
+            and NODE_ID.fullmatch(former)
+            and isinstance(record.get("certified"), bool)
+            and isinstance(files, dict)
+            and all(
+                isinstance(stamp, str) and re.fullmatch(r"[0-9]+:[0-9]+:[0-9a-f]{64}", stamp)
+                for stamp in files.values()
+            )
+            and isinstance(tags, list)
+            and all(isinstance(tag, str) and TAG.fullmatch(tag) for tag in tags)
+        ):
+            raise OSError(
+                f"Invalid retirement record in {NodeSettings.path()}. "
+                f"Restore the record from backup. {retry}"
+            )
+        faults = cls._retire_files(pin, former, files)
+        retiring = set(tags)
         # Provisional keys hand over when the new pairing confirms (#1559).
-        for tag in record["tags"] if record["certified"] else []:
+        if record["certified"]:
+            try:
+                with NodeServe.keys_lock():
+                    retiring.update(cls._retiring_tags(target))
+            except OSError as error:
+                faults.append(str(error))
+        for tag in sorted(retiring) if record["certified"] else []:
             try:
                 NodeServe.retire_tag(tag, target)
             except (OSError, ValueError) as error:
@@ -161,10 +193,10 @@ class NodeLeave:
                 return
         except OSError as error:
             faults.append(str(error))
-        tags = ", ".join(record["tags"]) or "no SSH tag"
+        description = ", ".join(sorted(retiring)) or "no SSH tag"
         raise OSError(
-            f"Previous primary {former} may still be let in ({tags}): {', '.join(faults)}. "
-            f"Run `ragon-admin node primary {target}` again."
+            f"Previous primary {former} may still be let in ({description}): {', '.join(faults)}. "
+            f"{retry}"
         )
 
     @classmethod
