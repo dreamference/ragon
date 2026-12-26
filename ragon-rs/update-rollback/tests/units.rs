@@ -2659,6 +2659,29 @@ fn a_container_that_is_made_again_has_its_anonymous_volumes() {
     assert_eq!(made["MountPoints"]["/state"]["Name"], "v77");
 }
 
+/// #2022: the memory guard stops a container after it was written down as running.
+#[test]
+fn a_stop_by_the_memory_guard_wins_over_what_was_written_down() {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Stable);
+    let ours = linux.container("b1", "dreamference-matrix", "no");
+    change(&ours, "config.v2.json", |config| {
+        config["Image"] = "sha256:one".into();
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "always"});
+        config["State"]["Running"] = true.into();
+    });
+    let new = linux.generation("new");
+    let mut machine = linux.machine();
+    machine
+        .keep_containers(&linux.layout(), &linux.generation("0.9.13"))
+        .unwrap();
+    linux.goes_to(&new, "0.9.13");
+    let stops = linux.layout().state.join("containers.stopped");
+    fs::write(stops, "dreamference-matrix 2026-12-24T08:00:00Z\n").unwrap();
+    assert_eq!(linux.started(), (vec![], Ok(())));
+}
+
 /// #2023: an update writes the list only when no other run is at work on the containers.
 #[test]
 fn an_update_waits_for_a_run_that_puts_containers_back() {
@@ -2680,4 +2703,25 @@ fn an_update_waits_for_a_run_that_puts_containers_back() {
     let why = machine().start(&folder, &Launch::default()).unwrap_err();
     assert!(why.contains("at work on the containers"), "{why}");
     assert!(!layout.state.join("containers.wanted").exists());
+}
+
+/// A person stops a container after the version is back and before the service has looked.
+#[test]
+fn a_stop_by_a_person_wins_over_what_was_written_down() {
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    linux.record(State::Stable);
+    let ours = linux.container("b1", "dreamference-matrix", "no");
+    change(&ours, "config.v2.json", |config| {
+        config["Image"] = "sha256:one".into();
+        config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "always"});
+        config["State"]["Running"] = true.into();
+    });
+    linux
+        .machine()
+        .keep_containers(&linux.layout(), &linux.generation("0.9.13"))
+        .unwrap();
+    linux.goes_to(&linux.generation("new"), "0.9.13");
+    docker(&["stop", "b1"]).unwrap();
+    assert_eq!(linux.started(), (vec![], Ok(())));
 }

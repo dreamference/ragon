@@ -48,6 +48,8 @@ pub(crate) const ASK: &str = "containers.ask";
 /// The same, a line `<container> <UTC time>` for each stop that Docker did not see. The guard against a
 /// full memory kills processes and not the container.
 pub(crate) const STOPPED: &str = "containers.stopped";
+/// Ends a line of [`STOPPED`] that a change of the version wrote, and not that guard.
+const LEFT: &str = " left";
 /// Beside the record: held by whoever changes a container or one of these files, so that the service, a try
 /// by hand and a set-up come one after the other. It is never removed.
 pub(crate) const LOCK: &str = "containers.lock";
@@ -146,6 +148,8 @@ struct Notes {
     saved: AllSaved,
     /// The last stop of each container that Docker did not see, by its name.
     stopped: BTreeMap<String, String>,
+    /// Those of them by the guard against a full memory.
+    killed: BTreeMap<String, String>,
     tries: BTreeMap<String, Tries>,
 }
 
@@ -444,8 +448,12 @@ impl Container {
         }
     }
 
-    /// The guard against a full memory stopped it, and nobody has started it since.
+    /// The guard against a full memory stopped it, and nobody has started it since. A new one with the name of
+    /// such a container was not stopped.
     fn is_killed(&self, notes: &Notes) -> bool {
+        if !self.config.has_been_started_before {
+            return false;
+        }
         let started = self.config.state.started_at.get(..SECONDS);
         let killed = notes.stopped.get(&self.name).zip(started);
         killed.is_some_and(|(stop, started)| stop.as_str() >= started)
@@ -516,9 +524,11 @@ fn limit(restart: &str) -> Option<u32> {
 
 impl Notes {
     fn read(state: &Path) -> Result<Self> {
+        let [stopped, killed] = read_stopped(state)?;
         Ok(Self {
             saved: read_saved(state)?,
-            stopped: read_stopped(state)?,
+            stopped,
+            killed,
             tries: read(&state.join(TRIES))?.unwrap_or_default(),
         })
     }
@@ -532,20 +542,23 @@ fn read_saved(state: &Path) -> Result<AllSaved> {
     Ok(read(&state.join(SAVED))?.unwrap_or_default())
 }
 
-/// A line that says nothing is passed over.
-fn read_stopped(state: &Path) -> Result<BTreeMap<String, String>> {
+/// All stops, and those by the guard. A line that says nothing is passed over.
+fn read_stopped(state: &Path) -> Result<[BTreeMap<String, String>; 2]> {
     let path = state.join(STOPPED);
     let text = match files::read_foreign(&path, MAX_STOPPED) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         text => text.map_err(|error| at(&path, error))?,
     };
-    let mut found = BTreeMap::new();
+    let mut found = [BTreeMap::new(), BTreeMap::new()];
     for line in text.lines() {
         if let Some((name, time)) = line.split_once(' ')
             && let Some(time) = time.get(..SECONDS)
         {
-            let last = found.entry(name.to_string()).or_insert_with(String::new);
-            *last = std::mem::take(last).max(time.into());
+            let count = if line.ends_with(LEFT) { 1 } else { 2 };
+            for found in &mut found[..count] {
+                let last = found.entry(name.to_string()).or_insert_with(String::new);
+                *last = std::mem::take(last).max(time.into());
+            }
         }
     }
     Ok(found)
