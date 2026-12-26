@@ -848,3 +848,136 @@ def test_update_with_a_lost_port_record_keeps_a_closed_member_with_people(machin
     ClusterUpgrade.tell()
     assert NodePrimaryOnly.on() and not NodeSettings.auth_primary()
     assert NodeSettings.read_value("ports_closed") is True
+
+
+@pytest.mark.parametrize("running", [False, True])
+def test_withdrawal_refreshes_the_advertised_role_after_port_record_loss(
+    machine, added, monkeypatch, tmp_path, running
+):
+    path = tmp_path / "node.service"
+    monkeypatch.setattr(NodeServiceFile, "service_path", path)
+    path.write_text(
+        NodeServiceFile.render(8000, added.own, "1", state="ready", role="node", primary=PRIMARY)
+    )
+    NodeSettings.write_value("ports_closed", None)
+    if not running:
+        machine.published = ""
+    NodeCertificateReceiver.install("", "")
+    record = NodeServiceFile.read()
+    assert record and record["node"] == added.own
+    assert record.get("role") != "node" and "primary" not in record
+
+
+@pytest.fixture(scope="module")
+def primary_ca(tmp_path_factory):
+    from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
+
+    return (
+        ModelGateTls.ensure(tmp_path_factory.mktemp("primary"), ["primary.example"]) / CA_CERT
+    ).read_bytes()
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [None, "pin", NODE_FILE, "node.key", TRUST_FILE, PAIRED_FILE, "service-key", "ports_closed"],
+)
+@pytest.mark.parametrize("secondary", [False, True])
+def test_switch_primary_ends_the_certified_pairing(
+    machine, added, gate, monkeypatch, primary_ca, missing, secondary
+):
+    from dreamference.accounts.accounts_secondary import AccountsSecondary
+    from dreamference.node.service_key import ServiceKey
+    from dreamference.vllm_server.model_gate_report import ModelGateReport
+
+    new = "22222222-3333-4444-8555-666666666666"
+    if secondary:
+        NodeSettings.set_pinned_primary(PRIMARY)
+    folder = ClusterTls.directory()
+    (folder / "node.key").touch()
+    ServiceKey.write("sk-ragon-old")
+    old_ca = AccountsSecondary.ca_path(PRIMARY)
+    old_ca.parent.mkdir(parents=True, exist_ok=True)
+    old_ca.write_bytes(primary_ca)
+    NodeServe.issue_wipe_token(added.tag)
+    pin = NodeAdminHop.primary_key_path()
+    if missing == "ports_closed":
+        NodeSettings.write_value(missing, None)
+    elif missing:
+        {"pin": pin, "service-key": ServiceKey.path()}.get(missing, folder / missing).unlink()
+
+    registered = []
+
+    def register(client, method, route, headers, body):
+        assert method == "POST" and route == "/ragon/v1/nodes"
+        assert json.loads(body)["node_id"] == added.own
+        registered.append(client.node_id)
+        return 200, {"key": "sk-ragon-new"}
+
+    monkeypatch.setattr(AccountsSecondary, "ask", register)
+    AccountsMigrate.pin({"node": new, "address": "primary.example"}, lambda *_: primary_ca)
+    assert registered == [new] and ServiceKey.read() == "sk-ragon-new"
+    assert NodeSettings.pinned_primary() == new and not NodeSettings.pairing()
+    assert not old_ca.exists() and not pin.exists()
+    assert not NodeServe.holds(added.key) and not NodeServe.wipe_tokens().exists()
+    assert not any(
+        (folder / name).exists() for name in (NODE_FILE, "node.key", TRUST_FILE, PAIRED_FILE)
+    )
+    assert not NodePrimaryOnly.on() and not NodeSettings.read_value("ports_closed")
+    assert machine.published == EVERY_INTERFACE
+    (gate.state / "node.json").write_bytes((machine.state / "node.json").read_bytes())
+    assert gate.call(ask("/v1/models"))[0] == 200
+    report = ModelGateReport(gate.service, ("127.0.0.1", 0), folder)
+
+    async def close_existing_listener():
+        report.server = await asyncio.start_server(lambda _, writer: writer.close(), "127.0.0.1", 0)
+        listener = report.server
+        try:
+            assert report.port
+            await report.follow()
+            assert report.port == 0 and not listener.is_serving()
+        finally:
+            listener.close()
+            await listener.wait_closed()
+
+    asyncio.run(close_existing_listener())
+    assert NodeServe.authorize(added.key.replace(PRIMARY, new))
+    assert NodeAdminRuntime.read_pin(pin)[0] == new
+
+
+@pytest.mark.parametrize("choice", ["same", "refused", "write failed"])
+def test_unsuccessful_or_repeated_primary_change_keeps_the_pairing(
+    machine, added, monkeypatch, primary_ca, choice
+):
+    from dreamference.accounts.accounts_error import AccountsError
+    from dreamference.node.service_key import ServiceKey
+
+    NodeSettings.set_pinned_primary(PRIMARY)
+    new = "22222222-3333-4444-8555-666666666666"
+    entry = {"node": PRIMARY if choice == "same" else new, "address": "primary.example"}
+    ServiceKey.write("sk-ragon-old")
+    (ClusterTls.directory() / "node.key").touch()
+    NodeServe.issue_wipe_token(added.tag)
+    paths = [
+        *NodeLeave.files(PRIMARY),
+        NodeAdminHop.primary_key_path(),
+        NodeServe.authorized_keys(),
+        NodeServe.wipe_tokens(),
+    ]
+    before = {p: p.read_bytes() for p in paths if p.is_file()}
+    pairing = NodeSettings.pairing()
+    if choice == "same":
+        AccountsMigrate.pin(entry, lambda *_: primary_ca)
+    elif choice == "refused":
+        with pytest.raises(AccountsError):
+            AccountsMigrate.pin(entry, lambda *_: b"bad certificate")
+    else:
+
+        def fail(*args):
+            raise OSError("could not save the role")
+
+        monkeypatch.setattr(NodeSettings, "set_pinned_primary", fail)
+        with pytest.raises(OSError):
+            AccountsMigrate.pin(entry, lambda *_: primary_ca)
+    assert pairing and NodeSettings.pairing() == pairing
+    assert NodeSettings.pinned_primary() == PRIMARY and NodePrimaryOnly.on()
+    assert all(p.read_bytes() == data for p, data in before.items())
