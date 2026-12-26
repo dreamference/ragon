@@ -883,10 +883,24 @@ mod registered {
             assert!(!writes(OTHER, &file, "changed"), "round {round}: another account changed a request");
             assert!(!writes(OTHER, &format!("new{round}"), "x"), "round {round}: another account made a request");
         }
+        // A lookup that fails is no answer: neither the folder nor the service is touched, there or not.
         let rights = icacls(&[]);
+        let fails = || {
+            use ragon_supervisor::job_service::{Work, ensure_for};
+            ensure_for(Work::Night, &setup.name, || Err(std::io::Error::other("no answer"))).unwrap_err().to_string()
+        };
+        assert!(fails().contains("could not be looked up"));
+        assert_eq!(icacls(&[]), rights);
+        assert_eq!(String::from_utf8_lossy(&sc(&["qc", &night]).stdout), made);
         assert!(!setup.ok("start", false).contains("access list again"), "a right folder was changed");
         assert_eq!(icacls(&[]), rights);
         assert_eq!(String::from_utf8_lossy(&sc(&["qc", &night]).stdout), made);
+        let _ = sc(&["stop", &night]);
+        assert!(sc(&["delete", &night]).status.success());
+        wait_until(60, "the removed service is gone", || !sc(&["qc", &night]).status.success());
+        assert!(fails().contains("could not be looked up"));
+        assert!(!sc(&["qc", &night]).status.success(), "a service was made without the answer");
+        assert_eq!(icacls(&[]), rights);
         setup.ok("uninstall", false);
     }
 

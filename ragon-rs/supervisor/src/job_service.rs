@@ -212,7 +212,7 @@ pub enum Removal {
 }
 
 #[cfg(windows)]
-pub use windows::{ensure, hold, installed, program, remove, undone};
+pub use windows::{ensure, ensure_for, hold, installed, program, remove, undone};
 
 #[cfg(windows)]
 mod windows {
@@ -264,6 +264,15 @@ mod windows {
     /// It could not be made; needs an administrator. None is left behind half made. `AlreadyExists`:
     /// another program's service has the name, and nothing was changed.
     pub fn ensure(work: Work, service: &str) -> io::Result<Option<String>> {
+        ensure_for(work, service, || night_inbox::account(night_inbox::JOB_ACCOUNT))
+    }
+
+    /// [`ensure`], with the SID of the account that sends the requests from `lookup`: `Ok(None)` when there is no
+    /// such account.
+    ///
+    /// # Errors
+    /// Those of [`ensure`]; when `lookup` fails, nothing was changed.
+    pub fn ensure_for(work: Work, service: &str, lookup: impl FnOnce() -> io::Result<Option<String>>) -> io::Result<Option<String>> {
         let Some((exe, jobs_dir)) = services::command_line(service)?.as_deref().and_then(node_of) else { return Ok(None) };
         let own = work.name(service);
         let wanted = command_line(work, service, &exe, &jobs_dir);
@@ -274,7 +283,7 @@ mod windows {
             return Ok(None);
         }
         // Before anything is changed: without an answer the folder would be closed to that account.
-        let job = if work == Work::Night { job_account()? } else { None };
+        let job = if work == Work::Night { lookup().map_err(not_looked_up)? } else { None };
         let node = services::account(service)?.unwrap_or_default();
         let node = if node.eq_ignore_ascii_case(&format!(r"NT SERVICE\{service}")) {
             service_sid(service)
@@ -337,9 +346,8 @@ mod windows {
         std::fs::create_dir_all(dir).and_then(|()| refuse_link(dir))
     }
 
-    fn job_account() -> io::Result<Option<String>> {
-        night_inbox::account(night_inbox::JOB_ACCOUNT)
-            .map_err(|e| io::Error::new(e.kind(), format!("the account {} could not be looked up, and its requests need it: {e}", night_inbox::JOB_ACCOUNT)))
+    fn not_looked_up(error: io::Error) -> io::Error {
+        io::Error::new(error.kind(), format!("the account {} could not be looked up, and its requests need it: {error}", night_inbox::JOB_ACCOUNT))
     }
 
     /// The jobs folder's own entries stop before the requests (#4139). Whether something was changed.
