@@ -132,7 +132,7 @@
  "new.c1_h3": "User accounts on the node, on by default",
  "new.c1_p": "You make the first account on the node, sign in once from any machine with <code>ragon login</code>, and make your own API keys. A secondary node signs people in through its primary's accounts, over HTTPS only.",
  "new.c2_h3": "The ragon-serve engine, the ScaleSearch drafter, and a Forgejo on each node",
- "new.c2_p": "<code>ragon-serve</code> runs Qwen3.8-27B on the DGX Spark with a 262K-token memory. Every node gets its own private Forgejo (a place to keep git repositories), and the Telegram Mini App works directly on your repositories.",
+ "new.c2_p": "<code>ragon-serve</code> runs Qwen3.8-27B on the DGX Spark with a 196,608-token context by default (up to 262K). Every node gets its own private Forgejo (a place to keep git repositories), and the Telegram Mini App works directly on your repositories.",
  "new.c3_h3": "The desktop app on macOS, Linux and Windows, and Night Shift best-of-N",
  "new.c3_p": "Ask and Work share one desktop window, with a review pane, worktrees and terminal tabs. <code>/night add --best-of N</code> runs a task N times and keeps the best try.",
  "workflows.t1": "Understand a project",

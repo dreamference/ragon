@@ -21,7 +21,7 @@ On plain Ubuntu, `ragon-admin host check` tells you what is missing. Other platf
 
 ### Which model does it run?
 
-Qwen3.8-27B by default, with a 262K-token context. See [Model server](../models/overview.md) to change it.
+Qwen3.8-27B by default, with a 196,608-token context by default (up to 262K). See [Model server](../models/overview.md) to change it.
 
 ## Cost and accounts
 
