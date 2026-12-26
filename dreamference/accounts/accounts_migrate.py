@@ -306,7 +306,7 @@ class AccountsMigrate:
             cls._say("🔄 The accounts service follows the new role.")
         if GATE_DIR.is_dir():
             ModelGate.write_node_info()
-        NodePrimaryOnly.apply()
+        NodePrimaryOnly.apply(reconcile=True)
 
     @classmethod
     def describe(cls, own: str | None) -> str:
