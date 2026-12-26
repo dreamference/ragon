@@ -1187,3 +1187,140 @@ fn callers_never_lists_the_definition_line_of_a_changed_file() {
     );
     assert!(!out.contains("(text) shapes/geometry.py:26"), "{out}");
 }
+
+/// A protobuf varint at `at`, which is moved past it.
+fn varint(bytes: &[u8], at: &mut usize) -> u64 {
+    let mut value = 0;
+    for shift in (0..).step_by(7) {
+        let byte = bytes[*at];
+        *at += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte < 0x80 {
+            break;
+        }
+    }
+    value
+}
+
+fn put_varint(out: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        out.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+}
+
+/// Sets the SCIP role bits of every occurrence on one line (from 1) of a file in a recorded
+/// store, as an indexer that tells imports and writes apart would have written them.
+fn set_roles(f: &common::Fixture, file: &str, line: u64, roles: u8) {
+    let db = rusqlite::Connection::open(f.repo.scip_dir().join("scip-python-shapes.db")).unwrap();
+    let chunks: Vec<(i64, Vec<u8>)> = db
+        .prepare(
+            "SELECT c.id, c.occurrences FROM chunks c JOIN documents d ON d.id = c.document_id
+             WHERE d.relative_path LIKE ?1",
+        )
+        .unwrap()
+        .query_map([format!("%{file}")], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let mut changed = 0;
+    for (id, blob) in chunks {
+        let document = zstd::decode_all(blob.as_slice()).unwrap();
+        let (mut at, mut out) = (0, Vec::new());
+        while at < document.len() {
+            // Every field of `scip.Document { occurrences }` is length-delimited.
+            let tag = varint(&document, &mut at);
+            assert_eq!(tag & 7, 2, "unexpected field in a chunk");
+            let len = varint(&document, &mut at) as usize;
+            let mut occurrence = document[at..at + len].to_vec();
+            at += len;
+            // Field 1, the packed range, comes first; its first number is the line.
+            assert_eq!(occurrence[0], 0x0a, "range is not the first field");
+            let mut inner = 1;
+            varint(&occurrence, &mut inner);
+            if varint(&occurrence, &mut inner) + 1 == line {
+                occurrence.extend([0x18, roles]); // symbol_roles; the last value wins
+                changed += 1;
+            }
+            put_varint(&mut out, tag);
+            put_varint(&mut out, occurrence.len() as u64);
+            out.extend(occurrence);
+        }
+        let blob = zstd::encode_all(out.as_slice(), 1).unwrap();
+        db.execute(
+            "UPDATE chunks SET occurrences = ?1 WHERE id = ?2",
+            rusqlite::params![blob, id],
+        )
+        .unwrap();
+    }
+    assert!(changed > 0, "no occurrence on {file}:{line}");
+}
+
+#[test]
+fn kind_keeps_only_the_rows_of_that_kind() {
+    let f = fixture();
+    set_roles(&f, "__init__.py", 3, 2); // Import
+    set_roles(&f, "cli.py", 3, 2); // Import
+    set_roles(&f, "cli.py", 9, 4); // WriteAccess
+
+    // A changed file, so the answer also holds a text row, which has no kind.
+    f.write(
+        "shapes/extra.py",
+        "from shapes.geometry import make_circle\n",
+    );
+    let (_, all) = f.run(&["refs", "make_circle"]);
+    assert!(all.contains("heuristic (text) shapes/extra.py:1"), "{all}");
+    let cases: [(&str, &[&str]); 4] = [
+        ("def", &["shapes/geometry.py:26  definition"]),
+        (
+            "read",
+            &["shapes/report.py:3  read", "shapes/report.py:7  read"],
+        ),
+        ("write", &["shapes/cli.py:9  write"]),
+        (
+            "import",
+            &["shapes/__init__.py:3  import", "shapes/cli.py:3  import"],
+        ),
+    ];
+    for (kind, expected) in cases {
+        let (code, out) = f.run(&["refs", "make_circle", "--kind", kind]);
+        assert_eq!(code, 0, "{out}");
+        let found: Vec<&str> = rows(&out, "exact")
+            .iter()
+            .map(|row| row.trim_start_matches("exact "))
+            .collect();
+        assert_eq!(found, expected, "--kind {kind}:\n{out}");
+        assert!(!out.contains("shapes/extra.py"), "--kind {kind}:\n{out}");
+    }
+}
+
+#[test]
+fn a_body_search_over_the_byte_bound_is_skipped_and_says_so() {
+    // `max` and `shape` occur only inside `largest`'s body, so its row is there through the
+    // body search alone.
+    let f = fixture();
+    let (_, out) = f.run(&["search", "max", "shape"]);
+    assert!(
+        out.contains("function shapes.report.largest  (body: line 13)"),
+        "{out}"
+    );
+    assert!(!out.contains("bodies were not searched"), "{out}");
+
+    let config = f.dir.path().join("dreamference.toml");
+    std::fs::write(&config, "code_index_scan_max_bytes = 1\n").unwrap();
+    let bounded = [("DREAMFERENCE_CONFIG_PATH", config.to_str().unwrap())];
+    let (code, out) = f.run_env(&["search", "max", "shape"], &bounded);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("bodies were not searched"), "{out}");
+    assert!(
+        out.contains("rows are name and documentation matches only"),
+        "{out}"
+    );
+    assert!(!out.contains("(body:"), "{out}");
+    assert!(!out.contains("shapes.report.largest"), "{out}");
+    // Name matches still come back.
+    let (_, out) = f.run_env(&["search", "circle"], &bounded);
+    assert!(out.contains("make_circle"), "{out}");
+    assert!(!out.contains("(body:"), "{out}");
+}

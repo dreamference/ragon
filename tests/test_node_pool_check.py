@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from dreamference import __version__
+from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 from dreamference.night_shift.night_shift_host import NightShiftHost
 from dreamference.node import node_pool_check, node_self_test, node_verdict
@@ -713,6 +714,34 @@ def test_the_first_copy_leaves_what_the_node_has_by_then(cluster, new_node, monk
     assert synced == [SYNC_KEY, {"keep": True}], "an adapter of the same name stays"
     assert new_node == [f"first-model {SYNC_KEY}"], "never `set-model`, which stops the server"
     assert row()["waiting"] == node_verdict.LOADING and "in use" in row()["detail"]
+
+
+def test_node_check_sends_the_model_only_when_it_is_asked_to(
+    cluster, new_node, monkeypatch, tmp_path
+):
+    """Through the command line: `node check` alone copies nothing to the new node."""
+    synced = []
+    monkeypatch.setattr(
+        NodeModelSync, "sync", classmethod(lambda cls, name, key, **_: synced.append(key) or 0)
+    )
+    monkeypatch.setattr(
+        NodeAdapterSync,
+        "send_to",
+        classmethod(lambda cls, *_, **how: synced.append(how) or (0, [])),
+    )
+
+    def node_check(*flags):
+        with pytest.raises(SystemExit) as end:
+            DreamferenceCLIController.run_cli(
+                ["--config", str(tmp_path / "d.toml"), "node", "check", *flags]
+            )
+        return end.value.code
+
+    assert node_check() == 0
+    assert synced == [] and new_node == []
+    assert node_check("--send-model", NODE) == 0
+    assert synced == [SYNC_KEY, {"keep": True}]
+    assert new_node == [f"first-model {SYNC_KEY}"]
 
 
 def test_a_primary_whose_last_node_is_gone_removes_its_timer(cluster, primary):  # noqa: F811

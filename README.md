@@ -54,8 +54,8 @@ These commands only check your machine; they install nothing. To install, use th
 | Chip and memory | Tier | Fit check: reading | Fit check: writing | Conversations at once | Source date |
 |---|---|---|---|---|---|
 | **NVIDIA DGX Spark**<br>128 GB · Linux | Full node | 2190 tok/s measured | 68.2 tok/s measured | 10 measured | 2026-11-21, 2026-11-30 |
-| **Apple M5**<br>128 GB · macOS 27.2+<br><sub>With Q4 projections on by default, short-answer writing reaches 103.1 tok/s (measured 6 December 2026). No image input yet.</sub> | Full node | 934 tok/s measured | 80.6 tok/s measured | 14 estimated | 2026-11-30 |
-| **Apple M5**<br>64 GB · macOS 27.2+ | Entry node | 434 tok/s measured | 45.6 tok/s measured | 4 estimated | 2026-11-23 |
+| **Apple M5**<br>128 GB · macOS 27.2+<br><sub>With Q4 projections on by default, short-answer writing reaches 103.1 tok/s (measured 6 December 2026). No image input yet.</sub> | Full node | 934 tok/s measured | 80.6 tok/s measured | 4 estimated | 2026-11-30 |
+| **Apple M5**<br>64 GB · macOS 27.2+ | Entry node | 434 tok/s measured | 45.6 tok/s measured | 2 estimated | 2026-11-23 |
 | **AMD Ryzen AI Max+ 395**<br>128 GB · Windows<br><sub>Reads and writes 1.6 to 2.0 times as fast as a general local runner on the same machine; warm load is 5.63 s and 32K idle memory is 24.74 GiB (measured 6 December 2026).</sub> | Full node | 508 tok/s measured | 38 tok/s measured | not measured yet | 2026-11-30 |
 | **AMD Ryzen AI Max+ 395**<br>128 GB · Linux | Full node | 450 tok/s measured | 38.1 tok/s measured | 3 estimated | 2026-12-04 |
 | **AMD Ryzen AI Max+ 395**<br>64 GB · Windows | Entry node | 508 tok/s estimated | 38 tok/s estimated | 2 estimated | 2026-11-30 |

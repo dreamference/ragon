@@ -3,10 +3,10 @@
 //!
 //! Everything that starts a process goes through the [`Runner`] trait, so the unit tests replace
 //! `git`, the test runners, `ruff`, `systemctl` and `ragon exec` with a script and need no network,
-//! no model and no toolchain. [`SystemRunner`] is the real one: a process group per run, a hard
-//! timeout that kills the group, an output tail bounded in memory, and, for the heavy runs, the
-//! `ragon-batch.slice` scope at `nice 10` so the owner's browser and the model server stay
-//! responsive.
+//! no model and no toolchain. [`SystemRunner`] is the real one: a process group per run (a Job
+//! Object on Windows), a hard timeout that kills the group, an output tail bounded in memory, and,
+//! for the heavy runs, the `ragon-batch.slice` scope at `nice 10` so the owner's browser and the
+//! model server stay responsive.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -145,6 +145,57 @@ pub fn fix_user_bus(cmd: &mut Command) {
     let _ = cmd;
 }
 
+/// Windows has no process groups to kill: a Job Object holds a command and all it starts. Closing it
+/// ends nothing, so what a finished command left running stays, as on Linux and macOS.
+#[cfg(windows)]
+mod job {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use std::process::Child;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> *mut c_void;
+        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+        fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    pub struct Job(*mut c_void);
+
+    impl Job {
+        /// `None` when Windows refuses; the timeout then ends the command alone.
+        pub fn around(child: &Child) -> Option<Self> {
+            // SAFETY: an unnamed job with default attributes; the child's handle lives as long as `child`.
+            unsafe {
+                let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if handle.is_null() {
+                    return None;
+                }
+                let job = Self(handle);
+                (AssignProcessToJobObject(handle, child.as_raw_handle()) != 0).then_some(job)
+            }
+        }
+
+        /// Ends every process in the job.
+        pub fn end(&self) {
+            // SAFETY: the handle is this job's own and still open.
+            unsafe {
+                TerminateJobObject(self.0, 1);
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: the handle is this job's own, closed once.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
 impl Runner for SystemRunner {
     fn run(&self, spec: &RunSpec) -> Result<RunOutput, String> {
         let argv = if spec.batch { batch_wrap(spec.argv.clone()) } else { spec.argv.clone() };
@@ -168,6 +219,8 @@ impl Runner for SystemRunner {
         }
         let started = Instant::now();
         let mut child = cmd.spawn().map_err(|e| format!("cannot run {program}: {e}"))?;
+        #[cfg(windows)]
+        let job = job::Job::around(&child);
         let tail = Arc::new(Mutex::new(Vec::new()));
         let readers: Vec<_> = [
             child.stdout.take().map(|s| drain(s, tail.clone())),
@@ -186,6 +239,10 @@ impl Runner for SystemRunner {
                         let _ = Command::new("kill")
                             .args(["-KILL", "--", &format!("-{}", child.id())])
                             .status();
+                    }
+                    #[cfg(windows)]
+                    if let Some(job) = &job {
+                        job.end();
                     }
                     let _ = child.kill();
                     let _ = child.wait();
@@ -521,9 +578,7 @@ mod tests {
     fn the_system_runner_times_out_and_keeps_a_bounded_tail() {
         let dir = std::env::temp_dir();
         // Windows has neither `sh` nor `sleep`: `cmd` prints and exits the same way, and `ping` on the
-        // loopback is the sleeper. The sleeper is started directly, never as `cmd /c ping …`: the kill
-        // at the timeout ends only the process that was started, and a sleeper behind `cmd` would
-        // outlive it holding the pipes, so `run` would come back only once that sleeper had ended.
+        // loopback is the sleeper.
         let prints_and_exits: &[&str] = if cfg!(windows) {
             &["cmd", "/d", "/c", "echo out&echo err>&2&exit 3"]
         } else {
@@ -541,6 +596,27 @@ mod tests {
         assert!(slow.timed_out);
         assert_eq!(slow.exit, None);
         assert!(SystemRunner.run(&RunSpec::new(&["/no/such/program"], &dir, 1)).is_err());
+    }
+
+    #[test]
+    fn the_timeout_ends_what_the_command_started_too() {
+        // The shell waits for a program of its own, which holds the pipes (tracker #2874).
+        let waits: &[&str] = if cfg!(windows) {
+            &["cmd", "/d", "/c", "ping -n 31 127.0.0.1 & exit 0"]
+        } else {
+            &["sh", "-c", "sleep 30; exit 0"]
+        };
+        let started = Instant::now();
+        let slow = SystemRunner
+            .run(&RunSpec::new(waits, &std::env::temp_dir(), 1))
+            .unwrap();
+        assert!(slow.timed_out);
+        assert_eq!(slow.exit, None);
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "came back after {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]

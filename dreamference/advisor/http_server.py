@@ -9,9 +9,12 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from dreamference.advisor.advisor_http_server import AdvisorHttpServer
+from dreamference.advisor.advisor_link_server import AdvisorLinkServer
 from dreamference.advisor.http_constants import DEFAULT_PORT
 from dreamference.advisor.pair_readiness import PairReadiness
 from dreamference.advisor.stage_generator import StageGenerator
+from dreamference.advisor.start_memory import ZONEINFO, StartMemory
+from dreamference.config.ports import NODE_LINK_PORT_OFFSET
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -20,15 +23,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--stage-argv", required=True, help="the stage-0 command as a JSON list")
     parser.add_argument("--ckpt", required=True)
     parser.add_argument("--root", required=True, help="the advisor directory of the setup")
+    parser.add_argument("--zoneinfo", type=Path, default=ZONEINFO, help="the kernel's memory zones")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     args = parser.parse_args(argv)
     # A stop unwinds the folder that holds the question being answered.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     with tempfile.TemporaryDirectory(prefix="advisor-", ignore_cleanup_errors=True) as scratch:
         stage_argv = json.loads(args.stage_argv)
-        generator = StageGenerator(stage_argv, Path(args.ckpt), scratch=scratch)
+        memory = StartMemory(Path(args.root), args.zoneinfo)
+        generator = StageGenerator(stage_argv, Path(args.ckpt), scratch=scratch, memory=memory)
         readiness = PairReadiness.of(stage_argv, Path(args.root))
-        AdvisorHttpServer(generator, readiness.ready, args.port).serve_forever()
+        front = AdvisorHttpServer(generator, readiness.ready, args.port)
+        AdvisorLinkServer.follow(front.httpd, Path(args.root), front.port + NODE_LINK_PORT_OFFSET)
+        front.serve_forever()
     return 0
 
 

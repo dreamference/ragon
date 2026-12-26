@@ -15,6 +15,8 @@ READ_SECONDS: Final[float] = 15.0
 # How long and how much of a refused body is read and dropped after the refusal is sent.
 DRAIN_SECONDS: Final[float] = 1.0
 DRAIN_BYTES: Final[int] = 128 * 1024 * 1024
+# Refused connections being answered and drained at once; past it a refusal is sent and closed at once.
+MAX_REFUSALS: Final[int] = 16
 BUSY_BODY: Final[bytes] = b'{"error":"sidecar busy"}'
 BUSY: Final[bytes] = (
     b"HTTP/1.0 503 Service Unavailable\r\nConnection: close\r\nContent-Type: application/json\r\n"
@@ -56,6 +58,7 @@ class SidecarHTTPServer(ThreadingHTTPServer):
         """Install the admission lock before binding the listener."""
         self._active = threading.Lock()
         self._request = threading.local()
+        self._refusals = threading.BoundedSemaphore(MAX_REFUSALS)
         # An IPv6 loopback literal needs an IPv6 listener; the default family is IPv4.
         if IPV6_MARK in address[0]:
             self.address_family = socket.AF_INET6
@@ -67,10 +70,7 @@ class SidecarHTTPServer(ThreadingHTTPServer):
         """Refuse excess connections on the accept thread without waiting for the client."""
         connection = cast("socket.socket", request)  # HTTPServer accepts TCP streams.
         if not self._active.acquire(timeout=ADMISSION_SECONDS):
-            with suppress(OSError):
-                connection.setblocking(False)
-                connection.send(BUSY)
-            self.shutdown_request(request)
+            self._refuse(connection)
             return
         try:
             connection.settimeout(READ_SECONDS)
@@ -78,6 +78,41 @@ class SidecarHTTPServer(ThreadingHTTPServer):
         except BaseException:
             self._active.release()
             raise
+
+    def _refuse(self, request: socket.socket) -> None:
+        """Answer a refused connection, then read what it still sends before closing it.
+
+        Closing with the request unread resets the connection, and a Windows client then loses the
+        503. The drain runs on a short thread, within `DRAIN_SECONDS` and `DRAIN_BYTES`, so the accept
+        thread never waits for a client; past `MAX_REFUSALS` the answer is sent and closed at once.
+
+        Args:
+            request: The refused client's socket.
+        """
+        if not self._refusals.acquire(blocking=False):
+            with suppress(OSError):
+                request.setblocking(False)
+                request.send(BUSY)
+            self.shutdown_request(request)
+            return
+        try:
+            threading.Thread(target=self._drain_refusal, args=(request,), daemon=True).start()
+        except BaseException:
+            self._refusals.release()
+            self.shutdown_request(request)
+            raise
+
+    def _drain_refusal(self, request: socket.socket) -> None:
+        """Send the 503, drop the client's unread request within the limits, close, free the place."""
+        try:
+            with suppress(OSError):
+                request.settimeout(DRAIN_SECONDS)
+                request.sendall(BUSY)
+                with request.makefile("rb") as stream:
+                    discard_unread(request, cast("BufferedIOBase", stream))
+        finally:
+            self.shutdown_request(request)
+            self._refusals.release()
 
     def process_request_thread(
         self, request: socket.socket | tuple[bytes, socket.socket], client_address: tuple[str, int]

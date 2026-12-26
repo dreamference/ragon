@@ -874,6 +874,16 @@ describe("native IDE diffs and undo", () => {
     path: file, kind: { type: "update", move_path: null }, diff: `@@ -1 +1 @@\n-${oldText}\n+${newText}\n`,
   });
 
+  test("a byte order mark before config.toml leaves native diffs on", () => {
+    const fixture = withSurface("\uFEFF" + enabled);
+    try {
+      fixture.start();
+      expect(registered.commands.has(OPEN_DIFF_COMMAND)).toBe(true);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
   test.each([null, "[features]\nide_native_diffs = false", "[features]\nide_native_diffs = \"true\""])(
     "default-off or invalid config leaves the current host path alone (%s)", (setting) => {
       const fixture = withSurface(setting);

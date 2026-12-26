@@ -12,9 +12,10 @@ import contextlib
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, Final
 
@@ -267,6 +268,71 @@ class TelegramBridgeSidecar:
                 if candidate not in paths:
                     paths.append(candidate)
         return paths
+
+    @staticmethod
+    def node_probe(path: Path, directory: bool = False) -> bool | None:
+        """Look for a node's file or folder, keeping "not there" apart from "may not look".
+
+        `Path.exists` cannot: it raises on a refused access before Python 3.14 and answers False
+        from it on.
+
+        Args:
+            path: The file or folder to look for.
+            directory: Count it only when it is a folder.
+
+        Returns:
+            bool | None: True when it is there, False when it is not, None when access is refused.
+        """
+        try:
+            mode = path.stat().st_mode
+        except PermissionError:
+            return None
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        return stat.S_ISDIR(mode) if directory else True
+
+    @classmethod
+    def node_token_paths(cls, node_dir: Path) -> list[Path]:
+        """A node's token files and the folders they are in, `secret_candidates` of a node.
+
+        Args:
+            node_dir: The node's data root.
+
+        Returns:
+            list[Path]: The folders first, then the files.
+        """
+        files = cls.secret_candidates(node_dir / SIDECAR_ID, (node_dir,))
+        return [*(path.parent for path in files), *files]
+
+    @staticmethod
+    def first_refused(paths: Iterable[Path]) -> Path | None:
+        """The first of `paths` that this account may not read.
+
+        Each is opened as a reader would: a `stat` only asks the parent folder, so it succeeds on
+        a folder or file that is itself closed.
+
+        Args:
+            paths: Files and folders; one that does not exist refuses nothing.
+
+        Returns:
+            Path | None: The refused one, or None.
+        """
+        return next((path for path in paths if TelegramBridgeSidecar._refuses(path)), None)
+
+    @staticmethod
+    def _refuses(path: Path) -> bool:
+        try:
+            if stat.S_ISDIR(path.stat().st_mode):
+                with os.scandir(path):
+                    os.stat(os.path.join(path, "."))  # noqa: PTH116, PTH118 - pathlib drops "."
+            else:
+                with path.open("rb"):
+                    pass
+        except PermissionError:
+            return True
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        return False
 
     @classmethod
     def has_configured_token(

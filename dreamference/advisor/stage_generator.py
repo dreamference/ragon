@@ -5,6 +5,7 @@ import os
 import select
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 from collections.abc import Callable, Iterator, Sequence
@@ -14,6 +15,7 @@ from typing import IO, TYPE_CHECKING, Final
 
 from dreamference.advisor.generation_error import GenerationError
 from dreamference.advisor.http_constants import MAX_BODY, RUN_TIMEOUT_S
+from dreamference.advisor.start_memory import StartMemory
 
 if TYPE_CHECKING:
     from tokenizers import Tokenizer
@@ -31,6 +33,7 @@ class StageGenerator:
         run: Callable[..., "subprocess.CompletedProcess[bytes]"] = subprocess.run,
         decode: Callable[[Path, list[int]], str] | None = None,
         scratch: str | None = None,
+        memory: StartMemory | None = None,
     ) -> None:
         """Binds the stage-0 command and the seams.
 
@@ -40,12 +43,26 @@ class StageGenerator:
             run (Callable): `subprocess.run`, replaceable.
             decode (Callable | None): Token ids to text with the checkpoint's tokenizer.
             scratch (str | None): Where a question's files go; the system's folder when None.
+            memory (StartMemory | None): Gives memory back before each stage; None leaves it alone.
         """
         self.stage_argv = list(stage_argv)
         self.ckpt = ckpt
         self._run = run
         self._decode = decode or self._decode_ids
         self.scratch = scratch
+        self.memory = memory
+
+    def _give_back(self) -> str:
+        """Gives memory back before the stage starts, with a line in the log; what to do when some stays."""
+        if self.memory is None:
+            return ""
+        return self.memory.give_back(self._note)
+
+    @staticmethod
+    def _note(line: str) -> None:
+        """Writes a line to the front's log, which is this process's stderr."""
+        sys.stderr.write(f"{line}\n")
+        sys.stderr.flush()
 
     @staticmethod
     def _decode_ids(ckpt: Path, ids: list[int]) -> str:
@@ -123,7 +140,13 @@ class StageGenerator:
         """Decode stage-0 token IDs while the request is connected and close the link on exit."""
         with tempfile.TemporaryDirectory(prefix="advisor-", dir=self.scratch) as tmp:
             argv = self._command(Path(tmp) / "prompts.jsonl", messages, max_tokens)
-            yield from self._stream_command(argv, max_tokens, client)
+            held_back = self._give_back()
+            try:
+                yield from self._stream_command(argv, max_tokens, client)
+            except GenerationError:
+                if held_back:
+                    self._note(held_back)
+                raise
 
     def _stream_command(self, argv: list[str], limit: int, client: socket.socket) -> Iterator[str]:
         from tokenizers import Tokenizer
@@ -169,6 +192,7 @@ class StageGenerator:
         with tempfile.TemporaryDirectory(prefix="advisor-", dir=self.scratch) as tmp:
             prompts, out = Path(tmp) / "prompts.jsonl", Path(tmp) / "out.jsonl"
             argv = [*self._command(prompts, messages, max_tokens), "--out", str(out)]
+            held_back = self._give_back()
             done = self._run(
                 argv,
                 stdin=subprocess.DEVNULL,
@@ -177,7 +201,8 @@ class StageGenerator:
                 check=False,
             )
             if done.returncode != 0:
-                raise GenerationError(f"the stage program exited {done.returncode}")
+                failed = f"the stage program exited {done.returncode}"
+                raise GenerationError(f"{failed}. {held_back}" if held_back else failed)
             lines = out.read_text(encoding="utf-8").splitlines() if out.exists() else []
             if not lines:
                 raise GenerationError("the stage program wrote no answer")

@@ -1080,6 +1080,30 @@ pub async fn trust_pinned_ca(gate: &str, codex_home: &Path) -> anyhow::Result<Op
     Ok(Some(path))
 }
 
+/// The id of the primary that issued `token` (its `org` claim); `None` for anybody else's.
+pub(crate) fn primary_of(token: &str) -> Option<String> {
+    slash::claims(token)?["https://ragon.dev/auth"]["org"].as_str().map(str::to_string)
+}
+
+/// The primary this computer has paired with at `gate`, and the file of its pinned CA: what
+/// `exec-server --remote` trusts for that address, and nothing else. Nothing is asked of the network
+/// and nothing is pinned or written: a primary met for the first time is paired through `ragon`'s own
+/// start, never by an executor (#2761), and one that is away, or whose name has no address, still has
+/// its pin (#2685). The id is the one last trusted at the name ([`pin::trusted_at`]).
+///
+/// # Errors
+/// The record of the name or the pin cannot be read.
+pub fn paired_primary(gate: &str, codex_home: &Path) -> anyhow::Result<Option<(String, PathBuf)>> {
+    let gate = gate.trim().trim_end_matches('/');
+    if !wants_pin(gate) {
+        return Ok(None);
+    }
+    let Some(id) = pin::trusted_at(codex_home, &node_label(gate))?.filter(|id| !id.trim().is_empty()) else { return Ok(None) };
+    let path = pin::path_at(codex_home, &id, gate);
+    let Some(pem) = pin::read_file(&path).map_err(|why| anyhow::anyhow!("{}: {why}", path.display()))? else { return Ok(None) };
+    Ok(reqwest::Certificate::from_pem(&pem).is_ok().then_some((id, path)))
+}
+
 /// Whether `host` is a node's overlay name: the caller says so (`said`), or the host itself is one
 /// by the locator's own test (prefix, node id, domain; case and a trailing dot do not matter). The
 /// host's own test covers a node remembered by its overlay name as an address (`node use

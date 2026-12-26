@@ -151,3 +151,54 @@ def test_build_clients_runs_macos_no_vendor_contact_check_before_packaging():
     reqs = (root / ".github" / "ci-requirements" / "build-clients.txt").read_text(encoding="utf-8")
     for package in ("argon2-cffi==", "cryptography==", "pexpect==", "pyte==", "pytest=="):
         assert package in reqs, package
+
+
+def stand_in_client(tmp_path: Path, script: str) -> str:
+    client = tmp_path / "stand-in"
+    client.write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
+    client.chmod(0o755)
+    return str(client)
+
+
+def run_the_mac_check_on(monkeypatch, client: str) -> None:
+    """The check's own Mac branch, on any POSIX system: everything but the sandbox, which is macOS's."""
+    monkeypatch.setattr(check, "on_mac", lambda platform=None: True)
+    monkeypatch.setattr(check, "sandboxed", lambda command, ports, codex_home: list(command))
+    monkeypatch.setattr(check, "require_tools", lambda: None)
+    monkeypatch.setattr(check, "BINARY", client)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in client is a /bin/sh script")
+def test_a_child_that_reaches_for_a_vendor_fails_the_mac_check(monkeypatch, tmp_path):
+    """Bug #2751: the sandbox ends only the child that tried, so ragon's exit and reply looked fine."""
+    # The fifth argument of `exec --skip-git-repo-check -o REPLY PROMPT` is the reply's file.
+    reply = 'printf hi > "$4"'
+    quiet = stand_in_client(tmp_path, reply)
+    run_the_mac_check_on(monkeypatch, quiet)
+    check.test_exec_opens_no_vendor_sign_in_and_contacts_no_vendor(
+        "http://127.0.0.1:8000", tmp_path / "quiet"
+    )
+    loud = stand_in_client(tmp_path, f"curl -s -m 5 https://vendor.invalid/; {reply}")
+    run_the_mac_check_on(monkeypatch, loud)
+    with pytest.raises(AssertionError, match=r"CONNECT vendor\.invalid:443"):
+        check.test_exec_opens_no_vendor_sign_in_and_contacts_no_vendor(
+            "http://127.0.0.1:8000", tmp_path / "loud"
+        )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in client is a /bin/sh script")
+def test_a_child_of_the_terminal_interface_that_reaches_for_a_vendor_fails_the_mac_check(
+    monkeypatch, tmp_path
+):
+    """Bug #2751."""
+    run_the_mac_check_on(
+        monkeypatch, stand_in_client(tmp_path, "curl -s -m 5 http://vendor.invalid/x; true")
+    )
+
+    def run(command, cwd, env, home, prompt, timeout):
+        subprocess.run(command, cwd=cwd, env=env, check=False, timeout=timeout)
+        return {"replied": True, "stage": "quit", "screen": ""}
+
+    monkeypatch.setattr(TuiSession, "run", run)
+    with pytest.raises(AssertionError, match=r"GET http://vendor\.invalid/x"):
+        check.test_the_terminal_interface_contacts_no_vendor("http://127.0.0.1:8000", tmp_path)

@@ -3,9 +3,9 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { parse } from "smol-toml";
 import * as vscode from "vscode";
 import { codexHome } from "../../../desktop/electron/src/bridge";
+import { parseToml } from "../../../desktop/electron/src/toml";
 import { applyForwardChange, applyReverseChange, fullTextRange, moveTargetOf, type FileUpdateChange } from "./diff-patch";
 import { fillText, stringsFor, type Strings } from "./strings";
 import type { ApprovalSession } from "./approvals";
@@ -29,7 +29,7 @@ export function nativeDiffsEnabled(env: NodeJS.ProcessEnv): boolean {
   const home = codexHome(env);
   if (!home) return false;
   try {
-    const features = record(parse(fs.readFileSync(path.join(home, "config.toml"), "utf8")).features);
+    const features = record(parseToml(fs.readFileSync(path.join(home, "config.toml"), "utf8")).features);
     return features?.ide_native_diffs === true;
   } catch {
     return false;

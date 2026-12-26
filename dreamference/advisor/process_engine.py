@@ -10,6 +10,7 @@ import time
 import urllib.request
 from collections.abc import Callable
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
 from typing import Final
 
@@ -17,6 +18,7 @@ from dreamference.advisor.http_constants import DEFAULT_PORT, HOST, MODELS_PATH
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link_binding import KEY_NAME, PEERS_NAME
 from dreamference.advisor.stage_record import HALVES, StageRecord
+from dreamference.advisor.start_memory import StartMemory
 from dreamference.advisor.state import AdvisorState
 
 ENGINE_BINARY: Final[str] = "ragon-glm53-pair"
@@ -92,6 +94,7 @@ class ProcessAdvisorEngine:
         self.start_wait_s = START_WAIT_S  # how long a start may take; replaceable
         # Whether half 0 calls the pair ready, asked by half 1; replaceable, "no" until it is set.
         self.peer_ready: Callable[[], bool] = lambda: False
+        self.memory = StartMemory(root)
         self._held: subprocess.Popen[bytes] | None = None  # spawned, still behind its gate
 
     def unavailable(self) -> str:
@@ -210,6 +213,7 @@ class ProcessAdvisorEngine:
             "--stage-argv", json.dumps(stage_argv),
             "--ckpt", str(model_dir),
             "--root", str(self.root),
+            "--zoneinfo", str(self.memory.zoneinfo),
             "--port", str(self.port),
         ]  # fmt: skip
 
@@ -266,15 +270,24 @@ class ProcessAdvisorEngine:
         self.unload()
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
         log = self.root / LOG_NAME
+        # Half 0 starts its stage for each question; its front does the same step there.
+        held_back = self.memory.give_back(partial(self._note, log)) if half == 1 else ""
         logged = log.stat().st_size if log.exists() else 0
         pid = self._spawn(self.command(argv, model_dir, half), log)
         try:
             self._register(pid)
             self._release()
             self._wait_listening(pid, self._port(half), log, logged)
-        except BaseException:
+        except BaseException as error:
             self._abandon(pid)
+            if held_back and isinstance(error, RuntimeError):
+                raise RuntimeError(f"{error}. {held_back}") from error
             raise
+
+    @staticmethod
+    def _note(log: Path, line: str) -> None:
+        with log.open("a", encoding="utf-8") as out:
+            out.write(f"{line}\n")
 
     def _port(self, half: int) -> int:
         return self.port if half == 0 else self.link_port

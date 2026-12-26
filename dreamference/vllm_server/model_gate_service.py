@@ -279,6 +279,10 @@ READ_ONLY_PATHS: Final[tuple[str, ...]] = (
     "/ping",
     PROBE_PATH,
 )
+# Every engine route outside `/v1/` that the public port passes on. The others run the model past
+# the gate's checks (`/generate`) or act on the engine for everybody (`/flush_cache`): a caller on
+# this machine who needs one asks the engine's own port.
+ENGINE_ROUTES: Final[tuple[str, ...]] = (*READ_ONLY_PATHS, "/tokenize")
 
 HEAD_LIMIT: Final[int] = 1 << 20
 BUFFER: Final[int] = 1 << 16
@@ -1458,6 +1462,9 @@ class ModelGateService:
         if door_ca is not None:
             info["tls"] = True
             info["ca_fingerprint_sha256"] = door_ca
+        # Then a client's sessions ask it here (`ModelGateNodes.answer_advisor`).
+        if self.nodes is not None and self.nodes.advisors():
+            info["advisor"] = True
         return info
 
     def desktop_asset(self, name: str) -> Path | None:
@@ -1602,7 +1609,12 @@ class ModelGateService:
             or await self.answer_cloud_route(reader, writer, request, peer_address)
             or (
                 self.nodes is not None
-                and await self.nodes.answer_queue(writer, request, (peer_address, head))
+                and (
+                    await self.nodes.answer_queue(writer, request, (peer_address, head))
+                    or await self.nodes.answer_advisor(
+                        reader, writer, request, (peer_address, head)
+                    )
+                )
             )
         ):
             return True
@@ -3975,7 +3987,7 @@ class ModelGateService:
         request: tuple[str, str],
         framing: tuple[str, int],
     ) -> bool:
-        """Refuses a path that is the gate's own to call, or that a node does not have.
+        """Refuses a path that is the gate's own to call, or that the public port does not serve.
 
         So is one that can be read as two routes and, where the gate adds the engine's key, a
         route that prints it.
@@ -4009,8 +4021,12 @@ class ModelGateService:
                 "Adapters are loaded by the node's model gate only.",
             )[1]
         else:
-            module = self.openai() if path.startswith("/v1/") else None
-            if module is None or not module.ModelGateOpenai.unserved(path):
+            if path.startswith("/v1/"):
+                module = self.openai()
+                known = module is None or not module.ModelGateOpenai.unserved(path)
+            else:
+                known = (path.rstrip("/") or path) in ENGINE_ROUTES
+            if known:
                 return False
             status, reason, body = HTTP_NOT_FOUND, "Not Found", GateCompat.unknown_url(path)
         if framing[0] in (FRAMING_LENGTH, FRAMING_CHUNKED):
