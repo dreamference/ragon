@@ -160,7 +160,11 @@ def test_a_slow_link_starts_no_half_after_its_time(tmp_path: Path, slow: str) ->
     kit.good("ship")
     program = tmp_path / "bin" / slow.split()[0]
     words = program.read_text().splitlines()
-    wait = "import sys, time\n" + ("if 'run' in sys.argv:\n    " if "run" in slow else "") + "time.sleep(5)"
+    wait = (
+        "import sys, time\n"
+        + ("if 'run' in sys.argv:\n    " if "run" in slow else "")
+        + "time.sleep(5)"
+    )
     program.write_text("\n".join([words[0], wait, *words[1:]]))
     began = time.monotonic()
     said = kit("block", "gate-1", "gate")[1]
