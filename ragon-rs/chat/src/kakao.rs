@@ -1455,7 +1455,14 @@ fn inline(line: &str) -> String {
     let mut i = 0;
     while i < chars.len() {
         match chars[i] {
-            '`' => i += 1,
+            // What stands between two of them is code, as it is.
+            '`' => match chars[i + 1..].iter().position(|c| *c == '`') {
+                Some(end) => {
+                    out.extend(&chars[i + 1..i + 1 + end]);
+                    i += end + 2;
+                }
+                None => i += 1,
+            },
             '*' if chars.get(i + 1) == Some(&'*') => i += 2,
             '!' if chars.get(i + 1) == Some(&'[') => i += 1,
             '[' => {

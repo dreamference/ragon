@@ -10,6 +10,7 @@
 use std::collections::HashSet;
 use std::collections::VecDeque;
 
+use ragon_log::shown::{field, literal, marked};
 use serde_json::Value;
 use serde_json::json;
 
@@ -270,6 +271,8 @@ pub const PROGRESS_EVERY_MS: u64 = 300_000;
 pub const APPROVAL_MS: u64 = 10 * 60_000;
 /// The longest approval that is shown, in UTF-16 units: as much as the longest answer in messages.
 const APPROVAL_LIMIT: usize = format::MAX_PARTS * format::PART_LIMIT;
+/// What the owner is told about a request that can not be shown whole.
+const TOO_LONG_TO_APPROVE: &str = "A request is too long to approve here, so it was declined. Answer such a request in the app.";
 /// The owner is told the web server is down once it has been down this long.
 pub const DOWN_NOTICE_MS: u64 = 10_000;
 /// A question after this long a silence starts a new thread, unless `[chat]
@@ -670,11 +673,9 @@ fn join(text: &mut String, more: &str) {
     text.push_str(more);
 }
 
-/// `text` with every character written out that cannot be seen and could turn the reading direction,
-/// move the cursor or hide text.
-fn literal(text: &str) -> String {
-    let unseen = |c: char| (c.is_control() && c != '\n' && c != '\t') || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
-    text.chars().map(|c| if unseen(c) { c.escape_default().to_string() } else { c.to_string() }).collect()
+/// Whether an approval's text does not reach the owner whole.
+fn too_long(text: &str) -> bool {
+    text.encode_utf16().count() > APPROVAL_LIMIT
 }
 
 fn title_of(text: &str) -> String {
@@ -1361,11 +1362,16 @@ impl Bridge {
                     actions.push(Action::Notice(NO_NIGHT_REPOS.to_string()));
                     return actions;
                 }
-                let preview: String = task.chars().take(400).collect();
+                const SHOWN: usize = 400;
+                let left = task.chars().count().saturating_sub(SHOWN);
+                let mut preview = marked(&task.chars().take(SHOWN).collect::<String>());
+                if left > 0 {
+                    preview = format!("⚠️ The last {left} characters of the task are not shown.\n{preview}");
+                }
                 let text = if repos.len() == 1 {
-                    format!("Queue this for Night Shift tonight, in {}?\n\n{preview}\n\nReply YES or NO.", repos[0].1)
+                    format!("Queue this for Night Shift tonight, in {}?\n\n{preview}\n\nReply YES or NO.", field(&repos[0].1))
                 } else {
-                    let list: Vec<String> = repos.iter().enumerate().map(|(n, (_, name))| format!("{}. {name}", n + 1)).collect();
+                    let list: Vec<String> = repos.iter().enumerate().map(|(n, (_, name))| format!("{}. {}", n + 1, field(name))).collect();
                     format!("Queue this for Night Shift tonight?\n\n{preview}\n\nReply with the repository's number, or NO:\n{}", list.join("\n"))
                 };
                 self.push_approval(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::Night { task, repos }), automation: None });
@@ -1384,10 +1390,14 @@ impl Bridge {
                     }
                     offered += 1;
                     if bytes > FILE_LIMIT {
-                        actions.push(Action::Notice(format!("Ragon made {name} ({}), larger than Signal takes, so it stays in the thread's folder.", size(bytes))));
+                        actions.push(Action::Notice(format!("Ragon made {} ({}), larger than Signal takes, so it stays in the thread's folder.", field(&name), size(bytes))));
                         continue;
                     }
-                    let text = format!("Ragon made {name} ({}). Reply YES to get it here, or NO.", size(bytes));
+                    let text = format!("Ragon made {} ({}). Reply YES to get it here, or NO.", field(&name), size(bytes));
+                    if too_long(&text) {
+                        actions.push(Action::Notice(TOO_LONG_TO_APPROVE.to_string()));
+                        continue;
+                    }
                     self.push_approval(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::File { thread: thread.clone(), name }), automation: None });
                 }
                 self.show_next_approval(&mut actions);
@@ -1479,7 +1489,7 @@ impl Bridge {
                     let what = match (kind, command) {
                         // A mark on every line says what belongs to the command.
                         (ApprovalKind::Command, Some(command)) => {
-                            format!("⚠️ Ragon wants to run:\n{}", literal(&command).split('\n').map(|line| format!("│ {line}")).collect::<Vec<_>>().join("\n"))
+                            format!("⚠️ Ragon wants to run:\n{}", marked(&command))
                         }
                         (ApprovalKind::Command, None) => "⚠️ Ragon wants to run a command.".to_string(),
                         _ => "⚠️ Ragon wants to change files.".to_string(),
@@ -1487,19 +1497,19 @@ impl Bridge {
                     let mut text = what;
                     if let Some(cwd) = cwd {
                         let word = if kind == ApprovalKind::FileChange { "under" } else { "in" };
-                        text.push_str(&format!("\n{word} {}", literal(&cwd.replace('\n', "\\n"))));
+                        text.push_str(&format!("\n{word} {}", field(&cwd)));
                     }
                     if let Some(host) = host {
-                        text.push_str(&format!("\nto reach {}", literal(&host.replace('\n', "\\n"))));
+                        text.push_str(&format!("\nto reach {}", field(&host)));
                     }
                     if let Some(reason) = reason.filter(|r| !r.trim().is_empty()) {
                         text.push_str(&format!("\n({})", literal(&reason.trim().replace(['\r', '\n'], " "))));
                     }
                     text.push_str("\nReply YES or NO.");
                     // Nobody approves what they were not shown.
-                    if text.encode_utf16().count() > APPROVAL_LIMIT {
+                    if too_long(&text) {
                         actions.push(Action::AnswerApproval { id, result: json!({ "decision": "decline" }) });
-                        actions.push(Action::Notice("A request is too long to approve here, so it was declined. Answer such a request in the app.".to_string()));
+                        actions.push(Action::Notice(TOO_LONG_TO_APPROVE.to_string()));
                         return actions;
                     }
                     self.push_approval(Approval { id, text, deadline_ms: now + APPROVAL_MS, shown: false, local: None, automation: None });
@@ -1537,6 +1547,11 @@ impl Bridge {
                                 crate::automation_tool::phone_question_with_code(&op, &code),
                                 crate::automation_tool::mutation_request(&op),
                             ) {
+                                if too_long(&text) {
+                                    actions.push(Action::AnswerApproval { id, result: crate::automation_tool::tool_reply(false, TOO_LONG_TO_APPROVE) });
+                                    actions.push(Action::Notice(TOO_LONG_TO_APPROVE.to_string()));
+                                    return actions;
+                                }
                                 self.push_approval(Approval {
                                     id,
                                     text,
