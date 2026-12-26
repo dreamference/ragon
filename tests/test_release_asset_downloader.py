@@ -6,6 +6,7 @@ import io
 import os
 import shutil
 import sys
+import threading
 from pathlib import Path
 from unittest import mock
 
@@ -13,7 +14,7 @@ import pytest
 
 from dreamference.hardware import release_asset_downloader as module
 from dreamference.hardware.release_asset_downloader import ReleaseAssetDownloader as Dl
-from dreamference.link_or_copy import link_or_copy
+from dreamference.link_or_copy import hard_link_or_copy, link_or_copy
 
 DATA = b"node-a payload"
 SHA = hashlib.sha256(DATA).hexdigest()
@@ -137,3 +138,44 @@ def test_a_copy_that_does_not_finish_leaves_no_file_under_the_name(
     assert list(name.parent.iterdir()) == []
     link_or_copy(name, source)
     assert name.read_bytes() == source.read_bytes()
+
+
+def test_two_copies_to_one_name_at_once_each_publish_a_whole_file(tmp_path, monkeypatch):
+    """ragon-tracker#4060: the second copy runs from start to end while the first is half done."""
+    source, name = tmp_path / "blob", tmp_path / "snapshot" / "weights"
+    source.write_bytes(b"x" * 4096)
+    name.parent.mkdir()
+    half_done, go_on, raised = threading.Event(), threading.Event(), []
+
+    def not_linked(*_args, **_kwargs):
+        raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+
+    def slow(source_, target, **_kwargs):
+        data = Path(source_).read_bytes()
+        with Path(target).open("wb") as out:
+            out.write(data[:100])
+            out.flush()
+            if threading.current_thread().name == "first":
+                half_done.set()
+                assert go_on.wait(10)
+            out.write(data[100:])
+
+    def first():
+        try:
+            hard_link_or_copy(name, source)
+        except OSError as error:
+            raised.append(error)
+
+    monkeypatch.setattr(os, "link", not_linked)
+    monkeypatch.setattr(shutil, "copyfile", slow)
+    worker = threading.Thread(target=first, name="first")
+    worker.start()
+    try:
+        assert half_done.wait(10)
+        hard_link_or_copy(name, source)
+        assert name.read_bytes() == source.read_bytes()
+    finally:
+        go_on.set()
+        worker.join(10)
+    assert raised == [] and name.read_bytes() == source.read_bytes()
+    assert list(name.parent.iterdir()) == [name]
