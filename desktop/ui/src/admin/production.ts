@@ -402,13 +402,13 @@ async function webDownloadBundle(node: string, jobId: string): Promise<Downloade
   return { fileName, bytes };
 }
 
-function successful({ status, body }: Answer): ObjectValue {
+function successful({ status, body }: Answer, failed: string = en.failed): ObjectValue {
   if (status < 200 || status >= 300) {
     const object = body !== null && typeof body === "object" ? body as ObjectValue : undefined;
     // The unversioned routes say it in `refused`; the v1 envelope says it in `error.code`.
     const code = (object?.error as ObjectValue | undefined)?.code;
     const reason = typeof object?.refused === "string" ? object.refused : typeof code === "string" ? code : undefined;
-    throw new AdminAnswerError(en.failed, status, object?.needsPassword === true || reason === "no_password", reason);
+    throw new AdminAnswerError(failed, status, object?.needsPassword === true || reason === "no_password", reason);
   }
   return object(body);
 }
@@ -1380,15 +1380,17 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     picks: (node, list) => picks.get(JSON.stringify([node, list]))?.values ?? [],
     async fetchPicks(node, list) {
       known(node);
-      // The list of nodes can be read without a primary, but one read under another primary is not kept.
-      const primary = primaryList(list) ? requirePrimary() : list === "node.list" ? namedPrimary() : undefined;
+      const asked = async () => {
+        const reply = await call({ type: "admin/pick", node: home(list, node), list });
+        return successful(reply, errorMessage(reply.body, en.failed)).items;
+      };
       // These picks come from the selected node's backup reads. backup.list is a
       // picker identifier, and the node returns its inventory in backup.status.
       const values = list === "backup.destinations"
         ? parseNames({ summary: "", fields: object(await read(node, list, { node })) })
         : list === "backup.list"
           ? parseStatus({ summary: "", fields: object(await read(node, "backup.status", {})) })?.backups?.map(backup => backup.file) ?? []
-          : successful(await call({ type: "admin/pick", node: home(list, node), list }, primary)).items;
+          : await asked();
       if (!Array.isArray(values) || !values.every(value => typeof value === "string")) throw new Error(en.failed);
       heldPrimary(primary);
       picks.set(JSON.stringify([node, list]), { values, ...(primary !== undefined && { primary }) });
