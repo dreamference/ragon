@@ -348,10 +348,10 @@ class AdvisorServeOnly:
             if sys.platform == MACOS:
                 self.say("Stopping the model server before loading the Advisor model.")
             NativeModelServer.stop()
-            if sys.platform == MACOS:
-                NativeModelServer.wait_stopped()
-                state.stopping.remove(NATIVE_SERVER)
-                state.write(self.root)
+        if NATIVE_SERVER in state.stopping:
+            NativeModelServer.wait_stopped()
+            state.stopping.remove(NATIVE_SERVER)
+            state.write(self.root)
 
     def _off(self, running: list[str]) -> list[str]:
         """What is off here by rule, less what runs all the same. The node API's services are optional."""
