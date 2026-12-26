@@ -1633,6 +1633,117 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect((await goesTo("for the folder")).cwd).toBe(picked);
   });
 
+  /** Attaches a picture, as the system's picker hands it back. */
+  async function attach(name: string): Promise<void> {
+    window.electronBridge!.pathForFile = (file: File) => `/pictures/${file.name}`;
+    const input = host.querySelector<HTMLInputElement>('input[type="file"][multiple]')!;
+    Object.defineProperty(input, "files", { configurable: true, value: [new File(["x"], name, { type: "image/png" })] });
+    await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(attached()).toEqual([name]);
+  }
+  const attached = () => [...host.querySelectorAll(".attachment-name")].map((name) => name.textContent);
+  const failing: Record<string, () => Promise<void>> = {
+    "the first message of a chat": async () => { await open(4); await click(folderHeader()); },
+    "a message in an open chat": async () => { await open(4); await openChat(); await settle(); },
+    "a question": async () => { mainAnswers["ask/upload"] = () => ({ path: "/pictures/secret.png" }); await open(4); await follow({ page: "ask" }); },
+  };
+  describe.each(Object.keys(failing))("the picture of %s that fails (#3874)", (what) => {
+    async function sending() {
+      await failing[what]();
+      await attach("secret.png");
+      const turn = heldAnswer("turn/start");
+      await sendNow("look at this");
+      await turn.asked();
+      return turn;
+    }
+    it("is not put into the message for a folder chosen meanwhile", async () => {
+      const turn = await sending();
+      picked = folderNamed("chosen");
+      await press("o");
+      await turn.fail("the model is not there");
+      await until(() => host.textContent?.includes("the model is not there"), "the failure is said");
+      expect(attached()).toEqual([]);
+      expect((await goesTo("for the folder")).cwd).toBe(picked);
+      expect(JSON.stringify(requests.filter((request) => request.method === "turn/start").at(-1)!.params.input)).not.toContain("secret.png");
+    });
+    it("is there again when nothing else was chosen", async () => {
+      const turn = await sending();
+      await turn.fail("the model is not there");
+      await until(() => host.textContent?.includes("the model is not there"), "the failure is said");
+      expect(attached()).toEqual(["secret.png"]);
+    });
+  });
+
+  it("a chat read again when the page is shown again does not take the place of a folder chosen meanwhile (#3874)", async () => {
+    inBrowser = true;
+    await open(4);
+    await openChat();
+    await settle();
+    const turns = heldAnswer("thread/turns/list");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await turns.asked();
+    picked = folderNamed("chosen");
+    await follow({ cwd: picked });
+    await turns.make();
+    await settle();
+    expect((await goesTo("for the folder")).cwd).toBe(picked);
+  });
+
+  describe("a file of a question whose chat opens late (#3874)", () => {
+    const fileTabs = () => [...host.querySelectorAll('[role="tab"]')].filter((tab) => tab.getAttribute("title")?.endsWith("answer.md"));
+    async function opening() {
+      appServer["fs/readDirectory"] = (params) => ({ entries: String(params.path).endsWith("q-0") ? [{ fileName: "answer.md", isFile: true, isDirectory: false }] : [] });
+      const question = { ...thread("question-0", path.join(dir, "ask", "q-0")), turns: [userTurn] };
+      appServer["thread/list"] = () => ({ data: [thread("thread-0", repo), question], nextCursor: null });
+      appServer["thread/read"] = appServer["thread/resume"] = (params) => ({ thread: params.threadId === "question-0" ? question : thread(String(params.threadId), repo) });
+      await open(4);
+      await click(host.querySelector('.rail-more button[aria-haspopup="menu"]'), "the spaces");
+      await click(button("Files from answers"), "Files from answers");
+      await until(() => host.querySelector(".ask-file"), "the file is listed");
+      const read = heldAnswer("thread/read");
+      await click(host.querySelector(".ask-file"), "the file");
+      await read.asked();
+      expect(fileTabs()).toEqual([]);
+      return read;
+    }
+    it("is not shown beside a folder chosen meanwhile", async () => {
+      const read = await opening();
+      picked = folderNamed("chosen");
+      await press("o");
+      await read.make();
+      await settle();
+      expect(fileTabs()).toEqual([]);
+      expect((await goesTo("for the folder")).cwd).toBe(picked);
+    });
+    it("is shown when nothing else was chosen", async () => {
+      const read = await opening();
+      await read.make();
+      await until(() => fileTabs().length === 1, "the file is shown");
+    });
+  });
+
+  it("an incognito question taken back late does not take the place of a folder chosen meanwhile (#3874)", async () => {
+    await open(4);
+    await follow({ page: "ask" });
+    await click(host.querySelector(".quick-ask"), "an incognito question");
+    await goesTo("a secret question");
+    const id = started[0].id;
+    await act(async () => {
+      say({ method: "turn/started", params: { threadId: id, turn: { id: "turn-1", items: [], status: "inProgress", error: null } } });
+      say({ method: "item/completed", params: { threadId: id, turnId: "turn-1", item: userTurn.items[0] } });
+      say({ method: "turn/completed", params: { threadId: id, turn: { id: "turn-1", items: [], status: "completed", error: null } } });
+    });
+    const back = heldAnswer("thread/revert");
+    await sendNow("/edit");
+    await back.asked();
+    picked = folderNamed("chosen");
+    await press("o");
+    await back.make();
+    await settle();
+    expect(composer().value).toBe("");
+    expect((await goesTo("for the folder")).cwd).toBe(picked);
+  });
+
   it("an incognito question that is left before it opens is deleted, and nothing is sent to it (#3874)", async () => {
     await open(4);
     await follow({ page: "ask" });

@@ -1282,6 +1282,17 @@ it("keeps the pull-request and recall switches off by default", async () => {
   expect(desktop.execFile).not.toHaveBeenCalled();
 });
 
+it.skipIf(process.platform === "win32")("tells two repositories apart whose Git folders differ by a space at the end of the name (dreamference/ragon-tracker#3874)", async () => {
+  const f = fixture();
+  const file = await writeEnvironment(f.home, { name: "Fixture", setup: "echo fixture" });
+  const other = path.join(f.home, "other");
+  fs.mkdirSync(other);
+  stubGit(f, [[["rev-parse", "--git-common-dir"], (cwd) => path.join(f.home, cwd === other ? "store " : "store") + "\n"]]);
+  await expect(f.handle({ type: "task/run", project: f.home, cwd: other, file, action: "setup", thread } as FromView, f.own))
+    .rejects.toThrow("a project's script runs in the project or one of its worktrees");
+  expect(desktop.spawn).not.toHaveBeenCalled();
+});
+
 it("runs Undo only with desk work on, in the folder of the chat this window composes for", async () => {
   const f = fixture();
   const { folder } = deskFolder(f, '{"restored":{"id":2}}');

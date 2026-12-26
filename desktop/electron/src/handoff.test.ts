@@ -215,6 +215,20 @@ describe("cross-computer chat handoff", () => {
     expect(fs.readFileSync(path.join(subA, "image.bin"))).toEqual(binary);
   }, 20_000);
 
+  it.skipIf(process.platform === "win32")("sends the repository whose folder's name ends with a space, not the one beside it (dreamference/ragon-tracker#3874)", async () => {
+    const { root, a, file } = setup();
+    const spaced = `${a} `;
+    fs.cpSync(a, spaced, { recursive: true });
+    write(a, "app/code.txt", "beside it\n");
+    write(spaced, "app/code.txt", "in it\n");
+    const sub = path.join(spaced, "app");
+    const source = appServer(root, "home-a", sub);
+    await send(source.home, source.request, source.id(), sub, file);
+    expect(run(spaced, "stash", "list")).toContain("Ragon handoff");
+    expect(run(a, "stash", "list")).toBe("");
+    expect(fs.readFileSync(path.join(a, "app/code.txt"), "utf8")).toBe("beside it\n");
+  });
+
   it.each(["merge", "rebase", "cherry-pick", "revert"])("refuses a resolved but uncommitted %s and keeps its state", async (operation) => {
     const { root, a, subA, file } = setup();
     const source = appServer(root, "home-a", subA);
