@@ -226,6 +226,21 @@ def test_uninstall_removes_the_job_service_also_after_the_supervisors_own_uninst
     assert '@("delete", "$NodeServiceName-jobs")' in removal
 
 
+def test_uninstall_removes_the_advisors_stage_that_runs_from_this_node() -> None:
+    """Its key and its open port would stay behind, and a program that runs cannot be deleted."""
+    body = INSTALL[INSTALL.index("function Uninstall-RagonNode") :]
+    body = body[: body.index("\n}\n")]
+    own = body.index("$Advisor.Line.IndexOf($Ragon, [StringComparison]::OrdinalIgnoreCase) -ge 0")
+    assert own < body.index('@("stop", "RagonAdvisor")') < body.index('@("delete", "RagonAdvisor")')
+    assert body.index('@("delete", "RagonAdvisor")') < body.index('@("server", "uninstall"')
+    # The folder has the engine's log, which is open until the program has ended: after the programs.
+    assert body.index("Remove-NodeTree $Paths.Root") < body.index(
+        'Remove-NodeTree (Join-Path $env:SystemRoot "RagonAdvisor")'
+    )
+    assert body.count("if ($AdvisorHere) {") == 2, "the stage of another node's folder stays"
+    assert '& $Hooks.RemoveFirewall @("Ragon-Advisor-Link")' in body
+
+
 def test_uninstall_takes_update_rollback_back_before_it_changes_anything() -> None:
     """Its program folder is closed to every writer, so a removal would end halfway (tracker #1254)."""
     body = INSTALL[INSTALL.index("function Uninstall-RagonNode") :]

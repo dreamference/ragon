@@ -7,7 +7,7 @@ import { areas, type Area } from "./english";
 import { transportAudit } from "./pages/audit/auditTransport";
 import { loadEnergy, saveQuietHours } from "./pages/energy/energy";
 import { connectAdmin } from "./production";
-import { canAdmin, mockPrimary, needsStepUp, type Session } from "./transport";
+import { adminOnlyInBrowser, canAdmin, mockPrimary, needsStepUp, type Session } from "./transport";
 
 const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "sample-account", role: "admin", apiKey: false };
 const noop = () => {};
@@ -530,6 +530,23 @@ it("asks for the account's password in place of a retry when Admin only lacks it
   const company = render(h(AdminConnecting, { failed: true, modes: null, retry: noop, state: { wants: "company", binding: "asked-1", account: "ada", node: "box" }, signIn }));
   expect(company).toContain("Admin does not open in the app for company accounts yet.");
   expect(company).not.toContain('type="password"');
+});
+
+it("says Admin of a node without accounts is opened in the browser on the node, not that the primary is unreachable (#845)", () => {
+  const node: Session = { reachable: true, accounts: false, local: true, signedIn: false, user: null, role: null, apiKey: false };
+  // The node says of itself: accounts off. Only the desktop app is told to look elsewhere.
+  expect(canAdmin(node)).toBe(true);
+  expect(adminOnlyInBrowser("electron", node)).toBe(true);
+  expect(adminOnlyInBrowser("web", node)).toBe(false);
+  expect(adminOnlyInBrowser("electron", { ...node, accounts: true, signedIn: true, user: "ada", role: "admin" })).toBe(false);
+  // A node that does not answer is not "without accounts": it stays unreachable.
+  expect(adminOnlyInBrowser("electron", { ...node, reachable: false })).toBe(false);
+  expect(adminOnlyInBrowser("electron", null)).toBe(false);
+  const shown = render(h(AdminConnecting, { failed: true, modes: null, browserOnly: true }));
+  expect(shown).toContain("Admin of this node is opened in the browser on the node itself.");
+  expect(shown).not.toContain("Primary unreachable");
+  expect(shown).not.toContain("<button");
+  expect(render(h(AdminConnecting, { failed: true, modes: null }))).toContain("Primary unreachable");
 });
 
 it("renders each offered catalogue family and retains conditional risk and target", async () => {

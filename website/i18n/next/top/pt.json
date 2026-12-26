@@ -1,5 +1,5 @@
 {
-  "top.tagline": "Nada sai da máquina.",
+  "top.tagline": "Por predefinição, nenhuma telemetria sai da máquina.",
   "top.nav_label": "Topo",
   "top.features": "Recursos",
   "top.menu_features": "Recursos",
@@ -18,7 +18,7 @@
   "top.benchmarks": "Testes",
   "top.community": "Comunidade",
   "top.d_terminal": "Peça uma alteração no seu repositório e revise o diff.",
-  "top.d_web": "Ask and Work em um navegador, somente nesta máquina.",
+  "top.d_web": "Ask and Work em um navegador: somente nesta máquina ou, em um nó que o compartilhe, também pela sua rede com a conta Ragon que esta interface web atende.",
   "top.d_phone": "Faça uma pergunta e receba uma linha de status da máquina.",
   "top.d_node": "Execute o modelo no DGX Spark, AMD Ryzen AI Max (Linux ou Windows 11) ou Mac Apple silicon.",
   "top.d_linux": "Ligue-se a partir de qualquer PC Linux ou execute um nó Linux AMD Ryzen AI Max.",
@@ -38,5 +38,7 @@
   "top.d_proof": "Os números, com a origem de cada um.",
   "top.discussions": "Discussões",
   "top.d_issues": "Relate um bug ou peça um recurso.",
-  "top.d_discussions": "Faça uma pergunta ou conte como você usa o Ragon."
+  "top.d_discussions": "Faça uma pergunta ou conte como você usa o Ragon.",
+  "top.whitepaper": "Whitepaper (PDF)",
+  "top.d_whitepaper": "Whitepaper de tecnologia"
 }

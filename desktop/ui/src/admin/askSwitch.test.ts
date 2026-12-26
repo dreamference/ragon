@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { adminMessage } from "../bridge";
 import { connectAsk } from "./ask/connect";
+import type { AskActionPort } from "./ask/port";
 import { cancelAsked, confirmAsked, createAskActionPort, reconcileAskedReceipt } from "./askActions/askActions";
 import { ADMIN_ROUTES } from "./generated/routes";
 import { connectAdmin, webAdminMessage } from "./production";
@@ -20,6 +21,10 @@ const REVIEW = "rv-0123456789abcdef";
 const REMOVE = { node: NODE, action: "node.user.remove", inputs: { name: "ana" } };
 const ASKED = { ...REMOVE, ask: { ticket: TICKET, idempotencyKey: "0123456789abcdef0123456789abcdef" } };
 const HELD = { ticket: TICKET, target: { id: NODE, name: "studio" }, risk: "danger" as const };
+/** The node's review of REMOVE under TICKET. */
+const CARD = { ticket: TICKET, action: REMOVE.action, node: NODE, target: { id: NODE, name: "studio", scope: "primary" as const },
+  inputs: REMOVE.inputs, pageInputs: [], risk: "danger" as const, cuts: false, long: false, stepUp: false,
+  confirm: { kind: "object" as const, phrase: "ana" }, undo: null, expiresIn: 300 };
 type Message = { type: string } & Record<string, unknown>;
 
 /** A node with the acting mode on, whose lock and nodes read the test drives; `seen` is what left the page. */
@@ -38,13 +43,20 @@ function actingNode() {
     if (state.locked) return { status: 423, body: { refused: "locked" } };
     if (message.type === "admin/stepUp") return { status: 200, body: { token: "step-up-token" } };
     if (message.type === "admin/v1/askReview") {
-      return { status: 200, body: { ticket: TICKET, action: REMOVE.action, node: NODE, target: { id: NODE, name: "studio", scope: "primary" },
-        inputs: REMOVE.inputs, pageInputs: [], risk: "danger", cuts: false, long: false, stepUp: false,
-        confirm: { kind: "object", phrase: "ana" }, undo: null, expiresIn: 300 } };
+      return { status: 200, body: CARD };
     }
     return { status: 200, body: { ok: true, summary: "Removed.", result: {} } };
   };
   return { state, seen, answer, asked: () => seen.filter(isAskActing) };
+}
+
+/** The connection with its review answered in place: a port over it holds TICKET though nothing was sent for it,
+ * so its confirmation gets as far as the page's send. */
+const holding = (transport: AdminTransport): AdminTransport =>
+  Object.create(transport, { askReview: { value: async () => CARD } }) as AdminTransport;
+async function confirmHeld(actions: Pick<AskActionPort, "review" | "execute">, proof?: string): Promise<unknown> {
+  await actions.review(REMOVE, "Remove ana.").catch(() => {});
+  return actions.execute(REMOVE, HELD, "ana", proof);
 }
 
 /** Every operation of the page that ends in an Ask action message. */
@@ -54,14 +66,14 @@ const operations: Record<string, (transport: AdminTransport) => Promise<unknown>
   "transport run": transport => transport.run(ASKED),
   "transport step-up": transport => transport.stepUp(ASKED, "password"),
   "box review": transport => connectAsk(transport).actions!.review(REMOVE, "Remove ana."),
-  "box confirm": transport => connectAsk(transport).actions!.execute(REMOVE, HELD, "ana"),
-  "box confirm with a step-up": transport => connectAsk(transport).actions!.execute(REMOVE, HELD, "ana", "password"),
+  "box confirm": transport => confirmHeld(connectAsk(holding(transport)).actions!),
+  "box confirm with a step-up": transport => confirmHeld(connectAsk(holding(transport)).actions!, "password"),
   "box cancel": transport => connectAsk(transport).actions!.cancel!(HELD),
   "box cancel naming its review": transport => connectAsk(transport).actions!.cancel!(HELD, REVIEW),
   "box discard before a ticket": transport => connectAsk(transport).actions!.discard!(REVIEW, true),
   "box discard of a replaced card": transport => connectAsk(transport).actions!.discard!(REVIEW),
   "adapter review": transport => createAskActionPort(transport).review(REMOVE, "Remove ana."),
-  "adapter confirm": transport => createAskActionPort(transport).execute(REMOVE, HELD, "ana", "password"),
+  "adapter confirm": transport => confirmHeld(createAskActionPort(holding(transport)), "password"),
   "adapter cancel": transport => createAskActionPort(transport).cancel!(HELD),
 };
 
@@ -216,8 +228,8 @@ describe("the app's Ask action switch", () => {
 
 // The switch covers a send only if the send passes connectAdmin. These counts fail when one is added beside it.
 describe("no send goes around the choke point", () => {
-  const files = Object.entries(import.meta.glob<string>("../**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true }))
-    .filter(([path]) => !/\.(test|testkit)\.tsx?$/.test(path));
+  const files = Object.entries(import.meta.glob<string>("../**/*.{ts,tsx,js,jsx,mjs,cjs}", { query: "?raw", import: "default", eager: true }))
+    .filter(([path]) => !/\.(test|testkit)\.[cm]?[jt]sx?$|\.e2e\.mjs$/.test(path));
   const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
   const uses = (pattern: RegExp) => Object.fromEntries(files
     .map(([path, text]) => [path, code(text).match(pattern)?.length ?? 0] as const).filter(([, count]) => count > 0));
@@ -225,7 +237,10 @@ describe("no send goes around the choke point", () => {
   it("reads the whole app", () => { expect(files.length).toBeGreaterThan(100); });
 
   it("no file of the app imports a test helper, which the counts leave out", () => {
-    expect(uses(/["'][^"'\n]*\.testkit(\.tsx?)?["']/g)).toEqual({});
+    // Read with the comments in: the stripper takes "./*testkit*" for the start of one. A quoted or template string that names
+    // a testkit, or a relative path that ends like a test or e2e file (with or without extension and query).
+    const helper = /["'`](?:[^"'`\n]*testkit[^"'`\n]*|\.{0,2}\/[^"'`\n]*\.(?:test(?:\.[cm]?[jt]sx?)?|e2e\.mjs)(?:[?#][^"'`\n]*)?)["'`]/;
+    expect(files.filter(([, text]) => helper.test(text)).map(([path]) => path)).toEqual([]);
   });
 
   it("the page's raw sends are named only where connectAdmin takes them", () => {

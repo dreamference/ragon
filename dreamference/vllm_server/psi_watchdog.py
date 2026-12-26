@@ -102,6 +102,11 @@ HTTP_OK_END: Final[int] = 300
 DOCKER_REQUEST_LIMIT_S: Final[float] = 5.0
 DOCKER_CLI_LIMIT_S: Final[float] = 30.0
 DOCKER_INSPECT_TIMEOUT_S: Final[float] = 10.0
+# After a direct kill Docker refuses to change the restart policy until it has seen the container
+# end (error 500; it took 1 s once): how long to wait before each further try, and how long after the
+# first one no further try begins, so that a Docker that does not answer is not asked again.
+RESTART_POLICY_PAUSES_S: Final[tuple[float, ...]] = (1.0, 2.0, 4.0)
+RESTART_POLICY_LIMIT_S: Final[float] = 10.0
 DOCKER_KILL_ACTION: Final[str] = "kill?signal=SIGKILL"
 DOCKER_NOT_RUNNING: Final[str] = "false"
 # How long the reports wait for the `docker kill` fallback to end before they go out without its
@@ -662,14 +667,21 @@ class MemoryPressureWatchdog:
         """Turns off the container's restart policy after its processes were killed behind dockerd.
 
         Where update rollback is set up the policy is off already, and the kill is written down for the
-        service that starts the containers there. Then over the control socket, then through the `docker` CLI.
+        service that starts the containers there. Then over the control socket, then through the `docker` CLI,
+        and both again while Docker has yet to notice that the container ended.
         A failure is not reported:
         the kill itself already succeeded, and nothing more can be done for the host here.
         """
         ContainerRestart.write_stop(self.container_name)
-        if self._docker_api("update", b'{"RestartPolicy": {"Name": "no"}}'):
-            return
-        self._docker_cli("update", "--restart=no")
+        deadline = time.monotonic() + RESTART_POLICY_LIMIT_S
+        for pause in (0.0, *RESTART_POLICY_PAUSES_S):
+            if pause and time.monotonic() + pause > deadline:
+                return
+            time.sleep(pause)
+            if self._docker_api("update", b'{"RestartPolicy": {"Name": "no"}}'):
+                return
+            if self._docker_cli("update", "--restart=no"):
+                return
 
     def _docker_cli(self, *command: str) -> bool:
         """Runs one `docker` command about the container for up to 30 s; True if it succeeded.

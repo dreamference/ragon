@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { connectAdmin } from "../../production";
 import type { NodeInfo, Session } from "../../transport";
-import { confirmDialog, fakeNode, PRIMARY, typeInto, type Outcome, type Risk } from "../fakeNode";
+import { confirmDialog, fakeNode, PRIMARY, typeInto, type Outcome, type Risk } from "../fakeNode.testkit";
 import { SigninSection } from "./SigninPage";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -25,6 +25,7 @@ interface State {
   staged: Record<string, unknown> | null; secret: boolean; lastTest: { ok: boolean; at: number } | null;
   hours: number; off: string; held: number; ran: string[];
 }
+const TEST_LINK = "https://ragon.example.test/sso/test/t1";
 const fresh = (): State => ({ staged: null, secret: false, lastTest: null, hours: 6, off: "", held: 0, ran: [] });
 
 function server(state: State) {
@@ -45,7 +46,8 @@ function server(state: State) {
     act(action, inputs): Outcome {
       if (action === "node.sso.set") state.staged = { ...state.staged, ...inputs };
       else if (action === "node.sso.secret") state.secret = typeof inputs.secret === "string" && inputs.secret.length > 0;
-      else if (action === "node.sso.test") state.lastTest = { ok: true, at: 1_800_000_000 };
+      // The node only mints the one-time link; lastTest changes when the link's sign-in comes back, not here.
+      else if (action === "node.sso.test") return { summary: `done ${action}`, once: { link: TEST_LINK } };
       else if (action === "node.sso.recheck.interval") state.hours = Number(inputs.hours);
       else if (action === "node.sso.recheck.off") state.off = String(inputs.reason);
       else if (action === "node.sso.recheck.on") state.off = "";
@@ -105,14 +107,24 @@ describe("Admin Sign-in page controls", () => {
     expect(host.textContent).not.toContain("s3cret-value");
   });
 
-  it("tests the company sign-in and shows the result", async () => {
+  it("tests the company sign-in: shows the one-time link, and later the outcome", async () => {
     const state = fresh();
     const n = await open(state);
     expect(host.textContent).toContain("Not tested yet.");
     await press(anchor("node.sso.test"));
     await confirm(n);
     expect(n.received).toEqual([{ action: "node.sso.test", inputs: {}, stepUp: "proof-pw" }]);
-    expect(state.lastTest).not.toBeNull();
+    const link = () => Array.from(document.body.querySelectorAll("output")).find(out => out.textContent === TEST_LINK);
+    expect(link()?.previousElementSibling?.textContent).toBe("One-time test link");
+    expect(host.textContent).toContain("Not tested yet.");
+    await press(Array.from(link()!.closest("section")!.parentElement!.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent === "Close"));
+    expect(link()).toBeUndefined();
+
+    // The identity provider's round trip happens elsewhere; the page opened again shows its outcome.
+    state.lastTest = { ok: true, at: 1_800_000_000 };
+    act(() => root.unmount());
+    root = createRoot(host);
+    await open(state);
     expect(host.textContent).toContain("Last test passed");
     expect(host.textContent).not.toContain("Not tested yet.");
   });

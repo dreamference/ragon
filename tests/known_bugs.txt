@@ -4,7 +4,20 @@
 # The fix removes its line together with the mark. tests/test_known_bugs.py checks both ways.
 1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_with_the_time_limit
 1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_without_the_time_limit
-2878 tests/test_phone_page_browser.py::test_the_phone_page_lists_the_sessions_on_the_public_front
-2871 tests/test_phone_page_browser.py::test_the_cloud_form_starts_a_task_on_the_public_front
-2989 tests/test_advisor_command.py::test_a_purge_that_cannot_delete_a_model_file_does_not_report_success
-2990 tests/test_advisor_command.py::test_a_command_waits_for_a_wipe_that_has_deregistered_the_stage
+3830 tests/test_ragon_cloud_attempts.py::test_cloud_status_prints_the_state_the_task_is_in
+3825 ragon-rs/src/compat_keys.rs::the_help_names_reload_skills
+3862 ragon-rs/web/tests/admin.rs::the_feedback_route_answers_every_upload_not_only_the_accounts_first_page
+4017 desktop/ui/src/admin/pages/server/serverStart.test.tsx::bring the retry of a failed start once Retry reads them
+4017 desktop/ui/src/admin/pages/server/serverStart.test.tsx::copies each retry of a start that ran out of memory, with the failed attempt's own port and settings
+4017 desktop/ui/src/admin/pages/server/serverStart.test.tsx::stops the server on the set port only after the confirmation
+4056 desktop/ui/src/admin/pages/night/nightControls.test.tsx::shows in the field the hours changed elsewhere, once read again (bug #4056)
+4056 desktop/ui/src/admin/pages/night/nightControls.test.tsx::shows in the field the hours the node kept, not the typed ones (bug #4056)
+4063 tests/test_cli_controller_server_start.py::test_server_start_gives_the_engine_the_drafter_that_init_saved
+4075 desktop/ui/src/AppChatNavigation.test.tsx::lists the question the words were said in, and not a Work chat (#3118, bug #4075)
+3846 ragon-rs/monitor/tests/commands.rs::doctor_fails_and_names_a_notify_command_that_does_not_exist
+3966 ragon-code-rs/tests/index.rs::scip_dotnet_restores_and_indexes_offline_in_a_copy
+3966 ragon-code-rs/tests/index.rs::index_exact_gives_exact_dotnet_answers
+4089 tests/test_admin_route_commands.py::test_a_model_the_list_offers_can_be_picked
+4092 tests/test_admin_route_commands.py::test_remove_matrix_is_already_confirmed_when_it_reaches_the_command
+4095 tests/test_admin_route_commands.py::test_the_index_of_a_picked_folder_is_built_in_that_folder
+4098 tests/test_admin_route_commands.py::test_a_pick_sent_the_way_the_web_server_sends_it_reaches_its_command

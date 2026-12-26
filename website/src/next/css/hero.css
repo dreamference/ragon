@@ -165,8 +165,15 @@
 
 .hero-install-btn:hover { filter: brightness(1.09); }
 
-.hero-demo-link {
-  margin-top: 12px;
+.hero-more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  margin: 12px 0 0;
+}
+
+.hero-demo-link,
+.hero-paper-link {
   color: var(--color-ink-soft);
   font-size: 14px;
   font-weight: 500;
@@ -175,6 +182,7 @@
 }
 
 .hero-demo-link::after { content: "↓"; margin-inline-start: 7px; }
+.hero-paper-link:hover,
 .hero-demo-link:hover { color: var(--color-ink); text-decoration: underline; }
 
 @media (max-width: 1023px) {
@@ -191,6 +199,6 @@
   #hero h1 { max-width: 12ch; }
   .lede { font-size: 16px; line-height: 28px; }
   .hero-buttons { flex-direction: column; align-items: stretch; }
-  .hero-requirements-btn { width: 100%; }
+  .hero-requirements-btn { width: 100%; white-space: normal; text-align: center; padding-block: 12px; }
   .hero-install-btn { width: 100%; }
 }

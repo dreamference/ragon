@@ -216,12 +216,15 @@ jobs:
           python-version: "3.12"
       # The builder imports only these; the package's own dependencies (PyTorch among them) are
       # for the node and have no Windows on Arm wheels.
+      # This job signs: only hashed files, and no build backend fetched for the checkout
+      # (tracker #3903). bash stops at the first command that fails.
       - name: Install the builder
+        shell: bash
         run: |
-          pip install --no-deps -e .
-          pip install requests rich
+          pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/windows-builder.txt
           # For the launcher tests: tests/pairing_live.rs runs the accounts service from this checkout.
           pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/launcher-tests.txt
+          pip install --no-build-isolation --no-deps -e .
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           targets: ${{ matrix.target }}
@@ -312,6 +315,25 @@ jobs:
           # Who may read or write the hooks secret: a Windows access list, so only this job compiles the test.
           cargo test --release -p ragon-chat --lib hooks::tests::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # A sandboxed command without network reaches no service on this machine (tracker #3669). The
+      # test creates the sandbox's accounts and filters, so it runs on GitHub's Arm runner only, which
+      # is an administrator's and is thrown away. A test that did not run fails the step.
+      - name: Sandbox loopback test
+        if: ${{ !cancelled() && matrix.target == 'aarch64-pc-windows-msvc' }}
+        shell: pwsh
+        run: |
+          python -c "import os; from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; B.git_apply(os.path.dirname(os.environ['RAGON_EXPORT']), os.path.abspath('codex-tests/patches/0024-tests-windows-loopback.patch')).check_returncode()"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Set-Location $env:RAGON_EXPORT
+          cargo build --release -p codex-windows-sandbox --bins
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The test looks for the two helpers beside its own program.
+          $out = Join-Path $env:CARGO_TARGET_DIR "release"
+          New-Item -ItemType Directory -Force (Join-Path $out "deps") | Out-Null
+          Copy-Item (Join-Path $out "codex-windows-sandbox-setup.exe"), (Join-Path $out "codex-command-runner.exe") (Join-Path $out "deps") -ErrorAction Stop
+          cargo test --release -p codex-windows-sandbox --lib -- --ignored elevated_loopback_is_closed_without_network | Tee-Object -Variable said
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($said -match '^test \S*elevated_loopback_is_closed_without_network \.\.\. ok$')) { throw "the loopback test did not run" }
       # The published release installed as a user has it, then `ragon update` to the programs this job
       # packaged (tracker #1021, #699). First a candidate changed after it was signed: it must change
       # nothing. The release key never leaves its owner, so the updater is this build's, in a test that
@@ -538,6 +560,14 @@ jobs:
         run: |
           & powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\install-node.tests.ps1
           if ($LASTEXITCODE -ne 0) { throw "the node installer's tests failed" }
+      # The Night Shift task in the runner's real Task Scheduler, registered and removed by the
+      # installer's own two functions through the built ragon.exe (#3238). The runner is thrown away.
+      - name: The Night Shift scheduled task
+        shell: powershell
+        run: |
+          $ragon = Join-Path $env:RUNNER_TEMP "ragon-install\bin\ragon.exe"
+          & powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\night-timer.tests.ps1 -Ragon $ragon -Disposable
+          if ($LASTEXITCODE -ne 0) { throw "the Night Shift task test failed" }
       - name: Air gap and egress audit
         shell: powershell
         run: |
@@ -1195,8 +1225,11 @@ jobs:
           PYTHONUTF8: "1"
         run: |
           set -euo pipefail
-          python -m pip install --no-deps -e .
-          python -m pip install --only-binary=:all: 'argon2-cffi>=23.1.0' 'cryptography>=42.0'
+          # This job signs: only the hashed files, and no build backend fetched for the checkout
+          # (tracker #3903).
+          python -m pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/launcher-tests.txt
+          python -m pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/windows-builder.txt
+          python -m pip install --no-build-isolation --no-deps -e .
           python scripts/desktop_signin_release_check.py \
             --app "desktop/electron/out/Ragon-win32-${{ matrix.arch }}/Ragon.exe" --version "$RAGON_VERSION"
       # Sign the app and its bundled programs before NSIS embeds them.
@@ -1410,6 +1443,19 @@ jobs:
             # A name that matches nothing passes: one test must have run.
             grep -q "^test result: ok. 1 passed" drill.log
           done
+      # The rules `server sidecar firewall` makes, read back from the firewall (tracker #3263). The
+      # one drill that changes the firewall: this hosted runner is thrown away after the job.
+      - name: The sidecar firewall command makes its rules
+        shell: bash
+        env:
+          RAGON_FIREWALL_DRILL: "1"
+        run: |
+          set -euo pipefail
+          rm -f ragon-rs/Cargo.toml
+          cd ragon-rs/supervisor
+          cargo test --release --test sidecar_drills -- --exact --include-ignored --nocapture \
+            the_firewall_command_makes_the_rules_of_each_sidecar | tee firewall.log
+          grep -q "^test result: ok. 1 passed" firewall.log
 
   # The fit check for Windows (specs/DREAMFERENCE_FIT_CARD.md, row R3): scripts/fit/fit.ps1 under
   # Windows PowerShell 5.1 (powershell.exe) against each fixture case, never the runner's own

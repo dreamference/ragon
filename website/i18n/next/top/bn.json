@@ -1,5 +1,5 @@
 {
-  "top.tagline": "কিছুই যন্ত্র ছেড়ে যায় না।",
+  "top.tagline": "ডিফল্ট অবস্থায় কোনো টেলিমেট্রি যন্ত্র ছেড়ে যায় না।",
   "top.nav_label": "উপরে",
   "top.features": "ফিচার",
   "top.menu_features": "ফিচার",
@@ -18,7 +18,7 @@
   "top.benchmarks": "বেঞ্চমার্ক",
   "top.community": "কমিউনিটি",
   "top.d_terminal": "আপনার রিপোজিটরিতে পরিবর্তন চান এবং ডিফ দেখুন।",
-  "top.d_web": "ব্রাউজারে Ask and Work, শুধু এই মেশিনে।",
+  "top.d_web": "ব্রাউজারে Ask and Work: শুধু এই মেশিনে, অথবা যে নোড এটি শেয়ার করে সেখানে আপনার নেটওয়ার্ক থেকেও, এই ওয়েব UI যে Ragon অ্যাকাউন্টের জন্য চলে সেটি দিয়ে।",
   "top.d_phone": "প্রশ্ন করুন এবং মেশিন থেকে স্ট্যাটাস লাইন পান।",
   "top.d_node": "মডেলটি চালান DGX Spark, AMD Ryzen AI Max (Linux বা Windows 11) অথবা Apple silicon Mac-এ।",
   "top.d_linux": "যেকোনো Linux পিসি থেকে যুক্ত হোন, বা Linux AMD Ryzen AI Max নোড চালান।",
@@ -38,5 +38,7 @@
   "top.d_proof": "সংখ্যাগুলো, এবং প্রতিটি কোথা থেকে এসেছে।",
   "top.discussions": "আলোচনা",
   "top.d_issues": "বাগ জানান বা কোনো ফিচারের অনুরোধ করুন।",
-  "top.d_discussions": "প্রশ্ন করুন বা আপনি Ragon কীভাবে ব্যবহার করেন তা জানান।"
+  "top.d_discussions": "প্রশ্ন করুন বা আপনি Ragon কীভাবে ব্যবহার করেন তা জানান।",
+  "top.whitepaper": "হোয়াইটপেপার (PDF)",
+  "top.d_whitepaper": "প্রযুক্তি হোয়াইটপেপার"
 }

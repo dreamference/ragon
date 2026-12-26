@@ -318,6 +318,45 @@ mod tests {
         assert!(transcript('x', Some("t")).is_none(), "only [ and v");
     }
 
+    /// The `/help` list of the mode, as `Enter` answers it: the names it offers, without the
+    /// Codex command shown in brackets after some of them.
+    fn help_names() -> Vec<String> {
+        force_on_this_thread(true);
+        let Some(Enter::Say(help)) = enter("/help") else { panic!("/help answers with a list") };
+        let names = help.split_whitespace().filter_map(|word| word.strip_prefix('/')).filter(|name| !name.is_empty());
+        names.map(str::to_string).collect()
+    }
+
+    fn served(name: &str) -> bool {
+        match enter(&format!("/{name}")) {
+            Some(Enter::Say(text)) => !text.ends_with("is not part of the compatibility mode."),
+            answer => answer.is_some(),
+        }
+    }
+
+    #[test]
+    fn the_help_names_the_commands_the_mode_serves_and_no_other() {
+        let listed = help_names();
+        let renamed = RENAMED.iter().map(|(claude, _)| *claude);
+        for name in renamed.chain(["memory", "config", "doctor", "help", "rewind", "add-dir", "effort"]) {
+            assert!(listed.iter().any(|one| one == name), "/{name} is missing from {listed:?}");
+        }
+        for name in &listed {
+            assert!(served(name), "/help lists /{name}, which the mode does not serve");
+        }
+        for name in NOT_IN_THE_MODE {
+            assert!(!listed.iter().any(|one| one == name), "/{name} is not served and is listed");
+        }
+    }
+
+    #[test]
+    #[ignore = "bug #3825"]
+    fn the_help_names_reload_skills() {
+        let listed = help_names();
+        assert!(served("reload-skills"));
+        assert!(listed.iter().any(|one| one == "reload-skills"), "/reload-skills is served and not listed: {listed:?}");
+    }
+
     #[test]
     fn the_takeover_expands_the_commands_of_the_sessions_directory() {
         let root = tempfile::tempdir().unwrap();

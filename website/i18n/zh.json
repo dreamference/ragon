@@ -109,7 +109,7 @@
  "faq.summary08": "除了这台机器，我还需要什么？",
  "faq.p09": "在 DGX Spark 上需要 DGX OS 7 或 Ubuntu 24.04、带 NVIDIA Container Toolkit 的 Docker、Python 3 与 Git。AMD Ryzen AI Max 的 Linux 需要配置好固件 GPU 划分的 Ubuntu 24.04 与 Docker；Apple silicon Mac 需要 macOS 27.2+；AMD Ryzen AI Max 的 Windows 11 需要 PowerShell。<code>ragon-admin host check</code> 会提示缺少项。",
  "faq.summary10": "会有东西连到互联网吗？",
- "faq.p11": "只有你或智能体要求的内容，例如经由你自己机器上的 SearXNG 进行的网页搜索，以及首次下载。<code>/airgapped on</code> 会把这一切全部关闭。",
+ "faq.p11": "只有你或智能体要求的内容，例如经由你自己机器上的 SearXNG 进行的网页搜索，以及首次下载。使用 <code>/airgapped on</code> 后，代理在沙箱中运行的命令没有网络，网页搜索和网页抓取也会关闭。但并非一切都关闭：<a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions\">查看气隙模式不涵盖的内容</a>。",
  "faq.summary12": "它运行哪个模型？",
  "faq.p13": "运行 Qwen3.8-27B，由自研引擎 ragon-serve 配合小型预测助手 drafter 提供服务（DGX Spark 采用 NVFP4；AMD Ryzen AI Max 采用 HIP，Apple silicon 采用默认启用 Q4 投影与 Neural Engine 的 Metal；SGLang 在 DGX Spark 上保留为备用引擎）。内置分页 KV、真实分叉与结构化输出，且 --auto-prefix 默认关闭。",
  "cta.h201": "让你的代码留在你的桌面上",

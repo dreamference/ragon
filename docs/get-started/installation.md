@@ -8,7 +8,7 @@ one command, what happens next, and the first command to run.
       `SHA256SUMS` and refuse a release that is not signed.
     - **Read the script first.** Open [install.sh](https://github.com/dreamference/ragon/releases/latest/download/install.sh) or [install.ps1](https://github.com/dreamference/ragon/releases/latest/download/install.ps1)
       in your browser. To check a release by hand, see [Checking a release by hand](#checking-a-release-by-hand).
-    - **No cloud account, no telemetry.** See [what reaches the network](../reference/privacy.md).
+    - **No cloud account, no telemetry by default.** See [what reaches the network](../reference/privacy.md).
 
 ## Install a release {#install-a-release}
 
@@ -230,8 +230,8 @@ See [Terminal agent](../terminal/overview.md) for what it can do.
 ## 5. Optional: the web UI and desktop app
 
 ```bash
-ragon web start               # Ask and Work in a browser, on this machine only
-ragon web open                # sign this machine's browser in (a link that works once)
+ragon web start               # Ask and Work in a browser
+ragon web open                # open the page in this machine's browser, where you sign in
 ragon-admin images start      # optional: image search in Ask
 ragon-admin voice start       # optional: the microphone button (speech-to-text on the CPU)
 ```
