@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference import toml_reader
+from dreamference.bash_not_found_error import BashNotFoundError
 from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.config.dreamference_config import RAGON_AIRGAPPED_LEVELS, DreamferenceConfig
 from dreamference.config.proxy_bypass import ProxyBypass
@@ -331,9 +332,9 @@ class NightShiftTaskRun:
         # agent's own commands left is staged with its changes: the runner cannot tell them apart.
         self._git(self.worktree, "add", "-A")
         test_result = self._run_tests(test_command) if test_command else None
-        if test_result and test_result.get("refused"):
+        if test_result and (refusal := test_result.get("refused")):
             test_result = None
-            test_source = f"{test_source}; not run: {self.REFUSED_UNSEALED}"
+            test_source = f"{test_source}; not run: {refusal}"
         if self._cancelled():
             return self._cleanup_and_finish("cancelled")
         if test_result and test_result.get("timed_out") == WINDOW_CLOSED:
@@ -559,13 +560,17 @@ class NightShiftTaskRun:
         level = self._fix_level()
         sandboxed = self.USE_SANDBOX and self.settings.test_sandbox
         if level == SEALED and not self.settings.test_sandbox:
-            return {"command": test_command, "refused": True}
+            return {"command": test_command, "refused": self.REFUSED_UNSEALED}
         extra_env: dict[str, str] = {}
-        command = [GitBash.executable(), "-c", test_command]
         if sandboxed:
             command, extra_env = self.sandboxed_test_command(
                 self.ragon_bin, test_command, level, self.session
             )
+        else:
+            try:
+                command = [GitBash.executable(), "-c", test_command]
+            except BashNotFoundError as error:
+                return {"command": test_command, "refused": str(error)}
         code = self._run_capped(
             command,
             self.worktree,
