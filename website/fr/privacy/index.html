@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Confidentialité | Ragon</title>
-<meta name="description" content="Ce que Ragon envoie (rien) et ce que le site web de Ragon dépose.">
+<meta name="description" content="Ce que Ragon envoie et n'envoie pas, et ce que le site web de Ragon dépose.">
 <link rel="canonical" href="https://ragon.dreamference.ai/fr/privacy/">
 <link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/en/privacy/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/privacy/">
@@ -38,8 +38,8 @@
 <p><a href="/">Accueil</a></p>
 <h1>Confidentialité</h1>
 <p>Deux choses différentes : le programme qui s'exécute sur votre machine et ce site web.</p>
-<h2 id="ragon">Ce que Ragon envoie : rien</h2>
-<p>Ragon, le programme sur votre machine, n'envoie rien ni à nous ni à personne d'autre : pas de télémétrie, pas d'analyse, pas de rapports de plantage. Vous pouvez le vérifier vous-même avec la commande ragon-admin audit egress.</p>
+<h2 id="ragon">Ce que Ragon n'envoie pas</h2>
+<p>Ragon, le programme installé sur votre machine, n'envoie ni télémétrie, ni analyses, ni rapports de plantage, ni à nous ni à personne d'autre. Ce qu'il envoie bel et bien, comme les requêtes au modèle, les recherches, les téléchargements et les mises à jour, est listé sous <a href="https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when">ce qui atteint le réseau, et quand</a>. Pour vérifier une session de l'agent, <code>ragon-admin audit egress</code> sous Linux et <code>ragon audit egress</code> sous Windows la tracent et indiquent ce qu'elle contacte ; la liste ci-dessus couvre davantage qu'une telle session. Un nœud Mac n'a pas cet audit.</p>
 <h2 id="website">Ce que ce site web dépose</h2>
 <p>Le site web n'est pas le programme. Il est prévu qu'il dépose des cookies publicitaires de deux réseaux sur chaque page du site (page d'accueil, documentation et blog), afin de pouvoir montrer plus tard des annonces Ragon aux visiteurs. Les audiences sont constituées avant la diffusion de toute annonce.</p>
 <ul>
@@ -58,6 +58,6 @@
 <h3>Responsable de ce site web</h3>
 <p>Responsable : <span>The Ragon project</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon n'envoie rien</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon n'envoie ni télémétrie, ni analyses, ni rapports de plantage</a></p></footer>
 </body>
 </html>

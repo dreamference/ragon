@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Gizlilik | Ragon</title>
-<meta name="description" content="Ragon'un gönderdikleri (hiçbir şey) ve Ragon web sitesinin ayarladıkları.">
+<meta name="description" content="Ragon'un gönderdikleri ve göndermedikleri ile Ragon web sitesinin ayarladıkları.">
 <link rel="canonical" href="https://ragon.dreamference.ai/tr/privacy/">
 <link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/en/privacy/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/privacy/">
@@ -38,8 +38,8 @@
 <p><a href="/">Ana sayfa</a></p>
 <h1>Gizlilik</h1>
 <p>İki farklı şey: makinenizde çalışan program ve bu web sitesi.</p>
-<h2 id="ragon">Ragon'un gönderdikleri: hiçbir şey</h2>
-<p>Makinenizdeki program olan Ragon, bize veya başkasına hiçbir şey göndermez: telemetri yok, analiz yok, çökme raporu yok. Bunu ragon-admin audit egress komutuyla kendiniz denetleyebilirsiniz.</p>
+<h2 id="ragon">Ragon'un göndermedikleri</h2>
+<p>Makinenizdeki program olan Ragon, ne bize ne de başkasına telemetri, analiz verisi veya çökme raporu gönderir. Gönderdikleri, yani model istekleri, aramalar, indirmeler ve güncellemeler, <a href="https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when">ağa neler ulaşır, ne zaman</a> bölümünde listelenir. Bir aracı oturumunu denetlemek için Linux'ta <code>ragon-admin audit egress</code>, Windows'ta <code>ragon audit egress</code> oturumu izler ve neyle bağlantı kurduğunu bildirir; yukarıdaki liste böyle bir oturumdan fazlasını kapsar. Mac düğümünde böyle bir denetim yoktur.</p>
 <h2 id="website">Bu web sitesinin ayarladıkları</h2>
 <p>Web sitesi program değildir. Sitenin her sayfasında (ana sayfa, belgeler ve blog) iki ağdan reklam çerezleri ayarlaması planlanıyor; böylece ziyaretçilere daha sonra Ragon reklamları gösterilebilir. Kitleler, herhangi bir reklam yayınlanmadan önce toplanır.</p>
 <ul>
@@ -58,6 +58,6 @@
 <h3>Bu web sitesinden sorumlu</h3>
 <p>Sorumlu: <span>The Ragon project</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon hiçbir şey göndermez</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon telemetri, analiz verisi veya çökme raporu göndermez</a></p></footer>
 </body>
 </html>

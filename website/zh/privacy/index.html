@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>隐私 | Ragon</title>
-<meta name="description" content="Ragon 发送什么（没有）以及 Ragon 网站设置什么。">
+<meta name="description" content="Ragon 发送和不发送哪些内容，以及 Ragon 网站设置什么。">
 <link rel="canonical" href="https://ragon.dreamference.ai/zh/privacy/">
 <link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/en/privacy/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/privacy/">
@@ -38,8 +38,8 @@
 <p><a href="/">首页</a></p>
 <h1>隐私</h1>
 <p>两件不同的事：在您的机器上运行的程序，以及这个网站。</p>
-<h2 id="ragon">Ragon 发送什么：没有</h2>
-<p>Ragon 是运行在您机器上的程序，不会向我们或任何人发送任何数据：没有遥测，没有分析，没有崩溃报告。您可以用 ragon-admin audit egress 命令自行检查。</p>
+<h2 id="ragon">Ragon 不发送什么</h2>
+<p>Ragon 是运行在您机器上的程序，不会向我们或任何其他方发送遥测、分析数据或崩溃报告。它确实会发送的内容，例如模型请求、搜索、下载和更新，列在<a href="https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when">哪些内容会到达网络，以及何时</a>中。要检查一次智能体会话，可在 Linux 上使用 <code>ragon-admin audit egress</code>、在 Windows 上使用 <code>ragon audit egress</code> 追踪该会话并报告它连接了什么；上面的列表涵盖的范围大于这样一次会话。Mac 节点没有这项审计。</p>
 <h2 id="website">这个网站设置什么</h2>
 <p>网站不是程序。我们计划在网站的每个页面（首页、文档和博客）设置来自两个广告网络的广告 Cookie，以便之后向访问者展示 Ragon 的广告。受众在任何广告投放之前收集。</p>
 <ul>
@@ -58,6 +58,6 @@
 <h3>本网站的负责方</h3>
 <p>负责方: <span>The Ragon project</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon 不发送任何数据</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon 不发送遥测、分析数据或崩溃报告</a></p></footer>
 </body>
 </html>

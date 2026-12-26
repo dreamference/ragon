@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Privasi | Ragon</title>
-<meta name="description" content="Apa yang dikirim Ragon (tidak ada) dan apa yang diatur situs web Ragon.">
+<meta name="description" content="Apa yang dikirim dan tidak dikirim Ragon, dan apa yang diatur situs web Ragon.">
 <link rel="canonical" href="https://ragon.dreamference.ai/id/privacy/">
 <link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/en/privacy/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/privacy/">
@@ -38,8 +38,8 @@
 <p><a href="/">Beranda</a></p>
 <h1>Privasi</h1>
 <p>Dua hal yang berbeda: program yang berjalan di mesin Anda dan situs web ini.</p>
-<h2 id="ragon">Yang dikirim Ragon: tidak ada</h2>
-<p>Ragon, program di mesin Anda, tidak mengirim apa pun kepada kami atau siapa pun: tanpa telemetri, tanpa analitik, tanpa laporan kerusakan. Anda dapat memeriksanya sendiri dengan perintah ragon-admin audit egress.</p>
+<h2 id="ragon">Yang tidak dikirim Ragon</h2>
+<p>Ragon, program di mesin Anda, tidak mengirim telemetri, analitik, atau laporan kerusakan kepada kami maupun siapa pun. Yang memang dikirimnya, seperti permintaan model, pencarian, unduhan, dan pembaruan, tercantum di <a href="https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when">apa yang menjangkau jaringan, dan kapan</a>. Untuk memeriksa sebuah sesi agen, <code>ragon-admin audit egress</code> di Linux dan <code>ragon audit egress</code> di Windows melacaknya dan melaporkan apa yang dihubunginya; daftar di atas mencakup lebih dari sesi semacam itu. Node Mac tidak punya audit semacam itu.</p>
 <h2 id="website">Yang diatur situs web ini</h2>
 <p>Situs web bukan programnya. Rencananya situs ini mengatur cookie iklan dari dua jaringan di setiap halaman situs (beranda, dokumentasi, dan blog), agar pengunjung dapat diperlihatkan iklan Ragon nanti. Audiens dikumpulkan sebelum iklan apa pun berjalan.</p>
 <ul>
@@ -58,6 +58,6 @@
 <h3>Penanggung jawab situs web ini</h3>
 <p>Penanggung jawab: <span>The Ragon project</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon tidak mengirim apa pun</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon tidak mengirim telemetri, analitik, atau laporan kerusakan</a></p></footer>
 </body>
 </html>
