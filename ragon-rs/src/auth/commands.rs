@@ -408,7 +408,8 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
 /// `text` is the string table in `lang`, placeholders unfilled, keyed by the [`Key`] names.
 /// `accounts` is the gate's info, `setup` and `local` its `GET /ragon/v1/setup` (`false` when the
 /// gate has none); with accounts off, `local` is whether the gate is this machine's own. `signedIn` whether the stored entry holds a session, `user` and `role` its own claims (read offline, as `ragon
-/// doctor` does), `apiKey` whether the bearer is a key rather than a session.
+/// doctor` does), `apiKey` whether the bearer is a key rather than a session,
+/// `apiKeyId` which key ([`key_mark`]) and `primaryId` the primary's own id, `null` while it does not answer.
 pub async fn status_json(gate: &str, codex_home: &Path, lang: Lang) -> Value {
     match connect(gate, codex_home).await {
         Ok(primary) => status_doc(&primary, lang).await,
@@ -486,8 +487,16 @@ fn status_base(lang: Lang) -> Value {
         Key::ALL.iter().map(|key| (format!("{key:?}"), Value::String(strings::text(lang, *key).to_string()))).collect();
     json!({
         "lang": lang.code(), "text": text, "reachable": false, "accounts": false, "setup": false, "local": false,
-        "node": null, "primary": null, "company": false, "passwordLogin": false, "signedIn": false, "user": null, "role": null, "apiKey": false, "error": null, "replaced": null,
+        "node": null, "primary": null, "company": false, "passwordLogin": false, "signedIn": false, "user": null, "role": null, "apiKey": false, "primaryId": null, "apiKeyId": null, "error": null, "replaced": null,
     })
+}
+
+/// Which API key it is without telling the key: the start of a SHA-256, so the desktop window can see
+/// that another key is in use than before.
+fn key_mark(key: &str) -> String {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::new().chain_update(b"ragon api key\0").chain_update(key.as_bytes()).finalize();
+    digest.iter().take(16).map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// [`status_json`] for a gate already reached.
@@ -498,6 +507,7 @@ pub async fn status_doc(primary: &Primary, lang: Lang) -> Value {
     if let Some(info) = &primary.info {
         doc["reachable"] = Value::Bool(true);
         doc["accounts"] = Value::Bool(info.accounts);
+        doc["primaryId"] = Value::String(info.primary_id.clone());
     }
     if doc["accounts"] == Value::Bool(true)
         && let Some(setup) = primary.setup().await
@@ -520,7 +530,9 @@ pub async fn status_doc(primary: &Primary, lang: Lang) -> Value {
         doc["role"] = Value::String(role);
     }
     doc["signedIn"] = Value::Bool(session);
-    doc["apiKey"] = Value::Bool(!session && primary.bearer().is_some());
+    let key = if session { None } else { primary.bearer() };
+    doc["apiKey"] = Value::Bool(key.is_some());
+    doc["apiKeyId"] = key.map_or(Value::Null, |key| Value::String(key_mark(&key)));
     doc
 }
 
