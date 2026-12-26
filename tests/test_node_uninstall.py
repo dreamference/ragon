@@ -116,6 +116,7 @@ def node_assets(release_keys):
 def real_venv(venv):
     """Make the stand-in venv one of this Python's, with `ragon-admin`'s package as pip lists it."""
     (venv / "bin/python").unlink()
+    shutil.rmtree(venv / "lib")  # the stand-in's own package list, whatever Python version it names
     subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True)
     site = next((venv / "lib").glob("python*/site-packages"))
     info = site / "dreamference-9.9.9.dist-info"
@@ -693,7 +694,7 @@ def test_mac_node_uninstall_leaves_the_daemon_of_another_install(mac_node):
 
 
 def test_mac_node_uninstall_purge_keeps_a_codex_home_of_others(mac_node):
-    """`--purge` takes `~/.ragon` only; the list names every file of the client."""
+    """With `CODEX_HOME` elsewhere `--purge` takes neither folder; the list names every file of the client."""
     home, mac = mac_node
     (home / ".codex").mkdir()
     (home / ".codex/auth.json").write_text("codex")
@@ -702,7 +703,12 @@ def test_mac_node_uninstall_purge_keeps_a_codex_home_of_others(mac_node):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert (home / ".codex/auth.json").read_text(encoding="utf-8") == "codex"
-    assert f"Kept: {home}/.codex (CODEX_HOME names it" in result.stdout
+    assert (home / ".ragon/config.toml").is_file()
+    assert f"Kept: {home}/.codex (it may not be Ragon's alone: " in result.stdout
+    assert (
+        f"Kept: {home}/.ragon (--purge did not remove it: CODEX_HOME names another folder;"
+        in result.stdout
+    )
     for path in (".local/bin/ragon", INSTALL / "bin/ragon", INSTALL / "VERSION"):
         assert f"  {home / path} (this user's client)" in result.stdout
 
