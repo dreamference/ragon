@@ -162,7 +162,15 @@ describe("first-run setup through the Admin shell", () => {
     expectRole("primary");
   });
 
-  const later = FIRST_RUN_STEPS.filter(step => step.id !== "check");
+  // Written out here: read from the wizard's own table, a wrong area there would move the expectation with it.
+  const later = [
+    { id: "account", area: "accounts" },
+    { id: "host", area: "host" },
+    { id: "model", area: "models" },
+    { id: "role", area: "nodes" },
+    { id: "remote", area: "remote" },
+    { id: "bridge", area: "messengers" },
+  ] as const;
   it.each(later)("opens $area from the final check for the postponed $id step and ends setup", async ({ id, area }) => {
     press("first-run.start");
     later.forEach(() => press("first-run.skip"));
