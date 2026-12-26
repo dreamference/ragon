@@ -367,8 +367,7 @@ async fn an_invite_made_on_the_internet_page_opens_in_a_browser_that_is_signed_o
     let _accounts = start_accounts(&dir, &store, accounts_port);
 
     // The node serves its network over HTTPS, as cli.rs starts it.
-    let label = ragon_web_server::cli::node_label();
-    assert_ne!(label, "ragon-node", "this test needs a machine with a name in /etc/hostname");
+    let label = "buildbox".to_string();
     let host = format!("{label}.local");
     let certificates = home.join(ragon_web_server::tls::TLS_DIR);
     ragon_web_server::node_tls::ensure(&certificates, &label, &ragon_web_server::node_tls::names(&label, None)).unwrap();

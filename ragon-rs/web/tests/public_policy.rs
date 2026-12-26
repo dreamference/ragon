@@ -24,6 +24,8 @@ use tower::ServiceExt;
 
 const NAME: &str = "node.example.org";
 const N1: &str = "11111111-1111-4111-8111-111111111111";
+/// The node's name on its network.
+const NODE: &str = "buildbox";
 const LAN_HOST: &str = "192.168.1.2:3100";
 const ADMIN_TOKEN: &str = "e30.eyJhdWQiOiJyYWdvbi13ZWIifQ.admin";
 const PUBLIC_COOKIE: &str = "__Host-pw=admin";
@@ -207,12 +209,15 @@ async fn env_with_profile(tag: &str, public_names: &[&str], oversized_chunked: O
     let config = Config {
         accounts_addr: accounts(users, oversized_chunked).await,
         public_names: public_names.iter().map(|name| name.to_string()).collect(),
-        lan_names: vec!["192.168.1.2".to_string()],
+        lan_names: ["192.168.1.2", NODE, &format!("{NODE}.local")].map(String::from).to_vec(),
         ..Config::for_test(&dir.0, dir.0.join("home"), 3100)
     };
     let server = Server::new(config).unwrap();
     // The node serves its network over HTTPS (cli.rs says so once the certificate is loaded).
+    // Its name is the certificate's, not the machine's these tests run on (tracker #4025).
     if tag != "no-https" {
+        let names = ragon_web_server::node_tls::names(if tag == "no-name" { "" } else { NODE }, None);
+        ragon_web_server::node_tls::ensure(&dir.0.join("tls"), NODE, &names).unwrap();
         server.set_node_ca_dir(dir.0.join("tls"));
     }
     let runs: Arc<Mutex<Vec<RunRequest>>> = Arc::default();
@@ -396,14 +401,11 @@ async fn an_admin_uses_the_admin_actions_alike_on_both_listeners() {
     assert!(json_of(&body)["actions"]["server.start"].is_object());
     // A read, and a change (an invite for a user needs no password): both run, on both.
     assert_eq!(both(&env, &Spec::run("dashboard.summary", json!({}), 1, ADMIN_TOKEN)).await.0, StatusCode::OK);
-    // (A machine without a name has no address for the link, so there it is refused, on both: tracker #4025.)
-    let named = ragon_web_server::cli::node_label() != "ragon-node";
-    let invited = if named { StatusCode::OK } else { StatusCode::CONFLICT };
-    assert_eq!(both(&env, &Spec::run("node.user.invite", json!({ "role": "user", "expires": "1d" }), 2, ADMIN_TOKEN)).await.0, invited);
+    assert_eq!(both(&env, &Spec::run("node.user.invite", json!({ "role": "user", "expires": "1d" }), 2, ADMIN_TOKEN)).await.0, StatusCode::OK);
     // Each ran once per listener, or neither side's runner was needed: the same count on both.
     let ran = runs(&env);
     assert!(ran >= 2 && ran % 2 == 0, "{ran}");
-    assert_eq!(ran, if named { 4 } else { 2 }, "the read and the change ran once on each listener");
+    assert_eq!(ran, 4, "the read and the change ran once on each listener");
     // Danger asks for the password on both, and nothing ran.
     let (status, body) = both(&env, &Spec::run("node.disable", json!({}), 3, ADMIN_TOKEN).confirmed()).await;
     assert_eq!((status, json_of(&body)["risk"].as_str()), (StatusCode::PRECONDITION_REQUIRED, Some("danger")));
@@ -462,17 +464,10 @@ async fn send_waiting(env: &Env, side: Side, spec: &Spec) -> (StatusCode, String
 async fn a_link_made_in_admin_is_one_a_person_without_an_account_can_open_over_https() {
     let env = env("links", &[NAME]).await;
     links(&env);
-    let label = ragon_web_server::cli::node_label();
-    // A machine without a name has no address to give out: there, no link is made at all (tracker #4025).
-    let named = label != "ragon-node";
-    let expected = format!("https://{label}.local:3100/invite#token=one-time");
+    let expected = format!("https://{NODE}.local:3100/invite#token=one-time");
     for (nonce, side) in [(1, Side::Lan), (11, Side::Public)] {
         for spec in invite_and_reset(nonce) {
             let (status, body) = send_waiting(&env, side, &spec).await;
-            if !named {
-                assert_eq!((status, &json_of(&body)["refused"]), (StatusCode::CONFLICT, &json!("no_link_address")), "{side:?} {body}");
-                continue;
-            }
             assert_eq!(status, StatusCode::OK, "{side:?} {body}");
             assert_eq!(json_of(&body)["result"]["once"]["link"], expected.as_str(), "{side:?} {body}");
         }
@@ -488,21 +483,56 @@ async fn a_link_made_in_admin_is_one_a_person_without_an_account_can_open_over_h
 
 #[tokio::test]
 async fn admin_makes_no_link_when_the_node_has_no_address_to_give() {
-    let env = env("no-https", &[NAME]).await;
-    links(&env);
-    for (nonce, side) in [(1, Side::Lan), (11, Side::Public)] {
-        for spec in invite_and_reset(nonce) {
-            let (status, body) = send_waiting(&env, side, &spec).await;
-            assert_eq!(status, StatusCode::CONFLICT, "{side:?} {body}");
-            let said = json_of(&body);
-            assert_eq!(said["refused"], "no_link_address", "{body}");
-            assert!(said["error"].as_str().unwrap().contains("HTTPS"), "{body}");
+    for (tag, code, why) in [("no-https", "no_link_certificate", "certificate"), ("no-name", "no_link_name", "host name")] {
+        let env = env(tag, &[NAME]).await;
+        links(&env);
+        for (nonce, side) in [(1, Side::Lan), (11, Side::Public)] {
+            for spec in invite_and_reset(nonce) {
+                let (status, body) = send_waiting(&env, side, &spec).await;
+                assert_eq!(status, StatusCode::CONFLICT, "{tag} {side:?} {body}");
+                let said = json_of(&body);
+                assert_eq!(said["refused"], code, "{body}");
+                let sentence = said["error"].as_str().unwrap();
+                assert!(sentence.contains("HTTPS") && sentence.contains(why), "{body}");
+            }
+        }
+        assert_eq!(runs(&env), 0, "an invite that no one can get was made");
+        // A reset that goes to the person's chat shows the admin no link, so no address is needed.
+        let chat = Spec::run("node.user.reset", json!({ "name": "member", "channel": "0123456789abcdef" }), 21, ADMIN_TOKEN).confirmed_for("member").with_step_up();
+        assert_eq!(send_waiting(&env, Side::Lan, &chat).await.0, StatusCode::OK);
+    }
+}
+
+/// An HTTPS front whose requests do not say so gets no invite page (#3912), so Admin gives out the
+/// node's own address there, or says what the proxy must send.
+#[tokio::test]
+async fn a_link_goes_to_the_address_of_a_front_only_while_the_front_says_it_uses_https() {
+    for (tag, protocol, origin, expected) in [
+        ("front-says", Some("https"), "https", Ok(format!("https://{NAME}/invite#token=one-time"))),
+        ("front-silent", None, "https", Ok(format!("https://{NODE}.local:3100/invite#token=one-time"))),
+        ("front-plain", Some("http"), "https", Ok(format!("https://{NODE}.local:3100/invite#token=one-time"))),
+        ("front-app", None, "app", Ok(format!("https://{NODE}.local:3100/invite#token=one-time"))),
+        ("no-https", None, "https", Err("no_link_proxy")),
+    ] {
+        let env = env(tag, &[NAME]).await;
+        links(&env);
+        let [invite, _] = invite_and_reset(1);
+        let origin = if origin == "app" { "app://-".to_string() } else { format!("https://{NAME}") };
+        let mut request = Request::builder().method("POST").uri(&invite.path).header(header::HOST, NAME).header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, "application/json").header(header::AUTHORIZATION, format!("Bearer {ADMIN_TOKEN}")).header("x-forwarded-for", "192.168.1.9");
+        if let Some(protocol) = protocol {
+            request = request.header("x-forwarded-proto", protocol);
+        }
+        let mut request = request.body(Body::from(invite.body.as_ref().unwrap().to_string())).unwrap();
+        request.extensions_mut().insert(ConnectInfo(SocketAddr::new("127.0.0.1".parse().unwrap(), 50000)));
+        let response = lan(&env).oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = String::from_utf8(axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+        match expected {
+            Ok(link) => assert_eq!((status, json_of(&body)["result"]["once"]["link"].as_str()), (StatusCode::OK, Some(link.as_str())), "{tag} {body}"),
+            Err(code) => assert_eq!((status, json_of(&body)["refused"].as_str(), runs(&env)), (StatusCode::CONFLICT, Some(code), 0), "{tag} {body}"),
         }
     }
-    assert_eq!(runs(&env), 0, "an invite that no one can get was made");
-    // A reset that goes to the person's chat shows the admin no link, so no address is needed.
-    let chat = Spec::run("node.user.reset", json!({ "name": "member", "channel": "0123456789abcdef" }), 21, ADMIN_TOKEN).confirmed_for("member").with_step_up();
-    assert_eq!(send_waiting(&env, Side::Lan, &chat).await.0, StatusCode::OK);
 }
 
 #[tokio::test]
