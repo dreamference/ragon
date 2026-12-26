@@ -52,6 +52,9 @@ vi.mock("node:child_process", async (original) => {
   const real = await original<typeof import("node:child_process")>();
   const gitOnly = <T extends (...args: any[]) => unknown>(start: T): T => new Proxy(start, {
     apply: (target, self, args) => {
+      // Answer the read-only developer tools probe without starting a system tool.
+      if (target === real.execFileSync && args[0] === "/usr/bin/xcode-select" &&
+          Array.isArray(args[1]) && args[1].length === 1 && args[1][0] === "-p") return desktop.home;
       if (!/^git(\.exe)?$/i.test(path.basename(String(args[0])))) throw new Error("unexpected subprocess in the quit fixture");
       return Reflect.apply(target, self, args);
     },
@@ -67,6 +70,10 @@ import { main } from "./main";
 
 beforeEach(() => {
   desktop.home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "desktop-quit-")));
+  // gitMissing checks for usr/bin/git under the developer directory returned by the probe.
+  const tools = path.join(desktop.home, "usr", "bin");
+  fs.mkdirSync(tools, { recursive: true });
+  fs.writeFileSync(path.join(tools, "git"), "");
   desktop.heard = [];
   for (const name of ["HOME", "USERPROFILE"]) vi.stubEnv(name, desktop.home);
   vi.stubEnv("CODEX_HOME", path.join(desktop.home, ".ragon"));
