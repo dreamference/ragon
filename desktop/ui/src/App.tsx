@@ -404,6 +404,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const placeTurn = useRef(0);
   /** Why nothing is sent from the new chat: a link named its folder, which is still looked up or was not found. */
   const linkHeld = useRef<string | null>(null);
+  /** The prompt the last link put into the new chat's draft. */
+  const linkPrompt = useRef<string | null>(null);
   /** Whether Local, Worktree or Cloud was picked after the place was chosen. */
   const [modePicked, setModePicked] = useState(false);
   const placeChosen = () => {
@@ -2572,12 +2574,19 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const { cwd: asked, origin: wanted } = target;
     if (!asked && !wanted) {
       if (target.prompt) {
+        linkPrompt.current = target.prompt;
         // This prompt names no folder: it does not wait for, or move to, the one an earlier link named.
         placeTurn.current += 1;
         linkHeld.current = null;
       }
       return;
     }
+    if (!target.prompt) {
+      // The prompt of an earlier link was for that link's folder; words the user wrote or changed stay.
+      const earlier = linkPrompt.current;
+      setDraftFor(draftKeyOf("work", null), (current) => (current === earlier ? "" : current));
+    }
+    linkPrompt.current = target.prompt ?? null;
     const turn = (placeTurn.current += 1);
     linkHeld.current = `The folder the link names is still being looked up: ${asked ?? wanted}. Your message is kept: send it again in a moment.`;
     // A new chat that waited for its permanent worktree is left for the link's.

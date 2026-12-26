@@ -119,6 +119,7 @@ async function open(keep: number, beforeStart: () => () => Promise<void> = () =>
     if (message.type === "git/origin") return run(String(message.dir), "config", "--default", "", "remote.origin.url").trim() || null;
     if (message.type === "project/knowledge-list") return [];
     if (message.type === "project/folder-create") return path.join(dir, "made");
+    if (message.type === "cloud/create") throw new Error("no cloud here");
     if (message.type.startsWith("cloud/")) return { enabled: cloud.length > 0, environments: cloud, tasks: [], cursor: null };
     if (message.type === "work/send") {
       const request = message.message as Request;
@@ -603,6 +604,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
       await follow({ ...lookups[kind].link(), prompt: "from the link" });
       expect(composer().value).toBe("from the link");
       await pressSend();
+      expect(startedWith()).toEqual([]);
       await until(() => host.textContent?.includes("still being looked up"), "the send is refused with its reason");
       expect(composer().value).toBe("from the link");
       await sendNow("/init now");
@@ -617,8 +619,10 @@ describe("worktrees", { timeout: 120_000 }, () => {
       await open(4);
       await click(folderHeader());
       await follow(kind === "folder" ? { cwd: path.join(dir, "gone"), prompt: "from the link" } : { origin: REMOTE, prompt: "from the link" });
-      await until(() => host.textContent?.includes("Choose a folder or a project"), "the failure is said");
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
       await pressSend();
+      expect(startedWith()).toEqual([]);
+      await until(() => host.textContent?.includes("Choose a folder or a project"), "the failure is said");
       await click(host.querySelector(".new-thread-button"));
       await pressSend();
       expect(startedWith()).toEqual([]);
@@ -655,6 +659,22 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await follow({ cwd: second });
     await act(async () => slow.make());
     expect(await firstMessage()).toBe(second);
+  });
+
+  it("a link's prompt goes when a later link names another folder, and words of the user's own stay (#3874)", async () => {
+    const first = elsewhere();
+    const second = path.join(dir, "second");
+    fs.mkdirSync(second);
+    await open(4);
+    await follow({ cwd: first, prompt: "for the first folder" });
+    await follow({ cwd: second });
+    expect(composer().value).toBe("");
+    await act(async () => type(composer(), "my own words"));
+    await follow({ cwd: first });
+    expect(composer().value).toBe("my own words");
+    await pressSend();
+    await until(() => toldIn().length === 1, "the message is sent");
+    expect(started.map((chat) => chat.cwd)).toEqual([first]);
   });
 
   it("a prompt with no folder is not moved to the folder of an earlier link (#3874)", async () => {
