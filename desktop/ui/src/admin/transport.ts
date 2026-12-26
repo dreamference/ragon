@@ -138,6 +138,14 @@ export async function webSession(): Promise<Session | "refused" | null> {
     role: profile.role, user: profile.username };
 }
 
+/** Which account this browser's words belong to, as account.ts `windowOwner`: null when a sign-in is kept here but cannot be confirmed. */
+export async function webWindowOwner(session: Session | "refused" | null): Promise<string | null> {
+  if (session === "refused") return "";
+  if (session) return session.signedIn ? JSON.stringify(["web", session.user]) : "no accounts";
+  const token = (await accountToken()) ?? storedAccountToken();
+  return token === null ? "" : token.startsWith("sk-ragon-") ? "an API key" : null;
+}
+
 export type Inputs = Record<string, string | boolean | number | File | string[] | Record<string, number | boolean>>;
 export interface NodeInfo {
   publicCertificateWarning?: string;

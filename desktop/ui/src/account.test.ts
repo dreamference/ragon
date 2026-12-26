@@ -9,10 +9,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  accountView, behindTheGate, checkForm, dismissible, gateShut, ENGLISH, isGate, refusalText, say, validUsername,
+  windowOwner, accountView, behindTheGate, checkForm, dismissible, gateShut, ENGLISH, isGate, refusalText, say, validUsername,
   type AccountState, type AccountView, type SignInAnswer,
 } from "./account";
 import { AccountChip, AccountGate, COMPANY_IDLE, endsThisLogin, pressCompany, pressSend, pressTrust, ReplacedDialog, wrapFocus, type FormStatus, type Submit } from "./AccountGate";
+import { webWindowOwner } from "./admin/transport";
 import gateSource from "./AccountGate.tsx?raw";
 import accountSource from "./account.ts?raw";
 import tableText from "../../../ragon-rs/tests/fixtures/account-text.json?raw";
@@ -72,6 +73,30 @@ describe("the one rule of the account gate (#4314)", () => {
   it("lets reading and stopping through, and nothing that carries words or starts work", () => {
     expect(["initialize", "thread/list", "thread/read", "config/read", "model/list", "thread/resume", "turn/interrupt"].filter((method) => !behindTheGate(method))).toEqual([]);
     expect(["thread/start", "turn/start", "turn/steer", "thread/queue/add", "review/start", "thread/shellCommand", "command/exec", "project/create", "config/value/write", "some/newMethod"].filter(behindTheGate)).toEqual([]);
+  });
+
+  it("names the account of the window, or says that it cannot be told", async () => {
+    const ann = state({ signedIn: true, user: "ann" });
+    expect(windowOwner({ ...ann, reachable: false })).toBe(windowOwner(ann));
+    expect(new Set([ann, { ...ann, user: "bob" }, { ...ann, primary: "other-box" }, state(), state({ accounts: false }), state({ apiKey: true })].map(windowOwner)).size).toBe(6);
+    // A browser keeps its sign-in itself: one that is kept and cannot be confirmed is nobody's.
+    const kept: { token: string | null } = { token: null };
+    vi.stubGlobal("localStorage", { getItem: () => kept.token });
+    const session = { accounts: true, local: false, signedIn: true, reachable: true, apiKey: false, role: "user", user: "ann" };
+    const [ann1, bob1] = await Promise.all([webWindowOwner(session), webWindowOwner({ ...session, user: "bob" })]);
+    expect([ann1 === null, bob1 === null, ann1 === bob1]).toEqual([false, false, false]);
+    expect([await webWindowOwner("refused"), await webWindowOwner(null)]).toEqual(["", ""]);
+    kept.token = "session-token";
+    expect(await webWindowOwner(null)).toBeNull();
+    kept.token = null;
+    vi.stubGlobal("ragonDeviceSession", { check: async () => ({ token: "device-token", refused: false }) });
+    expect(await webWindowOwner(null)).toBeNull();
+    vi.stubGlobal("ragonDeviceSession", undefined);
+    kept.token = "sk-ragon-1";
+    expect(await webWindowOwner(null)).toBe("an API key");
+    vi.unstubAllGlobals();
+    expect(windowOwner(state({ reachable: false, accounts: false }))).toBe("");
+    expect([null, state({ replaced: { name: "x", certificate: "0f" } }), state({ signedIn: true })].map(windowOwner)).toEqual([null, null, null]);
   });
 });
 
