@@ -10,7 +10,24 @@
     ["[feature_requirements]\nin_app_local_automation = false\n", true],
     ["[feature_requirements]\nin_app_local_automation = true\n", false],
     ["[features]\nbrowser_use = false\n[feature_requirements]\nin_app_local_automation = false\n", true],
-    ["[features]\nin_app_local_automation = true\n[feature_requirements]\nin_app_local_automation = false\n", true]
+    ["[features]\nin_app_local_automation = true\n[feature_requirements]\nin_app_local_automation = false\n", true],
+    ["[features]\nin_app_local_automation = false\n[feature_requirements]\nin_app_local_automation = true\n", true],
+    ["\ufeff[features]\nin_app_local_automation = true\n", false],
+    ["\ufeff[features]\nin_app_local_automation = false\n", true],
+    ["features = { in_app_local_automation = false }\n", true],
+    ["[features.in_app_local_automation]\nenabled = true\n", true],
+    ["allowed_approval_policies = [\"never\"]\n", false],
+    ["[features\n", true],
+    ["features = true\n", true],
+    ["[[features]]\nin_app_local_automation = true\n", true],
+    ["feature_requirements = []\n", true],
+    ["[features]\nin_app_local_automation = true\nin_app_local_automation = true\n", true],
+    ["allowed_approval_policies = \"never\"\n", true],
+    ["allowed_approval_policies = [\"never\", 5]\n", true]
+  ],
+  "bytes": [
+    [[91, 102, 101, 97, 116, 117, 114, 101, 115, 93, 10], false],
+    [[35, 255, 10], true]
   ],
   "responses": [
     [{}, false],

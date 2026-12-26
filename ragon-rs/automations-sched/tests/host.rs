@@ -1288,9 +1288,18 @@ fn the_scheduler_reads_every_case_of_the_shared_switch_table() {
     std::fs::create_dir_all(&home).unwrap();
     let sys = dir.path().join("system-requirements.toml");
     let table: serde_json::Value = serde_json::from_str(include_str!("fixtures/automation_switch.json")).unwrap();
-    for case in table["files"].as_array().unwrap() {
-        std::fs::write(&sys, case[0].as_str().unwrap()).unwrap();
-        let machine = host::HostMachine::new(dir.path(), &home).with_requirements_paths(vec![sys.clone()]);
-        assert_eq!(machine.automations_disabled(), case[1].as_bool().unwrap(), "{}", case[0]);
+    let off = || host::HostMachine::new(dir.path(), &home).with_requirements_paths(vec![sys.clone()]).automations_disabled();
+    assert!(!off(), "no file");
+    for case in table["files"].as_array().unwrap().iter().chain(table["bytes"].as_array().unwrap()) {
+        std::fs::write(&sys, switch_file(&case[0])).unwrap();
+        assert_eq!(off(), case[1].as_bool().unwrap(), "{}", case[0]);
     }
+    std::fs::remove_file(&sys).unwrap();
+    std::fs::create_dir(&sys).unwrap();
+    assert!(off(), "a folder in place of the file");
+}
+
+/// What a case of the shared table puts in the file: text, or bytes that need not be text.
+fn switch_file(case: &serde_json::Value) -> Vec<u8> {
+    case.as_str().map_or_else(|| serde_json::from_value(case.clone()).unwrap(), |text| text.as_bytes().to_vec())
 }

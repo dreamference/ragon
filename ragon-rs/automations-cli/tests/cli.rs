@@ -1193,12 +1193,21 @@ fn exercise_foreign_owner(third_machine: bool) {
 fn doctor_reads_every_case_of_the_shared_switch_table() {
     let h = Harness::new();
     let table: Value = serde_json::from_str(include_str!("../../automations-sched/tests/fixtures/automation_switch.json")).unwrap();
-    for case in table["files"].as_array().unwrap() {
-        std::fs::write(h.env.codex_home.join("requirements.toml"), case[0].as_str().unwrap()).unwrap();
-        let out = h.run(&["doctor", "--json"]);
-        let json: Value = serde_json::from_str(&out.stdout).unwrap();
-        assert_eq!(json["automations_enabled"], !case[1].as_bool().unwrap(), "{}: {}", case[0], out.stdout);
+    let file = h.env.codex_home.join("requirements.toml");
+    let off = || {
+        let json: Value = serde_json::from_str(&h.run(&["doctor", "--json"]).stdout).unwrap();
+        !json["automations_enabled"].as_bool().unwrap()
+    };
+    assert!(!off(), "no file");
+    for case in table["files"].as_array().unwrap().iter().chain(table["bytes"].as_array().unwrap()) {
+        // Text, or bytes that need not be text.
+        let content = case[0].as_str().map_or_else(|| serde_json::from_value(case[0].clone()).unwrap(), |text| text.as_bytes().to_vec());
+        std::fs::write(&file, content).unwrap();
+        assert_eq!(off(), case[1].as_bool().unwrap(), "{}", case[0]);
     }
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(off(), "a folder in place of the file");
 }
 
 // Bug #2462.
