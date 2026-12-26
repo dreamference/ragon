@@ -611,10 +611,9 @@ impl Api {
         let after = query.get("after").and_then(|value| value.parse::<i64>().ok());
         match self.store.list_runs(None, None) {
             Ok(mut runs) => {
-                for record in &mut runs {
-                    self.refresh_night_run(record);
-                }
-                runs.extend(self.synthesize_legacy_night_runs(&runs));
+                let synthesized = self.synthesize_legacy_night_runs(&runs);
+                runs.retain_mut(|record| self.refresh_night_run(record));
+                runs.extend(synthesized);
                 if let Some(floor) = after {
                     runs.retain(|record| Self::stamp(record) > floor);
                 }
@@ -677,8 +676,11 @@ impl Api {
     fn find_run_with_night(&self, run_id: &str) -> Result<RunRecord, AutomationError> {
         match self.store.find_run(run_id) {
             Ok(mut record) => {
-                self.refresh_night_run(&mut record);
-                Ok(record)
+                if self.refresh_night_run(&mut record) {
+                    Ok(record)
+                } else {
+                    Err(AutomationError::NotFound(format!("run '{run_id}'")))
+                }
             }
             Err(AutomationError::NotFound(_)) => {
                 if let Some(task_id) = run_id.strip_prefix("night-")
@@ -695,20 +697,27 @@ impl Api {
     /// A stored Night Shift run (made when the user marked it read, pinned or archived it) keeps the
     /// user's marks but takes everything else from the task as it is now: an interrupted task that is
     /// run again and finishes must not stay "interrupted". A task still queued or running changes nothing.
-    fn refresh_night_run(&self, record: &mut RunRecord) {
+    ///
+    /// `false` when the record is no result to show: before 0.9.12 a task on its way to a paired node was stored
+    /// as failed with the error "sent" (#2719). The file stays, with the person's marks, until the result is there.
+    fn refresh_night_run(&self, record: &mut RunRecord) -> bool {
         if record.automation_id != "night-shift" {
-            return;
+            return true;
         }
-        let Some(task_id) = record.night_task_id.clone() else { return };
-        let Some(fresh) = self.synthesize_night_run_for_task(&task_id) else { return };
+        let Some(task_id) = record.night_task_id.clone() else { return true };
+        let handed_over = record.state == RunState::Failed && record.error.as_deref() == Some("sent");
+        let Some(fresh) = self.night_run_of_task(&task_id, handed_over) else {
+            return !(handed_over && self.night_task_at_work(&task_id));
+        };
         if fresh.run_id != record.run_id {
-            return;
+            return true;
         }
         // A read refreshes the stored record only when the task has moved on since it was stored. An unchanged task
         // must not undo what the record holds: a discarded branch (#2651), the machine that stored it, the person's marks.
         // Only a later end is news: before 0.9.12 a record stored at the window end carried that clock.
-        if fresh.state == record.state && fresh.ended_at_ms <= record.ended_at_ms {
-            return;
+        let news = fresh.state != record.state || fresh.ended_at_ms > record.ended_at_ms || (handed_over && fresh.error != record.error);
+        if !news {
+            return true;
         }
         // A new result is unread and, when it has findings, unarchived again (#2360); the pin stays.
         let (pinned, machine) = (record.pinned, record.machine.take());
@@ -717,6 +726,13 @@ impl Api {
         if machine.as_deref().is_some_and(|m| !m.is_empty()) {
             record.machine = machine;
         }
+        true
+    }
+
+    /// Whether the task waits, runs here, or is with a paired node ("sent") and not back yet.
+    fn night_task_at_work(&self, task_id: &str) -> bool {
+        self.read_night_task_json(task_id, false)
+            .is_some_and(|(task, _)| at_work(task.get("status").and_then(Value::as_str).unwrap_or("")))
     }
 
     fn save_run_with_night(&self, record: &RunRecord) -> Result<(), AutomationError> {
@@ -802,14 +818,18 @@ impl Api {
     }
 
     fn synthesize_night_run_for_task(&self, task_id: &str) -> Option<RunRecord> {
-        let (parsed, mtime_ms) = self.read_night_task_json(task_id, false)?;
+        self.night_run_of_task(task_id, false)
+    }
+
+    /// The run of a task that has ended; with `include_archive` also of one that was cleared away.
+    fn night_run_of_task(&self, task_id: &str, include_archive: bool) -> Option<RunRecord> {
+        let (parsed, mtime_ms) = self.read_night_task_json(task_id, include_archive)?;
         let raw_id = parsed.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(task_id);
         if raw_id != task_id || validate_automation_id(task_id).is_err() {
             return None;
         }
         let status = parsed.get("status").and_then(Value::as_str).unwrap_or("");
-        // "sent": handed to a paired node and not back yet.
-        if status.is_empty() || matches!(status, "queued" | "running" | "sent") {
+        if at_work(status) {
             return None;
         }
         let result = parsed.get("result");
@@ -1662,6 +1682,11 @@ impl Api {
         }
         reply(200, body)
     }
+}
+
+/// "sent": handed to a paired node and not back yet.
+fn at_work(status: &str) -> bool {
+    matches!(status, "" | "queued" | "running" | "sent")
 }
 
 fn night_history_ms(parsed: &Value, wanted_status: Option<&str>) -> Option<i64> {
