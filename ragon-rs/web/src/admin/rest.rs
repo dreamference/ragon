@@ -15,7 +15,6 @@ use serde_json::json;
 use sha2::Digest;
 use sha2::Sha256;
 
-use super::AdminLists;
 use super::Caller;
 use super::Record;
 use super::Server;

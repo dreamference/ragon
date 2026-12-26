@@ -210,6 +210,18 @@ def test_a_list_that_cannot_be_read_refuses_the_pick(node, reached, monkeypatch)
     assert answer["ok"] is False and answer["refused"] == "inputs"
     assert "no list" in answer["summary"]
     assert reached == []
+    shown = io.StringIO()
+    AdminRunner.main(io.StringIO(json.dumps({"op": "choices", "list": "adapter.list"})), shown)
+    assert len(shown.getvalue().splitlines()) == 1
+    assert json.loads(shown.getvalue())["ok"] is False
+
+
+def test_without_the_accounts_store_the_refusal_names_the_store(monkeypatch, reached):
+    """The pick has no list then, and that is not the reason an administrator needs."""
+    monkeypatch.setattr(AdminAccounts, "_verified_actor", lambda _self: None)
+    answer = _send("node.user.remove", {"name": "ada"})
+    assert answer["ok"] is False and answer["refused"] == "ownership", answer
+    assert reached == []
 
 
 @pytest.mark.parametrize(
