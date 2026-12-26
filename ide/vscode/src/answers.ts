@@ -37,6 +37,8 @@ export interface Asked {
   evidence: Evidence | null | undefined;
   /** The folder of its thread; null when the server never named it. */
   folder: string | null;
+  /** Its paths are Windows paths. */
+  windows: boolean;
   /** The server does not wait for it any more. */
   over: boolean;
 }
@@ -44,14 +46,16 @@ export interface Asked {
 /** Why an answer is not sent, by the text the user gets; null when it is. */
 export type Refused = "approvalReplaced" | "approvalUnshown" | "approvalNotOffered" | null;
 
-/** Whether the host can tell which file a path names. */
-export function resolves(file: string, folder: string | null): boolean {
-  return file !== "" && !file.includes("\0") && (path.isAbsolute(file) || (folder !== null && path.isAbsolute(folder)));
+/** The file a path of a request names, from the folder of its thread; null when the host cannot tell. */
+export function fileNamed(file: string, folder: string | null, windows: boolean): string | null {
+  const paths = windows ? path.win32 : path.posix;
+  if (file === "" || file.includes("\0") || !(paths.isAbsolute(file) || (folder !== null && paths.isAbsolute(folder)))) return null;
+  return paths.resolve(folder ?? "", file);
 }
 
 /** Whether the host can name every file of a list. */
-export function resolvesAll(changes: readonly ShownChange[], folder: string | null): boolean {
-  return changes.every((change) => [change.path, change.kind.move_path ?? change.path].every((file) => resolves(file, folder)));
+export function resolvesAll(changes: readonly ShownChange[], folder: string | null, windows: boolean): boolean {
+  return changes.every((change) => [change.path, change.kind.move_path ?? change.path].every((file) => fileNamed(file, folder, windows) !== null));
 }
 
 /** The answers a file change takes (`FileChangeApprovalDecision`): the two that allow something, and the refusals. */
@@ -209,10 +213,10 @@ const FORMS = new Map<string, Form>([
   ["execCommandApproval", decidesOlder((params) =>
     only(params, [...LEGACY, "approvalId", "command", "cwd", "parsedCmd"]) && textOrNone(params.reason) && textOrNone(params.cwd) &&
     texts(params.command) && named(params.command.join(" ")))],
-  ["applyPatchApproval", decidesOlder((params, { folder }) => {
+  ["applyPatchApproval", decidesOlder((params, { folder, windows }) => {
     const changes = olderChanges(params.fileChanges);
     return only(params, [...LEGACY, "fileChanges", "grantRoot"]) && textOrNone(params.reason) && (absent(params.grantRoot) || named(params.grantRoot)) &&
-      changes !== null && resolvesAll(changes, folder);
+      changes !== null && resolvesAll(changes, folder, windows);
   })],
   ["mcpServer/elicitation/request", {
     fields: ["action", "content", "_meta"],
