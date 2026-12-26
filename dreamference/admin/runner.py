@@ -4424,8 +4424,10 @@ class AdminRunner:
         }
 
     @staticmethod
-    def _with_hooks_problem(answer: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
-        """A remote report, failed when a hooks field of the record is malformed."""
+    def _with_hooks_problem(
+        answer: dict[str, Any], record: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        """A remote report, failed when the hooks files are malformed or do not agree."""
         from dreamference.remote.remote_hooks import RemoteHooks
 
         problem = RemoteHooks.problem(record)
@@ -4447,7 +4449,7 @@ class AdminRunner:
                 return cls._with_hooks_problem(answer, record)
         except RemoteRecordError as error:
             return {"ok": False, "summary": f"{error}.", "fields": {}}
-        return {
+        answer = {
             "summary": "Remote access is not set up.",
             "fields": {
                 "configured": False,
@@ -4455,6 +4457,7 @@ class AdminRunner:
                 "items": [{"id": "remote", "configured": False, "healthy": False}],
             },
         }
+        return cls._with_hooks_problem(answer, None)
 
     @classmethod
     def remote_peers_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
@@ -4471,10 +4474,11 @@ class AdminRunner:
             return {"ok": False, "summary": f"{error}.", "fields": {}}
         token = RemoteSettings.read_private("admin-token")
         if record is None or not token:
-            return {
+            answer = {
                 "summary": "Remote access is not set up.",
                 "fields": {"configured": False, "items": [], "warnings": []},
             }
+            return cls._with_hooks_problem(answer, record)
         peers = RemoteControlPlane.peers(record["dns_name"], token)
         if peers is None:
             return {
