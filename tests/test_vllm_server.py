@@ -1138,7 +1138,7 @@ def test_watchdog_stops_retrying_cgroup_resolution(monkeypatch):
     fake_run = psi_watchdog.subprocess.run
 
     def _run_recording_ours(cmd, **kw):
-        if current() is wd._thread:
+        if current() is wd._resolver:
             ours.append(cmd)
         return fake_run(cmd, **kw)
 

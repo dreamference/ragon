@@ -11,6 +11,7 @@ import socket
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -528,3 +529,35 @@ def test_without_the_socket_the_restart_policy_goes_through_the_cli(
     monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", ())  # The first try alone.
     assert _killed_directly(tmp_path, monkeypatch)._kill() is True
     assert no_docker_cli == [["docker", "update", "--restart=no", "abc123"]]
+
+
+def test_sampling_goes_on_while_docker_does_not_answer(monkeypatch):
+    """Bug #1678: the question that finds the cgroup must not hold up the pressure samples."""
+    asked, answer, samples, questions = threading.Event(), threading.Event(), [], []
+
+    def run(argv, **kwargs):
+        questions.append(argv)
+        asked.set()
+        answer.wait(10)
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+
+    def read():
+        samples.append(None)
+        return (0.0, 0.0)
+
+    monkeypatch.setattr(psi_watchdog.subprocess, "run", run)
+    monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", read)
+    watchdog = psi_watchdog.MemoryPressureWatchdog("c1", sample_interval_s=0.01)
+    try:
+        assert watchdog.start()
+        assert asked.wait(5)
+        seen = len(samples)
+        deadline = time.monotonic() + 3
+        while len(samples) < seen + 20 and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        assert len(samples) >= seen + 20
+        assert len(questions) == 1  # One question at a time.
+    finally:
+        answer.set()
+        watchdog.stop()
