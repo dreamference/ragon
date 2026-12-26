@@ -181,4 +181,69 @@ describe("a job cancelled while the jobs are being read", () => {
     await transport.cancelJob!(id);
     expect((await transport.readJob!(id))?.state).toBe("running");
   });
+
+  // Tracker #2660: the three orders in which answers around a failed cancel can cross.
+  it.each([
+    ["refused", "already finished"],
+    ["lost", "did not answer"],
+  ] as const)("shows a job as finished although a later record of it, read running, came first (%s cancel)", async (failure, reason) => {
+    const { transport, hold, reportState, states } = await page("cancelled", failure);
+    const releaseCancel = hold("admin/v1/cancel");
+    const cancelling = transport.cancelJob!(id);
+    reportState("succeeded");
+    const releaseList = hold("admin/v1/operations");
+    const refreshing = transport.refreshJobs!("n1");
+    // The list was answered `succeeded`; the record asked after it is an earlier snapshot of the node's.
+    reportState("running");
+    await transport.readJob!(id);
+    expect(states()).toEqual(["cancelling"]);
+    reportState("succeeded");
+    releaseList();
+    await refreshing;
+    expect(states()).toEqual(["done"]);
+    releaseCancel();
+    await expect(cancelling).rejects.toThrow(reason);
+    expect(states()).toEqual(["done"]);
+  });
+
+  it("does not make a finished job run again from a record on its way since before the end was read", async () => {
+    const { transport, hold, reportState, states } = await page("cancelled", "refused");
+    const releaseCancel = hold("admin/v1/cancel");
+    const cancelling = transport.cancelJob!(id);
+    reportState("succeeded");
+    const releaseList = hold("admin/v1/operations");
+    const refreshing = transport.refreshJobs!("n1");
+    const releaseRecord = hold("admin/v1/operation");
+    const reading = transport.readJob!(id);
+    releaseList();
+    await refreshing;
+    expect(states()).toEqual(["done"]);
+    releaseCancel();
+    await expect(cancelling).rejects.toThrow("already finished");
+    reportState("running");
+    releaseRecord();
+    expect(await reading).toMatchObject({ state: "done", log: ["a line"] });
+    expect(states()).toEqual(["done"]);
+  });
+
+  it("keeps the cancelling a node reported when the answer to the cancel is lost", async () => {
+    const { transport, hold, reportState, states } = await page("cancelled", "lost");
+    const releaseCancel = hold("admin/v1/cancel");
+    const cancelling = transport.cancelJob!(id);
+    reportState("cancelling");
+    await transport.refreshJobs!("n1");
+    releaseCancel();
+    await expect(cancelling).rejects.toThrow("did not answer");
+    expect(states()).toEqual(["cancelling"]);
+    // It is the node's word, so the node's next word replaces it.
+    reportState("cancelled");
+    await transport.refreshJobs!("n1");
+    expect(states()).toEqual(["cancelled"]);
+  });
+
+  it("undoes only its own cancelling when no node reported one", async () => {
+    const { transport, states } = await page("cancelled", "lost");
+    await expect(transport.cancelJob!(id)).rejects.toThrow("did not answer");
+    expect(states()).toEqual(["running"]);
+  });
 });
