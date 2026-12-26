@@ -70,6 +70,11 @@ class WindowsPairFiles:
         state.touch()
         self._manager.grant(state, "R,W")
 
+    def offers(self, key: str) -> bool:
+        """Whether the box offers its half with this pairing key already."""
+        path = self._manager.machine_path() / PAIR_FOLDER / OFFER_NAME
+        return bool(key) and self._field(path, "key") == key
+
     def stage(self, state: AdvisorState, key: bytes, peer_key: str) -> None:
         """Hands the service the pair's key and what it starts.
 
@@ -115,10 +120,11 @@ class WindowsPairFiles:
         report = WindowsStageReport.read(path)
         return report if report and report.current() else None
 
-    def health(self) -> tuple[str, str]:
-        """The state that the service gives now and its reason, of one report; "" for none."""
+    def health(self, instance: str) -> tuple[str, str]:
+        """The state that `instance`, which runs now, gives and its reason, of one report; "" for none."""
         report = self.report()
-        return (report.state, report.why) if report else ("", "")
+        own = report is not None and report.instance == instance
+        return (report.state, report.why) if report and own else ("", "")
 
     def forget_health(self) -> None:
         """Empties what the service last said, while it does not run; it stays the service's file.

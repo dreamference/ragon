@@ -333,6 +333,25 @@ class WindowsServiceManager:
         )
         return result.stdout.strip() == _RUNNING
 
+    def instance(self) -> str:
+        """The process that runs the service now, as it names itself in its report; "" when none does.
+
+        A number alone is given again to a later process, so the time of its start is with it, in the
+        system's own ticks (`instance` in advisor_stage.rs).
+
+        Raises:
+            OSError: The service is not registered, or the service manager did not answer.
+        """
+        result = self._powershell(
+            "check which instance runs of",
+            _SERVICE + f"if ($service.Status -eq '{_RUNNING}') {{ "
+            f"$number = (Get-CimInstance Win32_Service -Filter 'Name=''{SERVICE_NAME}''').ProcessId; "
+            "$process = if ($number) { Get-Process -Id $number -ErrorAction SilentlyContinue }; "
+            "if ($process) { [Console]::WriteLine('{0}-{1}' -f $number, "
+            "$process.StartTime.ToFileTimeUtc()) } }",
+        )
+        return result.stdout.strip()
+
     def _transition(self, operation: str, verb: str, target: str, first: str = "") -> None:
         pending = f"{verb}Pending"
         self._powershell(

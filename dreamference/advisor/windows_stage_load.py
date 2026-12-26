@@ -27,39 +27,45 @@ class WindowsStageLoad:
         self._manager = manager
         self._files = WindowsPairFiles(manager)
         self._half = state.half or 0
+        self._asked = (*LOADED[self._half], STOPPED)  # when a report says this, who runs is asked
         self._stage = (self._half, state.build, state.manifest, state.split)
-        self._before = 0
+        self._earlier = ""
 
     def begin(self) -> None:
         """Sees to it that no word of an earlier run counts; a killed service left "up" there.
 
-        A service that runs goes on renewing its report. So of that one only a later report counts:
-        it may end before the start, which then runs the stage anew.
+        A service that runs goes on renewing its report, and may end before the start, which then runs
+        the stage anew. So its instance is remembered.
 
         Raises:
             OSError: The service manager did not answer, or the file could not be written.
         """
-        if self._manager.healthy():
-            report = self._files.report()
-            self._before = report.at if report else 0
-        else:
+        self._earlier = self._manager.instance()
+        if not self._earlier:
             self._files.forget_health()
 
     def wait(self) -> None:
-        """Returns once the service says that its half is loaded, and still runs after that.
+        """Returns once the instance that runs now has itself said that its half is loaded.
+
+        "It runs" and "it has loaded" are only joined when both are of one instance. The report is
+        read first, so the instance that wrote it was still there after it.
 
         Raises:
             RuntimeError: It ended, or did not say so in time.
             OSError: The service manager did not answer.
         """
         start = monotonic()
+        runs = seen = ""  # the instance that runs, and the last one that did
         while True:
             report = self._report()
+            if not report or report.instance != seen or report.state in self._asked:
+                runs = self._manager.instance()
+                seen = runs or seen
+            if report and not self._counts(report, seen):
+                report = None
             state, why = (report.state, report.why) if report else ("", SILENT)
             away = why.endswith(AWAY)
             loaded = state in LOADED[self._half] and not away
-            # A service that was killed says nothing of it, so the manager is asked as well.
-            runs = self._manager.healthy() if loaded or not report else state != STOPPED
             if loaded and runs:
                 return
             if loaded:
@@ -69,10 +75,17 @@ class WindowsStageLoad:
                 raise RuntimeError(FAILED.format(why=why and f" ({why})"))
             sleep(LOOK_EVERY_S)
 
+    def _counts(self, report: WindowsStageReport, seen: str) -> bool:
+        """Whether the report is of this start; `seen` is the last instance that was seen to run.
+
+        One that ended before anybody saw it run counts for its reason, unless it was there before.
+        """
+        return report.instance == seen if seen else report.instance != self._earlier
+
     def _report(self) -> WindowsStageReport | None:
-        """This run's report of this very stage; one of any other proves nothing."""
+        """The report of this very stage; one of any other proves nothing."""
         report = self._files.report()
-        if report is None or report.at <= self._before:
+        if report is None:
             return None
         stage = (report.half, report.build, report.manifest, report.split)
         return report if stage == self._stage else None
