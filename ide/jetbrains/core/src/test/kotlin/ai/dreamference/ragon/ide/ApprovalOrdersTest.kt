@@ -1,5 +1,6 @@
 package ai.dreamference.ragon.ide
 
+import java.nio.file.Path
 import javax.swing.SwingUtilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -86,14 +87,15 @@ class ApprovalOrdersTest {
                 override fun requestServer(method: String, params: Map<String, Any?>) = Unit
             },
             object : BufferState { override fun isDirty(fsPath: String) = false },
-            { listOf("/work/p") },
+            { listOf(PROJECT) },
             object : FileSystemReader {
                 override fun readText(path: String): String? = "a\nb\n"
                 override fun realpath(path: String): String? = path
                 override fun isSymlink(path: String) = false
             },
         )
-        private val ids = mapOf<String, Any?>("threadId" to "t1", "turnId" to "u1", "itemId" to "i1")
+        val ids = mapOf<String, Any?>("threadId" to "t1", "turnId" to "u1", "itemId" to "i1")
+        private val asked = HashSet<Int>()
 
         private fun says(method: String, params: Map<String, Any?>) = c.handleServerMessage(mapOf("method" to method, "params" to params))
         private fun worksIn(folder: String) = says("thread/started", mapOf("thread" to mapOf("id" to "t1", "cwd" to folder)))
@@ -111,9 +113,12 @@ class ApprovalOrdersTest {
                     else item(case.request.right, "two", "inProgress")
                 Event.END -> item(case.request.right, "one", "completed", "item/completed")
                 Event.FOLDER -> worksIn(case.folder)
-                Event.ASK, Event.NEW -> c.handleServerMessage(mapOf("id" to idOf(event), "method" to case.request.method, "params" to ids + case.request.own))
+                // The same message says the same in whatever order its members come.
+                Event.ASK, Event.NEW -> (ids + case.request.own).let { ask(it.takeIf { asked.add(idOf(event)) } ?: turned(it), idOf(event)) }
             }
         }
+
+        fun ask(params: Any?, id: Int = 7) = c.handleServerMessage(mapOf("id" to id, "method" to case.request.method, "params" to params))
 
         fun cards(): List<PendingApproval> = c.pendingFileApprovals() + c.pendingCommandApprovals()
         fun window(): ApprovalCoordinator.Preview? = c.preview("t1", "u1", "i1")
@@ -179,7 +184,71 @@ class ApprovalOrdersTest {
         }
     }
 
-    /** Every order of every choice of the events: each beginning of an order is an order too. ASK comes up to twice, as the same request sent again. */
+    /** The messages whose members are put in another order or changed below, and whether the window can answer them too. */
+    private val messages get() = listOf(
+        Triple(file[0], mapOf<String, Any?>("startedAtMs" to 1), true),
+        Triple(file[0], mapOf("startedAtMs" to 1, "reason" to "why"), false),
+        Triple(commands[0], mapOf(
+            "startedAtMs" to 1, "command" to "ls", "cwd" to ONE, "availableDecisions" to listOf("accept", "decline"),
+            "commandActions" to listOf(mapOf("type" to "unknown", "command" to "ls"), mapOf("type" to "listFiles", "command" to "ls", "path" to null)),
+            "additionalPermissions" to mapOf("network" to mapOf("enabled" to true), "fileSystem" to mapOf(
+                "read" to listOf("one", "two"),
+                "entries" to listOf(mapOf("access" to "write", "path" to mapOf("type" to "path", "path" to "three")), mapOf("access" to "read", "path" to mapOf("type" to "path", "path" to "four"))),
+            )),
+        ), false),
+        Triple(commands[2], Request.HOST.own + mapOf("startedAtMs" to 1, "reason" to "why"), false),
+    )
+
+    /** An object has no order: a request that comes again with its members in another one is the same, and can be accepted. */
+    @Test fun aRequestSentAgainInAnotherOrderIsTheSameRequest() = onEdt {
+        for ((case, own, windowToo) in messages) for (times in 1..3) for (inWindow in setOf(false, windowToo)) {
+            val name = "$case: $own, sent again $times times, in a window: $inWindow"
+            val play = Play(case)
+            val first: Any? = play.ids + own
+            play.hear(Event.RIGHT)
+            play.ask(first)
+            // A copy of its own each time, as a message that was read is.
+            repeat(times) { play.ask(if (it % 2 == 0) turned(first) else Json.copy(first)) }
+            val shown = play.cards().single()
+            val card = ApprovalCard(shown) { play.answer(shown, it) }
+            assertTrue(card.accept.isEnabled, "$name: ${textOf(card)}")
+            assertEquals(windowToo, play.window()?.acceptOffered ?: false, "$name: Accept in the window")
+            if (inWindow) assertTrue(play.c.answerFromDiff(play.window()!!, "accept") is AnswerResult.Won, name) else card.accept.doClick(0)
+            assertEquals(listOf<Pair<Any, Any>>(7 to "accept"), play.sent, name)
+        }
+    }
+
+    /** One value that is another, one member or entry less, or a list in another order: it is not the same request, and nothing accepts it. */
+    @Test fun aRequestSentAgainWithOneThingChangedIsNotAccepted() = onEdt {
+        for ((case, own) in messages) {
+            val first: Any? = Play(case).ids + own
+            val others = changed(first)
+            assertTrue(others.size >= 2 * (own.size + 3), "$case: ${others.size}")
+            for (other in others) for (order in listOf<(Any?) -> Any?>({ it }, ::turned)) {
+                val name = "$case: $first, then ${order(other)}"
+                val play = Play(case)
+                play.hear(Event.RIGHT)
+                play.ask(first)
+                val old = play.cards().single()
+                val oldWindow = play.window()
+                assertTrue(!old.acceptDisabled, name)
+                play.ask(order(other))
+                // One that does not name its item is not a request that can be shown.
+                val shown = play.cards().singleOrNull()
+                val card = shown?.let { request -> ApprovalCard(request) { play.answer(request, it) } }
+                card?.accept?.let { assertTrue(!it.isEnabled, name); it.doClick(0) }
+                for (decision in APPROVING) {
+                    for (each in listOfNotNull(old, shown)) assertTrue(play.answer(each, decision) is AnswerResult.Lost, "$name: $decision")
+                    for (window in listOfNotNull(oldWindow, play.window())) assertTrue(play.c.answerFromDiff(window, decision) is AnswerResult.Lost, "$name: $decision in a window")
+                }
+                assertEquals(emptyList(), play.sent, name)
+                card?.decline?.doClick(0)
+                assertEquals(if (card == null) emptyList() else listOf<Pair<Any, Any>>(7 to "decline"), play.sent, name)
+            }
+        }
+    }
+
+    /** Every order of every choice of the events: each beginning of an order is an order too. ASK comes up to twice, as the same request sent again, the second time with its members in another order. */
     private fun orders(events: List<Event>): List<List<Event>> {
         val found = ArrayList<List<Event>>()
         fun grow(order: List<Event>, left: List<Event>) {
@@ -260,10 +329,33 @@ class ApprovalOrdersTest {
     }
 
     private companion object {
-        const val ONE = "/work/p/one"
-        const val TWO = "/work/p/two"
-        const val OUTSIDE = "/elsewhere"
+        /** Whole paths of the system the tests run on: on Windows one without its drive is no whole path, and names no folder. */
+        private val disk: Path = Path.of("").toAbsolutePath().root
+        val PROJECT = disk.resolve("work").resolve("p").toString()
+        val ONE = Path.of(PROJECT, "one").toString()
+        val TWO = Path.of(PROJECT, "two").toString()
+        val OUTSIDE = disk.resolve("elsewhere").toString()
         val APPROVING = listOf("accept", "acceptForSession")
         fun idOf(event: Event) = if (event == Event.NEW) 8 else 7
+
+        /** The same value with the members of every object in it the other way round; a list keeps its order. */
+        fun turned(value: Any?): Any? = when (value) {
+            is Map<*, *> -> value.entries.reversed().associate { it.key to turned(it.value) }
+            is List<*> -> value.map(::turned)
+            else -> value
+        }
+
+        /** The value with one thing in it changed, each thing in turn. */
+        fun changed(value: Any?): List<Any?> = when (value) {
+            is Map<*, *> -> value.flatMap { (name, entry) -> changed(entry).map { value + (name to it) } + listOf(value - name) }
+            is List<*> -> value.indices.flatMap { at ->
+                val (before, after) = value.take(at) to value.drop(at + 1)
+                changed(value[at]).map { before + listOf(it) + after } + listOf(before + after)
+            } + listOfNotNull(value.reversed().takeIf { it != value })
+            is String -> listOf("$value.")
+            is Number -> listOf(value.toLong() + 1)
+            is Boolean -> listOf(!value)
+            else -> listOf("now a text")
+        }
     }
 }
