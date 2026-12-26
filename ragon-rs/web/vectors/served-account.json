@@ -399,6 +399,20 @@
       "auth": "{\"at\": 1e999, \"at\": 1, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
       "listener": null,
       "enable": null
+    },
+    {
+      "name": "a member that serde_json keeps for itself in the served file, Number",
+      "served": "{\"$serde_json::private::Number\": \"1\", \"user_id\": \"BOB\"}",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "BOB",
+      "enable": null
+    },
+    {
+      "name": "a member that serde_json keeps for itself in the served file, RawValue",
+      "served": "{\"$serde_json::private::RawValue\": \"{}\", \"user_id\": \"BOB\"}",
+      "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
+      "listener": "BOB",
+      "enable": null
     }
   ]
 }
