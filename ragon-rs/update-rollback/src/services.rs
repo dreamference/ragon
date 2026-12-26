@@ -46,11 +46,9 @@ impl Entries<'_> {
             files::atomic_write(&saved, found.command.as_bytes())
                 .map_err(|error| at(&saved, error))?;
             let lock = lock_file(&self.layout.state, &found.name);
-            // A service that runs has its lock open, and nobody else can open it then.
-            if !lock.exists() {
-                files::open_lock(&lock).map_err(|error| at(&lock, error))?;
-            }
-            os::lock_belongs_to(&lock, &found.account).map_err(|error| at(&lock, error))?;
+            files::open_to_give(&lock)
+                .and_then(|file| os::lock_belongs_to(&file, &found.account))
+                .map_err(|error| at(&lock, error))?;
             let guarded = self.with_guard(&found.name, &found.command);
             self.services.set(&found.name, &guarded)?;
         }
