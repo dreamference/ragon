@@ -15,7 +15,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
-use ragon_log::shown::{field, literal, marked, visible};
+use ragon_log::shown::{FileChange, field, literal, marked, visible};
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -384,11 +384,11 @@ struct Turn {
     changes: Changes,
 }
 
-/// The file changes of a group's turn, as (item, path, diff): those proposed, so an approval can be
-/// checked against the group's folder, and those made.
+/// The file changes of a turn: those proposed, by item, so an approval names them (and a group's is
+/// checked against its folder), and those a group's turn made, as (path, diff).
 #[derive(Default)]
 struct Changes {
-    proposed: HashMap<String, Vec<String>>,
+    proposed: HashMap<String, Vec<FileChange>>,
     made: Vec<(String, String)>,
     /// Over the caps: nothing of the turn's changes is shown.
     overflow: bool,
@@ -401,14 +401,18 @@ const CHANGE_BYTES: usize = 16_384;
 const DIFF_CHARS: usize = 3_000;
 
 impl Changes {
-    fn proposed(&mut self, item: &Value) {
-        let Some(id) = item["id"].as_str().filter(|_| item["type"] == "fileChange") else { return };
-        // A list that cannot be read whole is not remembered, so its approval is declined.
-        let paths = item["changes"].as_array().and_then(|changes| changes.iter().map(changed_paths).collect::<Option<Vec<_>>>());
-        match paths {
-            Some(paths) if !paths.is_empty() => self.proposed.insert(id.to_string(), paths.concat()),
-            _ => self.proposed.remove(id),
+    /// Remembers what `item` is about to change, in place of what it said before. A list that cannot
+    /// be read whole is not remembered, so its approval is declined. Whether the list is another one now.
+    fn proposed(&mut self, item: &str, changes: &Value) -> bool {
+        let files = FileChange::list(changes);
+        if self.proposed.get(item) == files.as_ref() {
+            return false;
+        }
+        match files {
+            Some(files) => self.proposed.insert(item.to_string(), files),
+            None => self.proposed.remove(item),
         };
+        true
     }
 
     fn made(&mut self, item: &Value) {
@@ -458,13 +462,6 @@ impl Changes {
         }
         Some(text)
     }
-}
-
-/// The paths one change touches: its own, and where it moves the file. None when it names none.
-fn changed_paths(change: &Value) -> Option<Vec<String>> {
-    let path = change["path"].as_str().filter(|path| !path.is_empty())?;
-    let moved = change.pointer("/kind/move_path").or_else(|| change.pointer("/kind/movePath")).and_then(Value::as_str);
-    Some(std::iter::once(path).chain(moved).map(str::to_string).collect())
 }
 
 /// Whether `path` is the group's folder or under it: compared by path components (`/srv/projectX` is
@@ -1069,6 +1066,8 @@ fn cut(text: &str, limit: usize) -> String {
 
 /// What a chat is told about a request that its messenger cannot show whole.
 pub(crate) const TOO_LONG_TO_APPROVE: &str = "A request is too long to approve here, so it was declined. Answer such a request in the app.";
+/// What a chat is told about a change of files that did not say what it changes.
+const FILES_NOT_KNOWN: &str = "Ragon wants to change files, but it did not say which files, so it was declined. Answer such a request in the app.";
 /// The most characters of a command that an approval shows, and the fewest that are worth showing.
 const COMMAND_SHOWN: usize = 1000;
 const COMMAND_SHOWN_MIN: usize = 100;
@@ -1148,12 +1147,36 @@ fn command_card(adapter: &str, command: Option<&str>, below: &str) -> Option<Str
         return Some(whole);
     }
     // The text only grows with what is shown, so the most that fits is found by halving.
-    let (mut fits, mut over) = (0, total.min(COMMAND_SHOWN + 1));
-    while over - fits > 1 {
-        let middle = fits + (over - fits) / 2;
-        if card(middle).is_some() { fits = middle } else { over = middle }
+    let shown = most(total.min(COMMAND_SHOWN + 1), |shown| card(shown).is_some());
+    if shown < COMMAND_SHOWN_MIN { None } else { card(shown) }
+}
+
+/// The approval of a change of files: each file in a block, as many as `adapter`'s messenger has room
+/// for beside `below`, and above them how many are not shown. None when there is no room for one.
+fn files_card(adapter: &str, files: &[String], below: &str) -> Option<String> {
+    let card = |shown: usize| {
+        let list = files[..shown].join("\n");
+        // KakaoTalk has no code blocks: a mark on every line says what belongs to the list.
+        let list = if adapter == "kakao" { marked(&list) } else { list };
+        let left = files.len() - shown;
+        let note = if left > 0 { format!("⚠️ {left} more files are not shown.\n") } else { String::new() };
+        Some(format!("Ragon wants to change files:\n{note}```\n{list}\n```{below}")).filter(|text| fits(adapter, text))
+    };
+    // The text only grows with what is shown, so the most that fits is found by halving.
+    card(files.len()).or_else(|| {
+        let shown = most(files.len(), |shown| card(shown).is_some());
+        if shown == 0 { None } else { card(shown) }
+    })
+}
+
+/// The largest number below `over` that `fits`, when every smaller one does too; 0 when none does.
+fn most(mut over: usize, fits: impl Fn(usize) -> bool) -> usize {
+    let mut under = 0;
+    while over - under > 1 {
+        let middle = under + (over - under) / 2;
+        if fits(middle) { under = middle } else { over = middle }
     }
-    if fits < COMMAND_SHOWN_MIN { None } else { card(fits) }
+    under
 }
 
 fn thread_name(text: &str) -> String {
@@ -2577,8 +2600,8 @@ impl Hub {
                 }
             }
             "item/started" => {
-                if let Some(turn) = self.turns.get_mut(&thread).filter(|turn| turn.role.is_some()) {
-                    turn.changes.proposed(&params["item"]);
+                if params.pointer("/item/type").and_then(Value::as_str) == Some("fileChange") {
+                    self.files_proposed(&thread, &params["item"]["id"], &params["item"]["changes"]);
                 }
                 if let Some(turn) = self.turns.get_mut(&thread)
                     && let Some(kind) = params.pointer("/item/type").and_then(Value::as_str)
@@ -2589,6 +2612,7 @@ impl Hub {
                     turn.watch.tool_started(item, command, now_ms());
                 }
             }
+            "item/fileChange/patchUpdated" => self.files_proposed(&thread, &params["itemId"], &params["changes"]),
             "item/completed" => {
                 if let Some(turn) = self.turns.get_mut(&thread) {
                     if params.pointer("/item/type").and_then(Value::as_str) == Some("agentMessage") {
@@ -3677,6 +3701,20 @@ impl Hub {
         self.approvals.insert(id, pending);
     }
 
+    /// The agent names the files of a change, or names others than before: a question that is open
+    /// about the older list is declined, because a yes to it would allow what it does not show.
+    fn files_proposed(&mut self, thread: &str, item: &Value, changes: &Value) {
+        let (Some(turn), Some(item)) = (self.turns.get_mut(thread), item.as_str()) else { return };
+        if !turn.changes.proposed(item, changes) {
+            return;
+        }
+        let asked = |pending: &Pending| pending.method == "item/fileChange/requestApproval" && pending.thread == thread && pending.params["itemId"] == item;
+        let older: Vec<String> = self.approvals.iter().filter(|(_, pending)| asked(pending)).map(|(id, _)| id.clone()).collect();
+        for approval in older {
+            self.resolve(&approval, Reply::Decline);
+        }
+    }
+
     fn server_request(&mut self, id: Value, method: &str, mut params: Value) {
         let thread = params.get("threadId").and_then(Value::as_str).unwrap_or_default().to_string();
         // Only the threads this bridge is answering on; another client answers the rest.
@@ -3745,6 +3783,7 @@ impl Hub {
             None => path.to_string(),
         };
         let mut deadline = Instant::now() + self.config.approval_timeout;
+        let mut files: Vec<String> = Vec::new();
         let (mut text, options, replies, free_text) = match method {
             // This chat's own policy is `never`, where a host that is not on the managed list is refused
             // unasked. The policy that lets the browser ask makes the app-server ask about the host too.
@@ -3771,9 +3810,17 @@ impl Hub {
                 (text, vec!["Approve once".to_string(), "Decline".to_string()], vec![Reply::Approve, Reply::Decline], false)
             }
             "item/fileChange/requestApproval" => {
-                let mut text = "Ragon wants to change files".to_string();
+                let known = params["itemId"].as_str().and_then(|item| self.turns.get(&thread)?.changes.proposed.get(item));
+                let Some(known) = known else {
+                    agent.respond(id, json!({ "decision": "decline" }));
+                    self.notice(&chat, FILES_NOT_KNOWN);
+                    return;
+                };
+                files = known.iter().map(|file| file.lines(&place)).collect();
+                // The files themselves are added last, in the room that everything else leaves (`files_card`).
+                let mut text = String::new();
                 if let Some(reason) = params.get("reason").and_then(Value::as_str) {
-                    text.push_str(&format!(": {}", prose(reason, 500)));
+                    text.push_str(&format!("\nWhy: {}", prose(reason, 500)));
                 }
                 if let Some(root) = params.get("grantRoot").and_then(Value::as_str) {
                     text.push_str(&format!("\nUnder: {}", named(&place(root))));
@@ -3907,16 +3954,13 @@ impl Hub {
             _ => return,
         };
         if let Some(ask) = &ask {
-            if let Some(paths) = params["itemId"].as_str().and_then(|item| self.turns.get(&thread)?.changes.proposed.get(item)) {
-                let shown: Vec<String> = paths.iter().take(10).map(|path| crate::grouplog::plain(&place(path))).collect();
-                let more = if paths.len() > shown.len() { format!(" and {} more", paths.len() - shown.len()) } else { String::new() };
-                text.push_str(&format!("\nFiles: {}{more}", shown.join(", ")));
-            }
             text.push_str(if ask.owner_only { "\nOnly the owner can answer this." } else { "\nOnly the owner or a named member can answer this." });
         }
         let adapter = adapter_of(&chat);
         let card = if method == "item/commandExecution/requestApproval" {
             command_card(adapter, params.get("command").and_then(Value::as_str), &text)
+        } else if method == "item/fileChange/requestApproval" {
+            files_card(adapter, &files, &text)
         } else {
             fits(adapter, &with_options(&text, &options)).then_some(text)
         };
@@ -3973,8 +4017,8 @@ impl Hub {
             "item/commandExecution/requestApproval" if params["command"].is_string() || widens => widens,
             // The request names only the item: what it changes came with the item itself.
             "item/fileChange/requestApproval" => {
-                let paths = turn.changes.proposed.get(params["itemId"].as_str()?)?;
-                if !paths.iter().all(|path| inside_folder(folder, path)) {
+                let files = turn.changes.proposed.get(params["itemId"].as_str()?)?;
+                if !files.iter().flat_map(FileChange::paths).all(|path| inside_folder(folder, path)) {
                     return None;
                 }
                 false
