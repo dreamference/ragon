@@ -11,7 +11,6 @@ import shutil
 import subprocess
 import sys
 import threading
-import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -47,6 +46,7 @@ from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.cli import advisor_command, dreamference_cli_controller
 from dreamference.cli.advisor_command import AdvisorCommand
 from dreamference.config.file_lock import FileLock
+from dreamference.link_or_copy import link_or_copy
 from dreamference.node.node_admin_runtime import NodeAdminRuntime
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
@@ -523,6 +523,19 @@ def test_ad1_f6_the_partial_file_is_private_unpredictable_and_never_follows_a_pl
         assert set(seen) == {0o600}
 
 
+def purge_beside(monkeypatch, root: Path, is_open: Callable[[Path], bool]) -> None:
+    """The real purge, by another program on Windows: it cannot delete the files that are open."""
+
+    def rmtree(folder, **_):
+        for path in Path(folder).rglob("*"):
+            if path.is_file() and not is_open(path):
+                path.unlink()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", rmtree)
+        assert not ModelStore(root).purge()
+
+
 def test_nothing_is_added_to_a_store_purged_during_a_download(tmp_path):
     """#3866: Windows deletes no open file, so a purge leaves the partial one, and its folder."""
     store = ModelStore(tmp_path, pinned())
@@ -545,16 +558,15 @@ def test_nothing_is_added_to_a_store_purged_during_a_download(tmp_path):
 @pytest.mark.parametrize(
     "when", ["before the manifest", "in the first file", "after its last byte"]
 )
-def test_a_purge_by_another_program_ends_a_download_into_an_empty_store(tmp_path, when):
+def test_a_purge_by_another_program_ends_a_download_into_an_empty_store(
+    tmp_path, monkeypatch, when
+):
     """#3866: the first download has verified nothing yet, and Windows leaves its open file."""
     store, source = ModelStore(tmp_path, pinned()), FakeSource()
     manifest, opened = source.manifest, source.open
 
     def purge():
-        # Another process: it shares the folder with the setup and nothing else.
-        for path in store.dir.rglob("*"):
-            if path.is_file() and not path.name.startswith(".w.bin."):
-                path.unlink()
+        purge_beside(monkeypatch, tmp_path, lambda path: path.name.startswith(".w.bin."))
 
     def manifest_purged():
         if when == "before the manifest":
@@ -596,9 +608,7 @@ def test_a_purge_while_a_stored_file_is_read_leaves_nothing(tmp_path, monkeypatc
     store, sha256 = ModelStore(tmp_path, pinned()), ModelStore._sha256
 
     def purged(path):
-        for other in store.dir.rglob("*"):
-            if other.is_file() and other != path:
-                other.unlink()
+        purge_beside(monkeypatch, tmp_path, lambda other: other == path)
         return sha256(path)
 
     monkeypatch.setattr(ModelStore, "_sha256", staticmethod(purged))
@@ -642,6 +652,118 @@ def test_a_download_leaves_only_the_model(tmp_path, corrupt):
         store.fetch(FakeSource(corrupt), 0)
     left = {p.relative_to(store.dir).as_posix() for p in store.dir.rglob("*") if p.is_file()}
     assert left == (set() if corrupt else {"half0/w.bin", "common/tok.json"})
+
+
+@pytest.fixture
+def linked_model(env, tmp_path) -> dict[str, bytes]:
+    """The model folder leads elsewhere, to a whole model and files that are not the Advisor's."""
+    theirs = tmp_path / "theirs"
+    (theirs / "empty").mkdir(parents=True)
+    files = {
+        ".setup-running.theirs.tmp": b"",
+        "notes.txt": b"keep",
+        "half0/w.bin": env.source.blobs["half0/w.bin"],
+        "common/tok.json": env.source.blobs["common/tok.json"],
+    }
+    for name, data in files.items():
+        (theirs / name).parent.mkdir(exist_ok=True)
+        (theirs / name).write_bytes(data)
+    env.root.mkdir()
+    link_or_copy(env.root / "model", theirs)  # a junction where Windows refuses symbolic links
+    return files
+
+
+def _behind(folder: Path) -> dict[str, bytes]:
+    files = [path for path in folder.rglob("*") if path.is_file()]
+    return {path.relative_to(folder).as_posix(): path.read_bytes() for path in files}
+
+
+def test_a_purge_deletes_nothing_behind_a_linked_model_folder(env, linked_model, tmp_path, capsys):
+    """#3963: the purge refuses a link, and then nothing that it leads to may be gone."""
+    assert run(env, "remove", "--purge") == 1
+    assert "not all of the model could be deleted" in capsys.readouterr().out
+    assert _behind(tmp_path / "theirs") == linked_model
+    assert (tmp_path / "theirs/empty").is_dir()
+
+
+def test_a_setup_purged_beside_a_linked_model_folder_deletes_nothing_behind_it(
+    env, linked_model, tmp_path, monkeypatch, capsys
+):
+    """#3963: the setup that is ended cleans up after the purge, and the purge refused the link."""
+    sha256, removed = ModelStore._sha256, []
+
+    def purged(path):
+        removed.append(run(env, "remove", "--purge"))
+        return sha256(path)
+
+    monkeypatch.setattr(ModelStore, "_sha256", staticmethod(purged))
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert removed == [1] and CHANGED in capsys.readouterr().out
+    assert env.engine.loaded_half is None and env.source.served == []
+    assert _behind(tmp_path / "theirs") == linked_model
+    assert (tmp_path / "theirs/empty").is_dir()
+
+
+@pytest.fixture
+def read_only_model(env, monkeypatch) -> Iterator[Path]:
+    """A whole model in a folder that refuses every change, also to an administrator."""
+    ModelStore(env.root, pinned()).fetch(env.source, 0)
+    env.source.served.clear()
+    model = env.root / "model"
+    folders = [model, *(path for path in model.rglob("*") if path.is_dir())]
+
+    def refused(real, writes):
+        def call(path, *args, **options):
+            inside = isinstance(path, str | Path) and Path(path).is_relative_to(model)
+            if inside and writes(*args):
+                raise PermissionError(errno.EACCES, "read-only", str(path))
+            return real(path, *args, **options)
+
+        return call
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", refused(os.open, lambda flags=0, *_: flags & os.O_CREAT))
+        for name in ("mkdir", "unlink", "rmdir"):
+            patch.setattr(os, name, refused(getattr(os, name), lambda *_: True))
+        patch.setattr(shutil, "rmtree", lambda *a, **k: None)
+        for folder in folders:
+            folder.chmod(0o555)
+        try:
+            yield model
+        finally:
+            for folder in folders:
+                folder.chmod(0o755)
+
+
+@pytest.mark.parametrize("system", ["linux", "windows"])
+def test_a_setup_reuses_a_whole_model_that_it_may_only_read(
+    env, read_only_model, windows_setup, request, system, capsys
+):
+    """#3971: every file is here with its hash, so nothing has to be written beside it."""
+    setup = ("setup", "--half", "0", "--peer", "p")
+    if system == "windows":
+        request.getfixturevalue("windows_scm")
+        setup = windows_setup
+    assert run(env, *setup) == 0, capsys.readouterr().out
+    assert "already here, hashes match" in capsys.readouterr().out
+    assert env.source.served == [] and AdvisorState.read(env.root).installed
+    assert not list(env.root.glob(".setup-running.*"))
+
+
+def test_a_purge_ends_a_setup_that_reads_a_read_only_model(
+    env, read_only_model, monkeypatch, capsys
+):
+    """#3971: the purge can delete nothing there, and it still ends the setup."""
+    sha256, removed = ModelStore._sha256, []
+
+    def purged(path):
+        removed.append(run(env, "remove", "--purge"))
+        return sha256(path)
+
+    monkeypatch.setattr(ModelStore, "_sha256", staticmethod(purged))
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert removed == [1] and CHANGED in capsys.readouterr().out
+    assert env.engine.loaded_half is None and len(model_files(env)) == 2
 
 
 # ---- the link files, the recorded endpoint and its binding ---------------------------------
