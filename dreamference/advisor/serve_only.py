@@ -467,8 +467,8 @@ class AdvisorServeOnly:
         """Starts what `turn_off` stopped, once this machine is no advisor machine any more.
 
         Never raises. What does not start stays on record, and the next `server start` tries again.
-        A model server stays on record until it answers: the `server start` that begins here can still
-        refuse, and its load can fail.
+        A container stays on record until it answers. On a Mac the supervisor confirms its own
+        start before the model endpoint is ready.
 
         Args:
             server: False when the caller is `server start`, which starts the model server of its own
@@ -603,14 +603,16 @@ class AdvisorServeOnly:
         return left
 
     def _start(self, name: str) -> bool:
-        """Starts one service; False when a person removed or switched it off meanwhile.
+        """Starts one service; True adds it to the shared list of completed starts.
 
         Raises:
             OSError: It did not start.
         """
         if name == NATIVE_SERVER:
-            NativeModelServer.start()
-            return True
+            if NativeModelServer.start():
+                return True
+            self.say("The model server is starting. Its supervisor is running.")
+            return False
         if name == FORGE:
             from dreamference.forge.forge_service import ForgeService
             from dreamference.forge.forge_settings import ForgeSettings

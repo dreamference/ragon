@@ -18,6 +18,7 @@ UNHEALTHY: Final = 3
 FIELD_SEPARATOR: Final = ": "
 RUNNING: Final = "running"
 ANSWERING: Final = "answering"
+SERVICE_ACTIVE: Final = "service active"
 STOP_WAIT_S: Final = 5.0
 STOP_POLL_S: Final = 0.25
 STOPPED: Final = "stopped"
@@ -82,8 +83,10 @@ class NativeModelServer:
             return STOPPING
         if supervisor == RUNNING and status.returncode == 0:  # healthy supervisor and /v1/models
             return ANSWERING
-        if supervisor == RUNNING or service in ACTIVE_SERVICES:
+        if supervisor == RUNNING:
             return RUNNING
+        if service in ACTIVE_SERVICES:
+            return SERVICE_ACTIVE
         if (
             service in INACTIVE_SERVICES
             and supervisor in INACTIVE_SUPERVISORS
@@ -124,8 +127,12 @@ class NativeModelServer:
             time.sleep(min(STOP_POLL_S, remaining))
 
     @classmethod
-    def start(cls) -> None:
-        """Restart a stopped supervisor and retain the retry record if the start fails."""
+    def start(cls) -> bool:
+        """Restore the supervisor, returning False while the Mac model endpoint is still loading.
+
+        Raises:
+            OSError: The supervisor could not be started or confirmed.
+        """
         state = cls._state()
         if state == STOPPING:
             cls._command("stop")
@@ -136,8 +143,11 @@ class NativeModelServer:
             cls._command(START)
             if sys.platform == MACOS:
                 state = cls._state()
-        if sys.platform == MACOS and state != ANSWERING:
-            raise OSError("The native model server has not answered yet.")
+        if sys.platform != MACOS or state == ANSWERING:
+            return True
+        if state == RUNNING:
+            return False
+        raise OSError("ragon server status did not confirm that the native supervisor started.")
 
     @staticmethod
     def hold(root: Path) -> None:
