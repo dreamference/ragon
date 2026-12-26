@@ -3,7 +3,7 @@
 //! [`want`] asks for them when it comes back. Then [`put_back`] makes each one again that was replaced,
 //! without a registry and without a model hub.
 
-use super::{ASK, Container, LABEL, Notes, SECONDS, STOPPED, Tool, all, read};
+use super::{ASK, Container, LABEL, LEFT, Notes, SECONDS, STOPPED, Tool, all, read};
 use crate::files::{self, Launch, Model, at};
 use crate::{Generation, Result};
 use serde::{Deserialize, Serialize};
@@ -44,11 +44,32 @@ struct Made {
     /// It ran, or Docker would have started it. The version that is left says so for both: afterwards an
     /// update stops the containers, which looks like the stop of a person.
     starts: bool,
+    /// Its last start.
+    started: String,
     /// The container that had its name when it was wanted back.
     replaces: Option<String>,
+    /// This one itself, when it was wanted back. What differs later is the choice of a person.
+    seen: Option<Seen>,
     models: Vec<Model>,
     /// What Docker's `POST /containers/create` takes, with the local ID of the image.
     create: Value,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Seen {
+    started: String,
+    stopped: bool,
+    policy: Option<String>,
+}
+
+impl Seen {
+    fn of(found: &Container) -> Self {
+        Self {
+            started: found.config.state.started_at.clone(),
+            stopped: found.config.has_been_manually_stopped,
+            policy: found.policy.starts(),
+        }
+    }
 }
 
 /// Write down how the containers of the installed version run, in the folder of its saved copies. The caller
@@ -115,13 +136,14 @@ pub(crate) fn want(data: &Path, state: &Path, folder: &Path, left: &Path) -> Res
     }
     for (name, last) in left.into_iter().flat_map(|left| left.containers) {
         if let Some(made) = kept.containers.get_mut(&name) {
-            made.starts = last.starts;
+            (made.starts, made.started) = (last.starts, last.started);
         }
     }
     let notes = Notes::read(state)?;
     let mut unknown = String::new();
     for found in all(data)? {
         if let Some(made) = kept.containers.get_mut(&found.name) {
+            made.seen = Some(Seen::of(&found));
             if made.is(&found, &from) {
                 made.id = found.id;
             } else {
@@ -131,7 +153,7 @@ pub(crate) fn want(data: &Path, state: &Path, folder: &Path, left: &Path) -> Res
             // The version that was left has made it, and this one does not know it. It stays down as if
             // a person had stopped it at its last start.
             let started = found.config.state.started_at.get(..SECONDS);
-            let line = started.map(|started| format!("{} {started}\n", found.name));
+            let line = started.map(|started| format!("{} {started}{LEFT}\n", found.name));
             unknown.extend(line);
         }
     }
@@ -292,7 +314,9 @@ impl Made {
         Ok(Self {
             id: found.id.clone(),
             starts: found.is_up(restart, notes),
+            started: found.config.state.started_at.clone(),
             replaces: None,
+            seen: None,
             models,
             create,
         })
@@ -309,11 +333,25 @@ impl Made {
         found.id == self.id || made_for.is_some_and(|made_for| made_for == generation)
     }
 
-    /// It ran when it was written down, and it is the same one or one that was never started.
+    /// It ran when it was written down, and neither a person nor the guard against a full memory has decided
+    /// otherwise since. That Docker calls it stopped does not count: the update did that.
     fn is_due(&self, found: &Container, notes: &Notes) -> bool {
-        self.starts
-            && found.restart(notes).is_some()
-            && (found.id == self.id || !found.config.has_been_started_before)
+        if found.restart(notes).is_none() {
+            return false;
+        }
+        let killed = notes.killed.get(&found.name);
+        let started = self.started.get(..SECONDS).unwrap_or_default();
+        let untouched = if found.id == self.id {
+            let mut now = Seen::of(found);
+            // The set-up takes a policy away as well, and writes it down.
+            if now.policy.is_none() && notes.saved.contains_key(&found.id) {
+                now.policy = self.seen.as_ref().and_then(|seen| seen.policy.clone());
+            }
+            self.seen.as_ref().is_some_and(|seen| *seen == now)
+        } else {
+            !found.config.has_been_started_before
+        };
+        self.starts && untouched && killed.is_none_or(|killed| killed.as_str() < started)
     }
 
     fn start(&self, found: &Container, docker: Tool, notes: &Notes) -> Result<()> {
