@@ -46,6 +46,8 @@ class ApprovalsTest {
 
     private class Rig(val host: Host = Host(), val buffers: Buffers = Buffers(), val disk: Disk = Disk(mutableMapOf("/work/p/f.txt" to "a\nb\n"))) {
         val c = ApprovalCoordinator(host, buffers, { listOf("/work/p") }, disk)
+        // The server says where a thread works when it starts.
+        init { c.handleServerMessage(mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to "th", "cwd" to "/work/p")))) }
         fun card(id: Any = 7) = c.pendingFileApprovals().single { it.requestId == id }
     }
 

@@ -31,6 +31,8 @@ class ApprovalCardTest {
             object : BufferState { override fun isDirty(fsPath: String) = fsPath in dirty },
             { listOf("/work/p") }, files,
         )
+        // The server says where a thread works when it starts.
+        init { coordinator.handleServerMessage(mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to "th", "cwd" to "/work/p")))) }
     }
 
     private fun onEdt(block: () -> Unit) {

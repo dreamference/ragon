@@ -12,8 +12,8 @@ class ApprovalAnswerTest {
     private val fileChange = "item/fileChange/requestApproval"
     private val diff = "@@ -1,2 +1,2 @@\n a\n-b\n+B\n"
 
-    /** `roots`: the project's folders. */
-    private class Rig(vararg roots: String = arrayOf("/work/p")) {
+    /** `roots`: the project's folders. `folder`: where the server said the thread works; null when it never said. */
+    private class Rig(vararg roots: String = arrayOf("/work/p"), folder: String? = roots.first()) {
         /** The symbolic links of the disk, and where each leads. */
         var links = emptyMap<String, String>()
         val sent = ArrayList<Pair<Any, Any>>()
@@ -34,6 +34,7 @@ class ApprovalAnswerTest {
                 override fun isSymlink(path: String) = path in links
             },
         )
+        init { folder?.let(::worksIn) }
 
         fun ask(method: String, params: Map<String, Any?>): PendingApproval {
             c.handleServerMessage(mapOf("id" to 7, "method" to method, "params" to ids + params))
@@ -917,11 +918,11 @@ class ApprovalAnswerTest {
     // ── every fact an approval depends on ─────────────────────────────────────────────────────
 
     /** What the server says before a file request comes and after it, and whether Accept may still be given. */
-    private class Told(val name: String, val ok: Boolean, val before: Rig.() -> Unit, val news: Rig.() -> Unit = {})
+    private class Told(val name: String, val ok: Boolean, val before: Rig.() -> Unit, val news: Rig.() -> Unit = {}, val folder: String? = "/work/p")
 
     /** The case at the card and the window that were there before the news, at the card as it is now, and at a window opened now. */
     private fun holds(case: Told) {
-        fun rig() = Rig().apply { case.before(this); ask(fileChange, emptyMap()) }
+        fun rig() = Rig(folder = case.folder).apply { case.before(this); ask(fileChange, emptyMap()) }
         if (!case.ok) rig().let { rig ->
             val card = rig.card()
             val window = rig.c.preview("t1", "u1", "i1")
@@ -971,19 +972,24 @@ class ApprovalAnswerTest {
                 val name = "$method, $which, ${Json.stringify(cwd)}"
                 holds(Told(name, false, { changes(list); worksIn("/work/p") }, { tell("t1", cwd) }))
                 holds(Told("$name, before the question", false, { worksIn("/work/p"); tell("t1", cwd); changes(list) }))
-                holds(Told("$name, never another", false, { tell("t1", cwd); changes(list) }))
+                holds(Told("$name, never another", false, { tell("t1", cwd); changes(list) }, folder = null))
                 holds(Told("$name, then a folder of the project", true, { changes(list); worksIn("/work/p") }, { tell("t1", cwd); tell("t1", mapOf("cwd" to "/work/p")) }))
                 // Whose folder it is is not said: it may be this thread's.
                 holds(Told("$name, thread not named", false, { changes(list); worksIn("/work/p") }, { tell(7, cwd) }))
-                holds(Told("$name, thread not named, no folder before", false, { changes(list) }, { tell(null, cwd) }))
+                holds(Told("$name, thread not named, no folder before", false, { changes(list) }, { tell(null, cwd) }, folder = null))
                 holds(Told("$name, of another thread", true, { changes(list); worksIn("/work/p") }, { tell("t2", cwd) }))
             }
             holds(Told("$method, $which, a folder of the project", true, { changes(list) }, { tell("t1", mapOf("cwd" to "/work/p/sub")) }))
+            // The folder of the project is not taken for one that nobody named.
+            holds(Told("$which, no folder was ever named", false, { changes(list) }, folder = null))
+            holds(Told("$method, $which, only the folder of another thread", false, { changes(list) }, { tell("t2", mapOf("cwd" to "/work/p")) }, null))
+            holds(Told("$method, $which, named after the question", true, { changes(list) }, { tell("t1", mapOf("cwd" to "/work/p")) }, null))
         }
-        holds(Told("no folder was ever named", true, { changes(one) }))
+        val whole = listOf(change("/work/p/a.txt", update("move_path" to "/work/p/b.txt")))
+        holds(Told("whole paths, no folder was ever named", true, { changes(whole) }, folder = null))
         for ((method, tell) in folderNews) for (cwd in noFolder) {
             holds(Told("$method, whole paths, ${Json.stringify(cwd)}", true,
-                { changes(listOf(change("/work/p/a.txt", update("move_path" to "/work/p/b.txt")))) }, { tell("t1", cwd) }))
+                { changes(whole) }, { tell("t1", cwd) }))
         }
     }
 
