@@ -327,17 +327,14 @@ fn hold_until<M: Manager>(manager: &M, held: &mut Held<M::Service>, own: &str, s
         Some(false) => Ok(()),
         Some(true) => Err(crate::beside::waits(self::airgapped())),
         None => Err(crate::beside::waits(level_unknown("nobody here reads it"))),
-    };
+    }.inspect_err(|why| { refuse_queued(store, &why.to_string()); });
     let mut said = String::new();
     while !ended() {
         let started = match permit() {
             Ok(()) => held.runs(manager, &permit, false).and_then(|runs| {
                 if runs { Ok(false) } else { held.start(manager, &permit, permit).map(|_| true) }
             }),
-            Err(why) => {
-                refuse_queued(store, &why.to_string());
-                held.stop(manager, &permit).and(Err(why))
-            }
+            Err(why) => held.stop(manager, &permit).and(Err(why)),
         };
         let line = match started {
             Ok(true) => format!("job service {own}: started"),
@@ -729,9 +726,14 @@ mod tests {
                 mode == "immediate" || read != 0
             });
             let ended = AtomicBool::new(false);
-            hold_until(&stand, &mut worker, own, &Store::new(root.clone()), Some(&level),
+            let store = Store::new(root.join(mode));
+            let id = "20261225-2000-001";
+            std::fs::create_dir_all(store.job_dir(id).unwrap()).unwrap();
+            store.write(&Value::Object(vec![("id".into(), Value::str(id)), ("status".into(), Value::str("queued"))])).unwrap();
+            hold_until(&stand, &mut worker, own, &store, Some(&level),
                 &|| ended.swap(true, Ordering::SeqCst), &|| {}, &|_| {});
             assert!(reads.load(Ordering::SeqCst) >= 2, "{mode}");
+            assert_eq!(jobs::status_of(&store.read(id).unwrap()), "refused", "{mode}");
             let expected = if mode == "immediate" { vec![format!("stop {own}")] } else { Vec::new() };
             assert_eq!(stand.take(), expected, "{mode}");
         }
@@ -796,7 +798,7 @@ mod tests {
             set(&stand, Work::Jobs, State::Plain);
             if at == "running" { stand.run("ragon-node-jobs"); }
             let reader = on.map(|on| -> AirgapReader { std::sync::Arc::new(move || on) });
-            // End after the first level read. The keeper finishes that poll and performs shutdown.
+            // Complete one keeper poll, then shut down.
             hold_until(&stand, &mut held(Work::Jobs), "ragon-node-jobs", &store, reader.as_ref(), &|| stop.swap(true, Ordering::SeqCst), &|| {}, &|_| {});
             let record = store.read(id).unwrap();
             assert_eq!(jobs::status_of(&record), wanted, "{at}, air-gapped {on:?}");

@@ -331,7 +331,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(queue.parent().unwrap());
     }
 
-    /// Tracker #4391: the newer worker comes back, but it may run no task.
+    /// Tracker #4391: recovery also requires a fresh off.
     #[test]
     fn a_newer_worker_is_not_restarted_while_the_air_gap_is_on() {
         let ends: [fn(&mut NightService<Stand>) -> io::Error; 3] =
@@ -347,7 +347,7 @@ mod tests {
             assert!(said.contains("did not start again") && said.contains(AIRGAPPED), "{said}");
             assert!(night.manager.running.borrow().is_empty());
             assert!(Handed::read(&queue).unwrap().airgapped);
-            // The next look stops it as well.
+            // The next look confirms that recovery left the service stopped.
             assert_eq!(night.try_wait().unwrap(), Some(-1));
             assert!(night.manager.running.borrow().is_empty());
             let _ = std::fs::remove_dir_all(queue.parent().unwrap());

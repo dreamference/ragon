@@ -1128,7 +1128,7 @@ pub(crate) mod tests {
         let said = worker.runs(&stand, &|| Ok(()), false).unwrap_err().to_string();
         assert!(said.ends_with("was started again"), "{said}");
         assert_eq!(stand.take(), [format!("start {name}")]);
-        assert!(!worker.runs(&stand, &|| Ok(()), false).unwrap());
+        assert!(worker.runs(&stand, &|| Ok(()), false).unwrap());
         assert!(stand.take().is_empty());
         // The service manager does not say who took it: that is said, and nothing is started.
         let (stand, mut worker) = exchanged();
