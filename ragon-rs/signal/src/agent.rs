@@ -130,6 +130,8 @@ impl Translator {
                     }))];
                 }
                 let kind = match method {
+                    // A command that brings permissions of its own asks for wider permissions.
+                    "item/commandExecution/requestApproval" if params.get("additionalPermissions").is_some_and(|asked| !asked.is_null()) => Some(ApprovalKind::Permissions),
                     "item/commandExecution/requestApproval" => Some(ApprovalKind::Command),
                     "item/fileChange/requestApproval" => Some(ApprovalKind::FileChange),
                     "item/permissions/requestApproval" => Some(ApprovalKind::Permissions),
@@ -142,7 +144,9 @@ impl Translator {
                         turn: params.get("turnId").and_then(Value::as_str).unwrap_or_default().to_string(),
                         kind,
                         command: params.get("command").and_then(Value::as_str).map(str::to_string),
-                        cwd: params.get("cwd").and_then(Value::as_str).map(str::to_string),
+                        // A change of files names the folder it wants to write under instead.
+                        cwd: params.get("cwd").or_else(|| params.get("grantRoot")).and_then(Value::as_str).map(str::to_string),
+                        host: params.pointer("/networkApprovalContext/host").and_then(Value::as_str).map(str::to_string),
                         reason: params.get("reason").and_then(Value::as_str).map(str::to_string),
                     })],
                     None => vec![Translated::Respond(json!({
@@ -942,7 +946,7 @@ mod tests {
         let approval = json!({"id": 7, "method": "item/commandExecution/requestApproval", "params": {"threadId": "a", "turnId": "u", "itemId": "i", "command": "rm -rf build", "cwd": "/x", "reason": "cleanup"}});
         assert_eq!(
             events(&mut t, approval),
-            vec![AgentEvent::Approval { id: json!(7), thread: "a".to_string(), turn: "u".to_string(), kind: ApprovalKind::Command, command: Some("rm -rf build".to_string()), cwd: Some("/x".to_string()), reason: Some("cleanup".to_string()) }]
+            vec![AgentEvent::Approval { id: json!(7), thread: "a".to_string(), turn: "u".to_string(), kind: ApprovalKind::Command, command: Some("rm -rf build".to_string()), cwd: Some("/x".to_string()), host: None, reason: Some("cleanup".to_string()) }]
         );
         let other = t.read(&json!({"id": "e1", "method": "mcpServer/elicitation/request", "params": {"threadId": "a"}}));
         assert!(matches!(&other[0], Translated::Respond(v) if v["id"] == json!("e1") && v["error"]["code"] == json!(-32601)));

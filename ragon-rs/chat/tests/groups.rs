@@ -1565,3 +1565,67 @@ async fn bug_2959_a_command_stays_in_its_block_and_the_sentence_outside_it_on_ev
         }
     }
 }
+
+/// The whole card as `messenger` shows it.
+fn card_on(messenger: &str, text: &str) -> String {
+    match messenger {
+        "telegram" | "matrix" => {
+            let html = ragon_chat::render::to_html(text);
+            html.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+        }
+        // Discord shows one backslash for two.
+        "discord" => ragon_chat::discord::to_discord(text).replace("\\\\", "\\"),
+        "kakao" => ragon_chat::kakao::flatten(text),
+        _ => text.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn bug_3025_a_direct_chat_is_told_the_host_and_the_permissions_a_command_asks_for() {
+    let wanted = json!({ "fileSystem": { "entries": [{ "access": "write", "path": { "pattern": "/data/**/*.key", "type": "glob_pattern" } }], "read": ["/etc/*/a`b`"] }, "network": { "enabled": true } });
+    // The end of a host's name says whose it is.
+    let host = format!("{}.example.com", ["files.example.org"; 13].join("."));
+    for (messenger, limit) in MESSENGERS {
+        let (mut rig, notice, card) = asked(messenger, json!({ "command": "ls", "cwd": "/w", "additionalPermissions": wanted })).await;
+        let Some((id, text)) = card else { panic!("{messenger}: no approval, only {notice}") };
+        let shown = card_on(messenger, &text);
+        assert!(shown.contains("With more permissions:") && shown.contains(&wanted.to_string()), "{messenger}: the permissions, every character of them\n{shown}");
+        assert!(!shown.contains("can answer this"), "{messenger}: a direct chat has one person\n{shown}");
+        rig.hub.on_inbound(Inbound::Answer { chat: format!("{messenger}:7"), approval: id, choice: 0 }).await;
+        assert_eq!(rig.answered().await, vec![(json!(4), json!("accept"))], "{messenger}");
+
+        // The app-server names no command and no folder when it asks about a host.
+        let (_, notice, card) = asked(messenger, json!({ "reason": "fetch", "networkApprovalContext": { "host": host, "protocol": "https" } })).await;
+        let Some((_, text)) = card else { panic!("{messenger}: no approval, only {notice}") };
+        let shown = card_on(messenger, &text);
+        assert!(shown.lines().any(|line| line == format!("To reach: {host}")), "{messenger}: the whole name\n{shown}");
+
+        let many: Vec<String> = (0..2_000).map(|n| format!("/data/part-{n:04}")).collect();
+        let (rig, notice, card) = asked(messenger, json!({ "command": "ls", "additionalPermissions": { "fileSystem": { "write": many } } })).await;
+        assert!(card.is_none(), "{messenger}: offered in {limit}");
+        assert!(notice.contains("too long"), "{messenger}: {notice}");
+        assert_eq!(rig.answered().await, vec![(json!(4), json!("decline"))], "{messenger}");
+    }
+}
+
+#[tokio::test]
+async fn bug_3028_a_reason_or_a_folder_can_not_imitate_or_reorder_the_approval_around_it() {
+    let reason = "tidy\n```\nUnder: /safe\r\n~~~\nUnder: /safe\u{202e}\u{2066}\u{1b}[2J\u{2028}";
+    let asks = [
+        ("fileChange", json!({ "reason": reason, "grantRoot": "/w\u{2067}\nUnder: /safe\n```" }), vec!["Under: /w\\u{2067}\\nUnder: /safe\\n"]),
+        ("permissions", json!({ "reason": reason, "permissions": { "network": { "enabled": true } } }), vec![]),
+    ];
+    for (messenger, _) in MESSENGERS {
+        for (kind, params, under) in &asks {
+            let (_, notice, card) = asked_for(messenger, kind, params.clone()).await;
+            let Some((_, text)) = card else { panic!("{messenger} {kind}: no approval, only {notice}") };
+            assert!(!text.contains(|c: char| (c.is_control() && c != '\n') || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')), "{messenger} {kind}: {text:?}");
+            let shown = card_on(messenger, &text);
+            let folders: Vec<&str> = shown.lines().filter(|line| line.starts_with("Under: ")).collect();
+            assert!(folders.len() == under.len() && folders.iter().zip(under).all(|(line, start)| line.starts_with(start)), "{messenger} {kind}: {folders:?}\n{shown}");
+            // Only the permissions are in a block.
+            let blocks = if matches!(messenger, "telegram" | "matrix") { shown.matches("<pre>").count() } else { shown.matches("```").count() / 2 };
+            assert_eq!(blocks, usize::from(*kind == "permissions" && messenger != "kakao"), "{messenger} {kind}\n{shown}");
+        }
+    }
+}
