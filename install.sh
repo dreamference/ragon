@@ -988,6 +988,8 @@ venv_refusal() {
         echo "it is a mount point"
         return 0
     fi
+    # A repair runs and removes the interpreters in `bin`: behind a link they are somebody else's.
+    if [ -L "$dir/bin" ]; then echo "its bin is a link"; return 0; fi
     if [ -z "$held" ] || [ -f "$dir/first-install-unfinished" ]; then return 0; fi
     if [ -f "$dir/pyvenv.cfg" ] && grep -qs '^home *=' "$dir/pyvenv.cfg"; then
         for info in "$dir"/lib/python3*/site-packages/*.dist-info; do
@@ -1857,10 +1859,12 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     }
     # `python3 -m venv` in a new folder or our own. It keeps a `bin/python` that is there, and then
     # fails on one that cannot put pip in (gone, or an interpreter without ensurepip), so the
-    # interpreter's own names go first. What a failure leaves stays: the next run makes it whole.
+    # interpreter's own names go first: python, python3 and python3.<number>, nothing else that starts
+    # so. What a failure leaves stays: the next run makes it whole.
     make_venv() {
         local name
-        for name in "$VENV_DIR"/bin/python "$VENV_DIR"/bin/python3 "$VENV_DIR"/bin/python3.*[0-9]; do
+        for name in "$VENV_DIR"/bin/python "$VENV_DIR"/bin/python3 "$VENV_DIR"/bin/python3.[0-9]*; do
+            case "${name##*/python}" in 3.*[!0-9]*) continue ;; esac
             if [ -L "$name" ] || [ -f "$name" ]; then rm -f "$name"; fi
         done
         python3 -m venv "$VENV_DIR" >> "$WORK/venv.log" 2>&1
