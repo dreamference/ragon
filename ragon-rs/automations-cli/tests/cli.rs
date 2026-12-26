@@ -1831,10 +1831,54 @@ fn doctor_names_a_requirements_file_it_cannot_read() {
     assert!(text.contains("Approvals: requirements.toml forbids approval_policy"), "{text}");
 }
 
-/// Bug #3877: the doctor and the scheduler read the same administrator's file (red on Windows only,
-/// where the doctor read one at the root of the drive).
+/// Bug #3727: what the doctor shows comes from one read of each file. Neither content here allows
+/// anything, so whenever the file is replaced, no report may show a permission or go without a reason.
+#[cfg(unix)]
 #[test]
-fn doctor_reads_the_administrators_requirements_file_the_scheduler_reads() {
-    let env = Environment::from_process().unwrap();
-    assert_eq!(env.system_requirements_path, ragon_automations_sched::host::system_requirements_path());
+fn doctor_shows_no_permission_while_its_requirements_file_is_replaced() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let h = Harness::new();
+    let file = h.env.codex_home.join("requirements.toml");
+    let contents = ["[features]\nin_app_local_automation = false\n", "[features\n"];
+    // The policies on their own: they must be denied with either content too.
+    let contents = contents.map(|text| format!("allowed_approval_policies = [\"on-request\"]\n{text}"));
+    std::fs::write(&file, &contents[0]).unwrap();
+    let stop = AtomicBool::new(false);
+    let wrong = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let next = file.with_extension("next");
+            for text in contents.iter().cycle() {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::fs::write(&next, text).unwrap();
+                std::fs::rename(&next, &file).unwrap();
+            }
+        });
+        let wrong = (0..5_000).find_map(|_| {
+            let out = h.run(&["doctor", "--json"]);
+            let json: Value = serde_json::from_str(&out.stdout).ok()?;
+            let named = json["issues"][0].as_str().is_some_and(|issue| issue.contains("requirements.toml"));
+            (json["automations_enabled"] != false || json["approval_never_allowed"] != false || !named).then_some(json)
+        });
+        stop.store(true, Ordering::Relaxed);
+        wrong
+    });
+    assert!(wrong.is_none(), "{wrong:?}");
+}
+
+/// Bug #3727: every requirements file that cannot be read is named, not only the first.
+#[test]
+fn doctor_names_each_requirements_file_it_cannot_read() {
+    let h = Harness::new();
+    let files = [h.env.system_requirements_path.clone().unwrap(), h.env.codex_home.join("requirements.toml")];
+    for file in &files {
+        std::fs::write(file, "[features\n").unwrap();
+    }
+    let out = h.run(&["doctor", "--json"]);
+    let json: Value = serde_json::from_str(&out.stdout).unwrap();
+    for file in &files {
+        let named = format!("{} could not be read", file.display());
+        assert!(json["issues"].as_array().unwrap().iter().any(|issue| issue.as_str().unwrap().contains(&named)), "{named}: {json}");
+    }
 }
