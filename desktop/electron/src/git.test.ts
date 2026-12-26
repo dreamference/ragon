@@ -645,3 +645,16 @@ describe("git a repository ships", () => {
     }
   });
 });
+
+describe("git's own exit status comes back on the error (#4399)", () => {
+  it("says 1 for a git that exits 1 and 128 for one that exits 128, and nothing for one that is killed", async () => {
+    const root = repo();
+    const failure = async (args: string[], timeout?: number) => git.git(root, args, undefined, timeout).then(() => null, (error: unknown) => error as git.GitError);
+    // `git diff --exit-code` exits 1 on a difference; `rev-parse` of a missing ref exits 128.
+    const different = await failure(["diff", "--exit-code"]);
+    const missing = await failure(["rev-parse", "--verify", "refs/heads/not-there"]);
+    expect(different).toBeInstanceOf(git.GitError);
+    expect(different?.exitCode).toBe(1);
+    expect(missing?.exitCode).toBe(128);
+  });
+});

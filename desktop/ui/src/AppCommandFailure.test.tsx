@@ -26,7 +26,7 @@ const asked = (thread: ReturnType<typeof chat>, question: string) => ({
 });
 
 /** The server refuses what `refused` names (a JSON-RPC error); the main process refuses the message types of `failing`. */
-function fakeBridge({ refused = [], failing = [], answers: extra = {} }: { refused?: string[]; failing?: string[]; answers?: Record<string, unknown> } = {}) {
+function fakeBridge({ refused = [], failing = [], declined = [], answers: extra = {} }: { refused?: string[]; failing?: string[]; declined?: string[]; answers?: Record<string, unknown> } = {}) {
   const requests: Request[] = [];
   const answers: Record<string, unknown> = {
     "thread/list": { data: [chat("thread-1")], nextCursor: null },
@@ -43,6 +43,7 @@ function fakeBridge({ refused = [], failing = [], answers: extra = {} }: { refus
   window.electronBridge = {
     sendMessageFromView: async (message: { type: string; message?: unknown }) => {
       if (failing.includes(message.type)) throw new Error("Synthetic refusal");
+      if (declined.includes(message.type)) return { ok: false, reason: "The advisor could not be reached." };
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
       if (message.type === "work/target") return { cwd: FOLDER, thread: "thread-1" };
       if (message.type === "prefs/read") return STORED;
@@ -125,6 +126,14 @@ describe("a command the server refuses gives its words back", () => {
 
   it("puts /advisor and its question back in the composer when the advisor cannot be reached (#4134)", async () => {
     const requests = fakeBridge({ failing: ["work/advise"] });
+    await openWindow(requests);
+    await typeInComposer("/advisor is this safe?");
+    await press("Enter", composer());
+    await vi.waitFor(() => expect(composer().value).toBe("/advisor is this safe?"));
+  });
+
+  it("puts /advisor and its question back when the advisor answers with a refusal line instead of throwing (#4134)", async () => {
+    const requests = fakeBridge({ declined: ["work/advise"] });
     await openWindow(requests);
     await typeInComposer("/advisor is this safe?");
     await press("Enter", composer());

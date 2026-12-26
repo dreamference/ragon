@@ -5,7 +5,7 @@ import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GitError, gitEnv } from "./git";
+import { gitEnv } from "./git";
 import { dismiss, enabled, interrupted, receive, send } from "./handoff";
 
 // What git is asked, in order: each question is a program to start.
