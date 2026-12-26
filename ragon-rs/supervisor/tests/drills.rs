@@ -872,6 +872,7 @@ mod registered {
         let night = format!("{}-night", setup.name);
         let made = String::from_utf8_lossy(&sc(&["qc", &night]).stdout).to_string();
         // It came after the node; its entry was lost; the list is an earlier version's, inherited.
+        let mut prescribed = None;
         for (round, broken) in [
             None, Some(vec!["/remove:g", JOB]), Some(vec!["/reset"]),
             Some(vec!["/grant:r", "*S-1-5-18:(OI)(CI)M"]),
@@ -883,6 +884,8 @@ mod registered {
             }
             let said = setup.ok("start", false);
             assert!(said.contains("has its access list again"), "{said}");
+            let observed = icacls(&[]);
+            assert_eq!(prescribed.get_or_insert_with(|| observed.clone()), &observed, "round {round}: the grants differ");
             let file = format!("request{round}");
             assert!(writes(JOB, &file, "mine"), "round {round}: the sender is still shut out");
             assert!(!writes(OTHER, &file, "changed"), "round {round}: another account changed a request");

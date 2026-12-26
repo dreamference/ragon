@@ -45,12 +45,6 @@ fn verify(file: &File, owners: &[String]) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::PermissionDenied, "not a plain file of the account that writes it"))
 }
 
-/// Whether a remaining entry can be discarded after a drain. An unreadable owner is an error.
-pub fn foreign(path: &Path, owners: &[String]) -> io::Result<bool> {
-    let file = system::open(OpenOptions::new().read(true), path)?;
-    matches_writer(&file, owners).map(|matches| !matches)
-}
-
 /// The owners of the files that this process makes.
 ///
 /// # Errors
@@ -263,6 +257,29 @@ mod tests {
 
     fn refused(path: &Path, owners: &[String]) {
         assert!(open(path, owners).is_err_and(|e| e.kind() != io::ErrorKind::NotFound), "{} was opened", path.display());
+    }
+
+    #[test]
+    fn a_directory_handle_identifies_its_original_folder() {
+        let root = folder("directory-identity");
+        let path = root.join("inbox");
+        let retired = root.join("retired");
+        std::fs::create_dir(&path).unwrap();
+        let directory = Directory::open(&path).unwrap();
+        directory.check_location().unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::rename(&path, &retired).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            assert!(directory.check_location().is_err());
+        }
+        #[cfg(windows)]
+        {
+            assert!(std::fs::rename(&path, &retired).is_err());
+            directory.check_location().unwrap();
+        }
+        drop(directory);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

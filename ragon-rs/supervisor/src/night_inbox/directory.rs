@@ -20,7 +20,7 @@ impl Directory {
     }
 
     /// Confirms that the installed inbox still names this directory.
-    pub fn check_location(&self) -> io::Result<()> {
+    pub(super) fn check_location(&self) -> io::Result<()> {
         if platform::identity(&self.handle)?
             == platform::identity(&platform::directory(&self.path).map_err(io::Error::other)?)?
         {
@@ -28,6 +28,22 @@ impl Directory {
         } else {
             Err(io::Error::other("the night inbox moved"))
         }
+    }
+
+    /// Confirms that the installer can discard the remaining entries. Open every one in
+    /// the held directory, including names a worker ignores or has not finished writing.
+    pub fn drained(&self, owners: &[String]) -> io::Result<()> {
+        for entry in std::fs::read_dir(&self.path)? {
+            let name = entry?.file_name();
+            let name = name
+                .to_str()
+                .ok_or_else(|| io::Error::other("unreadable inbox entry name"))?;
+            let file = platform::child(&self.handle, name, false)?;
+            if super::matches_writer(&file, owners)? {
+                return Err(io::Error::other("a request still waits in the night inbox"));
+            }
+        }
+        self.check_location()
     }
 
     fn name(id: &str, kind: &str) -> io::Result<String> {
@@ -154,16 +170,17 @@ mod platform {
     };
     use windows_sys::Win32::Foundation::{HANDLE, RtlNtStatusToDosError, UNICODE_STRING};
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
-        FILE_GENERIC_WRITE, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        FileDispositionInfo, GetFileInformationByHandle, SetFileInformationByHandle,
+        DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_ID_INFO,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
+        FileDispositionInfo, FileIdInfo, GetFileInformationByHandleEx, READ_CONTROL,
+        SetFileInformationByHandle,
     };
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
     pub fn directory(path: &Path) -> io::Result<File> {
         let file = OpenOptions::new()
-            .read(true)
+            .access_mode(FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
@@ -176,17 +193,20 @@ mod platform {
         Ok(file)
     }
 
-    pub fn identity(file: &File) -> io::Result<(u32, u64)> {
-        // SAFETY: the live handle and output buffer are valid throughout the call.
+    pub fn identity(file: &File) -> io::Result<(u64, [u8; 16])> {
+        // SAFETY: the live handle and a complete FILE_ID_INFO buffer outlive the call.
         unsafe {
-            let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
-            if GetFileInformationByHandle(file.as_raw_handle() as HANDLE, &mut info) == 0 {
+            let mut info: FILE_ID_INFO = std::mem::zeroed();
+            if GetFileInformationByHandleEx(
+                file.as_raw_handle() as HANDLE,
+                FileIdInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            ) == 0
+            {
                 return Err(io::Error::last_os_error());
             }
-            Ok((
-                info.dwVolumeSerialNumber,
-                (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-            ))
+            Ok((info.VolumeSerialNumber, info.FileId.Identifier))
         }
     }
 
