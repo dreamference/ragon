@@ -11,9 +11,6 @@ from pathlib import Path
 from typing import Final
 
 PSI_GUARD_UNIT: Final[str] = "ragon-psi-guard"
-# The guard's exit status on a kernel without PSI. It stays without until it is started otherwise,
-# so the unit does not start the guard again after this one.
-EXIT_NO_PSI: Final[int] = 4
 SYSTEMD_TIMEOUT_S: Final[float] = 15.0
 # A stop during a trip: the guard itself waits up to 14.5 s for the last kill action and the reports.
 # systemd ends whatever is left of the unit after UNIT_STOP_LIMIT_S, and the caller stops waiting for
@@ -76,8 +73,7 @@ class PsiGuardUnit:
             "KillMode=mixed\n"
             f"TimeoutStopSec={UNIT_STOP_LIMIT_S:g}\n"
             "Restart=on-failure\n"
-            "RestartSec=30\n"
-            f"RestartPreventExitStatus={EXIT_NO_PSI}\n\n"
+            "RestartSec=30\n\n"
             "[Install]\n"
             "WantedBy=default.target\n"
         )

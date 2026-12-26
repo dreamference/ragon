@@ -85,6 +85,8 @@ class Host:
         monkeypatch.setattr(guard, "_read_cgroup_pids", lambda: list(TARGET_PIDS))
         monkeypatch.setattr(guard, "_ensure_cgroup_resolved", lambda: None)
         monkeypatch.setattr(guard, "_docker_api", self._api)
+        # No ID over the socket; test_psi_watchdog_paths.py has the trips with one.
+        monkeypatch.setattr(guard, "_look_up", lambda container: None)
         monkeypatch.setattr(psi_watchdog, "sys", SimpleNamespace(stdout=self.out))
         kill = os.kill
         monkeypatch.setattr(
@@ -1276,8 +1278,11 @@ def test_every_call_names_the_id_and_the_name_only_without_one(
     calls = [(what, named) for what, named, _ in host.actions if what != "signal"]
     if host.guard._direct_kill_ok:
         assert calls == [("api update", target), ("update", target)]
-    else:
+    elif resolved:
         assert calls == [("api kill", target), ("kill", target), ("inspect", target)]
+    else:  # Docker looks a name up anew each time, so it is good for one action (#3999).
+        assert calls == [("kill", target)]
+    if not host.guard._direct_kill_ok:
         assert f"docker kill {target}\n" in host.out.getvalue()
 
 
