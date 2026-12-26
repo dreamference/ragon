@@ -2994,3 +2994,446 @@ fn docs_bm25_weight_changes_the_weight_of_keywords() {
     assert_eq!(order("0"), (near_first.clone(), near_first));
     assert_eq!(order("1"), (keyword_first.clone(), keyword_first));
 }
+
+
+/// `ragon-docs <args>` in a scratch home, its workers as plain children and OCR as the stand-in,
+/// with `<home>/config.toml` as the user's settings file. Its standard output.
+fn cli(home: &Path, args: &[&str]) -> String {
+    let out = cli_command(home, args).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{args:?}: {text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    text
+}
+
+fn cli_command(home: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(exe());
+    command
+        .args(args)
+        .current_dir(home)
+        .env("HOME", home)
+        .env("CODEX_HOME", home.join(".ragon"))
+        .env("DREAMFERENCE_CONFIG_PATH", home.join("config.toml"))
+        .env("XDG_RUNTIME_DIR", home.join("run"))
+        .env("RAGON_DOCS_TEST_EMBEDDER", "1")
+        .env("RAGON_DOCS_TEST_HOST", "direct")
+        .env("RAGON_DOCS_TEST_OCR", "fake")
+        .env_remove("DREAMFERENCE_RAGON_DOCS")
+        .env_remove("DREAMFERENCE_RAGON_DOCS_OCR_MAX_PAGES")
+        .env_remove("DREAMFERENCE_RAGON_DOCS_OCR_SEND_BELOW")
+        .env_remove("DREAMFERENCE_RAGON_DOCS_SCAN_INTERVAL_MIN");
+    command
+}
+
+/// Asks `ready` until it holds, for at most `seconds`.
+fn wait_for(what: &str, seconds: u64, mut ready: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !ready() {
+        assert!(
+            started.elapsed() < Duration::from_secs(seconds),
+            "timed out after {seconds} s waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn png_file(path: &Path, shade: u8) {
+    image::RgbImage::from_pixel(8, 8, image::Rgb([shade, shade, shade]))
+        .save_with_format(path, image::ImageFormat::Png)
+        .unwrap();
+}
+
+/// The settings `text` in a config file give.
+fn settings_of(text: &str) -> Settings {
+    Settings::from_sources(&text.parse().unwrap(), &|_| None)
+}
+
+#[test]
+fn the_send_below_setting_decides_which_ocr_pages_status_counts_as_poorly_read() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    png_file(&home.join("Documents/receipt.png"), 200);
+    cli(&home, &["index"]);
+    // The stand-in reads every page with confidence 0.9: below the default 0.92.
+    let status = cli(&home, &["status"]);
+    assert!(
+        status.contains("1 scanned pages and images read, 1 of them with low confidence"),
+        "{status}"
+    );
+    std::fs::write(home.join("config.toml"), "docs_ocr_send_below = 0.5\n").unwrap();
+    cli(&home, &["index", "--collection", "documents", "--rebuild"]);
+    let status = cli(&home, &["status"]);
+    assert!(
+        status.contains("1 scanned pages and images read, 0 of them with low confidence"),
+        "{status}"
+    );
+}
+
+#[test]
+fn the_ocr_page_cap_leaves_the_later_pages_of_a_long_scan_unread() {
+    if lib_dir().is_none() {
+        eprintln!("skipped: RAGON_DOCS_LIB_DIR does not name PDFium");
+        return;
+    }
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    std::fs::write(
+        home.join("Documents/scan.pdf"),
+        pdf_pages(&[&[], &[], &[]], None),
+    )
+    .unwrap();
+    std::fs::write(home.join("config.toml"), "docs_ocr_max_pages = 1\n").unwrap();
+    cli(&home, &["index"]);
+    let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
+        .unwrap()
+        .unwrap();
+    let counts = ragon_docs::store::counts(&conn).unwrap();
+    assert_eq!(
+        (counts.ocr_pages, counts.needs_ocr_pages),
+        (1, 2),
+        "(pages read, pages left): {counts:?}"
+    );
+}
+
+/// A stand-in OCR worker: hangs on a file named `hang*`, and every other run is the real binary's.
+fn hanging_ocr_worker(dir: &Path) -> PathBuf {
+    let script = dir.join("hanging-ocr");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, time
+if sys.argv[1] == "ocr-worker":
+    for line in open(sys.argv[2]):
+        job = json.loads(line)
+        if os.path.basename(job["path"]).startswith("hang"):
+            with open(sys.argv[3], "a") as f:
+                f.write(json.dumps({{"event": "start", "id": job["id"]}}) + "\n")
+            time.sleep(40)
+os.execv({real:?}, [{real:?}] + sys.argv[1:])
+"#,
+            real = exe()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    script
+}
+
+#[test]
+#[cfg(unix)]
+fn the_ocr_timeout_setting_stops_a_hung_ocr_worker_and_the_other_scans_are_read() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let root = home.join("Documents");
+    std::fs::create_dir_all(&root).unwrap();
+    png_file(&root.join("hang.png"), 100);
+    png_file(&root.join("receipt.png"), 200);
+    // SAFETY: the tests of this file take turns (TURN).
+    unsafe { std::env::set_var("RAGON_DOCS_TEST_OCR", "fake") };
+    let mut docs = DocsToml::default();
+    docs.ensure_defaults(&home);
+    docs.save().unwrap();
+    let host = LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    };
+    let mut env = env(&host, &home, hanging_ocr_worker(&home));
+    env.settings = settings_of("docs_ocr_timeout_s = 1");
+    let outcome = index::run(&env, &docs, None, false);
+    unsafe { std::env::remove_var("RAGON_DOCS_TEST_OCR") };
+    assert_eq!(outcome.unwrap()[0].1, Outcome::Ok);
+    let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
+        .unwrap()
+        .unwrap();
+    let record = |path: &str| {
+        conn.query_row("SELECT ocr FROM documents WHERE path = ?", [path], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    assert!(
+        record("hang.png").contains("timed out: a page took over 1 s"),
+        "{}",
+        record("hang.png")
+    );
+    let counts = ragon_docs::store::counts(&conn).unwrap();
+    assert_eq!(
+        (counts.ocr_pages, counts.ocr_failed_documents),
+        (1, 1),
+        "{counts:?}"
+    );
+}
+
+#[test]
+fn reindex_and_index_rebuild_drop_the_old_database_and_index_the_files_again() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    std::fs::write(home.join("Documents/note.md"), "The kettle is blue.\n").unwrap();
+    cli(&home, &["index"]);
+    let db = ragon_docs::config::db_path("documents");
+    // A row that only a new database is without.
+    let plant = || {
+        let conn = ragon_docs::store::open_rw(&db).unwrap();
+        ragon_docs::store::set_meta(&conn, "planted", "stale").unwrap();
+    };
+    let planted = || {
+        let conn = ragon_docs::store::open_ro(&db).ok().flatten()?;
+        ragon_docs::store::get_meta(&conn, "planted").ok().flatten()
+    };
+    let notes = || -> i64 {
+        let conn = ragon_docs::store::open_ro(&db).unwrap().unwrap();
+        conn.query_row(
+            "SELECT count(*) FROM documents JOIN chunks ON chunks.doc_id = documents.id \
+             WHERE path = 'note.md' AND status = 'ok'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    plant();
+    cli(&home, &["index"]);
+    assert_eq!(planted().as_deref(), Some("stale"), "a plain run keeps it");
+
+    cli(&home, &["index", "--collection", "documents", "--rebuild"]);
+    assert_eq!(planted(), None, "index --rebuild kept the old database");
+    assert_eq!(notes(), 1);
+
+    plant();
+    cli(&home, &["reindex", "documents"]);
+    let log = home.join(".ragon/docs/index.log");
+    wait_for("the background rebuild", 60, || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("documents: ")
+    });
+    assert_eq!(planted(), None, "reindex kept the old database");
+    assert_eq!(notes(), 1);
+}
+
+/// Kills the child when the test ends, however it ends.
+struct Killed(Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn a_session_indexes_a_new_file_and_scans_again_after_the_scan_interval() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let root = home.join("Documents");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("first.md"), "The kettle is blue.\n").unwrap();
+    std::fs::write(home.join("config.toml"), "docs_scan_interval_min = 1\n").unwrap();
+    let indexed = |collection: &str, path: &str| {
+        ragon_docs::store::open_ro(&ragon_docs::config::db_path(collection))
+            .ok()
+            .flatten()
+            .is_some_and(|conn| {
+                conn.query_row(
+                    "SELECT count(*) FROM documents WHERE path = ? AND status = 'ok'",
+                    [path],
+                    |r| r.get::<_, i64>(0),
+                )
+                .is_ok_and(|n| n == 1)
+            })
+    };
+    let _session = Killed(
+        cli_command(&home, &["session"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_for("the session's first scan", 60, || {
+        indexed("documents", "first.md")
+    });
+
+    std::fs::write(root.join("second.md"), "The teapot is green.\n").unwrap();
+    wait_for("the new file", 45, || indexed("documents", "second.md"));
+
+    // A collection written into docs.toml asks for no run, and its files do not change: only the
+    // interval's scan finds them.
+    let late = home.join("late");
+    std::fs::create_dir_all(&late).unwrap();
+    std::fs::write(late.join("third.md"), "The mug is red.\n").unwrap();
+    DocsToml::update(|docs| docs.add(&late, Some("late"), &home)).unwrap();
+    wait_for("the interval's scan", 100, || indexed("late", "third.md"));
+}
+
+/// The records of a BIFF12 part (MS-XLSB 2.1.4): type and length as base-128 numbers, then data.
+fn biff12(records: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (kind, data) in records {
+        if *kind < 128 {
+            out.push(*kind as u8);
+        } else {
+            out.extend([(*kind & 0x7f) as u8 | 0x80, (*kind >> 7) as u8]);
+        }
+        let mut length = data.len();
+        loop {
+            let low = (length & 0x7f) as u8;
+            length >>= 7;
+            out.push(if length == 0 { low } else { low | 0x80 });
+            if length == 0 {
+                break;
+            }
+        }
+        out.extend(data);
+    }
+    out
+}
+
+/// A one-sheet `.xlsb` workbook (MS-XLSB) of text cells.
+fn xlsb(sheet: &str, rows: &[[&str; 2]]) -> Vec<u8> {
+    let number = |n: usize| (n as u32).to_le_bytes().to_vec();
+    let wide = |text: &str| {
+        let units: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        [number(units.len() / 2), units].concat()
+    };
+    let workbook = biff12(&[
+        (0x0083, Vec::new()),
+        (0x008F, Vec::new()),
+        (
+            0x009C,
+            [number(0), number(1), wide("rId1"), wide(sheet)].concat(),
+        ),
+        (0x0090, Vec::new()),
+        (0x009D, Vec::new()),
+        (0x0084, Vec::new()),
+    ]);
+    let mut records = vec![
+        (0x0081, Vec::new()),
+        (
+            0x0094,
+            [number(0), number(rows.len() - 1), number(0), number(1)].concat(),
+        ),
+        (0x0091, Vec::new()),
+    ];
+    for (row, cells) in rows.iter().enumerate() {
+        records.push((0x0000, [number(row), vec![0; 13]].concat()));
+        for (column, text) in cells.iter().enumerate() {
+            records.push((0x0006, [number(column), number(0), wide(text)].concat()));
+        }
+    }
+    records.push((0x0092, Vec::new()));
+    records.push((0x0082, Vec::new()));
+    let sheet_part = biff12(&records);
+
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.bin"/></Relationships>"#;
+    for (name, data) in [
+        ("xl/workbook.bin", workbook.as_slice()),
+        ("xl/_rels/workbook.bin.rels", rels.as_bytes()),
+        ("xl/worksheets/sheet1.bin", sheet_part.as_slice()),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn legacy_xls_and_binary_xlsb_workbooks_are_indexed_searched_and_read() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let root = home.join("Documents");
+    std::fs::create_dir_all(&root).unwrap();
+    // One sheet `fleet`: Robot, Site; RX-1 Depot; RX-2 Volvo Cars Torslanda.
+    std::fs::write(root.join("fleet.xls"), include_bytes!("fixtures/fleet.xls")).unwrap();
+    std::fs::write(
+        root.join("stock.xlsb"),
+        xlsb("Stock", &[["Part", "Shelf"], ["gearbox", "aisle seven"]]),
+    )
+    .unwrap();
+    cli(&home, &["index"]);
+    for (query, file, sheet, cell) in [
+        (
+            "Volvo Cars Torslanda",
+            "fleet.xls",
+            "fleet",
+            "Site: Volvo Cars Torslanda",
+        ),
+        (
+            "gearbox aisle seven",
+            "stock.xlsb",
+            "Stock",
+            "Shelf: aisle seven",
+        ),
+    ] {
+        let found = cli(&home, &["search", query, "--json", "--k", "1"]);
+        assert!(found.contains(file) && found.contains(sheet), "{found}");
+        assert!(found.contains(cell), "{found}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn the_pdf_timeout_setting_stops_a_pdf_that_takes_too_long() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let work = home.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("slow.pdf"), pdf(&["Never extracted."])).unwrap();
+    // A stand-in extractor that hangs on the one PDF it is given.
+    let script = home.join("hanging-extract");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, time
+if sys.argv[1] == "extract-worker":
+    for line in open(sys.argv[2]):
+        with open(sys.argv[3], "a") as f:
+            f.write(json.dumps({{"event": "start", "id": json.loads(line)["id"]}}) + "\n")
+    time.sleep(40)
+    sys.exit(0)
+os.execv({real:?}, [{real:?}] + sys.argv[1:])
+"#,
+            real = exe()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let host: &'static LocalHost = Box::leak(Box::new(LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    }));
+    let env_for = |settings: &Settings| -> anyhow::Result<Env<'static>> {
+        let mut env = env(host, &home, script.clone());
+        env.settings = settings.clone();
+        Ok(env)
+    };
+    let started = std::time::Instant::now();
+    let answer = ragon_docs::pdf_search::PdfSearch::default().call(
+        &serde_json::json!({ "source": "slow.pdf", "query": "anything" }),
+        &work,
+        std::process::id(),
+        &[],
+        &settings_of("docs_pdf_timeout_s = 1"),
+        &env_for,
+        None,
+    );
+    let error = format!(
+        "{:#}",
+        answer.expect_err("a hung extractor gives no answer")
+    );
+    assert!(error.contains("timed out after 1 s"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(30));
+}
