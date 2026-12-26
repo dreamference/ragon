@@ -1868,6 +1868,29 @@ def test_a_windows_removal_starts_the_model_server_only_once_the_service_is_gone
     assert native_stage.actions.count("start") == 1
 
 
+@pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
+def test_windows_removal_restores_a_recorded_server_with_the_preview_off(native_stage):
+    env = native_stage.env
+    env.windows_pair_enabled = False
+    native_stage.running = False
+    AdvisorState(services_off=["native-model-server"]).write(env.root)
+
+    assert native_stage.remove() == 0
+    assert native_stage.running and native_stage.actions == ["start"]
+    assert not AdvisorState.read(env.root).services_off
+    assert native_stage.remove() == 0
+    assert native_stage.actions == ["start"]
+
+
+@pytest.mark.parametrize("native_stage", ["win32"], indirect=True)
+@pytest.mark.parametrize("operation", ["start", "restart"])
+def test_windows_release_refusal_precedes_the_live_model_check(native_stage, operation, capsys):
+    native_stage.env.windows_pair_enabled = False
+    assert run(native_stage.env, operation) == 1
+    assert LATER in capsys.readouterr().out
+    assert native_stage.running and native_stage.actions == []
+
+
 def test_a_windows_setup_a_server_and_a_removal_take_the_locks_in_one_order(
     env, windows_box, windows_setup, monkeypatch
 ):
