@@ -64,7 +64,9 @@ def certificate(folder):
 
 def gate_state_folder(tmp_path):
     """The folder the gate keeps its state in: the door socket lives under it, so its path must stay short."""
-    return tmp_path / "state", None
+    base = "/tmp" if os.name == "posix" and Path("/tmp").is_dir() else None
+    short = Path(tempfile.mkdtemp(prefix="gate-", dir=base))
+    return short / "state", short
 
 
 @pytest.fixture
@@ -113,7 +115,8 @@ def gate(tmp_path):
     async def stop():
         server.close()
         service.server.close()
-        service.door.close()
+        if service.door is not None:
+            service.door.close()
 
     asyncio.run_coroutine_threadsafe(stop(), loop).result(10)
     loop.call_soon_threadsafe(loop.stop)
