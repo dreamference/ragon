@@ -27,7 +27,7 @@ from dreamference.forge.forge_service import ForgeService
 from dreamference.forge.forge_settings import ForgeSettings
 from dreamference.node import node_provisioner
 from dreamference.node.cluster_door import ClusterDoor
-from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls
+from dreamference.node.cluster_tls import NODE_FILE, PAIRED_FILE, TRUST_FILE, ClusterTls
 from dreamference.node.cluster_upgrade import NO_DOOR, ClusterUpgrade
 from dreamference.node.node_admin_hop import NodeAdminHop
 from dreamference.node.node_admin_runtime import PIN_COMMENT, NodeAdminRuntime
@@ -337,7 +337,7 @@ def test_a_node_that_leaves_its_cluster_opens_its_ports_again(
         NodeCertificateReceiver.install("", "")
     else:
         monkeypatch.setattr(AccountsService, "follow_role", classmethod(lambda cls: False))
-        NodeSettings._write({"primary": None})
+        NodeSettings._write({"auth": "primary", "primary": None})
         AccountsMigrate.follow_role()
     assert machine.published == EVERY_INTERFACE and machine.started == 2
     assert machine.advert == [1, 1]
@@ -448,7 +448,7 @@ def test_a_fault_while_the_ports_close_does_not_undo_the_pairing(
     said = capsys.readouterr().err
     assert "no docker" in said and "ragon-admin searxng start" in said
     assert (machine.state / "node.json").exists()  # the model port is closed all the same
-    assert "Its model port accepts only this machine" in said
+    assert "accept only this machine" not in said  # it is said when all of it is true
     monkeypatch.setattr(SearxngSidecar, "start", start)
     NodePrimaryOnly.apply()  # the next renewal of the certificate
     assert machine.published == LOOPBACK and "8888" in capsys.readouterr().err
@@ -624,11 +624,13 @@ def test_a_pin_that_names_nobody_keeps_the_machine_closed(gate, machine, added, 
     assert gate.call(ask("/v1/models"), THIRD)[0] == 403
 
 
+@pytest.mark.parametrize("before", ["removed", "in use"])
 def test_a_certificate_that_cannot_be_written_whole_leaves_the_machine_as_it_was(
-    machine, added, monkeypatch
+    machine, added, monkeypatch, before
 ):
     folder = ClusterTls.directory()
-    (folder / NODE_FILE).unlink()  # removed before; the trust of that time stays
+    if before == "removed":
+        NodeCertificateReceiver.remove()  # the trust of that time stays
     NodePrimaryOnly.apply()
     monkeypatch.setattr(NodeCertificateReceiver, "_refuse_older", classmethod(lambda cls, t: None))
     monkeypatch.setattr(
@@ -652,4 +654,91 @@ def test_a_certificate_that_cannot_be_written_whole_leaves_the_machine_as_it_was
     monkeypatch.setattr(ClusterTls, "write", staticmethod(full))
     with pytest.raises(OSError, match="No space"):
         NodeCertificateReceiver.install("certificate", "trust")
-    assert not NodePrimaryOnly.on() and (folder / "node.key").exists()
+    assert (folder / "node.key").exists()
+    if before == "removed":
+        assert not NodePrimaryOnly.on() and not (folder / NODE_FILE).exists()
+    else:
+        assert NodePrimaryOnly.on() and (folder / NODE_FILE).read_text() == "pem"
+
+
+@pytest.mark.parametrize("record", [None, "{", "[]"])
+def test_a_gate_record_that_cannot_be_read_keeps_a_paired_machine_closed(
+    gate, machine, added, record
+):
+    shared(gate, machine)
+    if record is None:
+        (gate.state / "node.json").unlink()
+    else:
+        (gate.state / "node.json").write_text(record)
+    status, body = gate.call(ask("/v1/models"), THIRD)
+    assert status == 403 and json.loads(body)["error"]["code"] == "primary_only"
+    assert gate.call(ask("/v1/models"), "127.0.0.1")[0] == 200
+
+
+def test_a_machine_without_a_pairing_and_without_a_gate_record_stays_open(gate):
+    (gate.state / "node.json").unlink(missing_ok=True)
+    assert not gate.folder.is_dir() or not list(gate.folder.iterdir())
+    assert gate.call(ask("/v1/models"), THIRD)[0] == 200
+
+
+@pytest.mark.parametrize("lost", [[NODE_FILE], [TRUST_FILE], [NODE_FILE, TRUST_FILE], ["pin"]])
+def test_a_pairing_that_lost_a_file_stays_closed(gate, machine, added, lost):
+    """Only leaving the cluster opens a machine; a lost file does not."""
+    shared(gate, machine)
+    (gate.folder / PAIRED_FILE).write_bytes((ClusterTls.directory() / PAIRED_FILE).read_bytes())
+    for name in lost:
+        if name == "pin":
+            NodeAdminHop.primary_key_path().unlink()
+            continue
+        (ClusterTls.directory() / name).unlink()
+        (gate.folder / name).unlink()
+    NodePrimaryOnly.apply()
+    assert NodePrimaryOnly.on() and machine.published == LOOPBACK
+    (gate.state / "node.json").write_text((machine.state / "node.json").read_text())
+    assert gate.call(ask("/v1/models"), THIRD)[0] == 403
+
+
+def test_the_primary_that_takes_the_certificate_back_opens_the_machine(machine, added):
+    NodeCertificateReceiver.install("", "")
+    assert not NodePrimaryOnly.on() and machine.published == EVERY_INTERFACE
+
+
+@pytest.mark.parametrize("fault", ["the gate's record", "the search"])
+def test_a_pairing_whose_ports_did_not_close_is_not_called_done(
+    machine, added, monkeypatch, capsys, fault
+):
+    """The primary reads the answer: it must not take a machine for closed that is open."""
+    NodeSettings.write_value("ports_closed", None)
+    machine.published = EVERY_INTERFACE
+
+    def broken(*_):
+        raise OSError("No space left on device")
+
+    with monkeypatch.context() as patch:
+        if fault == "the search":
+            patch.setattr(SearxngSidecar, "start", staticmethod(broken))
+        else:
+            patch.setattr(model_gate.ModelGate, "write_node_info", staticmethod(broken))
+        assert NodeServe.serve("certificate-read", key_tag=added.tag) == 1
+        said = capsys.readouterr()
+        assert "No space left on device" in said.err and "accept only" not in said.err
+        assert NodeSettings.read_value("ports_closed") is None
+        # One port that stays open is no reason to leave the other open too.
+        assert machine.published == (EVERY_INTERFACE if fault == "the search" else LOOPBACK)
+    assert NodeServe.serve("certificate-read", key_tag=added.tag) == 0
+    assert machine.published == LOOPBACK and NodeSettings.read_value("ports_closed") is True
+
+
+def test_an_update_makes_a_machine_with_people_the_primary_it_was_to_become(
+    machine, added, monkeypatch
+):
+    """An earlier build paired it, left it open and gave it no role; its people come first."""
+    from dreamference.accounts.accounts_store import AccountsStore
+
+    NodeSettings.write_value("ports_closed", None)
+    (ClusterTls.directory() / PAIRED_FILE).unlink(missing_ok=True)
+    AccountsStore(AccountsStore.default_path()).create_user("alice", "correct horse battery")
+    became = []
+    monkeypatch.setattr(ClusterUpgrade, "_become_primary", staticmethod(lambda: became.append(1)))
+    ClusterUpgrade.decide()
+    assert became == [1]

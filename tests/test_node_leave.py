@@ -123,7 +123,10 @@ def leaves_nothing_but_the_owners_files(node, before):
     after = tree(node.home)
     primary_id = NodeIdentity.read()
     gone = {
-        *(f".local/share/dreamference/cluster-tls/{name}" for name in ("node.pem", "trust.pem")),
+        *(
+            f".local/share/dreamference/cluster-tls/{name}"
+            for name in ("node.pem", "paired", "trust.pem")
+        ),
         *(f"{CONFIG}/{name}" for name in ("service-key", "pairing-completion.json", node.pin.name)),
         *(f".ragon/nodes/{primary_id}/{name}" for name in ("ca.pem", "machine-ca.pem")),
         MOVED,

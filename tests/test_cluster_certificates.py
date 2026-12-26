@@ -411,7 +411,11 @@ def test_pairing_leaves_the_node_with_a_certificate(nodes, primary, pairing_key,
     assert "has its cluster certificate" in capsys.readouterr().out
 
     node = nodes[NODE]
-    assert sorted(path.name for path in node.folder.iterdir()) == ["node.pem", "trust.pem"]
+    assert sorted(path.name for path in node.folder.iterdir()) == [
+        "node.pem",
+        "paired",
+        "trust.pem",
+    ]
     for path in node.folder.iterdir():
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(node.folder.stat().st_mode) == 0o700
