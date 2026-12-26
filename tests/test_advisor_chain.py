@@ -17,7 +17,7 @@ import pytest
 from advisor_box import AdvisorBox
 from advisor_stage_peer import public_line, read_key, write_key
 from test_advisor_command import FakeKeys, FakeProbe, FakeSource, FakeSystem, pinned
-from test_advisor_real import _chat, _free_port, fake_get, needs_proc
+from test_advisor_real import _chat, _free_port, _running, fake_get, needs_proc
 
 from dreamference.advisor import (
     AdvisorEnv,
@@ -27,7 +27,7 @@ from dreamference.advisor import (
     StubAdvisorEngine,
 )
 from dreamference.advisor.link_binding import LINK_FILES
-from dreamference.advisor.process_engine import GIVE_UP_S, NEXT_WAIT_S, START_WAIT_S
+from dreamference.advisor.process_engine import GIVE_UP_S, NEXT_WAIT_S
 from dreamference.advisor.stage_layout import MAC_CHAIN, PAIR
 from dreamference.advisor.stage_record import StageRecord
 from dreamference.cli.advisor_command import CHAIN_USAGE, USAGE, AdvisorCommand
@@ -50,7 +50,7 @@ class ChainBox(AdvisorBox):
     def __init__(self, homes: list[Path], stage: int, ports: dict[str, int]) -> None:
         super().__init__(homes[stage], homes[max(stage - 1, 0)], stage, ports)
         self.homes = homes
-        self.limits: dict[str, float] = {}  # the seconds that this machine's box.json sets
+        self.limits: dict[str, float | str] = {}  # what this machine's box.json sets of the waits
 
     def config(self) -> dict:
         others = {
@@ -168,17 +168,51 @@ def test_a_stage_of_another_program_is_named_and_the_chain_is_not_healthy(minis)
     assert minis[0].run("status").returncode == 1
 
 
+def _failed_setup(box: ChainBox, **limits: float | str) -> str:
+    """What a setup said that failed under these limits; it left nothing of itself behind."""
+    box.limits = limits
+    box.write()
+    done = box.chain()
+    assert done.returncode == 1 and "Traceback" not in done.stdout + done.stderr, done.stderr
+    state = box.state()
+    assert (state.installed, state.half, state.machines) == (False, None, [])
+    assert not [name for name in (*LINK_FILES, "engine.pid") if (box.root / name).exists()]
+    assert _running(box.program) == []
+    assert "any earlier setup are as they were before" in done.stdout, done.stdout
+    return done.stdout
+
+
 @needs_proc
 def test_a_stage_whose_load_took_long_still_says_that_the_next_one_is_not_there(minis) -> None:
-    """The stage waits for the next one after its load, so setup's own limit must cover both."""
-    middle = minis[1]
-    middle.limits = {"start_wait_s": 4, "load_s": 3, "next_wait_s": 3}
-    middle.write()
-    done = middle.chain()  # the last stage was never set up
-    assert done.returncode == 1
-    said = "the engine stopped at start: stage 1: stage 2 is not there: "
-    assert said in done.stdout, done.stdout
-    assert "did not listen" not in done.stdout
+    """The stage waits for the next one after its load, and setup's limit for that wait starts there."""
+    said = _failed_setup(minis[1], start_wait_s=5, load_s=2, next_wait_s=4, give_up_s=10)
+    assert "the engine stopped at start: stage 1: stage 2 is not there: " in said, said
+    assert "did not listen" not in said
+
+
+@needs_proc
+@pytest.mark.parametrize("there", [False, True])
+def test_a_load_over_its_limit_is_called_that_and_a_missing_next_stage_is_named(
+    minis, there: bool
+) -> None:
+    """The program never comes to its wait for the next stage, so setup asks for that one itself."""
+    if there:
+        assert minis[2].chain().returncode == 0
+    said = _failed_setup(minis[1], start_wait_s=2, load_s=100, next_wait_s=1, give_up_s=1)
+    assert "within 2 s: by its log it was still loading" in said, said
+    missing = f"stage 2 (127.0.0.3:{minis[1].ports['link']}) does not answer"
+    assert (missing in said) == (not there), said
+
+
+@needs_proc
+@pytest.mark.parametrize("stuck", ["said", "silent"])
+def test_a_stage_that_does_not_end_after_its_wait_is_stopped_and_its_reason_shown(
+    minis, stuck: str
+) -> None:
+    """Whether the program gave its reason before setup's limit or only while it was stopped."""
+    said = _failed_setup(minis[1], start_wait_s=12, next_wait_s=1, give_up_s=2, stuck=stuck)
+    assert "within 3 s after its load: it was still waiting for stage 2" in said, said
+    assert "Its last message: stage 1: stage 2 is not there: " in said, said
 
 
 def test_a_fourth_mini_stays_a_plain_node(minis) -> None:
@@ -466,10 +500,7 @@ def test_the_command_of_each_stage(tmp_path: Path) -> None:
     for stage, words in enumerate(wanted):
         start = ["ragon-mac-stage", "--ckpt", "/m", "--stage", str(stage)]
         assert engine.argv(Path("/m"), stage) == start + words
-    # Setup's limit covers the load, the wait that the command names, and the time to give up.
-    limits = [engine._start_limit(stage) for stage in range(3)]
-    assert limits == [START_WAIT_S, START_WAIT_S + NEXT_WAIT_S + GIVE_UP_S, START_WAIT_S]
-    assert GIVE_UP_S > 0
+    assert GIVE_UP_S > 0  # setup hears the program say which stage is not there
 
 
 def test_no_file_of_a_model_without_a_pinned_manifest_is_asked_for(env, capsys) -> None:

@@ -29,13 +29,16 @@ home = next(others[node]["home"] for node in others if node in " ".join(sys.argv
 os.environ["HOME"], os.environ["PATH"] = home, home + "/bin"
 os.execv({python!r}, [{python!r}, {box!r}, "serve", sys.argv[-1], {tag!r}])
 """
-# A stage loads for `load_s` of box.json. Then it asks for the stage behind it, for `--up-wait` seconds if the
-# command has them, and says when that one is not there. Only then does it listen and speak the stage link, or,
-# as stage 0, answer each question at each effort. So does the engine's program. The one of a chain refuses the
-# options that the program refuses (mac_stage_options). As the program does, it skips what `--out` holds and
-# refuses a file of another program with exit code 5. The text is the same on all boxes: they must run one build.
+# A stage loads for `load_s` of box.json and, if it listens, says when that is over, in the program's words. Then it
+# asks for the stage behind it, for `--up-wait` seconds if the command has them, and says when that one is not there.
+# Only then does it listen and speak the stage link, or, as stage 0, answer each question at each effort. So does the
+# engine's program. The one of a chain refuses the options that the program refuses (mac_stage_options). As the
+# program does, it skips what `--out` holds and refuses a file of another program with exit code 5. The text is the
+# same on all boxes: they must run one build. With `stuck` in box.json it does not end by itself when the next stage
+# is not there: it has given its reason and still frees memory ("said"), or gives it only when it is stopped
+# ("silent").
 STAGE = """#!{python}
-import hashlib, json, os, socket, sys, time
+import hashlib, json, os, signal, socket, sys, time
 sys.path[:0] = {path!r}
 a = sys.argv
 value = lambda flag: a[a.index(flag) + 1]
@@ -48,6 +51,9 @@ if a[0].endswith("ragon-mac-stage"):
         sys.exit(options.OFF_EXIT)
 box = json.load(open(os.path.expanduser("~/box.json")))
 time.sleep(box.get("load_s", 0))
+if "--listen" in a:
+    loaded = "stage {{}}: layers {{}} of 48 loaded in 1.5 s, a row is 2048 bytes"
+    print(loaded.format(value("--stage"), value("--layers")), file=sys.stderr, flush=True)
 if "--peer" in a:
     host, port = value("--peer").rsplit(":", 1)
     until = time.monotonic() + (int(value("--up-wait")) if "--up-wait" in a else 0)
@@ -58,7 +64,14 @@ if "--peer" in a:
         except OSError as error:
             if time.monotonic() >= until:
                 stage = int(value("--stage"))
-                sys.exit(f"stage {{stage}}: stage {{stage + 1}} is not there: {{error}}")
+                why = f"stage {{stage}}: stage {{stage + 1}} is not there: {{error}}"
+                if "stuck" in box:
+                    said = box["stuck"] == "said"
+                    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0 if said else why))
+                    if said:
+                        print(why, file=sys.stderr, flush=True)
+                    time.sleep(120)
+                sys.exit(why)
         time.sleep(0.05)
 if "--listen" in a:
     from types import SimpleNamespace
@@ -188,6 +201,7 @@ def _become(config: dict) -> None:
     process_engine.LINK_PORT, process_engine.DEFAULT_PORT = config["link"], config["front"]
     process_engine.START_WAIT_S = config.get("start_wait_s", process_engine.START_WAIT_S)
     process_engine.NEXT_WAIT_S = config.get("next_wait_s", 1)  # no test waits the product's minutes
+    process_engine.GIVE_UP_S = config.get("give_up_s", process_engine.GIVE_UP_S)
     if config["other"] == "manifest":
         original = fixtures.blob
         fixtures.blob = lambda name: original(name)[::-1]
