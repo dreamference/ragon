@@ -450,6 +450,15 @@ mod tests {
         assert_eq!(held_overlay_name(&record("false", &own), "node-b"), None);
         assert_eq!(held_overlay_name(&record("\"yes\"", &own), "node-b"), None);
         assert_eq!(held_overlay_name(&record("true", &own), "node-c"), None);
+        for n in include_str!("../remote-node/tests/fixtures/extension-numbers.txt").lines() {
+            let text = format!(r#"{{"node_peer":true,"overlay_name":"{own}","future":{n}}}"#);
+            let name = held_overlay_name(&text, "node-b");
+            assert_eq!(
+                name.as_deref(),
+                (n != "1e400").then_some(own.as_str()),
+                "{n}"
+            );
+        }
         assert_eq!(held_overlay_name("", "node-b"), None);
     }
 }

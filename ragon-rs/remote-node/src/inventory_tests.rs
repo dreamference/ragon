@@ -399,6 +399,19 @@ fn a_numeric_dns_name_is_as_true_as_its_f64() {
 }
 
 #[test]
+fn extension_numbers_leave_the_inventory_record_readable() {
+    let s = scratch();
+    for n in include_str!("../tests/fixtures/extension-numbers.txt").lines() {
+        fs::write(
+            s.dirs.record(),
+            format!(r#"{{"dns_name":"remote.example.org","future":{n}}}"#),
+        )
+        .unwrap();
+        assert!(read_record(&s.dirs).is_some(), "{n}");
+    }
+}
+
+#[test]
 fn label_and_relay_name_limits() {
     let l63 = "a".repeat(63);
     assert!(valid_label(&l63));

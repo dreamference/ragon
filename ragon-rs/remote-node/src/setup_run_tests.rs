@@ -205,7 +205,9 @@ fn a_rerun_on_the_same_box_keeps_the_fields_it_does_not_write() {
 fn a_rerun_writes_the_numbers_it_does_not_know_digit_for_digit() {
     let (home, dirs) = scratch("unknown-numbers");
     // Compared as text, not through the parser under test: an `f64` holds none of them.
-    let numbers = ["9007199254740993", "-9007199254740993", "18446744073709551617", "0.12345678901234567890123", "1e400", "1E-400"];
+    let numbers: Vec<_> = include_str!("../tests/fixtures/extension-numbers.txt")
+        .lines()
+        .collect();
     let fields: String = numbers.iter().enumerate().map(|(i, n)| format!(r#", "future_{i}": {n}"#)).collect();
     let text = format!(r#"{{"dns_name": "remote.example.org"{fields}, "nested": {{"ids": [{}]}}}}"#, numbers.join(", "));
     std::fs::create_dir_all(&dirs.state).unwrap();

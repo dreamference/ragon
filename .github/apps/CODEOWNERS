@@ -1818,3 +1818,4 @@
 /ragon-rs/delegate/tests/commands.rs  @dreamference/agent
 /tests/test_admin_picks.py  @dreamference/web
 /tests/test_site_privacy_sent_exceptions.py   @dreamference/docs
+/ragon-rs/remote-node/tests/fixtures/extension-numbers.txt @dreamference/nodes
