@@ -476,11 +476,15 @@ FAILED_UPDATE_JOBS = [
     ("update.rollback", {"nodes": [LOCAL_NODE, MEMBER_NODE]}),
 ]
 # Nothing registers these as secrets, so `AdminJobs.scrub` cannot know them.
-PRIVATE_ERROR = "could not write /home/user/.ragon/key on box-7.internal: pin 4711"
+PRIVATE_ERROR = "could not write /home/user/.ragon/key on box-7.internal: pin QZ-4711"
 
 
-def _failed_job(action: str, inputs: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+def _failed_job(
+    monkeypatch: pytest.MonkeyPatch, action: str, inputs: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Runs one queued job to its failed end; its stored record and the record as it is shown."""
+    monkeypatch.setattr(AdminRunner, "platform_name", classmethod(lambda _cls: "linux"))
+    monkeypatch.setattr(AdminRunner, "airgap_level", classmethod(lambda _cls: "off"))
     job = AdminJobs.create(LOCAL_NODE, action, inputs, {"id": "u1", "username": "ana"})["id"]
     assert AdminRunner.execute_job(job) == 1
     stored = AdminJobs.read(job)
@@ -490,7 +494,7 @@ def _failed_job(action: str, inputs: dict[str, Any]) -> tuple[dict[str, Any], di
 
 def _tells_nothing_private(record: dict[str, Any]) -> None:
     text = json.dumps(record)
-    for part in (PRIVATE_ERROR, "/home/user", "box-7.internal", "4711"):
+    for part in (PRIVATE_ERROR, "/home/user", "box-7.internal", "QZ-4711"):
         assert part not in text
 
 
@@ -523,7 +527,7 @@ def test_a_failed_update_job_keeps_only_whether_it_changed_a_node(
         }
 
     monkeypatch.setitem(AdminRunner.HANDLERS, action, half_done)
-    stored, shown = _failed_job(action, inputs)
+    stored, shown = _failed_job(monkeypatch, action, inputs)
     assert ran == [action], "the job was refused before its handler ran"
     for record in (stored, shown):
         assert set(record["result"]) == {"ok", "summary", "fields"}
@@ -560,7 +564,7 @@ def test_a_failed_update_job_leaves_out_a_changed_that_is_no_boolean(
         return {"ok": False, "summary": PRIVATE_ERROR, "fields": fields}
 
     monkeypatch.setitem(AdminRunner.HANDLERS, action, malformed)
-    stored, shown = _failed_job(action, inputs)
+    stored, shown = _failed_job(monkeypatch, action, inputs)
     assert ran == [action], "the job was refused before its handler ran"
     for record in (stored, shown):
         assert set(record["result"]) == {"ok", "summary"}
@@ -592,7 +596,7 @@ def test_a_members_error_text_stays_out_of_the_failed_job_of_the_real_handler(
 
     monkeypatch.setattr(AdminUpdatePowerActions, "REMOTE_NODE_CALL", member)
     monkeypatch.setattr(AdminUpdatePowerActions, local, never)
-    stored, shown = _failed_job(action, {"nodes": [other, MEMBER_NODE]})
+    stored, shown = _failed_job(monkeypatch, action, {"nodes": [other, MEMBER_NODE]})
     assert sorted(asked) == [MEMBER_NODE, other]
     for record in (stored, shown):
         assert record["result"]["fields"] == {"changed": True}
