@@ -328,7 +328,8 @@ def _no_real_advisor_machine_folder(tmp_path_factory, monkeypatch):
         report = "service_state: stopped\nsupervisor: stopped\nprobe: no answer\n"
         return subprocess.CompletedProcess([], 3, report, "")
 
-    monkeypatch.setattr(native, "_command", staticmethod(stopped))
+    if native.here():
+        monkeypatch.setattr(native, "_command", staticmethod(stopped))
     missing = Path.home() / "absent-test-node"
     monkeypatch.setattr(native_model_server, "MAC_NODE", missing)
     monkeypatch.setattr(native_model_server, "MAC_HOLD", missing / "advisor-half")
