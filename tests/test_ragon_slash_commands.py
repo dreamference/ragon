@@ -781,3 +781,43 @@ def test_usage_shows_the_tokens_the_model_server_counted(
         if session:
             session.close()
         server.close()
+
+
+def test_importing_this_module_makes_no_request_to_the_model_service(tmp_path: Path) -> None:
+    """Collecting the live slash tests must not probe a model service (bug #4118)."""
+    import http.server
+    import sys
+    import threading
+
+    seen: list[str] = []
+
+    class Recorder(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            seen.append(self.path)
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Recorder)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        repo = Path(__file__).resolve().parent.parent
+        env = dict(
+            os.environ,
+            DREAMFERENCE_VLLM_HOST=f"http://127.0.0.1:{httpd.server_port}",
+            PYTHONPATH=os.pathsep.join([str(repo), str(repo / "tests")]),
+        )
+        done = subprocess.run(
+            [sys.executable, "-c", "import tests.test_ragon_slash_commands"],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    finally:
+        httpd.shutdown()
+    assert done.returncode == 0, done.stderr[-800:]
+    assert seen == []
