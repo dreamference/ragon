@@ -848,7 +848,9 @@ mod tests {
         for part in ["client", "node/bin"] {
             for broken in ["no place", "no state folder", "a torn place"] {
                 let root = tempfile::tempdir().unwrap();
-                let Here { folders, layout, .. } = test_install(root.path());
+                let Here {
+                    folders, layout, ..
+                } = test_install(root.path());
                 keep_both(&layout, State::Stable);
                 match broken {
                     "no state folder" => std::fs::remove_dir_all(&layout.state).unwrap(),
@@ -858,17 +860,28 @@ mod tests {
                 let exe = layout.generation(N1).join(part).join("ragon");
                 let generations = folders.generations.clone();
                 let found = installation_of(&exe, folders, None, None, |_| Ok(()));
-                let why = told_what_to_run(&exe, &generations, found).map(|_| ()).unwrap_err();
+                let why = told_what_to_run(&exe, &generations, found)
+                    .map(|_| ())
+                    .unwrap_err();
                 let said = why.to_string();
                 assert!(
-                    said.contains("run `ragon update` with the installed ragon; nothing was changed"),
+                    said.contains(
+                        "run `ragon update` with the installed ragon; nothing was changed"
+                    ),
                     "{part}, {broken}: {said}"
                 );
-                assert!(why.chain().count() > 1, "{part}, {broken}: the cause is not said");
+                assert!(
+                    why.chain().count() > 1,
+                    "{part}, {broken}: the cause is not said"
+                );
             }
         }
         // Another program's failure stays as it is.
-        let other = told_what_to_run(Path::new("/x/ragon"), Path::new("/kept"), Err(anyhow::anyhow!("torn")));
+        let other = told_what_to_run(
+            Path::new("/x/ragon"),
+            Path::new("/kept"),
+            Err(anyhow::anyhow!("torn")),
+        );
         assert_eq!(format!("{:#}", other.map(|_| ()).unwrap_err()), "torn");
     }
 
