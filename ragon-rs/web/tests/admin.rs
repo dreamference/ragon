@@ -6095,18 +6095,80 @@ async fn the_feedback_route_answers_every_upload_not_only_the_accounts_first_pag
     assert_eq!(json_of(&body)["items"].as_array().unwrap().len(), 11, "{body}");
 }
 
+/// Every page of the feedback list from the first one on: the ids in order, and how many reads of the
+/// accounts service the dearest page took. `between` runs after each page.
+async fn feedback_ids(env: &Env, size: usize, mut between: impl FnMut(usize)) -> (Vec<String>, usize) {
+    let (mut ids, mut dearest, mut token) = (Vec::new(), 0, None::<String>);
+    for page in 0.. {
+        assert!(page < 100, "the cursor does not end");
+        env.accounts_requests.lock().unwrap().clear();
+        let after = token.map(|token| format!("&pageToken={token}")).unwrap_or_default();
+        let (status, body) = send(env, &Spec::get(&format!("v1/nodes/{N1}/feedback?pageSize={size}{after}"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let body = json_of(&body);
+        let items = body["items"].as_array().unwrap();
+        assert!(items.len() <= size && body.get("notice").is_none(), "{body}");
+        ids.extend(items.iter().map(|item| item["id"].as_str().unwrap().to_string()));
+        dearest = dearest.max(env.accounts_requests.lock().unwrap().iter().filter(|line| line.starts_with("GET /ragon/v1/feedback")).count());
+        between(page);
+        token = body["nextPageToken"].as_str().map(str::to_string);
+        if token.is_none() {
+            break;
+        }
+    }
+    (ids, dearest)
+}
+
 #[tokio::test]
-async fn the_feedback_route_says_when_it_stops_at_its_limit() {
-    let env = env("feedback-limit", true, &[]).await;
-    uploads(&env, 1001);
-    let path = format!("v1/nodes/{N1}/feedback?pageSize=200");
-    let (status, body) = send(&env, &Spec::get(&path)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(json_of(&body)["notice"], "Only the newest 1000 uploads are listed here; older ones are kept.", "{body}");
-    uploads(&env, 1000);
-    let (status, body) = send(&env, &Spec::get(&path)).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(json_of(&body).get("notice").is_none(), "{body}");
+async fn the_feedback_cursor_reaches_every_upload_and_each_page_reads_a_bounded_part() {
+    let env = env("feedback-cursor", true, &[]).await;
+    let all: Vec<String> = (0..1003).map(|n| format!("{n:016x}")).collect();
+    uploads(&env, all.len());
+    for size in [200, 50] {
+        let (ids, dearest) = feedback_ids(&env, size, |_| {}).await;
+        assert_eq!(ids, all, "pages of {size}: each upload once, newest first");
+        // The stand-in answers 8 at a time; a page may begin and end inside one of them.
+        assert!(dearest <= size / 8 + 2, "a page of {size} took {dearest} reads");
+    }
+    // A list that ends with a full page offers no empty one.
+    uploads(&env, 100);
+    assert_eq!(feedback_ids(&env, 50, |_| {}).await.0, all[..100]);
+}
+
+/// Uploads that come while an administrator turns the pages move the older ones down.
+#[tokio::test]
+async fn an_upload_between_two_feedback_pages_repeats_and_hides_none() {
+    let env = env("feedback-moves", true, &[]).await;
+    uploads(&env, 60);
+    let before: Vec<String> = (0..60).map(|n| format!("{n:016x}")).collect();
+    let (ids, _) = feedback_ids(&env, 20, |page| {
+        let mut users = env.users.lock().unwrap();
+        let kept = users.get_mut(ANA).unwrap()["feedback"].as_array_mut().unwrap();
+        for n in 0..11 {
+            kept.insert(0, json!({ "id": format!("new-{page}-{n}"), "username": "cy", "text": "later" }));
+        }
+    })
+    .await;
+    assert_eq!(ids, before);
+}
+
+#[tokio::test]
+async fn a_feedback_cursor_that_is_not_this_lists_is_refused_and_reads_nothing() {
+    let env = env("feedback-token", true, &[]).await;
+    uploads(&env, 30);
+    let path = |query: &str| format!("v1/nodes/{N1}/feedback?{query}");
+    let first = json_of(&send(&env, &Spec::get(&path("pageSize=10"))).await.1);
+    let token = first["nextPageToken"].as_str().unwrap().to_string();
+    let forged = format!("20{}", token.strip_prefix("10").unwrap());
+    env.accounts_requests.lock().unwrap().clear();
+    for query in [format!("pageSize=10&pageToken={forged}"), format!("pageSize=20&pageToken={token}"), "pageSize=10&pageToken=10.x".into(), "pageSize=0".into(), "pageSize=201".into(), "pageSize=%2B5".into()] {
+        let (status, body) = send(&env, &Spec::get(&path(&query))).await;
+        assert_eq!((status, json_of(&body)["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_page_token")), "{query}: {body}");
+    }
+    assert!(!env.accounts_requests.lock().unwrap().iter().any(|line| line.contains("/ragon/v1/feedback")));
+    // The upload the page follows was removed since: no place in the list is certain.
+    env.users.lock().unwrap().get_mut(ANA).unwrap()["feedback"].as_array_mut().unwrap().remove(9);
+    assert_eq!(send(&env, &Spec::get(&path(&format!("pageSize=10&pageToken={token}")))).await.0, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
