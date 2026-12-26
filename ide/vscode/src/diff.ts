@@ -676,6 +676,8 @@ export class DiffDocuments implements vscode.Disposable {
   private readonly contents = new Map<string, VirtualDocument>();
   private readonly opened = new Map<DiffSession, Map<string, [VirtualDocument, VirtualDocument]>>();
   readonly sessions = new Set<DiffSession>();
+  /** What the editor was last told: no diff has an Accept. */
+  private offered = "[[],false]";
   private readonly registrations: vscode.Disposable[];
 
   constructor(private readonly locale: () => string | undefined = () => vscode.env?.language) {
@@ -746,7 +748,19 @@ export class DiffDocuments implements vscode.Disposable {
   /** The one item the given diff, or the active tab, proposes; null when it is none, several or out of date. */
   shown(uri?: unknown): ShownProposal | null {
     const given = uri instanceof vscode.Uri && uri.scheme === PROPOSED_SCHEME ? [uri] : null;
-    const uris = given ?? tabSides(vscode.window.tabGroups.activeTabGroup.activeTab);
+    const shown = this.proposalIn(given ?? tabSides(vscode.window.tabGroups.activeTabGroup.activeTab));
+    if (!shown || this.current(shown)) return shown;
+    this.update(shown.session, shown.turn);
+    return null;
+  }
+
+  /** The one item these sides propose, or null; an open diff that is out of date is left as it is. */
+  shownIn(uris: readonly vscode.Uri[]): ShownProposal | null {
+    const shown = this.proposalIn(uris);
+    return shown && this.current(shown) ? shown : null;
+  }
+
+  private proposalIn(uris: readonly vscode.Uri[]): ShownProposal | null {
     const sides = uris.map((side) => this.contents.get(side.toString()));
     const owner = sides[0]?.owner;
     if (!owner) return null;
@@ -757,10 +771,7 @@ export class DiffDocuments implements vscode.Disposable {
       if (!side || !entry || side.owner?.session !== session || side.owner.turn !== turn || side.owner.item !== item) return null;
       files.push((JSON.parse(entry[0]) as [string, string, string])[2]);
     }
-    const shown = { session, turn, item, files, sides: sides as VirtualDocument[], texts: sides.map((side) => side!.text) };
-    if (this.current(shown)) return shown;
-    this.update(session, turn);
-    return null;
+    return { session, turn, item, files, sides: sides as VirtualDocument[], texts: sides.map((side) => side!.text) };
   }
 
   /** Whether the diff still shows what applying the change to the files on disk would give. */
@@ -777,6 +788,24 @@ export class DiffDocuments implements vscode.Disposable {
     for (const [session, entries] of this.opened) {
       for (const turn of new Set([...entries.keys()].map((key) => JSON.parse(key)[0] as string))) this.update(session, turn);
     }
+  }
+
+  /** Tells the editor which open diffs have an Accept that the waiting request takes. */
+  offerAccept(): void {
+    const waiting = [...this.sessions].some((session) => session.approvals?.waiting);
+    const offers = (tab: vscode.Tab | undefined): boolean => {
+      const shown = waiting ? this.shownIn(tabSides(tab)) : null;
+      return shown?.session.approvals?.offersAccept(shown) ?? false;
+    };
+    // A diff of several files has no address to name it by: its Accept follows the active tab.
+    const diffs = vscode.window.tabGroups.all.flatMap((group) => group.tabs)
+      .filter((tab) => tabSides(tab).length === 1 && offers(tab)).map((tab) => tabSides(tab)[0].toString());
+    const active = offers(vscode.window.tabGroups.activeTabGroup.activeTab);
+    const now = JSON.stringify([diffs, active]);
+    if (now === this.offered) return;
+    this.offered = now;
+    void vscode.commands.executeCommand("setContext", "ragon.acceptableDiffs", diffs);
+    void vscode.commands.executeCommand("setContext", "ragon.activeDiffAcceptable", active);
   }
 
   /** Closes the diffs of an answered item, but no diff that also shows another change. */

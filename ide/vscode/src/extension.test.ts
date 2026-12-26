@@ -84,11 +84,15 @@ test("the manifest declares the view and the command that activation registers",
   expect(manifest.contributes.menus.commandPalette).toEqual([
     { command: OPEN_DIFF_COMMAND, when: "ragon.nativeDiffs" },
     { command: UNDO_TURN_COMMAND, when: "ragon.nativeDiffs" },
-    { command: ACCEPT_DIFF_COMMAND, when: "ragon.nativeDiffs && ragon.approvalPending" },
+    { command: ACCEPT_DIFF_COMMAND, when: "ragon.nativeDiffs && ragon.activeDiffAcceptable" },
     { command: DECLINE_DIFF_COMMAND, when: "ragon.nativeDiffs && ragon.approvalPending" },
   ]);
   expect(manifest.contributes.menus["editor/title"].map((c: { command: string }) => c.command)).toEqual([
     ACCEPT_DIFF_COMMAND, DECLINE_DIFF_COMMAND,
+  ]);
+  expect(manifest.contributes.menus["editor/title"].map((c: { when: string }) => c.when)).toEqual([
+    "resource in ragon.acceptableDiffs || ragon.activeDiffAcceptable && resourceScheme == multi-diff-editor",
+    "ragon.approvalPending && resourceScheme =~ /^(ragon-proposed|multi-diff-editor)$/",
   ]);
 });
 
@@ -929,6 +933,9 @@ describe("native IDE diffs and undo", () => {
     const answers = (child: { written: Record<string, unknown>[] }) => child.written.filter((frame) => !("method" in frame));
     const run = (id: string, ...args: unknown[]) => registered.commands.get(id)!(...args);
     const pendingKey = () => registered.executions.filter(({ id, args }) => id === "setContext" && args[0] === "ragon.approvalPending").at(-1)?.args[1];
+    const contextKey = (key: string) => registered.executions.filter(({ id, args }) => id === "setContext" && args[0] === key).at(-1)?.args[1];
+    /** What the title bar's and the palette's `when` clauses read: the diffs with an Accept, and whether the active one has it. */
+    const offered = () => [contextKey("ragon.acceptableDiffs") ?? [], contextKey("ragon.activeDiffAcceptable") ?? false];
     const local = (fixture: { root: string }, name: string, text = "before\n") => {
       const file = path.join(fixture.root, name);
       fs.writeFileSync(file, text);
@@ -973,6 +980,82 @@ describe("native IDE diffs and undo", () => {
         await reply(fixture, "decline");
         expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
       }));
+
+    test.each([
+      ["no list", {}, ["accept", "acceptForSession"]],
+      ["a list that is null", { availableDecisions: null }, ["accept", "acceptForSession"]],
+      ["each answer", { availableDecisions: ["accept", "acceptForSession", "decline", "cancel"] }, ["accept", "acceptForSession"]],
+      ["accept once", { availableDecisions: ["accept", "decline"] }, ["accept"]],
+      ["only the wider answer", { availableDecisions: ["acceptForSession", "decline"] }, ["acceptForSession"]],
+      ["only refusals", { availableDecisions: ["decline", "cancel"] }, []],
+      ["an empty list", { availableDecisions: [] }, []],
+      ["a list that is no list", { availableDecisions: "accept" }, []],
+      ["an unknown word beside accept", { availableDecisions: ["accept", "acceptForever"] }, []],
+      ["a number beside accept", { availableDecisions: ["accept", 5] }, []],
+      ["null beside accept", { availableDecisions: ["accept", null] }, []],
+      ["a list beside accept", { availableDecisions: ["accept", ["accept"]] }, []],
+      ["an object beside accept", { availableDecisions: ["accept", { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["ls"] } }] }, []],
+    ])("the answers a request offers: %s", (_name, extra, taken) => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      local(fixture, "other.txt");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      const sent = () => answers(fixture.child).map(({ result }) => (result as { decision: string }).decision);
+      let written = 0;
+      const newly = () => { const all = sent(); const added = all.slice(written); written = all.length; return added; };
+      // The panel's own card, each approving answer and one no request takes.
+      for (const decision of ["accept", "acceptForSession", "approved"]) {
+        ask(fixture, 7, extra);
+        if (taken.includes(decision)) await reply(fixture, decision);
+        else await expect(reply(fixture, decision), decision).rejects.toThrow(STRINGS.approvalNotOffered);
+        expect(newly(), decision).toEqual(taken.includes(decision) ? [decision] : []);
+      }
+      const once = taken.includes("accept");
+      // The button above the diff names the diff; the command from the palette takes the active tab.
+      for (const byAddress of [true, false]) {
+        ask(fixture, 7, extra);
+        await run(OPEN_DIFF_COMMAND);
+        const right = registered.tabs.at(-1)!.input.modified!;
+        expect(offered()).toEqual(once ? [[right.toString()], true] : [[], false]);
+        registered.warnings.length = 0;
+        await run(ACCEPT_DIFF_COMMAND, ...(byAddress ? [right] : []));
+        expect(registered.warnings).toEqual(once ? [] : [STRINGS.approvalNotOffered]);
+        expect(newly()).toEqual(once ? ["accept"] : []);
+        if (!once) {
+          await run(DECLINE_DIFF_COMMAND, ...(byAddress ? [right] : []));
+          expect(newly()).toEqual(["decline"]);
+        }
+        expect(offered()).toEqual([[], false]);
+      }
+      // All files of the change in one tab.
+      fixture.item([update("file.txt"), update("other.txt")], false);
+      ask(fixture, 7, extra);
+      await run(OPEN_DIFF_COMMAND);
+      expect(registered.tabs.at(-1)!.input.textDiffs).toHaveLength(2);
+      expect(offered()).toEqual([[], once]);
+      await run(ACCEPT_DIFF_COMMAND);
+      expect(newly()).toEqual(once ? ["accept"] : []);
+    }));
+
+    test("the title bar's Accept follows the tab that is open and the request that waits", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      await run(OPEN_DIFF_COMMAND);
+      const right = registered.tabs[0].input.modified!.toString();
+      expect(offered()).toEqual([[], false]);
+      ask(fixture, 7, { availableDecisions: ["decline"] });
+      expect(pendingKey()).toBe(true);
+      expect(offered()).toEqual([[], false]);
+      // The request is sent again with another list.
+      ask(fixture, 7, { availableDecisions: ["accept", "decline"] });
+      expect(offered()).toEqual([[right], true]);
+      registered.tabs.push({ isDirty: false, input: { uri: Uri.file("/elsewhere.txt") } });
+      registered.tabsChanged.fire();
+      expect(offered()).toEqual([[right], false]);
+      ask(fixture, 8);
+      expect(offered()).toEqual([[], false]);
+    }));
 
     test("the panel's Accept passes once the file is saved, and for unsaved edits elsewhere", () => surface(async (fixture) => {
       local(fixture, "file.txt");

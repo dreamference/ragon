@@ -15,10 +15,16 @@ const MAX_COMPARE = 5 * 1024 * 1024;
 
 type RequestId = string | number;
 
+/** The answers a file change takes (`FileChangeApprovalDecision`): the two that allow something, and the refusals. */
+const APPROVING = ["accept", "acceptForSession"];
+const REFUSING = ["decline", "cancel"];
+
 interface Pending {
   id: RequestId;
   item: string;
   grantRoot: string | null;
+  /** The approving answers the request takes. */
+  offered: readonly string[];
 }
 
 interface Change {
@@ -29,6 +35,16 @@ interface Change {
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown> : null;
+}
+
+/**
+ * The approving answers a request offers by its own list. A request without a list is an older server's,
+ * which takes each. A list with a member that is not known offers none: what it means is not known either.
+ */
+function offeredBy(list: unknown): readonly string[] {
+  if (list === undefined || list === null) return APPROVING;
+  if (!Array.isArray(list) || !list.every((answer) => [...APPROVING, ...REFUSING].includes(answer))) return [];
+  return APPROVING.filter((answer) => list.includes(answer));
 }
 
 /** One item of one turn of one thread, the way `DiffSession` names a turn. */
@@ -116,6 +132,7 @@ export class ApprovalSession {
         id: frame.id,
         item: itemKey(turn, params.itemId),
         grantRoot: typeof params.grantRoot === "string" ? params.grantRoot : null,
+        offered: offeredBy(params.availableDecisions),
       });
       this.changed();
       return;
@@ -139,17 +156,16 @@ export class ApprovalSession {
     this.items.delete(key);
     this.items.set(key, { turn, changes });
     if (this.items.size > MAX_ITEMS) this.items.delete(this.items.keys().next().value!);
+    if (this.waiting) this.changed();
     if (done && item?.status === "completed" && changes) void this.warnLanded(key);
   }
 
-  /** Refuses the panel's Accept while a file it changes has unsaved edits. Every other frame passes. */
+  /** Refuses the panel's Accept while a file it changes has unsaved edits, or when the request does not take it. */
   checkPanel(message: unknown): void {
     const request = this.answered(message);
     if (!request) return;
-    // Only the two decisions that let nothing through are free; a decision not known here is guarded.
     const decision = record((message as Record<string, unknown>).result)?.decision;
-    if (decision === "decline" || decision === "cancel") return;
-    const blocked = this.dirtyBlock(request.item);
+    const blocked = this.refusal(request, decision);
     if (blocked) throw new Error(blocked);
   }
 
@@ -158,17 +174,44 @@ export class ApprovalSession {
     if (this.answered(message)) this.settle(JSON.stringify((message as Record<string, unknown>).id));
   }
 
-  /** Sends the answer given in the title bar of `shown`; returns why it was not sent, or null. */
-  async answerShown(shown: ShownProposal, decision: "accept" | "decline"): Promise<string | null> {
+  /**
+   * Why this answer may not be given now, or null: the one decision, asked by the panel's answer, by the
+   * diff's title bar before it offers Accept, and again when an answer is sent. Refusing is always possible;
+   * a decision not known here is guarded.
+   */
+  private refusal(request: Pending, decision: unknown): string | null {
+    if (REFUSING.includes(decision as string)) return null;
+    return this.dirtyBlock(request.item) ?? this.notTaken(request, decision);
+  }
+
+  /** Why the request does not take this approving answer, whatever is open in the editor; null when it does. */
+  private notTaken(request: Pending, decision: unknown): string | null {
+    return request.offered.includes(decision as string) ? null : this.documents.strings.approvalNotOffered;
+  }
+
+  /** The one request the given diff can answer. */
+  private requestOf(shown: ShownProposal): Pending | null {
     const item = itemKey(shown.turn, shown.item);
     const requests = [...this.pending.values()].filter((request) => request.item === item);
-    if (requests.length !== 1) return this.documents.strings.approvalGone;
-    const [request] = requests;
+    return requests.length === 1 ? requests[0] : null;
+  }
+
+  /** Whether the title bar of `shown` offers Accept. Unsaved edits do not hide it: pressing it names the file to save. */
+  offersAccept(shown: ShownProposal): boolean {
+    const request = this.requestOf(shown);
+    return request !== null && this.notTaken(request, "accept") === null;
+  }
+
+  /** Sends the answer given in the title bar of `shown`; returns why it was not sent, or null. */
+  async answerShown(shown: ShownProposal, decision: "accept" | "decline"): Promise<string | null> {
+    const request = this.requestOf(shown);
+    if (!request) return this.documents.strings.approvalGone;
+    const { item } = request;
     if (decision === "accept") {
       const seen = new Set(shown.files.map(canonicalFile));
       const unseen = (this.items.get(item)?.changes ?? []).map(({ source }) => source)
         .filter((file) => !seen.has(canonicalFile(file)));
-      const blocked = this.dirtyBlock(item);
+      const blocked = this.refusal(request, decision);
       if (blocked) return blocked;
       // One answer covers the whole request, also what this diff does not show.
       if (unseen.length || request.grantRoot !== null) {
@@ -183,7 +226,7 @@ export class ApprovalSession {
         if (this.pending.get(JSON.stringify(request.id)) !== request || !this.documents.current(shown)) {
           return this.documents.strings.approvalGone;
         }
-        const now = this.dirtyBlock(item);
+        const now = this.refusal(request, decision);
         if (now) return now;
       }
     }
@@ -271,6 +314,11 @@ export function registerApprovals(documents: DiffDocuments): vscode.Disposable[]
   return [
     vscode.commands.registerCommand(ACCEPT_DIFF_COMMAND, (uri?: unknown) => answer("accept", uri)),
     vscode.commands.registerCommand(DECLINE_DIFF_COMMAND, (uri?: unknown) => answer("decline", uri)),
-    vscode.workspace.onDidSaveTextDocument(() => documents.refresh()),
+    vscode.workspace.onDidSaveTextDocument(() => {
+      documents.refresh();
+      documents.offerAccept();
+    }),
+    vscode.window.tabGroups.onDidChangeTabs(() => documents.offerAccept()),
+    vscode.window.tabGroups.onDidChangeTabGroups(() => documents.offerAccept()),
   ];
 }

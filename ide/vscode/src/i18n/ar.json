@@ -40,6 +40,7 @@
   "nativeUndoAutoSave": "الحفظ التلقائي مفعّل",
   "approvalDirty": "احفظ {file} أو تراجع عن تعديلاته أولًا",
   "approvalGone": "لا يوجد في هذه المقارنة تغيير بانتظار رد، أو لم يعد التغيير كما هو معروض. أجب في لوحة Ragon.",
+  "approvalNotOffered": "لا يتيح هذا الطلب هذا الرد، لذا لا يمكن إرساله هنا.",
   "approvalWhole": "قبول الطلب كاملًا؟",
   "approvalAccept": "قبول",
   "approvalDecline": "رفض",

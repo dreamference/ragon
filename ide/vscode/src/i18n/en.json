@@ -40,6 +40,7 @@
   "nativeUndoAutoSave": "Auto Save is on",
   "approvalDirty": "Save or revert {file} first",
   "approvalGone": "This diff has no change waiting for an answer, or the change is no longer as shown. Answer in the Ragon panel.",
+  "approvalNotOffered": "This request does not offer this answer, so it cannot be given here.",
   "approvalWhole": "Accept the whole request?",
   "approvalAccept": "Accept",
   "approvalDecline": "Decline",

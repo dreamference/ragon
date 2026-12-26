@@ -70,10 +70,11 @@ const PREFS_KEY = "ragon.prefs";
 const activeSessions = new Set<vscode.Disposable>();
 const waitingSessions = new Set<ApprovalSession>();
 
-/** Shows the diff title bar's Accept and Decline only while a file change waits for an answer. */
-function approvalsWaiting(): void {
+/** Shows the diff title bar's Decline while a file change waits for an answer, and Accept where the request takes it. */
+function approvalsWaiting(documents: DiffDocuments): void {
   void vscode.commands.executeCommand(
     "setContext", "ragon.approvalPending", [...waitingSessions].some((session) => session.waiting));
+  documents.offerAccept();
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -176,7 +177,7 @@ function attachSurface(
   // The guard for unsaved edits holds also where no native diff can be shown.
   const approvals = documents
     ? new ApprovalSession((thread) => filter.placeOf(thread), (answer) => server.send(answer), documents, () => {
-        approvalsWaiting();
+        approvalsWaiting(documents);
       })
     : null;
   if (approvals) waitingSessions.add(approvals);

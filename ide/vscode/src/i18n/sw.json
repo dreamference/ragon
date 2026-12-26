@@ -40,6 +40,7 @@
   "nativeUndoAutoSave": "Hifadhi Kiotomatiki imewashwa",
   "approvalDirty": "Kwanza hifadhi {file} au tendua mabadiliko yake",
   "approvalGone": "Diff hii haina badiliko linalosubiri jibu, au badiliko haliko tena kama linavyoonyeshwa. Jibu kwenye paneli ya Ragon.",
+  "approvalNotOffered": "Ombi hili halitoi chaguo la jibu hili, kwa hivyo haliwezi kutolewa hapa.",
   "approvalWhole": "Ungependa kukubali ombi lote?",
   "approvalAccept": "Kubali",
   "approvalDecline": "Kataa",

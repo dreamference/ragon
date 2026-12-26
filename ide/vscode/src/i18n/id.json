@@ -40,6 +40,7 @@
   "nativeUndoAutoSave": "Simpan Otomatis aktif",
   "approvalDirty": "Simpan atau kembalikan {file} terlebih dahulu",
   "approvalGone": "Diff ini tidak memiliki perubahan yang menunggu jawaban, atau perubahannya tidak lagi seperti yang ditampilkan. Jawab di panel Ragon.",
+  "approvalNotOffered": "Permintaan ini tidak menawarkan jawaban ini, sehingga tidak dapat diberikan di sini.",
   "approvalWhole": "Terima seluruh permintaan?",
   "approvalAccept": "Terima",
   "approvalDecline": "Tolak",
