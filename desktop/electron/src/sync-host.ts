@@ -28,7 +28,7 @@ import net from "node:net";
 import path from "node:path";
 
 import { askRoot, canonicalRoot } from "./ask";
-import { mayAnswerFrom, noteItems, noteSnapshot, stillSeen, type Newest } from "../../ui/src/approval-scope";
+import { mayAnswerFrom } from "../../ui/src/approval-scope";
 import { codexHome, oldHome, userHome } from "./bridge";
 import type { ServerObserver } from "./server";
 import { parseToml } from "./toml";
@@ -63,8 +63,6 @@ const KEPT = "this thread is kept on this device";
 /** The refusal of an approval that has to be given here (`sync_live::ANSWER_THERE`). */
 const ANSWER_HERE = "this request can only be approved on the device itself";
 
-/** The refusal of an approval of what the request or its item no longer says (`sync_live::CHANGED`). */
-const CHANGED = "this request has changed since it was shown";
 
 /** The largest event posted whole (`sync_live::EVENT_CAP`); a bigger one goes as the stub the hub would keep. */
 export const EVENT_CAP = 256 << 10;
@@ -300,8 +298,6 @@ export class SyncHost {
   private readonly turns = new Map<string, string>();
   /** The server's requests waiting for an answer, by id (as JSON): their method and thread, what they ask, and whether they came whole. */
   private readonly asked = new Map<string, { method: string; thread: string | null; params: Json; whole: boolean }>();
-  /** What the newest message of each item of a running turn says, by thread: what an approval from elsewhere is held to. */
-  private readonly newest = new Map<string, Newest>();
   /** The folder each thread works in, as the server named it. */
   private readonly cwds = new Map<string, string>();
   /** Throwaway threads (a commit message's) and subagents: they stay here. */
@@ -366,7 +362,6 @@ export class SyncHost {
     this.projects = [];
     this.turns.clear();
     this.asked.clear();
-    this.newest.clear();
     this.cwds.clear();
     this.ephemeral.clear();
     this.config = null;
@@ -596,14 +591,6 @@ export class SyncHost {
     if (thread.ephemeral === true || typeof thread.parentThreadId === "string") this.ephemeral.add(id);
   }
 
-  /** Takes note of the items of a thread the server answered with. */
-  private noteThread(result: unknown): void {
-    const thread = isObject(result) && isObject(result.thread) ? result.thread : {};
-    const id = text(thread.id);
-    const items = Array.isArray(thread.turns) ? thread.turns.flatMap((turn) => (isObject(turn) && Array.isArray(turn.items) ? turn.items as unknown[] : [])) : [];
-    if (id && items.length) this.newest.set(id, noteSnapshot(this.newest.get(id) ?? {}, items));
-  }
-
   private excluded(cwd: string): boolean {
     return (this.config?.exclude ?? []).some((folder) => within(cwd, folder));
   }
@@ -632,8 +619,8 @@ export class SyncHost {
       // The stub the hub would keep: a huge command output is not carried to be thrown away there.
       // It names its request and its item, whose earlier news it ends.
       const { method = null, id = undefined, params = null } = isObject(message) ? message : {};
-      const about = isObject(params) ? text(params.itemId) ?? (isObject(params.item) ? text(params.item.id) : null) : null;
-      json = JSON.stringify({ id, method, params: { threadId: thread, ...(about ? { itemId: about } : {}), truncated: json.length } });
+      const [item, turn] = isObject(params) ? [text(params.itemId) ?? (isObject(params.item) ? text(params.item.id) : null), text(params.turnId) ?? (isObject(params.turn) ? text(params.turn.id) : null)] : [null, null];
+      json = JSON.stringify({ id, method, params: { threadId: thread, ...(turn ? { turnId: turn } : {}), ...(item ? { itemId: item } : {}), truncated: json.length } });
       whole = false;
     }
     this.events.push({ thread, message: JSON.parse(json) as unknown, bytes: json.length, whole });
@@ -645,7 +632,6 @@ export class SyncHost {
   private readonly observer: ServerObserver = (message, kind) => {
     if (!isObject(message)) return false;
     if (kind === "response") {
-      this.noteThread(message.result);
       if (typeof message.id === "string" && message.id.startsWith(HOST_ID_PREFIX)) {
         const call = this.calls.get(message.id);
         this.calls.delete(message.id);
@@ -671,7 +657,6 @@ export class SyncHost {
       if (thread) this.publish(thread, message, this.server.whole);
       return false;
     }
-    if (thread) this.newest.set(thread, noteItems(this.newest.get(thread) ?? {}, method, params));
     switch (method) {
       case "thread/started":
         if (isObject(params.thread)) {
@@ -687,15 +672,11 @@ export class SyncHost {
         break;
       }
       case "turn/completed":
-        if (thread) {
-          this.turns.delete(thread);
-          this.newest.delete(thread);
-        }
+        if (thread) this.turns.delete(thread);
         break;
       case "thread/closed":
         if (thread) {
           this.turns.delete(thread);
-          this.newest.delete(thread);
           this.holding.delete(thread);
         }
         break;
@@ -760,9 +741,12 @@ export class SyncHost {
         // older page or hub does not), and a request that takes the answer (`sync_live::may_answer`).
         const shown = command.shown === true && command.seen !== undefined && command.seen !== null;
         if (!mayAnswerFrom(now.params, decision, { whole: now.whole, shown })) return ack(ANSWER_HERE);
-        // It is given for what that page showed: the request and its item have to say the same still.
-        if (decision === "accept" && !stillSeen(now.method, now.params, this.newest.get(about) ?? {}, command.seen)) return ack(CHANGED);
-        await this.server.send({ id: request, result: { decision } });
+        // It is given for what that page showed: the server's own connection holds it to that as it writes.
+        try {
+          await this.server.send({ id: request, result: { decision }, seen: command.seen });
+        } catch (error) {
+          return ack(error instanceof Error ? error.message : String(error));
+        }
         this.asked.delete(key);
         this.told(decision === "accept" ? `Approved from ${by}` : `Declined from ${by}`, about);
         return { id: command.id, ok: true, thread: about };
