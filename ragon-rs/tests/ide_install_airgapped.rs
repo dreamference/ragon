@@ -8,6 +8,10 @@
 //! what it was asked to install. The control run at level `off` proves the listener sees the
 //! request the refused run would have made.
 
+#[cfg(test)]
+#[allow(unused_extern_crates)]
+extern crate ragon_test_home_macros;
+
 #[path = "support/own_main.rs"]
 mod own_main;
 

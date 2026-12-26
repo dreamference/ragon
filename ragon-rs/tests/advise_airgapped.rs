@@ -7,6 +7,10 @@
 //! that counts the connections it is given; a setup that verifies and names it at another address
 //! than the paired node's must receive none.
 
+#[cfg(test)]
+#[allow(unused_extern_crates)]
+extern crate ragon_test_home_macros;
+
 use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};

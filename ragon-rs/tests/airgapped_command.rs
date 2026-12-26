@@ -9,6 +9,10 @@
 //! Tracker #3163 (status text), #3171 (`--cwd`), #3175 (`--sealed-by`), #3180 (`on` and `off`),
 //! #3185 (the status in a session) and #3192 (`default on` and `default off`).
 
+#[cfg(test)]
+#[allow(unused_extern_crates)]
+extern crate ragon_test_home_macros;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
