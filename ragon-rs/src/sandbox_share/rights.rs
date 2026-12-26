@@ -408,6 +408,111 @@ mod tests {
         }
     }
 
+    /// Holds a folder, itself no link, so that it is neither moved nor replaced meanwhile.
+    #[cfg(windows)]
+    fn hold_folder(folder: &Path) -> io::Result<File> {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+
+        // Windows counts the missing delete sharing only on a handle that can read.
+        let held = File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(folder)?;
+        let kind = held.metadata()?.file_attributes();
+        if kind & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != FILE_ATTRIBUTE_DIRECTORY {
+            return Err(io::Error::other("it is not a plain folder"));
+        }
+        Ok(held)
+    }
+
+    /// Makes the empty file `name` in the held folder. A name that is there already, a link too, is an
+    /// error and stays as it is. Windows removes the file with its handle.
+    #[cfg(windows)]
+    fn create_in(folder: &File, name: &str) -> io::Result<File> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+        use windows_sys::Wdk::Storage::FileSystem::{
+            FILE_CREATE, FILE_DELETE_ON_CLOSE, FILE_NON_DIRECTORY_FILE, FILE_OPEN_REPARSE_POINT,
+            FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
+        };
+        use windows_sys::Win32::Foundation::{RtlNtStatusToDosError, UNICODE_STRING};
+        use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_READ_ATTRIBUTES, READ_CONTROL, SYNCHRONIZE};
+        use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+        assert!(!name.is_empty() && !name.contains(['\\', '/', ':']), "one name in the folder");
+        let mut wide: Vec<u16> = name.encode_utf16().collect();
+        let bytes = u16::try_from(wide.len() * 2).map_err(io::Error::other)?;
+        let name = UNICODE_STRING { Length: bytes, MaximumLength: bytes, Buffer: wide.as_mut_ptr() };
+        let attributes = OBJECT_ATTRIBUTES {
+            Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: folder.as_raw_handle() as _,
+            ObjectName: &name,
+            Attributes: 0x40, // OBJ_CASE_INSENSITIVE
+            // None: the file inherits the folder's entries and gets the token's default owner.
+            SecurityDescriptor: std::ptr::null(),
+            SecurityQualityOfService: std::ptr::null(),
+        };
+        let mut handle = 0;
+        // SAFETY: plain data, for which zero is a valid value.
+        let mut done: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+        // SAFETY: the folder is open, and every pointer is valid for the call.
+        let status = unsafe {
+            NtCreateFile(
+                &mut handle,
+                READ_CONTROL | DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                &attributes,
+                &mut done,
+                std::ptr::null(),
+                0,
+                0,
+                FILE_CREATE,
+                FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT | FILE_DELETE_ON_CLOSE,
+                std::ptr::null(),
+                0,
+            )
+        };
+        if status < 0 {
+            // SAFETY: only translates the number.
+            return Err(io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32));
+        }
+        // SAFETY: just opened, and owned by nothing else.
+        Ok(unsafe { File::from_raw_handle(handle as _) })
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_profile_control_makes_only_a_new_file_in_the_held_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, moved, link) = (dir.path().join("folder"), dir.path().join("moved"), dir.path().join("link"));
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("kept"), "text").unwrap();
+        for (link, to) in [(&link, &folder), (&folder.join("junction"), &dir.path().to_path_buf())] {
+            let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(to).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+
+        assert!(hold_folder(&link).is_err(), "a link is no folder to hold");
+        let held = hold_folder(&folder).unwrap();
+        assert!(std::fs::rename(&folder, &moved).is_err(), "a held folder stays in its place");
+        for there in ["kept", "junction"] {
+            let err = create_in(&held, there).expect_err(there);
+            assert_eq!(err.kind(), io::ErrorKind::AlreadyExists, "{there}: {err}");
+        }
+        assert_eq!(std::fs::read_to_string(folder.join("kept")).unwrap(), "text");
+
+        let file = create_in(&held, "new").unwrap();
+        let place = |file: &File| std::path::PathBuf::from(super::super::place(file).unwrap());
+        assert_eq!(place(&file), place(&held).join("new"));
+        assert_eq!(create_in(&held, "new").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        drop(file);
+        assert!(!folder.join("new").exists(), "it goes with its handle");
+    }
+
     #[cfg(windows)]
     #[test]
     #[ignore = "requires an elevated session with a standard local user profile"]
@@ -420,13 +525,16 @@ mod tests {
             .unwrap()
             .get_value("ProfileImagePath")
             .unwrap();
-        let account = rules.account_of(Path::new(&profile)).unwrap();
+        // From here on the held folder counts, not its name.
+        let profile = hold_folder(Path::new(&profile)).unwrap();
+        let place = |file: &File| std::path::PathBuf::from(super::super::place(file).unwrap());
+        let account = rules.account_of(&place(&profile)).unwrap();
         assert_eq!(account, sid);
-        let dir = tempfile::tempdir_in(&profile).unwrap();
-        // Keep the profile's inherited entries and the creating token's default owner.
-        let empty = File::create(dir.path().join("empty")).unwrap();
-        drop(empty);
-        let file = File::open(dir.path().join("empty")).unwrap();
+        // One new empty file, with the profile's inherited entries and the token's default owner.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let name = format!(".ragon-test-{}-{now}", std::process::id());
+        let file = create_in(&profile, &name).unwrap();
+        assert_eq!(place(&file), place(&profile).join(&name));
         rules.check(&file, &account).unwrap();
     }
 

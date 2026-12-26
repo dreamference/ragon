@@ -224,6 +224,10 @@ tokio-rustls = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 zip = { workspace = true }
 
+# A test file made relative to a held folder (src/sandbox_share/rights.rs's tests).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.52", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_System_IO"] }
+
 # `ragon update` end to end on a Linux client against a signed two-version loopback release.
 [[test]]
 name = "update_standin_release"
