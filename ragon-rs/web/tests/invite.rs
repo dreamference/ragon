@@ -252,19 +252,19 @@ async fn a_request_through_a_proxy_needs_the_proxys_word_that_it_came_over_https
     };
     let steps = [("GET", "/invite"), ("GET", "/invite.js"), ("POST", OPEN), ("POST", REDEEM)];
     let refused: [&[&[u8]]; 6] = [&[], &[b"http"], &[b""], &[b"\xff\xfe"], &[b"https, http"], &[b"https", b"\xff"]];
-    for host in [FRONT, HOST] {
+    for (host, tls) in [(FRONT, false), (HOST, false), (FRONT, true), (HOST, true)] {
         for protocol in refused {
             for (method, path) in steps {
-                let (status, headers, said) = node.send_from("127.0.0.1", false, ask(method, path, host, protocol)).await;
+                let (status, headers, said) = node.send_from("127.0.0.1", tls, ask(method, path, host, protocol)).await;
                 assert_eq!((status, headers.get(header::LOCATION)), (StatusCode::FORBIDDEN, None), "{host} {path} {protocol:?}: {said}");
             }
         }
     }
     assert!(node.asked().is_empty(), "the accounts service got a secret that may have crossed the network in the clear");
-    for host in [FRONT, HOST] {
+    for (host, tls) in [(FRONT, false), (HOST, false), (FRONT, true), (HOST, true)] {
         for (method, path) in steps {
             let secure: [&[u8]; 1] = [b"https"];
-            let (status, _, said) = node.send_from("127.0.0.1", false, ask(method, path, host, &secure)).await;
+            let (status, _, said) = node.send_from("127.0.0.1", tls, ask(method, path, host, &secure)).await;
             assert_eq!(status, StatusCode::OK, "{host} {path}: {said}");
         }
     }
