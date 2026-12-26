@@ -3175,6 +3175,7 @@ class AdminRunner:
         latest_held = (
             latest.name if latest is not None and SET_NAME.fullmatch(latest.name) else None
         )
+        warning = ForgeBackup.destination_warning()[0] if role == ROLE_RECORD else None
         raw = ForgeBackup.status()
         if not isinstance(raw, Mapping):
             return {
@@ -3185,6 +3186,8 @@ class AdminRunner:
                 "sentTo": [],
                 "errorCode": None,
                 "latestHeld": latest_held,
+                "destinationWarning": warning,
+                "savedToFolder": False,
             }
         ok = raw.get("ok") if isinstance(raw.get("ok"), bool) else None
         raw_at = raw.get("at")
@@ -3226,6 +3229,8 @@ class AdminRunner:
             "sentTo": sent_to,
             "errorCode": error_code,
             "latestHeld": latest_held,
+            "destinationWarning": warning,
+            "savedToFolder": raw.get("saved_to_folder") is True,
         }
 
     @classmethod
