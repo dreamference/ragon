@@ -214,10 +214,10 @@ describe.runIf(process.platform === "win32")("the time limit of a call to a real
     expect(await gone(pid)).toBe(true);
   }, 40_000);
 
-  /** A `.cmd` that starts `script` with node, leaves it running with its output, and ends with 0. */
-  const leaving = (script: string) => {
+  /** A `.cmd` that starts `started`, leaves it running with its output, and ends with 0. */
+  const leaving = (started: string) => {
     const ragon = path.join(dir, "leaves.cmd");
-    fs.writeFileSync(ragon, `@start "" /b "${process.execPath}" "${script}"\r\n@exit /b 0\r\n`);
+    fs.writeFileSync(ragon, `@start "" /b ${started}\r\n@exit /b 0\r\n`);
     return command(ragon, []);
   };
   const timed = (run: ReturnType<typeof command>, timeout: number) =>
@@ -230,7 +230,7 @@ describe.runIf(process.platform === "win32")("the time limit of a call to a real
     // Not the launcher's: it must outlive the deadline.
     const other = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
     try {
-      expect(await within(40_000, timed(leaving(hang.replace(/\.cmd$/, ".js")), 5000))).toBe("error");
+      expect(await within(40_000, timed(leaving(`"${process.execPath}" "${hang.replace(/\.cmd$/, ".js")}"`), 5000))).toBe("error");
       const pid = childPid();
       expect(pid).toBeGreaterThan(0);
       expect(await gone(pid)).toBe(true);
@@ -242,12 +242,12 @@ describe.runIf(process.platform === "win32")("the time limit of a call to a real
 
   it("leaves no grandchild where the program between has ended too", async () => {
     const hang = hanging().replace(/\.cmd$/, ".js");
-    const between = path.join(dir, "between.js");
-    // Ends long after the shell did, and long before the limit.
-    fs.writeFileSync(between, `require("child_process").spawn(process.execPath, [${JSON.stringify(hang)}], { stdio: "inherit" }).unref(); setTimeout(() => process.exit(0), 12000);\n`);
-    expect(await within(60_000, timed(leaving(between), 20_000))).toBe("error");
+    const between = path.join(dir, "between.cmd");
+    // cmd.exe, as a program started by Node ends with it. It lives about 10 s: long after the shell, and well within the limit.
+    fs.writeFileSync(between, `@start "" /b "${process.execPath}" "${hang}"\r\n@ping -n 11 127.0.0.1 >nul\r\n@exit\r\n`);
+    expect(await within(50_000, timed(leaving(`cmd.exe /d /c "${between}"`), 16_000))).toBe("error");
     const pid = childPid();
     expect(pid).toBeGreaterThan(0);
     expect(await gone(pid)).toBe(true);
-  }, 80_000);
+  }, 70_000);
 });
