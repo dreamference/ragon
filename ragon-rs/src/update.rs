@@ -1933,6 +1933,16 @@ fn place_plugin_mirror(staged: Option<(PathBuf, PathBuf)>) {
 
 /// Installs the staged desktop app, if any, records its release, and removes the work folder.
 fn finish_app(staged: Option<(PathBuf, PathBuf, AppRecord)>, work: &Path, tag: &str) -> anyhow::Result<()> {
+    finish_app_with(staged, work, tag, root())
+}
+
+/// [`finish_app`] with root's user id when the update has root's rights.
+fn finish_app_with(
+    staged: Option<(PathBuf, PathBuf, AppRecord)>,
+    work: &Path,
+    tag: &str,
+    _root: Option<u32>,
+) -> anyhow::Result<()> {
     let Some((staged, record_file, record)) = staged else {
         let _ = std::fs::remove_dir_all(work);
         return Ok(());
@@ -3077,7 +3087,34 @@ mod tests {
         mode(&file, 0o644);
         mode(&folder, 0o777);
         assert_eq!(place(Some(me)), None, "everybody can put another record there");
+        mode(&folder, 0o1777);
+        assert_eq!(place(Some(me)), None, "everybody can put a record there when it is gone");
         mode(&folder, 0o755);
+        let through = folder.join("through");
+        std::os::unix::fs::symlink(&folder, &through).unwrap();
+        let seen = installed_app_with(&through.join("bin"), Some(me));
+        assert_eq!(seen.map(|(_, record)| record.path), None, "a link leads to the record");
+        std::fs::remove_file(&through).unwrap();
+
+        // The download takes minutes: the record is judged again before the app is replaced.
+        let setup = folder.join("work").join("setup");
+        let staged = |setup_does: &str| {
+            std::fs::create_dir_all(folder.join("work")).unwrap();
+            std::os::unix::fs::symlink(setup_does, &setup).unwrap();
+            let (file, record) = installed_app_with(&bin, None).unwrap();
+            Some((setup.clone(), file, record))
+        };
+        let finish = |staged| finish_app_with(staged, &folder.join("work"), "v0.9.12", Some(me));
+        let written = || parse_app_record(&std::fs::read_to_string(&file).unwrap()).unwrap().version;
+        let ready = staged("/usr/bin/false");
+        mode(&file, 0o666);
+        let why = finish(ready).expect_err("everybody can write the record now").to_string();
+        assert!(why.contains(APP_RECORD), "not what the setup said, which was not run: {why}");
+        assert!(!folder.join("work").exists());
+        assert_eq!(written(), "v0.9.10");
+        mode(&file, 0o644);
+        finish(staged("/usr/bin/true")).unwrap();
+        assert_eq!(written(), "v0.9.12");
 
         // A record that does not count is not removed either, and a link is not followed.
         record(&folder.join("gone"));
