@@ -392,7 +392,7 @@ class Hold:
             stage, word = found
             if word is None or stage in self.back:
                 raise EndError(f"stage {stage}: its call has ended")
-            if word.get("state") == missing.get(stage):
+            if stage in missing and word.get("state") == missing[stage]:
                 last = word
                 del missing[stage]
             elif word.get("state") == "ended":
