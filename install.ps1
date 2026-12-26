@@ -1308,30 +1308,46 @@ function Remove-NodeWatchdog($Paths, $Tools, $Hooks, [bool]$RemoveData) {
     return $Found
 }
 
-# A path with its links and junctions followed, with / between its parts.
-function Get-NodeRealPath([string]$Path) {
+# The real place of a path: its links and junctions followed, with / between its parts. An error when a part of
+# it cannot be read or the links do not end: the path itself is no answer, it may lead anywhere. -MayBeMissing,
+# for a path that need not exist: a part that is not there leads nowhere else.
+function Get-NodeRealPath([string]$Path, [switch]$MayBeMissing) {
     $Text = $Path -replace '^\\\\\?\\', ''
+    $Unknown = "the real place of $Path cannot be read"
     for ($Hop = 0; $Hop -lt 16; $Hop++) {
         $At = $Text
         $Rest = ""
         $Next = $null
         while ($At) {
-            $Item = Get-Item -Force -LiteralPath $At -ErrorAction SilentlyContinue
+            $Item = $null
+            try { $Item = Get-Item -Force -LiteralPath $At -ErrorAction Stop } catch {
+                $Missing = $_.Exception -is [Management.Automation.ItemNotFoundException] -or $_.Exception -is [Management.Automation.DriveNotFoundException]
+                if (-not ($Missing -and $MayBeMissing)) { throw "${Unknown}: $($_.Exception.Message)" }
+            }
             $Target = if ($Item -and ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { @($Item.Target)[0] }
+            # A folder where another volume is mounted: the volume's drive, or a place of its own without one.
+            if ("$Target" -match '^(?:\\\\\?\\)?Volume(\{[0-9a-fA-F-]+\})') {
+                $Id = $Matches[1]
+                try { $Drive = @(Get-CimInstance Win32_Volume -ErrorAction Stop | Where-Object { "$($_.DeviceID)".Contains($Id) })[0].DriveLetter }
+                catch { throw "${Unknown}: $($_.Exception.Message)" }
+                $Target = if ($Drive) { "$Drive\" }
+            }
             $Parent = Split-Path -Parent $At
             if ($Target) {
                 if (-not [IO.Path]::IsPathRooted($Target)) { $Target = Join-Path $Parent $Target }
-                $Next = ($Target -replace '^\\\\\?\\', '') + $Rest
+                $Next = $Target -replace '^\\\\\?\\', ''
+                if ($Rest) { $Next = $Next.TrimEnd([char[]]"\/") + $Rest }
                 break
             }
-            if (-not $Parent) { break }
+            # Above a drive or a share there is nothing to look at.
+            if (-not $Parent -or $At -eq [IO.Path]::GetPathRoot($At)) { break }
             $Rest = [IO.Path]::DirectorySeparatorChar + (Split-Path -Leaf $At) + $Rest
             $At = $Parent
         }
-        if (-not $Next) { break }
+        if (-not $Next) { return $Text.Replace("\", "/").TrimEnd("/") }
         $Text = $Next
     }
-    return $Text.Replace("\", "/").TrimEnd("/")
+    throw "${Unknown}: its links do not end"
 }
 
 function Test-NodeUnder([string]$Real, [string]$Root) { return $Real.StartsWith("$Root/", [StringComparison]::OrdinalIgnoreCase) }
@@ -1366,16 +1382,22 @@ function Test-NodeWebRecord($Record, [string]$Started, $Hooks) {
     return $null
 }
 
-# Removes the record that was looked at, not one that a server has written since.
+# Removes the record that was looked at, not one that a server has written since. An error when such a one was
+# moved aside and cannot be put back: it is kept, and named.
 function Remove-NodeWebRecord($Record) {
     $Same = { param($File) $Now = Get-NodeWebRecord $File; $Now -and $Now.Text -ceq $Record.Text -and $Now.Written -eq $Record.Written }
     if (-not (& $Same $Record.File)) { return }
     # Taken away first: what is looked at then is what is removed.
     $Taken = "$($Record.File).$([Guid]::NewGuid().ToString('N'))"
     try { [IO.File]::Move($Record.File, $Taken) } catch { return }
+    if (& $Same $Taken) { Remove-Item -LiteralPath $Taken -Force -ErrorAction SilentlyContinue; return }
     # Move never replaces a file that is there.
-    if (-not (& $Same $Taken)) { try { [IO.File]::Move($Taken, $Record.File); return } catch { } }
-    Remove-Item -LiteralPath $Taken -Force -ErrorAction SilentlyContinue
+    try { [IO.File]::Move($Taken, $Record.File) } catch {
+        if (Test-Path -LiteralPath $Record.File -PathType Leaf) {
+            throw "two other web servers of this account wrote $($Record.File) meanwhile. The later one's is there; the earlier one's is kept as $Taken. Look with ``ragon web status``, and delete $Taken when only one runs."
+        }
+        throw "another web server of this account wrote $($Record.File) meanwhile, and that file could not be put back ($($_.Exception.Message)). It is kept as ${Taken}: rename it to server.json, or ``ragon web stop`` does not find that server."
+    }
 }
 
 # Which processes are this account's web page, run from the node's folder ($null when it does not run). The
@@ -1385,11 +1407,12 @@ function Remove-NodeWebRecord($Record) {
 # ragon.exe. What it started belongs to it when each step down has the same account and a program of the same
 # folder; $Ended are the page's processes that were ended before, still held, for what they started last.
 # Anything else that runs from the folder is refused, before anything is changed, and so is a process that
-# nobody can look at, unless its name is no program of the folder. Left out: the node's services with what
+# nobody can look at, unless its name is no program of the folder. One whose path leads nobody knows where is
+# refused under any name (a link can give a program another one). Left out: the node's services with what
 # they started, this script with what started it, and what the job and sandbox accounts (by their SIDs) run
 # (the uninstall asks for those to be closed once no new one can come).
 function Get-NodeWebPage($Paths, $Hooks, $Ended = @()) {
-    $Root = Get-NodeRealPath $Paths.Root
+    $Root = Get-NodeRealPath $Paths.Root -MayBeMissing
     $All = @(& $Hooks.Processes)
     $ById = @{}
     foreach ($One in $All) { $ById[[int]$One.Id] = $One }
@@ -1412,11 +1435,15 @@ function Get-NodeWebPage($Paths, $Hooks, $Ended = @()) {
     $Accounts = @(@($NodeJobAccount) + $NodeSandboxAccounts | ForEach-Object { & $Hooks.Sid $_ } | Where-Object { $_ })
     $Me = & $Hooks.Me
     $Record = Get-NodeWebRecord (Join-Path (& $Hooks.WebState) "server.json")
+    $By = { param($Held) if (-not $Held.Owner) { ", its account cannot be read" } elseif ($Held.Owner -ne $Me) { ", run by $(if ($Held.User) { $Held.User } else { $Held.Owner })" } }
     $Programs = $null
     $Here = @{}
     $Other = @()
     foreach ($One in $All) {
-        if ($Kept[[int]$One.Id] -or ($One.Path -and -not (Test-NodeUnder (Get-NodeRealPath $One.Path) $Root))) { continue }
+        if ($Kept[[int]$One.Id]) { continue }
+        # A place that cannot be read excludes nothing: the process is held and looked at again.
+        $Real = if ($One.Path) { try { Get-NodeRealPath $One.Path } catch { "" } }
+        if ($Real -and -not (Test-NodeUnder $Real $Root)) { continue }
         try { $Held = & $Hooks.Hold ([int]$One.Id) } catch {
             if (-not $One.Path) {
                 $Recorded = $Record -and $Record.Value -and $Record.Value.Id -eq $One.Id -and (Test-NodeWebRecord $Record $One.Start $Hooks) -ne $false
@@ -1426,30 +1453,33 @@ function Get-NodeWebPage($Paths, $Hooks, $Ended = @()) {
             $Other += "process $($One.Id) ($(if ($One.Path) { $One.Path } else { $One.Name }): $($_.Exception.Message))"
             continue
         }
-        # It ended, or its number is another program's by now.
-        if (-not $Held -or -not (Test-NodeUnder (Get-NodeRealPath $Held.Path) $Root)) { continue }
-        if ($Held.Owner -and $Accounts -contains $Held.Owner) { continue }
+        if (-not $Held -or ($Held.Owner -and $Accounts -contains $Held.Owner)) { continue }
+        try { $Held.Real = Get-NodeRealPath $Held.Path } catch {
+            $Other += "process $($Held.Id) ($($Held.Path)$(& $By $Held); it may be one of the folder: $($_.Exception.Message))"
+            continue
+        }
+        # Its number is another program's by now.
+        if (-not (Test-NodeUnder $Held.Real $Root)) { continue }
         $Here[[int]$One.Id] = $Held
     }
     $Server = $null
     if ($Record -and $Record.Value) {
         $Found = $Here[$Record.Value.Id]
-        if ($Found -and $Found.Owner -and $Found.Owner -eq $Me -and (Split-Path -Leaf (Get-NodeRealPath $Found.Path)) -eq "ragon.exe" -and
+        if ($Found -and $Found.Owner -and $Found.Owner -eq $Me -and (Split-Path -Leaf $Found.Real) -eq "ragon.exe" -and
             (Test-NodeWebRecord $Record $Found.Started $Hooks) -eq $true) { $Server = $Found }
     }
     $Members = @($Ended) + @(if ($Server) { $Server })
     for ($At = 0; $At -lt $Members.Count; $At++) {
         $Up = $Members[$At]
-        $Folder = Split-Path -Parent (Get-NodeRealPath $Up.Path)
+        $Folder = Split-Path -Parent $Up.Real
         foreach ($Held in @($Here.Values)) {
             if ($Held.Parent -ne $Up.Id -or @($Members | Where-Object { $_.Id -eq $Held.Id }).Count) { continue }
-            if ($Held.Owner -eq $Me -and [long]$Held.Started -ge [long]$Up.Started -and (Split-Path -Parent (Get-NodeRealPath $Held.Path)) -eq $Folder) { $Members += $Held }
+            if ($Held.Owner -eq $Me -and [long]$Held.Started -ge [long]$Up.Started -and (Split-Path -Parent $Held.Real) -eq $Folder) { $Members += $Held }
         }
     }
     foreach ($Held in @($Here.Values | Sort-Object { $_.Id })) {
         if (@($Members | Where-Object { $_.Id -eq $Held.Id }).Count) { continue }
-        $By = if (-not $Held.Owner) { ", its account cannot be read" } elseif ($Held.Owner -ne $Me) { ", run by $(if ($Held.User) { $Held.User } else { $Held.Owner })" } else { "" }
-        $Other += "process $($Held.Id) ($($Held.Path)$By)"
+        $Other += "process $($Held.Id) ($($Held.Path)$(& $By $Held))"
     }
     if ($Other.Count) {
         $Unread = if ($Record -and $Record.Error) { "$($Record.File), in which the web page writes what it is, cannot be read ($($Record.Error)), and " }
@@ -1459,12 +1489,13 @@ function Get-NodeWebPage($Paths, $Hooks, $Ended = @()) {
     if ($New.Count) { return @{ Members = $New; Server = $Server; Record = $Record } }
 }
 
-# Whether a task is the one `ragon web start` writes for the account $Me, for the ragon.exe of the node.
+# Whether a task is the one `ragon web start` writes for the account $Me, for the ragon.exe of the node. An
+# error when its program has a path that leads nobody knows where.
 function Test-NodeWebTask($Task, [string]$Me, [string]$Root) {
     if (-not $Me -or $Task.Owner -ne $Me -or $Task.Execute -ne "conhost.exe") { return $false }
     $Shape = '^--headless (?:"(?<exe>[^"]+)"|(?<exe>[^"\s]+)) web serve(?: --lan)?(?: --port \d+)?(?: --log (?:"[^"]+"|[^"\s]+))?$'
     if ([string]$Task.Arguments -cnotmatch $Shape) { return $false }
-    $Exe = Get-NodeRealPath $Matches["exe"]
+    $Exe = Get-NodeRealPath $Matches["exe"] -MayBeMissing
     return (Test-NodeUnder $Exe $Root) -and (Split-Path -Leaf $Exe) -eq "ragon.exe"
 }
 
@@ -1477,7 +1508,7 @@ function Stop-NodeProcesses($Paths, $Hooks) {
     try {
         $Page = Get-NodeWebPage $Paths $Hooks
         $Task = & $Hooks.WebTask
-        if ($Task -and (Test-NodeWebTask $Task (& $Hooks.Me) (Get-NodeRealPath $Paths.Root))) {
+        if ($Task -and (Test-NodeWebTask $Task (& $Hooks.Me) (Get-NodeRealPath $Paths.Root -MayBeMissing))) {
             try { & $Hooks.RemoveTask $Task } catch { throw "the task `"$($Task.Name)`", which starts the web page, could not be removed: $($_.Exception.Message)." }
             $Left = "The task `"$($Task.Name)`", which starts the web page, was removed (``ragon web start`` makes it again); nothing else was."
         }
@@ -1485,15 +1516,18 @@ function Stop-NodeProcesses($Paths, $Hooks) {
         if (-not $Page) { $Page = Get-NodeWebPage $Paths $Hooks }
         for ($Pass = 1; $Page; $Pass++) {
             if ($Pass -gt 3) { throw "the web page starts again each time it is ended: stop what starts it, then run the uninstall again." }
+            $Lost = ""
             foreach ($Held in $Page.Members) {
                 try { & $Held.End }
                 catch { throw "process $($Held.Id) ($($Held.Path)) of the web page could not be ended: $($_.Exception.Message). Run ``ragon web stop``, then the uninstall again." }
                 $Ended += $Held
                 if ($Page.Server -and $Held.Id -eq $Page.Server.Id) {
                     $Stopped = " The web page was ended (``ragon web start`` starts it again)."
-                    Remove-NodeWebRecord $Page.Record
+                    # What it started is ended all the same.
+                    try { Remove-NodeWebRecord $Page.Record } catch { $Lost = $_.Exception.Message }
                 }
             }
+            if ($Lost) { throw $Lost }
             $Page = Get-NodeWebPage $Paths $Hooks $Ended
         }
     } catch { throw "$($_.Exception.Message) $Left$Stopped" }
