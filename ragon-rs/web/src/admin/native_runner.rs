@@ -266,17 +266,19 @@ fn old_config_paths(home: &Path) -> Vec<PathBuf> {
     ragon_airgapped::with_old_home(&user_config_path(home)).split_off(1)
 }
 
+/// Whether this process's environment holds the node at `on`, read as every other part reads it: in
+/// any capitals, and a value that is not a level counts as `on`.
+fn environment_sets_airgap() -> bool {
+    let value = std::env::var_os(ragon_airgapped::ENV_VAR);
+    let value = value.as_deref().map(std::ffi::OsStr::to_string_lossy);
+    ragon_airgapped::resolve_read(None, value.as_deref(), &[]).level == ragon_airgapped::Level::On
+}
+
+/// The strictest of Admin's own file and the environment: an `off` in one does not lift an `on` in the other.
 fn node_airgap_level(home: &Path) -> String {
-    if sets_airgap(&ragon_airgapped::with_old_home(&user_config_path(home))).is_some() {
-        return "on".to_string();
-    }
-    if std::env::var("DREAMFERENCE_RAGON_AIRGAPPED")
-        .ok()
-        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"))
-    {
-        return "on".to_string();
-    }
-    "off".to_string()
+    let files = ragon_airgapped::with_old_home(&user_config_path(home));
+    let on = sets_airgap(&files).is_some() || environment_sets_airgap();
+    if on { "on" } else { "off" }.to_string()
 }
 
 fn is_developer_action(action: &str) -> bool {
@@ -1343,9 +1345,7 @@ fn air_gap_status(home: &Path, not_confirmed: impl Fn(&Path) -> Option<String>) 
     let configured = node_airgap_level(home);
     let open = if configured == "on" { not_confirmed(home) } else { None };
     let level = if open.is_some() { "off".to_string() } else { configured.clone() };
-    let env_held = std::env::var("DREAMFERENCE_RAGON_AIRGAPPED")
-        .ok()
-        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"));
+    let env_held = environment_sets_airgap();
     let items: Vec<Value> = [
         "searxng", "google", "images", "voice", "codex", "code", "docs", "desktop",
     ]
@@ -1399,11 +1399,7 @@ fn set_air_gap(
     else {
         return refused("`level` is not one of the choices.", "inputs");
     };
-    if wanted == "off"
-        && std::env::var("DREAMFERENCE_RAGON_AIRGAPPED")
-            .ok()
-            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "on"))
-    {
+    if wanted == "off" && environment_sets_airgap() {
         return refused(
             "Air-gap stays on: DREAMFERENCE_RAGON_AIRGAPPED holds this node air-gapped.",
             "stricter_tier",
@@ -3174,6 +3170,63 @@ mod tests {
             let refusal = refused_by_old_home(&files).expect("it says on, or cannot be read");
             assert_eq!(refusal["ok"], false, "{refusal}");
             assert!(refusal["summary"].as_str().unwrap().contains(&old.display().to_string()), "{refusal}");
+        }
+    }
+
+    /// The level at the gate of the actions that need the network, in a process whose environment has the
+    /// value: the shared reader's, or stricter where Admin's own file says `on`.
+    #[test]
+    fn the_action_gate_reads_the_environment_as_the_shared_reader_does() {
+        const CASE: &str = "RAGON_ADMIN_GATE_CASE";
+        const NAME: &str = "the_action_gate_reads_the_environment_as_the_shared_reader_does";
+        let blocked = |answer: &Value| answer.to_string().contains(AIRGAPPED_MSG);
+        if let Some(home) = std::env::var_os(CASE).map(PathBuf::from) {
+            let on = ragon_airgapped::resolve(&[]).level == ragon_airgapped::Level::On;
+            let cat = embedded_catalogue();
+            let none = json!({});
+            // Nothing runs, whatever the gate says: this build has no handler for these.
+            let mut actions = cat.actions().iter().filter(|(id, entry)| {
+                let shown = entry.get("planned").is_none() && !is_developer_action(id) && !id.starts_with("cert.");
+                shown
+                    && !has_native_handler(id)
+                    && cat.effective(id, &none).network
+                    && cat.vet_inputs(id, &none, &default_lists(&home)).is_ok()
+            });
+            let (id, _) = actions.next().expect("an action that needs the network");
+            assert_eq!(blocked(&run_one(&home, &json!({ "action": id }))), on, "{id}");
+            assert_eq!(node_airgap_level(&home), if on { "on" } else { "off" });
+            let status = run_one(&home, &json!({ "action": "airgap.status" }));
+            assert_eq!(status["fields"]["overrideTier"] == "env", on, "{status}");
+            let lifted = run_one(&home, &json!({ "action": "airgap.set", "inputs": { "level": "off" } }));
+            assert_eq!(lifted["ok"] == false && lifted.to_string().contains("stricter_tier"), on, "{lifted}");
+            println!("gate asked: {}", if on { "on" } else { "off" });
+            return;
+        }
+        let path = module_path!().split_once("::").map_or(NAME.to_string(), |(_, path)| format!("{path}::{NAME}"));
+        for (value, level) in [
+            (None, "off"),
+            (Some(""), "off"),
+            (Some("off"), "off"),
+            (Some(" OFF "), "off"),
+            (Some("on"), "on"),
+            (Some("ON"), "on"),
+            (Some("True"), "on"),
+            (Some("1"), "on"),
+            (Some("yes"), "on"),
+            (Some("no"), "on"),
+            (Some("0"), "on"),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args([path.as_str(), "--exact", "--nocapture", "--test-threads=1"]);
+            child.current_dir(home.path()).env("HOME", home.path()).env("USERPROFILE", home.path());
+            child.env("CODEX_HOME", home.path().join(".ragon")).env(CASE, home.path());
+            child.env_remove("DREAMFERENCE_CONFIG_PATH").env_remove(ragon_airgapped::ENV_VAR);
+            child.envs(value.map(|value| (ragon_airgapped::ENV_VAR, value)));
+            let out = child.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            let asked = said.contains(&format!("gate asked: {level}\n"));
+            assert!(out.status.success() && asked, "{value:?}: {said}{}", String::from_utf8_lossy(&out.stderr));
         }
     }
 
