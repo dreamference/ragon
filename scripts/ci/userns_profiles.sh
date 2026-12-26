@@ -18,9 +18,12 @@ for name; do
   own="$dir/ragon-$name"
   # A runner image may bring a profile for the program (Ubuntu 26.04 does for bwrap). AppArmor
   # attaches neither of two profiles for one path, so none is added then; the trial still has to pass.
+  # Only a profile's header counts: "/usr/bin/unshare ix," in the sbuild profiles is a rule of theirs.
+  header="^[[:space:]]*(profile[[:space:]]+[^[:space:]]+[[:space:]]+)?/usr/bin/$name"
+  header+='([[:space:]]+((flags|xattrs)=)?\([^)]*\))*[[:space:]]*([{#].*)?$'
   image_profile=false
   for file in "$dir"/*; do
-    if grep -d skip -E "^[[:space:]]*(profile[[:space:]]+[^[:space:]]+[[:space:]]+)?/usr/bin/$name([[:space:]]|\$)" "$file" >/dev/null; then
+    if grep -d skip -E "$header" "$file" >/dev/null; then
       if [[ $file != "$own" ]]; then image_profile=true; fi
     else
       [[ $? == 1 ]] || scan_error
