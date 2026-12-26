@@ -254,6 +254,7 @@
 /codex-patches/app-server-exports-experimental.json.zst @dreamference/agent
 /codex-patches/app-server-exports-stable.json.zst       @dreamference/agent
 /scripts/ci/desktop_protocol_freshness.sh       @dreamference/quality
+/scripts/ci/userns_profiles.sh                   @dreamference/quality
 /codex-patches/0062-advisor-stream.patch         @dreamference/agent
 /codex-patches/0064-advisor-ui-progress.patch    @dreamference/agent
 /codex-patches/0079-app-opens-ragon.patch        @dreamference/agent

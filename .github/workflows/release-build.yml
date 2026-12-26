@@ -169,8 +169,9 @@ jobs:
         if: ${{ inputs.run_tests }}
         run: |
           sudo apt-get install -y -q haproxy bubblewrap openssh-server nftables iproute2 dbus-daemon
-          # Ubuntu 24.04 blocks the unprivileged user namespaces the fence test makes.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # Ubuntu 24.04 blocks the unprivileged user namespaces the fence test makes: a profile
+          # for each program that makes them, the rule left on (tracker #4269).
+          bash scripts/ci/userns_profiles.sh bwrap unshare
       # The suite below runs without root, so the cloud task fence tests that need it run here: a node
       # job under the real `ip netns` fence, and the same fence on a stand-in network. Parallel, as
       # workers must not disturb each other; a skipped test fails the step.
@@ -1056,7 +1057,9 @@ jobs:
         run: |
           # bubblewrap is the sandbox; Ubuntu 24.04 blocks unprivileged user namespaces by default.
           sudo apt-get install -y --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          # A profile for bubblewrap and for unshare, the rule left on for every later step
+          # (tracker #4269). Chromium gets its own profile in the next step.
+          bash scripts/ci/userns_profiles.sh bwrap unshare
       - name: Install Chromium for the release tests
         id: chromium
         working-directory: desktop/electron
@@ -1316,7 +1319,7 @@ jobs:
       - name: Workspace-write sandbox against the built ragon
         run: |
           command -v bwrap >/dev/null || sudo apt-get install -y --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bash scripts/ci/userns_profiles.sh bwrap
           export RAGON_SANDBOX_TEST="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_SANDBOX_TEST"
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
@@ -1475,7 +1478,7 @@ jobs:
         if: ${{ inputs.check_airgapped_sandbox_network }}
         run: |
           command -v bwrap >/dev/null || sudo apt-get install -y --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bash scripts/ci/userns_profiles.sh bwrap
           export PATH="$HOME/.cargo/bin:$PATH"
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           bash scripts/qa/post_build_airgapped_sandbox_network.sh "$bin/ragon"
@@ -1485,7 +1488,7 @@ jobs:
         if: ${{ inputs.check_sandbox_host_sockets }}
         run: |
           command -v bwrap >/dev/null || { sudo apt-get update -q && sudo apt-get install -y --no-install-recommends bubblewrap; }
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bash scripts/ci/userns_profiles.sh bwrap
           python -m pip install pytest PyYAML
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           PYTHON=python bash scripts/qa/post_build_sandbox_host_sockets.sh "$bin/ragon"

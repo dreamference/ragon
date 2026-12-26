@@ -61,8 +61,12 @@ jobs:
         continue-on-error: true
         # The hosted runner has 16 GB and 4 cores: the defaults (6 compile jobs, 24G) overrun it.
         run: |
-          # Ubuntu 24.04 blocks the unprivileged user namespaces its sandbox and Chromium tests make.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          # The suite's sandbox tests make unprivileged user namespaces: a profile for each program,
+          # the rule left on (tracker #4269). With no system bwrap the suite would use its bundled
+          # one, which has no profile.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          bash scripts/ci/userns_profiles.sh bwrap unshare
           ragon-admin codex test --jobs 2 --test-threads 4 --memory-max 14G
       # b-node-04, tracker #35: a node job in a bubblewrap worktree (skips without user namespaces).
       - name: b-node-04 ragon-admin node run through serve-job (tracker 35)
@@ -71,10 +75,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bash scripts/ci/userns_profiles.sh bwrap
           python -m pytest tests/test_node_run_through_serve_job.py -q -rs
       # Trackers 721 and 739: a session against a scripted loopback model (/airgapped, the digest).
-      # It needs the user namespaces the step above allows.
+      # It needs the profiles the steps above load.
       - name: built ragon against a stand-in model (trackers 721, 739)
         id: stand-in-session
         continue-on-error: true

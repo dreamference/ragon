@@ -60,7 +60,9 @@ def test_release_build_runs_linux_workspace_write_sandbox_test_with_release_gate
     assert "RAGON_SANDBOX_TEST=" in run
     assert 'test -x "$RAGON_SANDBOX_TEST"' in run
     assert "bubblewrap" in run
-    assert "apparmor_restrict_unprivileged_userns=0" in run
+    # Bubblewrap's profile and the rule read back (tests/test_ci_bubblewrap_permission.py).
+    assert "bash scripts/ci/userns_profiles.sh bwrap" in run
+    assert "sysctl -w" not in run
     assert "RAGON_RELEASE_GATE=1" in run
     assert "cargo test --release -p ragon-launcher --test sandbox_workspace_write" in run
 

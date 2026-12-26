@@ -120,4 +120,5 @@ def test_the_codex_suite_may_make_user_namespaces():
     steps = JOBS["built-ragon"]["steps"]
     suite = next(index for index, step in enumerate(steps) if step.get("id") == "a-cli-01")
     before = "\n".join(step.get("run", "") for step in steps[: suite + 1])
-    assert "sysctl -w kernel.apparmor_restrict_unprivileged_userns=0" in before
+    assert "bash scripts/ci/userns_profiles.sh bwrap unshare" in before
+    assert "sysctl -w" not in before
