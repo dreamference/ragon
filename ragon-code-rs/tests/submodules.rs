@@ -297,24 +297,162 @@ fn the_size_guard_stops_automatic_inclusion_only() {
     );
 }
 
-/// The files of an indexed submodule count towards `code_index_max_files`, those of one left out
-/// do not (tracker #3424).
+/// Whether the plan of `repo` holds it back for its files, with `max_files` allowed.
+fn held_at(repo: &Repo, max_files: usize) -> bool {
+    let settings = Settings {
+        max_files,
+        ..Settings::default()
+    };
+    let (plan, skipped) = plan::build(repo, &settings, false);
+    let held = skipped.iter().any(|s| s.contains("code_index_max_files"));
+    assert!(!held || plan.runs.is_empty(), "held, and yet planned");
+    held
+}
+
+/// The entries git lists in `root`: a submodule is one.
+fn listed(root: &Path) -> usize {
+    git(root, &["ls-files", "-co", "--exclude-standard"])
+        .lines()
+        .count()
+}
+
+/// [`with_submodules`] with Ragon's state excluded from git, as the first run leaves it.
+fn after_a_run() -> Fixture {
+    let f = with_submodules();
+    let exclude = f.repo.root.join(".git/info/exclude");
+    std::fs::write(exclude, ".cbmignore\n.dreamference/\n").unwrap();
+    f
+}
+
+/// Ragon's own state is no file of the repository, also before the first run excludes it from git.
+#[test]
+fn ragons_own_state_does_not_count_before_the_first_run_either() {
+    let f = with_submodules();
+    std::fs::write(f.repo.root.join(".cbmignore"), "vendored/\n").unwrap();
+    assert!(f.repo.state_dir().join("scip").is_dir());
+    let with_state = listed(&f.repo.root);
+    let exclude = f.repo.root.join(".git/info/exclude");
+    let text = std::fs::read_to_string(&exclude).unwrap_or_default();
+    std::fs::write(&exclude, ".cbmignore\n.dreamference/\n").unwrap();
+    let files = listed(&f.repo.root) - 2 + 2;
+    assert!(files < with_state, "the state is untracked");
+    std::fs::write(&exclude, text).unwrap();
+    assert!(!held_at(&f.repo, files), "{files} files");
+    assert!(held_at(&f.repo, files - 1), "{files} files");
+}
+
+/// The files of an indexed submodule count towards `code_index_max_files`, tracked or not; what it
+/// ignores and the files of one left out do not (tracker #3424).
 #[test]
 fn an_indexed_submodules_files_count_towards_the_repositorys_limit() {
+    let f = after_a_run();
+    let ours = f.repo.root.join("ours");
+    // Both links are entries and no files; `ours` brings the two it tracks.
+    let files = listed(&f.repo.root) - 2 + 2;
+    assert!(!held_at(&f.repo, files), "{files} files");
+    assert!(held_at(&f.repo, files - 1), "{files} files");
+    std::fs::write(ours.join("new.py"), "x = 1\n").unwrap();
+    assert!(held_at(&f.repo, files), "one more, not tracked yet");
+    assert!(!held_at(&f.repo, files + 1), "one more, and one allowed");
+    git(&ours, &["add", "new.py"]);
+    assert!(held_at(&f.repo, files), "one more, tracked");
+    assert!(!held_at(&f.repo, files + 1), "counted once");
+    std::fs::write(ours.join(".gitignore"), "/.gitignore\n/out/\n").unwrap();
+    std::fs::create_dir(ours.join("out")).unwrap();
+    std::fs::write(ours.join("out/built.py"), "x = 1\n").unwrap();
+    std::fs::write(f.repo.root.join("vendored/new.py"), "x = 1\n").unwrap();
+    assert!(!held_at(&f.repo, files + 1), "ignored, and left out");
+}
+
+/// A submodule inside an indexed one is an entry of its parent and no file of it.
+#[test]
+fn a_nested_submodules_files_count_once() {
+    let f = after_a_run();
+    let inner = library(
+        f.dir.path(),
+        "inner",
+        "t@localhost",
+        &[("i.py", "i = 1\n"), ("j.py", "j = 1\n")],
+        2,
+    );
+    let before = listed(&f.repo.root) - 2 + 2;
+    let ours = f.repo.root.join("ours");
+    add_submodule(&ours, &inner, "deps/inner", None);
+    let nested = decisions(&f.repo);
+    assert!(
+        nested
+            .iter()
+            .any(|s| s.path == "ours/deps/inner" && s.indexed),
+        "{nested:?}"
+    );
+    // Its two files, and the `.gitmodules` that declares it.
+    let files = before + 3;
+    assert!(!held_at(&f.repo, files), "{files} files");
+    assert!(held_at(&f.repo, files - 1), "{files} files");
+}
+
+/// An indexed submodule that git cannot list has no count, and so neither has the repository.
+#[test]
+fn a_submodule_whose_files_cannot_be_listed_holds_the_repository() {
     let f = with_submodules();
-    let listed = git(&f.repo.root, &["ls-files", "-co", "--exclude-standard"]);
-    // Both links are listed; `ours` brings its two files.
-    let files = listed.lines().count() - 2 + 2;
-    let held = |max_files: usize| {
-        let settings = Settings {
-            max_files,
-            ..Settings::default()
-        };
-        let (_, skipped) = ragon_code::index::plan::build(&f.repo, &settings, false);
-        skipped.iter().any(|s| s.contains("code_index_max_files"))
+    assert!(!held_at(&f.repo, 1000));
+    std::fs::write(f.repo.root.join(".git/modules/ours/index"), "no index").unwrap();
+    assert!(decisions(&f.repo)
+        .iter()
+        .any(|s| s.path == "ours" && s.indexed));
+    assert!(held_at(&f.repo, 1000));
+}
+
+/// The ignore file is decided for the main checkout, with settings that may come from a linked
+/// worktree: that file is inside the repository too, and its size guard is not honoured.
+#[test]
+fn the_ignore_file_takes_no_size_guard_from_a_linked_worktree() {
+    let f = with_submodules();
+    let wt = linked_worktree(&f, "ours");
+    let config = wt.join("dreamference.toml");
+    std::fs::write(&config, "code_index_submodule_max_files = 1\n").unwrap();
+    let repo = Repo {
+        root: wt,
+        main_root: f.repo.root.clone(),
+        is_git: true,
     };
-    assert!(!held(files), "{files} files:\n{listed}");
-    assert!(held(files - 1), "{files} files:\n{listed}");
+    let settings = Settings {
+        config_path: Some(config),
+        submodule_max_files: 1,
+        ..Settings::default()
+    };
+    ragon_code::index::write_cbmignore(&repo, &settings).unwrap();
+    let ignored = std::fs::read_to_string(f.repo.root.join(".cbmignore")).unwrap();
+    assert!(ignored.lines().any(|l| l == "vendored/"), "{ignored}");
+    assert!(!ignored.lines().any(|l| l == "ours/"), "{ignored}");
+}
+
+/// The graph is built from the main checkout: its submodule counts, also when the plan is asked for
+/// in a linked worktree where the submodule is not checked out.
+#[test]
+fn a_linked_worktree_is_held_to_the_main_checkouts_files() {
+    let f = with_submodules();
+    git(&f.repo.root, &["add", "-A"]);
+    git(&f.repo.root, &["commit", "-qm", "add submodules"]);
+    let wt = f.dir.path().join("wt");
+    git(
+        &f.repo.root,
+        &["worktree", "add", "-q", &wt.to_string_lossy()],
+    );
+    let repo = Repo::discover(&wt).unwrap();
+    assert_eq!(repo.main_root, f.repo.root.canonicalize().unwrap());
+    assert!(decisions(&repo)
+        .iter()
+        .all(|s| s.reason == Reason::NotCheckedOut));
+    let files = listed(&f.repo.root) - 2 + 2;
+    assert!(!held_at(&repo, files), "{files} files");
+    assert!(held_at(&repo, files - 1), "{files} files");
+    // The other way round: this worktree's own files count when they are more.
+    std::fs::write(wt.join("new_1.py"), "x = 1\n").unwrap();
+    std::fs::write(wt.join("new_2.py"), "x = 1\n").unwrap();
+    std::fs::write(wt.join("new_3.py"), "x = 1\n").unwrap();
+    assert!(held_at(&repo, files), "one more here than there");
+    assert!(!held_at(&repo, files + 1), "one more, and one allowed");
 }
 
 #[test]

@@ -354,6 +354,120 @@ fn a_repository_whose_files_cannot_be_counted_is_not_planned() {
     assert!(held_for_its_files(&repo));
 }
 
+/// Names that are not UTF-8 are files of their own, also where their readable forms are the same.
+#[test]
+#[cfg(target_os = "linux")]
+fn two_names_that_are_not_utf8_count_as_two_files() {
+    use std::os::unix::ffi::OsStrExt;
+    let _env = env();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    for name in [&b"a.py"[..], b"n\xfe.py", b"n\xff.py"] {
+        std::fs::write(root.join(std::ffi::OsStr::from_bytes(name)), "x = 1\n").unwrap();
+    }
+    let settings = root.join("dreamference.toml");
+    std::fs::write(&settings, "code_index_max_files = 4\n").unwrap();
+    let repo = git_repo(&root);
+    assert!(!held_for_its_files(&repo), "four files, four allowed");
+    std::fs::write(&settings, "code_index_max_files = 3\n").unwrap();
+    assert!(held_for_its_files(&repo), "four files, three allowed");
+}
+
+/// Takes every permission from a directory until dropped, so that its parent can be removed.
+#[cfg(unix)]
+struct Unreadable(PathBuf);
+
+#[cfg(unix)]
+impl Unreadable {
+    /// None, having said why, where permissions bind nobody (root).
+    fn new(dir: PathBuf) -> Option<Unreadable> {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let guard = Unreadable(dir);
+        if std::fs::read_dir(&guard.0).is_ok() {
+            eprintln!("skipped: this user reads every directory");
+            return None;
+        }
+        Some(guard)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Unreadable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// A folder that cannot be read makes the count a part of the truth, with git and without: git
+/// leaves such a folder out of its listing and still ends well.
+#[test]
+#[cfg(unix)]
+fn a_repository_with_an_unreadable_folder_is_not_planned() {
+    let _env = env();
+    for is_git in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        std::fs::create_dir_all(root.join("closed")).unwrap();
+        std::fs::write(root.join("a.py"), "x = 1\n").unwrap();
+        let mut repo = git_repo(&root);
+        if !is_git {
+            std::fs::remove_dir_all(root.join(".git")).unwrap();
+            repo.is_git = false;
+        }
+        std::fs::write(root.join("closed/b.py"), "x = 1\n").unwrap();
+        assert!(!held_for_its_files(&repo), "git {is_git}: readable");
+        let Some(_closed) = Unreadable::new(root.join("closed")) else {
+            return;
+        };
+        assert!(held_for_its_files(&repo), "git {is_git}: unreadable");
+        if is_git {
+            // What git is told to ignore is no part of the index, readable or not.
+            std::fs::write(root.join(".git/info/exclude"), "closed/\n").unwrap();
+            assert!(!held_for_its_files(&repo), "ignored");
+        }
+    }
+}
+
+/// Git lists a repository inside the repository as one entry; codebase-memory reads its files. An
+/// untracked one, one tracked as a link that no `.gitmodules` declares, and a linked worktree.
+#[test]
+fn a_repository_inside_the_repository_counts_with_its_files() {
+    let _env = env();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    for inner in ["loose", "link"] {
+        std::fs::create_dir_all(root.join(inner)).unwrap();
+        for name in ["a.py", "b.py", "c.py"] {
+            std::fs::write(root.join(inner).join(name), "x = 1\n").unwrap();
+        }
+        git_repo(&root.join(inner));
+    }
+    let settings = root.join("dreamference.toml");
+    let held = |repo: &Repo, limit: usize| {
+        std::fs::write(&settings, format!("code_index_max_files = {limit}\n")).unwrap();
+        held_for_its_files(repo)
+    };
+    std::fs::write(&settings, "").unwrap();
+    common::git(&root, &["init", "-q"]);
+    common::git(&root, &["add", "link", "dreamference.toml"]);
+    common::git(&root, &["commit", "-qm", "init"]);
+    let repo = Repo {
+        root: root.clone(),
+        main_root: root.clone(),
+        is_git: true,
+    };
+    // The settings file, and three files in each.
+    assert!(!held(&repo, 7), "seven files, seven allowed");
+    assert!(held(&repo, 6), "seven files, six allowed");
+    // The worktree has the settings file; its link is not checked out.
+    common::git(&root, &["worktree", "add", "-q", "wt"]);
+    assert!(!held(&repo, 8), "eight files, eight allowed");
+    assert!(held(&repo, 7), "eight files, seven allowed");
+}
+
 #[test]
 fn the_sandbox_holds_against_a_hostile_build_script() {
     let env = env();
@@ -1241,6 +1355,74 @@ fn indexing_from_inside_a_sandbox_queues_a_request() {
         !f.repo.state_dir().join("plans").exists(),
         "a supervisor was started"
     );
+}
+
+/// Every file of the fixture's index, with its bytes.
+#[cfg(target_os = "linux")]
+fn index_bytes(f: &common::Fixture) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = vec![f.graph_db.clone()];
+    let mut dirs = vec![f.repo.scip_dir()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+        .into_iter()
+        .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+        .collect()
+}
+
+/// A request that could only be dropped is refused where it is made, with the reason; the session
+/// that finds one in the queue all the same writes the reason to its log. The index built before
+/// stays as it is and answers (tracker #3424).
+#[test]
+#[cfg(target_os = "linux")]
+fn a_request_for_a_repository_over_code_index_max_files_is_refused_with_the_reason() {
+    let f = common::fixture();
+    let queue = f.repo.state_dir().join("code_index.requests");
+    f.write("dreamference.toml", "code_index_max_files = 1\n");
+    let before = index_bytes(&f);
+    assert!(before.len() > 1, "the fixture has a graph and a SCIP store");
+    let why = "repository: more than 1 files, never indexed";
+    for args in [&["index"][..], &["index", "--exact"]] {
+        let (code, out) = f.run(args);
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains(&format!("skipped: {why}")), "{out}");
+        assert!(!out.contains("queued"), "{out}");
+        assert!(!queue.exists(), "a request was queued");
+    }
+
+    // Written by hand, or before the limit was lowered: the session checks again.
+    std::fs::write(&queue, "index\n").unwrap();
+    let mut parent = Command::new("sleep").arg("60").spawn().unwrap();
+    let pid = parent.id().to_string();
+    let mut session = f
+        .command(&["session", "--parent-pid", &pid])
+        .spawn()
+        .unwrap();
+    let log = f.home.join(".local/state/dreamference/logs/code-index.log");
+    let logged = || std::fs::read_to_string(&log).unwrap_or_default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !logged().contains(why) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    parent.kill().unwrap();
+    parent.wait().unwrap();
+    session.kill().unwrap();
+    session.wait().unwrap();
+    assert!(logged().contains(why), "the session's log: {}", logged());
+    assert!(!f.repo.state_dir().join("plans").exists(), "a run started");
+
+    assert!(index_bytes(&f) == before, "the index changed");
+    let (_, out) = f.run(&["refs", "make_circle"]);
+    assert!(out.contains("exact shapes/cli.py:9"), "{out}");
 }
 
 #[test]
