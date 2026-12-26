@@ -26,6 +26,7 @@ from dreamference.advisor import (
     LinkReading,
     ManifestEntry,
     StubAdvisorEngine,
+    known_folder,
     link_authorization,
 )
 from dreamference.advisor.link_authorization import LEFT_OVER, STATE_REL, LinkAuthorization
@@ -656,9 +657,13 @@ def test_a_download_leaves_only_the_model(tmp_path, corrupt):
     assert left == (set() if corrupt else {"half0/w.bin", "common/tok.json"})
 
 
-@pytest.fixture
-def linked_model(env, tmp_path) -> dict[str, bytes]:
+@pytest.fixture(params=["held open", "by name"])
+def linked_model(env, tmp_path, monkeypatch, request) -> dict[str, bytes]:
     """The model folder leads elsewhere, to a whole model and files that are not the Advisor's."""
+    if request.param == "by name":  # how Windows, which holds no folder open, deletes a file
+        monkeypatch.setattr(known_folder, "PINS", False)
+    elif not known_folder.PINS:
+        pytest.skip("Windows holds no folder open")
     theirs = tmp_path / "theirs"
     (theirs / "empty").mkdir(parents=True)
     files = {
