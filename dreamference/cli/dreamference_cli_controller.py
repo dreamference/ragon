@@ -74,6 +74,8 @@ def rich_console() -> "Console":
 
 
 # `ragon-admin benchmark_server` is retired in favour of `ragon-admin profile` (one release of pointer).
+# The config key `server start` says it ignores (#3811).
+SCHEDULER_STEPS_KEY: Final[str] = "num_scheduler_steps"
 BENCHMARK_SERVER_POINTER: Final[str] = (
     "`ragon-admin benchmark_server` was retired: use `ragon-admin profile` "
     "(specs/DREAMFERENCE_PROFILING.md; `ragon-admin profile --help`)."
@@ -275,6 +277,35 @@ class DreamferenceCLIController:
         from dreamference.node.node_browser import NodeBrowser
 
         AccountsMigrate.choose(NodeBrowser.browse)
+
+    @classmethod
+    def _init_settings(cls, args: argparse.Namespace) -> dict[str, str]:
+        """The options given to `init` that its config file keeps, by file key.
+
+        Args:
+            args (argparse.Namespace): The parsed command line.
+
+        Returns:
+            dict[str, str]: Only the options that were given.
+
+        Raises:
+            SystemExit: An option was given an empty value.
+        """
+        options = {
+            "vllm_host": ("--vllm-host", args.vllm_host),
+            "model": ("--model", args.model),
+            "draft_model": ("--draft-model", args.draft_model),
+            "agent_runner": ("--agent", args.agent),
+            "hf_token": ("--hf-token", args.hf_token),
+        }
+        given = {}
+        for key, (flag, value) in options.items():
+            if value is None:
+                continue
+            if not value.strip():
+                sys.exit(f"❌ {flag} was given an empty value; nothing was changed.")
+            given[key] = value
+        return given
 
     @classmethod
     def display_header(cls) -> None:
@@ -1930,7 +1961,6 @@ class DreamferenceCLIController:
             "Prefix Caching / Chunked",
             "[bold green]Enabled (Blackwell GB10 Optimized)[/bold green]",
         )
-        agent_table.add_row("Multi-Step Scheduling", f"{config.num_scheduler_steps} steps/iter")
         agent_table.add_row("KV Cache Dtype", config.kv_cache_dtype or "from model recipe")
         agent_table.add_row("Tool Call Parser", config.resolve_tool_call_parser())
         # Surfaced because on GB10 (SM121) the wrong MoE kernel does not error — it produces
@@ -2449,7 +2479,7 @@ class DreamferenceCLIController:
             "--num-scheduler-steps",
             type=int,
             default=None,
-            help="Multi-step scheduling iterations per step",
+            help="Refused: no engine Ragon starts takes a scheduler-step count",
         )
         start_server_parser.add_argument(
             "--attention-backend",
@@ -5501,6 +5531,31 @@ class DreamferenceCLIController:
             raise
 
     @classmethod
+    def _refuse_scheduler_steps(cls, args: argparse.Namespace, config: DreamferenceConfig) -> None:
+        """Refuse `--num-scheduler-steps`, and say the old config key is ignored.
+
+        No engine Ragon starts has a setting for it, so a value given would change nothing. A line
+        left in a config file does not stop the start: the node's own service starts from that file.
+
+        Args:
+            args: The parsed `server start` command line.
+            config: Active DreamferenceConfig, for the config file's contents.
+
+        Raises:
+            SystemExit: The flag was given.
+        """
+        if getattr(args, "num_scheduler_steps", None) is not None:
+            raise SystemExit(
+                "❌ --num-scheduler-steps is not accepted: no engine Ragon starts takes a "
+                "scheduler-step count. Leave the option out."
+            )
+        if SCHEDULER_STEPS_KEY in config.file_data:
+            print(
+                "⚠️  The config key num_scheduler_steps is ignored: no engine Ragon starts takes "
+                "a scheduler-step count. Remove the line."
+            )
+
+    @classmethod
     def _handle_server_start(
         cls, args: argparse.Namespace, config: DreamferenceConfig, raw_argv: list[str]
     ) -> None:
@@ -5512,6 +5567,7 @@ class DreamferenceCLIController:
             raw_argv (list[str]): The command line given, for the hand-over to SGLang.
         """
         VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
+        cls._refuse_scheduler_steps(args, config)
         cls._refuse_during_night_run("server start")
         cls.display_header()
         # An explicit --model wins; otherwise the configured main model serves, so
@@ -6076,7 +6132,14 @@ class DreamferenceCLIController:
 
             target_config_path = getattr(args, "config", None)
             resolved_path = ConfigPathResolver.resolve_path(target_config_path)
-            saved_config_path = generate_default_init_config(resolved_path)
+            try:
+                saved_config_path = generate_default_init_config(
+                    resolved_path,
+                    cls._init_settings(args),
+                    ConfigPathResolver.is_repository_file(resolved_path, target_config_path),
+                )
+            except (ValueError, OSError) as error:
+                sys.exit(f"❌ {error}")
             cls._ask_auth_role()
             from dreamference.context_engine import ContextEngine
 

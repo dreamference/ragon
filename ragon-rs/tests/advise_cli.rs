@@ -187,6 +187,31 @@ mod bound_record {
         assert_eq!(stub.completions(), 2, "a setup that does not verify is never called");
     }
 
+    /// `features.advisor_short_context` in the user's file reaches `ragon advise`: the advisor is
+    /// sent the short instructions, and without the switch the full ones.
+    #[test]
+    fn the_short_context_switch_of_the_config_file_reaches_a_question() {
+        use ragon_advise::packet;
+
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: this test runs in its own process, and sets the state directory before starting the stub.
+        unsafe { std::env::set_var("RAGON_ADVISOR_STATE_DIR", dir.path()) };
+        let stub = Stub::start(Mode::Normal, Vec::new());
+        install_loopback(dir.path(), &stub.url());
+        let config = ragon_airgapped::user_config_file().unwrap();
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let sent = |switch: &str| {
+            std::fs::write(&config, switch).unwrap();
+            assert_eq!(super::run_cli(&super::args(&["What changed?"])), 0);
+            let request = stub.requests().into_iter().rfind(|request| request.path == "/v1/chat/completions").unwrap();
+            let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+            body["messages"][0]["content"].as_str().unwrap().to_string()
+        };
+
+        assert_eq!(sent("[features]\nadvisor_short_context = true\n"), packet::SHORT_SYSTEM_PROMPT);
+        assert_eq!(sent("[features]\nadvisor_short_context = false\n"), packet::SYSTEM_PROMPT);
+    }
+
     #[test]
     fn status_names_the_advisor_set_up_on_this_box() {
         let local = installed("http://127.0.0.1:8730", "");
@@ -320,5 +345,132 @@ mod bound_record {
         ragon_launcher::prepare_args(&codex, args).await.unwrap();
         assert_eq!(handed("RAGON_ADVISOR_URL").as_deref(), Some("http://127.0.0.1:8730"));
         assert_eq!((handed("RAGON_ADVISOR_CA"), handed("RAGON_ADVISOR_PAIRED")), (None, None));
+    }
+
+    /// A primary's gate that says whether its cluster has an advisor, and answers for it.
+    async fn primary(advisor: bool) -> wiremock::MockServer {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let gate = MockServer::start().await;
+        let info = if advisor { serde_json::json!({"advisor": true}) } else { serde_json::json!({}) };
+        let models = serde_json::json!({"data": [{"id": "advisor-model", "state": "ready"}]});
+        let advice = r#"{"verdict":"revise","findings":[],"next_step":"return early"}"#;
+        let answer = serde_json::json!({"choices": [{"message": {"content": advice}}]});
+        for (verb, at, body) in [
+            ("GET", "/ragon/v1/info", info),
+            ("GET", "/ragon/v1/advisor/v1/models", models),
+            ("POST", "/ragon/v1/advisor/v1/chat/completions", answer),
+        ] {
+            Mock::given(method(verb)).and(path(at)).respond_with(ResponseTemplate::new(200).set_body_json(body)).mount(&gate).await;
+        }
+        gate
+    }
+
+    async fn paths(gate: &wiremock::MockServer) -> Vec<String> {
+        gate.received_requests().await.unwrap().iter().map(|request| request.url.path().to_string()).collect()
+    }
+
+    /// The same gate over HTTPS, as another machine reaches it; its address and its authority.
+    async fn https(gate: &wiremock::MockServer) -> (String, String) {
+        let signed = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::try_from(signed.signing_key.serialize_der()).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![signed.cert.der().clone()], key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("https://{}", listener.local_addr().unwrap());
+        let behind = *gate.address();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(stream).await else { return };
+                    let mut plain = tokio::net::TcpStream::connect(behind).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut tls, &mut plain).await;
+                });
+            }
+        });
+        (address, signed.cert.pem())
+    }
+
+    /// Another machine than the primary: the pin of the primary, its id and the account decide.
+    #[test]
+    async fn a_client_asks_over_https_with_the_primarys_pin_and_its_own_account() {
+        use ragon_launcher::{advise::meet, auth::pin, proxy::trust_node_ca};
+        const ID: &str = "0f8b5a52-3f0e-4d0c-9a51-6f7c1f2d3e4a";
+        let (state, codex) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // SAFETY: this test runs in its own process; nothing reads the environment meanwhile.
+        unsafe {
+            std::env::set_var("RAGON_ADVISOR_STATE_DIR", state.path());
+            std::env::set_var("CODEX_HOME", codex.path());
+            std::env::set_var("RAGON_API_KEY", "account-key");
+        }
+        let gate = primary(true).await;
+        let (address, authority) = https(&gate).await;
+
+        // Nobody whom this process trusts answers there: it learns of no advisor.
+        meet(&address).await;
+        assert_eq!(handed(setup::DOOR), None);
+        trust_node_ca(authority.as_bytes(), Some(ID), &address);
+        meet(&address).await;
+        assert_eq!(handed(setup::DOOR), None, "a consult would have no pin to check the primary by");
+
+        let file = pin::path(codex.path(), ID);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, &authority).unwrap();
+        meet(&address).await;
+        assert_eq!((handed(setup::DOOR), handed(setup::DOOR_NODE)), (Some(address), Some(ID.to_string())));
+        assert_eq!(tokio::task::spawn_blocking(|| super::run_cli(&super::args(&["What changed?"]))).await.unwrap(), 0);
+        let requests = gate.received_requests().await.unwrap();
+        let asked: Vec<_> = requests.iter().filter(|one| one.url.path().starts_with("/ragon/v1/advisor/")).collect();
+        assert_eq!(asked.len(), 2);
+        assert!(asked.iter().all(|one| one.headers["authorization"] == "Bearer account-key"));
+    }
+
+    /// FRONTDOOR R34, tracker #1122.
+    #[test]
+    async fn a_session_asks_the_clusters_advisor_through_the_primary() {
+        let (state, codex) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // SAFETY: this test runs in its own process and has no worker threads that read the environment.
+        unsafe {
+            std::env::set_var("RAGON_ADVISOR_STATE_DIR", state.path());
+            std::env::set_var("CODEX_HOME", codex.path());
+        }
+        let config = codex.path().join("config.toml");
+        let start = async |gate: &wiremock::MockServer| {
+            inherit(state.path(), &setup::ALL);
+            export_setup_env_for(Some("exec"));
+            ragon_launcher::advise::meet(&gate.uri()).await;
+            register(codex.path(), false);
+            readable(&std::fs::read_to_string(&config).unwrap_or_default())
+        };
+
+        let gate = primary(true).await;
+        let on = start(&gate).await;
+        assert!(on.contains("advise --hook PostToolUse") && on.contains("advise --hook Stop"), "{on}");
+        assert!(on.contains("Advisor on the cluster is reviewing"), "{on}");
+        assert_eq!(handed(setup::DOOR), Some(gate.uri()));
+        assert_eq!(tokio::task::spawn_blocking(|| super::run_cli(&super::args(&["What changed?"]))).await.unwrap(), 0);
+        let asked = ["/ragon/v1/info", "/ragon/v1/advisor/v1/models", "/ragon/v1/advisor/v1/chat/completions"];
+        assert_eq!(paths(&gate).await, asked);
+
+        // No advisor in the cluster: a session as before, and the hooks of the earlier one go.
+        let without = primary(false).await;
+        let none = start(&without).await;
+        assert!(!none.contains("advise --hook") && handed(setup::DOOR).is_none(), "{none}");
+        assert_eq!(paths(&without).await, ["/ragon/v1/info"]);
+
+        // A box with an advisor of its own asks that one, and `off` asks nobody: the gate hears nothing.
+        let gate = primary(true).await;
+        install_loopback(state.path(), "http://127.0.0.1:8730");
+        assert!(start(&gate).await.contains("Advisor on this box is reviewing"));
+        remove(state.path());
+        unsafe { std::env::set_var("RAGON_ADVISOR_LEVEL", "off") };
+        assert!(!start(&gate).await.contains("advise --hook") && handed(setup::DOOR).is_none());
+        assert!(paths(&gate).await.is_empty());
     }
 }

@@ -350,6 +350,21 @@ impl Env {
         self.app.clone().oneshot(req).await.unwrap().status().as_u16()
     }
 
+    /// The answer to a page's own upgrade: a browser lets a page set no header there, so the CSRF
+    /// value comes as a subprotocol, beside one the server does not know.
+    async fn page_socket(&self, id: &str, csrf: &str) -> Result<Option<String>, String> {
+        let mut request = format!("ws://127.0.0.1:{}/ws", self.port).into_client_request().unwrap();
+        let headers = request.headers_mut();
+        headers.insert(header::HOST, NAME.parse().unwrap());
+        headers.insert(header::ORIGIN, format!("https://{NAME}").parse().unwrap());
+        headers.insert(header::COOKIE, format!("{}={id}", public_signin::SESSION_COOKIE).parse().unwrap());
+        headers.insert(header::SEC_WEBSOCKET_PROTOCOL, format!("other, {}{csrf}", public_signin::CSRF_SUBPROTOCOL).parse().unwrap());
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
+        // This client refuses an answer that selects none of the offered, as a browser does.
+        let (_, answer) = tokio_tungstenite::client_async(request, tcp).await.map_err(|err| err.to_string())?;
+        Ok(answer.headers().get(header::SEC_WEBSOCKET_PROTOCOL).map(|value| value.to_str().unwrap().to_string()))
+    }
+
     /// A browser tab on `/ws` of the session, its CSRF value in the header.
     async fn tab(&self, id: &str, csrf: &str) -> Result<Tab, String> {
         let mut request = format!("ws://127.0.0.1:{}/ws", self.port).into_client_request().unwrap();
@@ -430,6 +445,15 @@ impl Tab {
 
 fn short_lived() -> public_session::Config {
     public_session::Config { idle_secs: 100, absolute_secs: 150, ..public_session::Config::default() }
+}
+
+/// Bug #2878: a browser drops the socket when the answer selects none of the subprotocols it offered.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answer_selects_the_subprotocol_that_carries_the_csrf_value() {
+    let env = env("subprotocol", public_session::Config::default(), 3_600_000).await;
+    let (id, _, csrf) = env.session("ann");
+    assert_eq!(env.page_socket(&id, &csrf).await, Ok(Some(format!("{}{csrf}", public_signin::CSRF_SUBPROTOCOL))));
+    assert!(env.page_socket(&id, "wrong").await.unwrap_err().contains("403"), "another value opens nothing");
 }
 
 #[tokio::test(flavor = "multi_thread")]

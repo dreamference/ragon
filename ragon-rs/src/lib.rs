@@ -983,6 +983,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "advise"
     {
+        advise::meet_known(&user_args[index + 1..]).await;
         std::process::exit(advise::run_cli(&user_args[index + 1..]));
     }
     // `loop-guard` shows the loop guard's settings and what it has stopped (loop_guard.rs).
@@ -1077,6 +1078,18 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
                 .to_path_buf();
             let _ = auth::start(&host, &codex_home, false).await?;
             return Ok(with_backend_base_url(args, &host));
+        }
+        // The executor registers over TLS at the primary it is paired with: it trusts the CA this
+        // computer pinned for the address given with `--remote`, never that of a node found some other
+        // way, never one pinned at first use, and never by turning the check off (#2419, #2681,
+        // #2761). A primary that is away does not stop the start: the executor's own loop retries,
+        // with the pin for that address (#2685).
+        if std::env::var_os(UPSTREAM_TESTS_ENV).is_some() {
+            exec_server::unchecked_for_upstream_tests();
+        } else if let Some(index) = subcommand.filter(|&index| user_args[index].as_str() == "exec-server" && !user_args[index + 1..].iter().any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V")))
+            && let Some(remote) = option_values(&user_args[index + 1..], &["--remote"]).next()
+        {
+            exec_server::prepare_exec_server_remote(remote, &user_args[index + 1..], &auth::system_resolver).await?;
         }
         return Ok(args);
     }
@@ -1370,7 +1383,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // The test guard and the finish check, when switched on, for every session, `exec` included
     // (guard.rs); before the notice, which shows their lines.
     guard::register(&codex_home, tui);
-    // The advisor's hooks, when the setup recorded on this box has an advisor to ask (advise.rs).
+    // The advisor's hooks, when the setup recorded on this box has an advisor to ask, or the cluster
+    // has one (advise.rs).
+    advise::meet(&host).await;
     advise::register(&codex_home, tui);
     let one_shot = subcommand
         .and_then(|index| command.find_subcommand(&user_args[index]))

@@ -710,7 +710,7 @@ function isAllowedSpecifier(name: string, specifier: string): boolean {
     specifier.startsWith("../") ||
     NODE_BUILTINS.has(builtin) ||
     // The feature switch uses the bundled TOML parser audited below.
-    (specifier === "smol-toml" && normalized === "src/diff.ts") ||
+    (specifier === "smol-toml" && normalized === "../../desktop/electron/src/toml.ts") ||
     (builtin === "net" && NET_ALLOWED_IN.has(normalized))
   );
 }

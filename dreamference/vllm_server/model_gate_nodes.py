@@ -14,6 +14,9 @@ primary while it runs (`seat`), so the door does not fill the own engine above i
 A request of the Messages API is translated by the gate, which hands the result over like a client's
 own (`asked_by_gate`) and reads the answer back (`opened`).
 
+The advisor machines are no nodes (R34): `answer_advisor` takes the questions for them at a path of
+their own and gives them to `AdvisorPool`, which knows nothing else to send them to.
+
 A benchmark run that holds this machine stops only the own engine (OP31): the door goes on with the
 nodes, what would go to the own engine is refused, and the run's own requests go there and nowhere
 else. Maintenance holds the own engine in the same way.
@@ -24,6 +27,7 @@ Runs inside the gate's container beside `model_gate_service.py`, with a copy of 
 
 import asyncio
 import contextlib
+import http.client
 import importlib
 import sys
 from collections.abc import AsyncIterator, Iterator
@@ -41,9 +45,16 @@ MODEL_PATHS: Final[tuple[str, ...]] = ("/v1/responses", "/v1/chat/completions", 
 CLOSED: Final[str] = "closed"
 BACKEND_PATHS: Final[str] = "/backend-api/"
 OK: Final[int] = 200
+BAD_REQUEST: Final[int] = 400
 NOT_FOUND: Final[int] = 404
+TOO_LARGE: Final[int] = 413
+BAD_GATEWAY: Final[int] = 502
 # Where a client asks for the place of its waiting request (R28).
 QUEUE_PATH: Final[str] = "/ragon/v1/queue"
+# Where a client reaches the cluster's advisor (`DOOR` in ragon-rs/advise/src/client.rs), and the
+# two routes below it.
+ADVISOR_PATH: Final[str] = "/ragon/v1/advisor"
+ADVISOR_POOL: Final[str] = "dreamference.node.group_endpoint.advisor_pool"
 CHUNKED: Final[str] = "chunked"
 # What the gate reads whole (`BODY_LIMIT` of `model_gate_service.py`).
 BODY_LIMIT: Final[int] = 64 << 20
@@ -74,6 +85,7 @@ class ModelGateNodes:
         self.folder = folder
         self.state_dir = Path(gate.state_dir)
         self.front: Any = None
+        self.pool: Any = None  # the `AdvisorPool`, once a question for an advisor came
         self.problem = ""
         # The requests the own engine got while none were placed: the task that carries each, with
         # its headers, the account's subject, the client's address, and its number once counted.
@@ -208,18 +220,127 @@ class ModelGateNodes:
 
     def load(self) -> Any:  # noqa: ANN401 - the module is loaded only when there are nodes
         """The `FrontDoor` of this gate."""
-        try:
-            module = importlib.import_module(FRONT_DOOR)
-        except ImportError:  # in the container
-            sys.path.append(str(Path(__file__).resolve().parent / PACKAGE_DIR))
-            importlib.invalidate_caches()
-            module = importlib.import_module(FRONT_DOOR)
+        module = self.imported(FRONT_DOOR)
         settings = self.gate.placement.node_settings
         front = module.FrontDoor(
             self.own_engine, self.state_dir, self.folder, settings, self.report.report, self.held
         )
         front.hand_keys(self.keys_for)
         return front
+
+    @staticmethod
+    def imported(name: str) -> Any:  # noqa: ANN401 - as `load`
+        """A module of the FrontDoor, also where only its copied files are."""
+        try:
+            return importlib.import_module(name)
+        except ImportError:  # in the container
+            sys.path.append(str(Path(__file__).resolve().parent / PACKAGE_DIR))
+            importlib.invalidate_caches()
+            return importlib.import_module(name)
+
+    def advisors(self) -> dict[str, Any]:
+        """The rows of the advisor machines; empty in a cluster without one."""
+        listed = self.gate.read_json(self.state_dir / NODES_FILE) or {}
+        rows = listed.get("advisors")
+        return rows if isinstance(rows, dict) else {}
+
+    async def answer_advisor(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, str, list[tuple[bytes, bytes]]],
+        context: tuple[str, bytes],
+    ) -> bool:
+        """Answers a request for the cluster's advisor; False when it is for something else.
+
+        The user is checked as for a model request. Nothing of the coder's holds it up: no hold, no
+        cap and no queue. Without an advisor the client gets a 404, and with one that is down a 502,
+        because it takes a 429 or a 503 for an advisor that is busy and would wait.
+
+        Args:
+            reader: The client's stream.
+            writer: The client's writer.
+            request: Method, path and headers.
+            context: The client's address and the raw head.
+        """
+        method, path, headers = request
+        address, head = context
+        route = path.removeprefix(ADVISOR_PATH)
+        if route == path or not route.startswith("/"):
+            return False
+        framing = self.gate.framing(headers)
+        asked = (method, path, address, head, headers)
+        if await self.gate.authenticate(reader, writer, asked, framing, False) is None:
+            return True
+        rows = self.advisors()
+        if not rows:
+            await self.drain(reader, framing)
+            await self.refuse(writer, NOT_FOUND, "no_advisor", "This cluster has no advisor.")
+            return True
+        module = self.imported(ADVISOR_POOL)
+        self.pool = self.pool or module.AdvisorPool(self.folder)
+        advisors = self.pool.listed(rows)
+        if (method, route) == (GET, module.MODELS_PATH):
+            model = await self.pool.model(advisors)
+            if model is None:
+                await self.refuse(writer, BAD_GATEWAY, "advisor_down", "The advisor is down.")
+            else:
+                await self.gate.respond(writer, OK, "OK", {"object": "list", "data": [model]})
+        elif advisors and (method, route) == (POST, module.CHAT_PATH):
+            await self.ask_advisor(reader, writer, (route, headers, framing), advisors)
+        else:
+            await self.drain(reader, framing)
+            await self.refuse(writer, NOT_FOUND, "not_found", "The advisor has no such route.")
+        return True
+
+    async def ask_advisor(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        request: tuple[str, list[tuple[bytes, bytes]], tuple[str, int]],
+        advisors: dict[str, tuple[str, int]],
+    ) -> None:
+        """Gives one question to the pool.
+
+        Args:
+            reader: The client's stream, before the body.
+            writer: The client's writer.
+            request: The advisor's route, the headers and the body's framing.
+            advisors: The advisor machines, at least one.
+        """
+        route, headers, framing = request
+        limit = self.module("advisor_pool").BODY_LIMIT
+        body = await self.gate.adapters.read_body(reader, framing, limit)
+        if body is None:
+            await self.drain(reader, framing)
+            await self.refuse(writer, TOO_LARGE, "request_too_large", "The question is too long.")
+            return
+        try:
+            asked = self.module("forward_request").ForwardRequest.build(
+                route, headers, body, None, None
+            )
+        except ValueError as error:
+            await self.refuse(writer, BAD_REQUEST, "invalid_request", str(error))
+            return
+        client = self.module("forward_client").ForwardClient(writer)
+        gone = asyncio.ensure_future(self.gate.watch_client(reader))
+        result = await self.pool.ask(advisors, asked, client, gone)
+        if result.failures:
+            failed = ", ".join(f"{node} ({kind})" for node, kind in result.failures)
+            self.gate.log(f"the advisor failed: {failed}")
+
+    async def drain(self, reader: asyncio.StreamReader, framing: tuple[str, int]) -> None:
+        """Drops the body of a refused request, so that its client can read the refusal."""
+        if framing[0] == CHUNKED or framing[1]:
+            await self.gate.drain_refused_body(reader, self.imported(ADVISOR_POOL).BODY_LIMIT)
+
+    async def refuse(
+        self, writer: asyncio.StreamWriter, status: int, code: str, message: str
+    ) -> None:
+        """Answers with an error in the shape of the model API."""
+        kind = "server_error" if status == BAD_GATEWAY else "invalid_request_error"
+        error = {"message": message, "type": kind, "param": None, "code": code}
+        await self.gate.respond(writer, status, http.client.responses[status], {"error": error})
 
     def keys_for(self, held: list[str]) -> str:
         """The signing keys a node lacks (`ThinkingKeys.for_node`); empty while the API is off."""

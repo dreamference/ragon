@@ -525,5 +525,6 @@ def test_a_direct_kill_is_written_down_where_the_update_record_starts_the_contai
 def test_without_the_socket_the_restart_policy_goes_through_the_cli(
     tmp_path, monkeypatch, docker_socket, no_docker_cli
 ):
+    monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", ())  # The first try alone.
     assert _killed_directly(tmp_path, monkeypatch)._kill() is True
     assert no_docker_cli == [["docker", "update", "--restart=no", "abc123"]]
