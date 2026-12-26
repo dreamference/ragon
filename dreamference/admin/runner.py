@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, Final, TextIO, TypeGuard
 
@@ -199,6 +199,10 @@ TABLE_SAMPLES: Final[str] = "samples"
 TABLE_METRICS: Final[str] = "metrics"
 STATE_OK: Final[str] = "ok"
 STATE_DOWN: Final[str] = "down"
+# The update jobs whose failed answer still carries its fields: `changed` tells the record what happened.
+UPDATE_JOB_ACTIONS: Final[frozenset[str]] = frozenset(
+    {"update.run", "update.roll", "update.rollback"}
+)
 STATE_FAILED: Final[str] = "failed"
 BAD_PROBE_STATES: Final[frozenset[str]] = frozenset({"degraded", "down"})
 DAY_SECONDS: Final[int] = 86400
@@ -2018,6 +2022,23 @@ class AdminRunner:
         return status
 
     @classmethod
+    def _failed_queued_answer(
+        cls, action: str, raw: Mapping[str, Any], registered: Sequence[object]
+    ) -> dict[str, Any]:
+        """The answer of a queued handler that said `ok: false`; only an update job keeps its fields."""
+        summary = (
+            str(raw.get("summary", ""))
+            if action not in cls.HANDLERS and action.startswith(BACKUP_PREFIX)
+            else ""
+        ) or cls._text("failed")
+        hidden = {str(number): value for number, value in enumerate(registered)}
+        failed: dict[str, Any] = {"ok": False, "summary": str(AdminJobs.scrub(summary, hidden))}
+        # An update job that stopped half way still says whether it changed a node.
+        if action in UPDATE_JOB_ACTIONS and isinstance(raw.get("fields"), Mapping):
+            failed["fields"] = AdminJobs.scrub(raw["fields"], hidden)
+        return failed
+
+    @classmethod
     def _run_queued_action(cls, action: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """Runs a vetted queued action inside `AdminJobs.unit_output` without temporary files."""
         bag: dict[str, Any] = {}
@@ -2031,13 +2052,7 @@ class AdminRunner:
                 cls._register_sidecar_secrets(action)
                 ok = bool(raw.get("ok", True))
                 if not ok:
-                    summary = (
-                        str(raw.get("summary", ""))
-                        if action not in cls.HANDLERS and action.startswith(BACKUP_PREFIX)
-                        else ""
-                    ) or cls._text("failed")
-                    hidden_err = {str(number): value for number, value in enumerate(registered)}
-                    return {"ok": False, "summary": str(AdminJobs.scrub(summary, hidden_err))}
+                    return cls._failed_queued_answer(action, raw, registered)
                 summary = str(raw.get("summary", "")) or cls._text("done")
                 fields = raw.get("fields", {})
             else:
