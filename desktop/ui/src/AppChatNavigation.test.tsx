@@ -438,8 +438,9 @@ describe("find and search chats (#3623)", () => {
   // Expected to fail until bug #4075 is fixed: the words never reach the server, which alone knows what was said.
   it.fails("lists the question the words were said in, and not a Work chat (#3118, bug #4075)", async () => {
     const work = question(30, { cwd: FOLDER, name: "In Work" });
-    await start({ answers: { "thread/search": { data: [{ thread: CHATS[4], snippet: "a ripe pineapple" }, { thread: work, snippet: "pineapple" }], nextCursor: null } } });
+    const server = await start({ answers: { "thread/search": { data: [{ thread: CHATS[4], snippet: "a ripe pineapple" }, { thread: work, snippet: "pineapple" }], nextCursor: null } } });
     const listed = await search("pineapple");
+    await vi.waitFor(() => expect(server.of("thread/search").map((request) => request.params.searchTerm)).toEqual(["pineapple"]), { timeout: 2000 });
     await vi.waitFor(() => expect(listed().map((option) => option.querySelector(".palette-title")?.textContent?.slice(0, 6))).toEqual(["Chat 5"]), { timeout: 2000 });
     await act(async () => listed()[0].click());
     await vi.waitFor(() => expect(shown()).toBe("t5"));
