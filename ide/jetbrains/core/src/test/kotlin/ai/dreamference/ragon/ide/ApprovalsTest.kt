@@ -288,6 +288,7 @@ class ApprovalsTest {
             "invalidDecision" to "approvalInvalidDecision",
             "sendFailed" to "approvalSendFailed",
             "dirtyBuffer" to "approvalUnsavedEdits",
+            "diffNotWhole" to "diffNotWhole",
             "<unknown>" to "approvalRefused",
         )
         for ((reason, key) in expected) {

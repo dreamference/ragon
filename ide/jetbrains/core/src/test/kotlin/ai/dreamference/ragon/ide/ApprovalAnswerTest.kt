@@ -382,6 +382,24 @@ class ApprovalAnswerTest {
         assertTrue(rig.c.answerFromDiff(preview, "accept") is AnswerResult.Won)
     }
 
+    @Test fun aDiffWindowWithNoAcceptPointsToTheCard() {
+        val pointer = "This window does not show the whole request: answer it on its card"
+        for ((params, more) in listOf(emptyMap<String, Any?>() to "", mapOf("reason" to "to save") to " · $pointer")) {
+            val rig = Rig()
+            rig.changes(listOf(change("a.txt", update("move_path" to "b.txt"))))
+            rig.ask(fileChange, params)
+            val preview = rig.c.preview("t1", "i1")!!
+            assertEquals("Move from: a.txt, Move to: b.txt$more", preview.title((preview.view as ApprovalCoordinator.DiffView.Files).files.single()))
+            assertEquals("b.txt$more", preview.title("b.txt"))
+            if (more.isNotEmpty()) assertEquals(pointer, ApprovalText.refusal(rig.c.answerFromDiff(preview, "accept") as AnswerResult.Lost))
+        }
+        // Nothing waits: the window is a plain look at the change.
+        val rig = Rig()
+        rig.changes(listOf(change("a.txt", update()), change("b.txt", update())))
+        val preview = rig.c.preview("t1", "i1")!!
+        assertEquals(listOf("a.txt", "b.txt"), (preview.view as ApprovalCoordinator.DiffView.Files).files.map { preview.title(it) })
+    }
+
     @Test fun aDiffWindowOfARequestThatWasSentAgainHasNoAccept() {
         val rig = Rig()
         rig.changes(listOf(change("a.txt", update())))

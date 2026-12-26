@@ -132,5 +132,6 @@
   "cardDelete": "Goge: {file}",
   "cardChange": "Canza: {file}",
   "cardMove": "Matsar daga: {from}\nMatsar zuwa: {to}",
-  "approvalNotOffered": "Wannan buƙatar ba ta ba da damar karɓa sau ɗaya ba, don haka ba za a iya karɓar ta a nan ba."
+  "approvalNotOffered": "Wannan buƙatar ba ta ba da damar karɓa sau ɗaya ba, don haka ba za a iya karɓar ta a nan ba.",
+  "diffNotWhole": "Wannan taga ba ta nuna duk buƙatar ba: amsa ta a kan katinta"
 }

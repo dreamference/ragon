@@ -132,5 +132,6 @@
   "cardDelete": "削除: {file}",
   "cardChange": "変更: {file}",
   "cardMove": "移動元: {from}\n移動先: {to}",
-  "approvalNotOffered": "このリクエストには1回だけの承認の選択肢がないため、ここでは承認できません。"
+  "approvalNotOffered": "このリクエストには1回だけの承認の選択肢がないため、ここでは承認できません。",
+  "diffNotWhole": "このウィンドウにはリクエスト全体が表示されていません。カードで回答してください"
 }

@@ -122,8 +122,9 @@ class IdeUndoApplier(private val project: Project) : UndoApplier {
 
 /**
  * Opens an item's change in the IDE's diff viewer. Whatever could not be rebuilt as two texts opens as its
- * raw patch. Accept and Decline sit in the toolbar only while the item waits AND every file was rebuilt, and
- * they are bound to the request and change revision the view showed (a later request or patch loses).
+ * raw patch. Decline sits in the toolbar while the item waits and every file was rebuilt, Accept only when this
+ * window shows the whole request; otherwise the title points to the card. Both are bound to the request and
+ * change revision the view showed (a later request or patch loses).
  */
 object DiffOpener {
     fun open(
@@ -139,33 +140,33 @@ object DiffOpener {
         val factory = DiffContentFactory.getInstance()
         val files = (view as? ApprovalCoordinator.DiffView.Files)?.files ?: emptyList()
         val raw = coordinator.rawPatches(view)
-        val waiting = preview.pending != null && raw.isEmpty()
+        val waiting = preview.pending != null
+        val acceptOffered = preview.acceptOffered
         for (f in files) {
             val type = FileTypeManager.getInstance().getFileTypeByFileName(f.displayPath)
             val request = SimpleDiffRequest(
-                // While it waits for an answer the window says what happens to the file, a move with both names.
-                if (waiting) f.operation.replace("\n", ", ") else f.displayPath,
+                preview.title(f),
                 factory.create(project, f.left, type),
                 factory.create(project, f.right, type),
                 M.text(if (waiting) "diffNow" else "diffBefore"),
                 M.text(if (waiting) "diffProposed" else "diffNow"),
             )
-            if (waiting) {
-                fun approvalAction(label: String, decision: String, offered: Boolean) = object : AnAction(label) {
+            if (waiting && raw.isEmpty()) {
+                fun approvalAction(label: String, decision: String, offered: () -> Boolean) = object : AnAction(label) {
                     override fun getActionUpdateThread() = ActionUpdateThread.BGT
                     override fun update(e: AnActionEvent) {
                         e.presentation.isVisible = isCurrent()
-                        e.presentation.isEnabled = offered && isCurrent()
+                        e.presentation.isEnabled = isCurrent() && offered()
                     }
                     override fun actionPerformed(e: AnActionEvent) {
-                        if (offered && isCurrent()) accept(decision, preview)
+                        if (isCurrent() && offered()) accept(decision, preview)
                     }
                 }
                 request.putUserData(
                     DiffUserDataKeys.CONTEXT_ACTIONS,
-                    listOf(
-                        approvalAction(M.text("accept"), "accept", preview.acceptOffered),
-                        approvalAction(M.text("decline"), "decline", true),
+                    listOfNotNull(
+                        if (acceptOffered) approvalAction(M.text("accept"), "accept") { preview.acceptOffered } else null,
+                        approvalAction(M.text("decline"), "decline") { true },
                     ),
                 )
             }
@@ -175,7 +176,7 @@ object DiffOpener {
         for ((path, patch) in raw) {
             DiffManager.getInstance().showDiff(
                 project,
-                SimpleDiffRequest(path, factory.create(project, "", text), factory.create(project, patch, text), "", M.text("rawPatch")),
+                SimpleDiffRequest(preview.title(path), factory.create(project, "", text), factory.create(project, patch, text), "", M.text("rawPatch")),
             )
         }
         return files.isNotEmpty() || raw.isNotEmpty()

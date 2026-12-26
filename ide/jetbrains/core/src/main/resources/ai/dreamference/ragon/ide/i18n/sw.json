@@ -132,5 +132,6 @@
   "cardDelete": "Futa: {file}",
   "cardChange": "Badilisha: {file}",
   "cardMove": "Hamisha kutoka: {from}\nHamisha hadi: {to}",
-  "approvalNotOffered": "Ombi hili halitoi chaguo la kukubaliwa mara moja tu, kwa hivyo haliwezi kukubaliwa hapa."
+  "approvalNotOffered": "Ombi hili halitoi chaguo la kukubaliwa mara moja tu, kwa hivyo haliwezi kukubaliwa hapa.",
+  "diffNotWhole": "Dirisha hili halionyeshi ombi zima: lijibu kwenye kadi yake"
 }

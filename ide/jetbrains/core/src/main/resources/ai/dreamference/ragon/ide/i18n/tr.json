@@ -132,5 +132,6 @@
   "cardDelete": "Sil: {file}",
   "cardChange": "Değiştir: {file}",
   "cardMove": "Taşınacağı yerden: {from}\nTaşınacağı yere: {to}",
-  "approvalNotOffered": "Bu istek yalnızca bir kez kabul etme seçeneği sunmuyor, bu yüzden burada kabul edilemez."
+  "approvalNotOffered": "Bu istek yalnızca bir kez kabul etme seçeneği sunmuyor, bu yüzden burada kabul edilemez.",
+  "diffNotWhole": "Bu pencere isteğin tamamını göstermiyor: kartından yanıtlayın"
 }

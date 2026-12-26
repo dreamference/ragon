@@ -132,5 +132,6 @@
   "cardDelete": "Comot: {file}",
   "cardChange": "Change am: {file}",
   "cardMove": "Move am from: {from}\nMove am go: {to}",
-  "approvalNotOffered": "Dis request no give chance to agree one time, so you no fit accept am here."
+  "approvalNotOffered": "Dis request no give chance to agree one time, so you no fit accept am here.",
+  "diffNotWhole": "Dis window no show di whole request: answer am for di card"
 }

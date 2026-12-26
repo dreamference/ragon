@@ -132,5 +132,6 @@
   "cardDelete": "删除：{file}",
   "cardChange": "更改：{file}",
   "cardMove": "移动自：{from}\n移动到：{to}",
-  "approvalNotOffered": "此请求不提供“仅接受一次”的选项，因此无法在此接受。"
+  "approvalNotOffered": "此请求不提供“仅接受一次”的选项，因此无法在此接受。",
+  "diffNotWhole": "此窗口未显示完整请求：请在其卡片上答复"
 }

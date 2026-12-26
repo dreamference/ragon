@@ -132,5 +132,6 @@
   "cardDelete": "Xóa: {file}",
   "cardChange": "Thay đổi: {file}",
   "cardMove": "Di chuyển từ: {from}\nDi chuyển đến: {to}",
-  "approvalNotOffered": "Yêu cầu này không cho phép chấp nhận một lần nên không thể chấp nhận tại đây."
+  "approvalNotOffered": "Yêu cầu này không cho phép chấp nhận một lần nên không thể chấp nhận tại đây.",
+  "diffNotWhole": "Cửa sổ này không hiển thị toàn bộ yêu cầu: hãy trả lời trên thẻ của yêu cầu"
 }
