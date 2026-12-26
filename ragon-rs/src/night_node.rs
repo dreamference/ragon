@@ -359,11 +359,7 @@ fn put_drop(places: &Places, id: &str, kind: &str) -> Result<(), String> {
         let owners = places.writers.requests();
         match dir.publish(id, kind, &owners, |_| Ok(())) {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                match dir.read(id, kind, &owners) {
-                    Ok(_) => Ok(()),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                    Err(error) => Err(error),
-                }
+                dir.read(id, kind, &owners).map(drop)
             }
             result => result,
         }
