@@ -2,20 +2,21 @@
 // show. A server counts its request ids, and two requests can be the same in every field, so neither says
 // which one a person saw. The host therefore gives each request that arrives a value of its own
 // (`arrival`, beside the id on the message for the panel). An answer that allows something names it in
-// `seen`, with what its card showed; an answer without it, or with another one, is not sent.
+// `seen`, with what its card showed; an answer without it, or with another one, is not sent. What an
+// answer to each method looks like, and what of the request it has to match, is one table: answers.ts.
 //
 // The files of a change are not in its request. The server fixes them before it asks, so the list its
 // item had when the request came is the one that is asked about; a later message can only withdraw it.
 
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { shownChanges, type ShownChange } from "../../../desktop/shared/shown-changes";
+import { shownChanges } from "../../../desktop/shared/shown-changes";
+import { FILE_CHANGE, judge, resolvesAll, type Asked, type Evidence, type Refused } from "./answers";
 
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
-const FILE_CHANGE = "item/fileChange/requestApproval";
 const PATCHED = "item/fileChange/patchUpdated";
 /** The approvals the server keeps one of for each call of a turn: a newer one takes the older one's answer. */
 const ONE_PER_CALL = new Set([FILE_CHANGE, "item/commandExecution/requestApproval", "execCommandApproval", "applyPatchApproval"]);
@@ -23,35 +24,21 @@ const ONE_PER_CALL = new Set([FILE_CHANGE, "item/commandExecution/requestApprova
 /** How many changes one child can make the host remember. A forgotten one is not accepted. */
 const MAX_ITEMS = 1024;
 
-interface Waiting {
-  arrival: string;
-  method: string;
-  params: unknown;
+interface Waiting extends Asked {
   thread: string;
   turn: string;
   item: string;
   /** What the server finds the waiting call by, within the turn. */
   call: string;
-  /** The files its item had when it arrived; null when they were not known, or a later message said otherwise. */
-  files: ShownChange[] | null;
-  /** The server does not wait for this one any more, though it has not said so. */
-  over: boolean;
-}
-
-/** Whether an answer only refuses, which no request can be harmed by. */
-function refuses(answer: Json): boolean {
-  if (!("result" in answer)) return true;
-  if (!isObject(answer.result)) return false;
-  const { decision, action, ...rest } = answer.result;
-  if (decision !== undefined) return ["decline", "cancel", "denied", "abort"].includes(decision as string);
-  // An MCP server's question is refused with an action.
-  return ["decline", "cancel"].includes(action as string) && Object.entries(rest).every(([key, value]) => key === "_meta" || value === null);
 }
 
 export class WaitingRequests {
   private readonly requests = new Map<string, Waiting>();
-  /** The newest list of files of each change, by thread, turn and item; null when it could not be read. */
-  private readonly items = new Map<string, ShownChange[] | null>();
+  /** What each change or command said last, by thread, turn and item; null when it could not be read. */
+  private readonly items = new Map<string, Evidence | null>();
+
+  /** `folderOf`: the folder the server named for a thread, or null. */
+  constructor(private readonly folderOf: (thread: string) => string | null) {}
 
   get size(): number {
     return this.requests.size;
@@ -83,9 +70,9 @@ export class WaitingRequests {
         if (other !== key && ONE_PER_CALL.has(entry.method) && entry.thread === thread && entry.turn === turn && entry.call === call) entry.over = true;
       }
     }
-    const files = (thread && turn && item && this.items.get(JSON.stringify([thread, turn, item]))) || null;
+    const evidence = (thread && turn && item && this.items.get(JSON.stringify([thread, turn, item]))) || undefined;
     const arrival = randomUUID();
-    this.requests.set(key, { arrival, method, params, thread, turn, item, call, files, over: false });
+    this.requests.set(key, { arrival, method, params, thread, turn, item, call, evidence, folder: this.folderOf(thread), over: false });
     return arrival;
   }
 
@@ -136,14 +123,24 @@ export class WaitingRequests {
     if (!thread || !turn || !id) return this.doubt(thread, turn, id);
     const key = JSON.stringify([thread, turn, id]);
     const known = this.items.get(key);
-    const { type, changes } = item as Json;
-    if (type !== "fileChange" && known === undefined) return;
-    let files = type === "fileChange" ? shownChanges(changes, "with texts") : null;
-    if (described && known !== undefined && !isDeepStrictEqual(known, files)) files = null;
+    let evidence = this.evidenceOf(item as Json, thread);
+    if (evidence === undefined) {
+      if (known === undefined) return;
+      evidence = null;
+    }
+    if (described && known !== undefined && !isDeepStrictEqual(known, evidence)) evidence = null;
     this.items.delete(key);
-    this.items.set(key, files);
+    this.items.set(key, evidence);
     if (this.items.size > MAX_ITEMS) this.items.delete(this.items.keys().next().value!);
-    this.withdraw((entry) => entry.thread === thread && entry.turn === turn && entry.item === id && !isDeepStrictEqual(entry.files, files));
+    this.withdraw((entry) => entry.thread === thread && entry.turn === turn && entry.item === id && !isDeepStrictEqual(entry.evidence, evidence));
+  }
+
+  /** What an item says: null when it cannot be read, undefined for a kind no request asks about. */
+  private evidenceOf({ type, changes, command }: Json, thread: string): Evidence | null | undefined {
+    if (type === "commandExecution") return typeof command === "string" ? { command } : null;
+    if (type !== "fileChange") return undefined;
+    const files = shownChanges(changes, "with texts");
+    return files && { changes: files, resolved: resolvesAll(files, this.folderOf(thread)) };
   }
 
   /** A message that does not say whose item it is about may be about any that fits; an empty name is any. */
@@ -157,23 +154,15 @@ export class WaitingRequests {
   }
 
   private withdraw(from: (entry: Waiting) => boolean): void {
-    for (const entry of this.requests.values()) if (entry.files && from(entry)) entry.files = null;
+    for (const entry of this.requests.values()) if (entry.evidence && from(entry)) entry.evidence = null;
   }
 
   /**
-   * Whether an answer may go to the request that waits under its id: asked by the last component before
-   * the child, with nothing between this and the writing. A refusal always may.
+   * Why an answer may not go to the request that waits under its id, or null: asked by the last component
+   * before the child, with nothing between this and the writing. One that does not wait is the policy's to refuse.
    */
-  takes(key: string, answer: Json, seen: unknown): boolean {
+  refusal(key: string, answer: Json, seen: unknown): Refused {
     const request = this.requests.get(key);
-    if (!request || refuses(answer)) return true;
-    if (request.over || !isObject(seen) || seen.arrival !== request.arrival) return false;
-    const approval = /approval$/i.test(request.method);
-    // A question or a tool call has nothing to approve: its value is enough.
-    if ((approval || "method" in seen) && seen.method !== request.method) return false;
-    if ((approval || "params" in seen) && !isDeepStrictEqual(seen.params, request.params)) return false;
-    if (request.method !== FILE_CHANGE) return true;
-    const shown = isObject(seen.item) ? shownChanges(seen.item.changes, "without texts") : null;
-    return shown !== null && isDeepStrictEqual(shown, request.files);
+    return request ? judge(request, answer, seen) : null;
   }
 }
