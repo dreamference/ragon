@@ -5,6 +5,7 @@ class GenerationError(RuntimeError):
     """The stage program failed to answer."""
 
     def __init__(self, message: str, *, reason: str | None = None) -> None:
+        """Attach an optional reason code to the stage diagnostic."""
         super().__init__(message)
         self.reason = reason
 
