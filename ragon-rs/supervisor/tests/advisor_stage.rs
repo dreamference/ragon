@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ragon_supervisor::advisor_answers::{PAIR, STATE};
-use ragon_supervisor::advisor_stage::{ENGINE_LOG, LINK, RUN, STAGE, run};
+use ragon_supervisor::advisor_answers::{PAIR, STATE, since_boot};
+use ragon_supervisor::advisor_stage::{ENGINE_LOG, LINK, RUN, STAGE, run, this_start};
 use ragon_supervisor::json::{self, Value};
 use sha2::Digest as _;
 
@@ -163,7 +163,9 @@ fn the_back_listens_until_a_stop_and_starts_again() {
         let told = node.told().unwrap();
         let field = |name: &str| told.get(name).and_then(Value::as_str).unwrap().to_string();
         assert_eq!((told.get("half").and_then(Value::as_u64), field("manifest"), field("split")), (Some(1), "m1".into(), "24".into()));
-        assert_eq!(told.get("process").and_then(Value::as_u64), Some(u64::from(std::process::id())), "which start of the service says it");
+        assert_eq!(field("start"), this_start(), "which start of the service says it");
+        let at = Duration::from_millis(told.get("at").and_then(Value::as_u64).unwrap());
+        assert!(since_boot().checked_sub(at).is_some_and(|age| age < Duration::from_secs(20)), "{at:?} by the clock that nobody corrects");
         assert_eq!(service.stop(), 0);
         assert_eq!(node.state(), ("stopped".into(), String::new()));
         assert_eq!(node.read("heard"), "closed\n".repeat(times), "the engine ended by itself, its input closed");

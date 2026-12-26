@@ -19,11 +19,11 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use sha2::Digest as _;
 
-use crate::advisor_answers::{PAIR, STATE, STATE_EVERY};
+use crate::advisor_answers::{PAIR, STATE, STATE_EVERY, since_boot};
 use crate::json::{self, Value};
 
 pub const SERVICE: &str = "RagonAdvisor";
@@ -242,6 +242,29 @@ impl Shared {
     }
 }
 
+/// Which start of the service this is: the process's id and its creation time in units of 100 ns.
+/// `advisor status` asks Windows for the same two (`running_start` in windows_service_manager.py). It is
+/// text, for a JSON reader that keeps numbers as doubles would round the time.
+#[cfg(windows)]
+pub fn this_start() -> String {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+
+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut created, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: the handle is this process's own and needs no closing; all four outlive the call. It
+    // cannot fail for them, and a time of 0 would match no start.
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut ended, &mut kernel, &mut user) };
+    let created = u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime);
+    format!("{} {created}", std::process::id())
+}
+
+/// No service manager compares it elsewhere.
+#[cfg(not(windows))]
+pub fn this_start() -> String {
+    format!("{} 0", std::process::id())
+}
+
 /// Where the service writes how its stage is. The file is setup's: the service may change it, and may
 /// make no other beside it.
 struct Told<'a> {
@@ -255,15 +278,13 @@ impl Told<'_> {
         if self.last.as_ref().is_some_and(|(when, last)| last == said && when.elapsed() < STATE_EVERY) {
             return;
         }
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
         let mut value = Value::Object(Vec::new());
         value.set("half", Value::num(f64::from(self.stage.half)));
         for (name, text) in [("state", &said.0), ("why", &said.1), ("build", &self.stage.build), ("manifest", &self.stage.manifest), ("split", &self.stage.split)] {
             value.set(name, Value::str(text.as_str()));
         }
-        // `advisor status` compares it with the service manager's: which start of the service says this.
-        value.set("process", Value::num(f64::from(std::process::id())));
-        value.set("at", Value::num(now as f64));
+        value.set("start", Value::str(this_start()));
+        value.set("at", Value::num(since_boot().as_millis() as f64));
         let text = value.to_json();
         // Written over and cut afterwards: a reader never finds the file empty.
         let written = OpenOptions::new().write(true).open(&self.path).and_then(|mut file| {
@@ -586,5 +607,14 @@ mod tests {
             assert!(result.unwrap_err().contains(expected));
             assert!(caller.unwrap_err().contains(expected));
         });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_start_is_what_windows_says_of_the_process() {
+        let ask = "$p = Get-Process -Id $args[0]; '{0} {1}' -f $p.Id, $p.StartTime.ToFileTimeUtc()";
+        let ask = ask.replace("$args[0]", &std::process::id().to_string());
+        let said = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &ask]).output().unwrap();
+        assert_eq!(String::from_utf8(said.stdout).unwrap().trim(), this_start());
     }
 }

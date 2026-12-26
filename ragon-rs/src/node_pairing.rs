@@ -872,8 +872,8 @@ pub fn run_serve_job(args: &[String]) -> i32 {
 fn serve_advisor(words: &[String], tag: &str) -> i32 {
     use ragon_supervisor::advisor_answers;
 
-    let (now, mut out, mut err) = (std::time::SystemTime::now(), std::io::stdout(), std::io::stderr());
-    advisor_answers::folder().and_then(|folder| advisor_answers::serve(&folder, words, tag, now, &mut out, &mut err)).unwrap_or_else(|| {
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    advisor_answers::folder().and_then(|folder| advisor_answers::serve(&folder, words, tag, &advisor_answers::since_boot, &mut out, &mut err)).unwrap_or_else(|| {
         eprintln!("{REFUSAL}");
         2
     })

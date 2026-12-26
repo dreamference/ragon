@@ -95,6 +95,6 @@ class OwnStage:
         if self.service is None:
             self.engine.unload()
             return self.here
-        ran = self.service.process() != 0
+        ran = self.service.running_start() != ""
         self.service.stop()
         return ran
