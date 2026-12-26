@@ -1224,21 +1224,44 @@ def test_windows_gets_a_version_of_at_most_four_numbers():
     assert out.split() == [want for _, _, want in cases]
 
 
-def test_deb_postinst_configures_without_an_apparmor_directory(tmp_path):
-    """#1682: on a system without /etc/apparmor.d the postinst skips the profile and still
-    writes ragon-app, exiting 0 (not leaving the package half-configured)."""
+def _run_postinst(tmp_path, apparmor_dir_exists):
+    """Run the .deb postinst with every system path rewritten into tmp_path."""
     import subprocess
 
     text = (ELECTRON / "linux" / "postinst").read_text(encoding="utf-8")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    missing = tmp_path / "no-apparmor" / "apparmor.d"
-    assert "PROFILE=/etc/apparmor.d/ragon" in text
-    text = text.replace("PROFILE=/etc/apparmor.d/ragon", f"PROFILE={missing}/ragon")
+    profile_dir = tmp_path / "etc" / "apparmor.d"
+    if apparmor_dir_exists:
+        profile_dir.mkdir(parents=True)
+    for old in (
+        "PROFILE=/etc/apparmor.d/ragon",
+        "/usr/bin/ragon-app",
+        "/sys/kernel/security/apparmor",
+        "/usr/share/applications",
+    ):
+        assert old in text
+    text = text.replace("PROFILE=/etc/apparmor.d/ragon", f"PROFILE={profile_dir}/ragon")
     text = text.replace("/usr/bin/ragon-app", f"{bin_dir}/ragon-app")
+    text = text.replace("/sys/kernel/security/apparmor", str(tmp_path / "sys-apparmor"))
+    text = text.replace("/usr/share/applications", str(tmp_path / "applications"))
     script = tmp_path / "postinst"
     script.write_text(text, encoding="utf-8")
     done = subprocess.run(["sh", str(script)], capture_output=True, text=True)
+    return done, bin_dir, profile_dir
+
+
+def test_deb_postinst_configures_without_an_apparmor_directory(tmp_path):
+    """#1682: without /etc/apparmor.d the postinst skips the profile, still writes ragon-app, exits 0."""
+    done, bin_dir, profile_dir = _run_postinst(tmp_path, apparmor_dir_exists=False)
     assert done.returncode == 0, done.stderr
     assert (bin_dir / "ragon-app").exists()
-    assert not missing.exists()
+    assert not profile_dir.exists()
+
+
+def test_deb_postinst_writes_the_apparmor_profile_when_the_directory_exists(tmp_path):
+    """#1682: with /etc/apparmor.d present the postinst still writes the profile and ragon-app."""
+    done, bin_dir, profile_dir = _run_postinst(tmp_path, apparmor_dir_exists=True)
+    assert done.returncode == 0, done.stderr
+    assert (bin_dir / "ragon-app").exists()
+    assert "userns," in (profile_dir / "ragon").read_text(encoding="utf-8")
