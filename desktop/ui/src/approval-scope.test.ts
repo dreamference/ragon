@@ -240,9 +240,12 @@ describe("an answer is read by the method of the request that waits", () => {
   type Row = { method: string; approval: boolean; fields: string[]; refuses: Record<string, unknown>[]; grants?: Record<string, unknown> };
   const rows = answers.methods as Row[], approvals = rows.filter((row) => row.approval);
   const params = { threadId: "t1", turnId: "u1", itemId: "i1", command: "ls", permissions: { network: { enabled: true } } };
-  const started = { method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "fileChange", id: "i1", status: "inProgress", changes: [{ path: "a.ts", kind: { type: "add" }, diff: "" }] } } };
-  /** A connection on which such a request waits under id 7. */
-  const waitingFor = (method: string) => after([started, { id: 7, method, params }]);
+  const command = { type: "commandExecution", id: "i1", status: "inProgress", command: "ls" };
+  const change = { type: "fileChange", id: "i1", status: "inProgress", changes: [{ path: "a.ts", kind: { type: "add" }, diff: "" }] };
+  /** A connection on which such a request waits under id 7, after the item it is about. */
+  const waitingFor = (method: string) => after([
+    { method: "item/started", params: { threadId: "t1", turnId: "u1", item: method === "item/commandExecution/requestApproval" ? command : change } }, { id: 7, method, params },
+  ]);
   /** Whether the answer is sent, first without what a card showed, then with what one shows now. */
   const sent = (asked: Asked, answer: object) => [{ id: 7, ...answer }, { id: 7, ...answer, seen: asked.seen(7) }].map((message) => asked.refusal(message) === null);
   /** Whether an answer passes where nothing at all can be approved: a refusal, and nothing else. */
@@ -298,7 +301,7 @@ describe("an answer is read by the method of the request that waits", () => {
   });
 
   it("sends no word of refusal where no request waits, or one came without a method", () => {
-    for (const asked of [after([]), after([started, { id: 7, params }])]) {
+    for (const asked of [after([]), after([{ method: "item/started", params: { threadId: "t1", turnId: "u1", item: change } }, { id: 7, params }])]) {
       for (const { refuses } of approvals) for (const answer of refuses) expect(sent(asked, { result: answer }), JSON.stringify(answer)).toEqual([false, false]);
     }
     expect(mayAnswer(undefined as unknown as string, params, {}, { decision: "decline" })).toBe(false);

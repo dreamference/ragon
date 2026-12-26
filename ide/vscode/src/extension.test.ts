@@ -1136,23 +1136,22 @@ describe("native IDE diffs and undo", () => {
       expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision } }]);
     }));
 
-    test.each([
-      ["is over", { status: "failed" }, "item/completed", "approvalOver"],
-      ["has no state any more", { status: null }, "item/started", "approvalNotRunning"],
-    ] as const)("the diff's title bar accepts nothing once the change %s, and still declines", (_name, item, method, reason) => surface(async (fixture) => {
+    const ENDS: Told[] = [
+      ["failed", (f) => started(f, { status: "failed" }), "approvalOver"],
+      ["was declined, and began again", (f) => { started(f, { status: "declined" }); f.item([update("file.txt")], false); }, "approvalOver"],
+      ["has no state any more", (f) => started(f, { status: null }), "approvalNotRunning"],
+    ];
+    test.each(ENDS)("the diff's title bar accepts nothing once the change %s, and still declines", (_name, tell, reason) => surface(async (fixture) => {
       local(fixture, "file.txt");
       fixture.start();
       fixture.item([update("file.txt")], false);
       ask(fixture);
+      tell(fixture);
       await run(OPEN_DIFF_COMMAND);
-      const right = registered.tabs[0].input.modified!;
-      started(fixture, item, method);
-      // It began again, but the request that waits is from before.
-      fixture.item([update("file.txt")], false);
-      await run(ACCEPT_DIFF_COMMAND, right);
-      expect(registered.warnings).toEqual([STRINGS[reason]]);
+      await run(ACCEPT_DIFF_COMMAND);
+      expect(registered.warnings).toEqual([STRINGS[reason!]]);
       expect(answers(fixture.child)).toEqual([]);
-      await run(DECLINE_DIFF_COMMAND, right);
+      await run(DECLINE_DIFF_COMMAND);
       expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
     }));
 
@@ -1165,11 +1164,27 @@ describe("native IDE diffs and undo", () => {
       registered.confirm = true;
       registered.beforeConfirm = async () => {
         registered.beforeConfirm = undefined;
-        started(fixture, { status: "declined" }, "item/completed");
+        started(fixture, { status: "declined" });
       };
       await run(ACCEPT_DIFF_COMMAND);
       expect(registered.warnings).toEqual([STRINGS.approvalWhole, STRINGS.approvalOver]);
       expect(answers(fixture.child)).toEqual([]);
+    }));
+
+    test("the diff of a change that ended takes no answer, and the panel still declines", () => surface(async (fixture) => {
+      local(fixture, "file.txt");
+      fixture.start();
+      fixture.item([update("file.txt")], false);
+      ask(fixture);
+      await run(OPEN_DIFF_COMMAND);
+      const right = registered.tabs[0].input.modified!;
+      fixture.item([update("file.txt")], true);
+      await run(ACCEPT_DIFF_COMMAND, right);
+      expect(registered.warnings).toEqual([STRINGS.approvalGone]);
+      await expect(reply(fixture, "accept")).rejects.toThrow(STRINGS.approvalOver);
+      expect(answers(fixture.child)).toEqual([]);
+      await reply(fixture, "decline");
+      expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
     }));
 
     test("the panel's Accept passes once the file is saved, and for unsaved edits elsewhere", () => surface(async (fixture) => {

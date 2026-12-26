@@ -181,6 +181,7 @@ describe("SyncedView", () => {
   const RUN = "item/commandExecution/requestApproval";
   const CHANGE = "item/fileChange/requestApproval";
   const files = { type: "fileChange", status: "inProgress", changes: [{ path: "src/a.ts", kind: { type: "update", move_path: "/srv/a.ts" }, diff: "" }] };
+  const running = { type: "commandExecution", status: "inProgress", command: "ls" };
   const permissions = { network: { enabled: true }, fileSystem: { read: ["/srv/in"], write: ["/srv/out"] } };
 
   it.each([
@@ -189,19 +190,19 @@ describe("SyncedView", () => {
     ["the wider permissions", RUN, { command: "ls", additionalPermissions: permissions }, ["Network access", "/srv/in", "/srv/out"]],
     ["the granted folder and the files", CHANGE, { grantRoot: "/srv/shared", reason: "to share" }, ["/srv/shared", "src/a.ts", "/srv/a.ts", "to share"]],
   ])("shows %s of a waiting approval, and answers it", async (_name, method, params, words) => {
-    await waiting({ id: 7, method, params: { threadId: "t1", turnId: "u", itemId: "i1", startedAtMs: 1, ...params } }, files);
+    await waiting({ id: 7, method, params: { threadId: "t1", turnId: "u", itemId: "i1", startedAtMs: 1, ...params } }, method === RUN ? running : files);
     for (const word of words) expect(host.querySelector(".approval")!.textContent).toContain(word);
     await act(async () => { buttons("Approve")[0].click(); });
     const body = calls.map((call) => String(call.init?.body ?? "")).find((text) => text.includes('"approve"'))!;
     expect(JSON.parse(body)).toEqual({ kind: "approve", thread: "t1", request: 7, decision: "accept", shown: true, seen: {
       method,
       params: { threadId: "t1", turnId: "u", itemId: "i1", startedAtMs: 1, ...params },
-      item: method === CHANGE ? { changes: files.changes.map(({ path, kind }) => ({ path, kind })) } : null,
+      item: method === CHANGE ? { changes: files.changes.map(({ path, kind }) => ({ path, kind })) } : (params as { command?: unknown }).command === null ? { command: "ls" } : null,
     } });
   });
 
   it.each([
-    ["a field it does not know", RUN, { command: "ls", deviceAccess: ["usb"] }, files],
+    ["a field it does not know", RUN, { command: "ls", deviceAccess: ["usb"] }, running],
     ["a command it does not know", RUN, {}, {}],
     ["files it does not know", CHANGE, {}, {}],
   ])("sends the person to the device for %s", async (_name, method, params, item) => {
@@ -248,7 +249,7 @@ describe("SyncedView", () => {
     ["a command with only a wider answer", RUN, { command: "ls", availableDecisions: ["acceptForSession"] }],
     ["a change", CHANGE, { availableDecisions: ["decline"] }],
   ])("does not approve %s whose request does not list it", async (_name, method, params) => {
-    await waiting({ id: 7, method, params: { ...ids, ...params } }, changes(added));
+    await waiting({ id: 7, method, params: { ...ids, ...params } }, method === RUN ? running : changes(added));
     await onlyDeclines("This request cannot be approved from here.");
   });
 
@@ -341,7 +342,7 @@ describe("SyncedView", () => {
 
     it("is answered with what the card shows", async () => {
       await open();
-      if (!approve) return onlyDeclines("cannot show");
+      if (!approve) return onlyDeclines(why(seen), !("state" in seen));
       await act(async () => { buttons("Approve")[0].click(); });
       expect(sentAnswers()).toEqual([{ kind: "approve", thread: "t1", request: 7, decision: "accept", shown: true, seen }]);
     });

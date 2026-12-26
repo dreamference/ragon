@@ -35,7 +35,7 @@ const receive = (payload: unknown) => act(async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
-/** The window with one task running: its agent has started the change `i1`. */
+/** The window with one task running: its agent has started the change `i1` and the command `c1`. */
 async function openTask(features: Record<string, unknown> = {}, folderViews: Record<string, string> = {}) {
   const answers: Record<string, unknown> = {
     "config/read": { config: { features } },
@@ -80,7 +80,10 @@ async function openTask(features: Record<string, unknown> = {}, folderViews: Rec
   await vi.waitFor(() => expect(sent.some((message) => message.method === "turn/start")).toBe(true));
   await receive({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1", items: [], status: "inProgress", error: null } } });
   await receive({ method: "item/started", params: { ...ids, item: { type: "fileChange", id: "i1", status: "inProgress", changes: [{ path: "src/a.ts", kind: { type: "add" }, diff: "" }] } } });
+  await receive({ method: "item/started", params: { ...ids, item: { type: "commandExecution", id: "c1", status: "inProgress", command: "ls" } } });
 }
+/** What a request of this method names: the item of its kind. */
+const about = (method: string) => (method === RUN ? { ...ids, itemId: "c1" } : ids);
 
 const card = () => host.querySelector(".approval")!;
 const labels = () => [...card().querySelectorAll(".buttons button")].map((button) => button.textContent);
@@ -122,14 +125,14 @@ describe("the approval card", () => {
   it("shows every field of a request and takes the answer", async () => {
     await openTask();
     for (const [name, method, params, words] of FIELDS) {
-      await receive({ id: name, method, params: { ...(method.startsWith("item/") ? ids : { conversationId: "thread-1", callId: "i1", threadId: undefined }), ...params } });
+      await receive({ id: name, method, params: { ...(method.startsWith("item/") ? about(method) : { conversationId: "thread-1", callId: "i1", threadId: undefined }), ...params } });
       for (const word of words) expect(card().textContent, name).toContain(word);
       expect(labels().some((label) => /^(Allow once|Grant for this turn)$/.test(label ?? "")), name).toBe(true);
       await press(labels().find((label) => /^(Allow once|Grant for this turn)$/.test(label ?? ""))!);
       expect(answerOf(name), name).toBeDefined();
       expect(host.querySelector(".approval"), name).toBeNull();
     }
-    await receive({ id: "no", method: RUN, params: { ...ids, command: "ls" } });
+    await receive({ id: "no", method: RUN, params: { ...about(RUN), command: "ls" } });
     await press("Deny");
     expect(answerOf("no")!.result).toEqual({ decision: "decline" });
   });
@@ -143,7 +146,7 @@ describe("the approval card", () => {
       ["four", "item/permissions/requestApproval", { permissions: { clipboard: true } }, "permissions.clipboard"],
       ["five", RUN, { command: "ls", deviceAccess: ["usb"], availableDecisions: ["accept"] }, "deviceAccess"],
     ] as [string, string, Record<string, unknown>, string][]) {
-      await receive({ id, method, params: { ...ids, ...params } });
+      await receive({ id, method, params: { ...about(method), ...params } });
       expect(card().textContent, id).toContain(`cannot show (${field})`);
       expect(labels().filter((label) => /allow|grant/i.test(label ?? "")), id).toEqual([]);
       await key("Enter");
@@ -155,7 +158,7 @@ describe("the approval card", () => {
 
   it("approves by key what it shows whole", async () => {
     await openTask();
-    await receive({ id: "key", method: RUN, params: { ...ids, command: "ls", cwd: "/scratch/other" } });
+    await receive({ id: "key", method: RUN, params: { ...about(RUN), command: "ls", cwd: "/scratch/other" } });
     await key("Enter");
     expect(answerOf("key")!.result).toEqual({ decision: "accept" });
   });
@@ -206,14 +209,14 @@ describe("the approval card", () => {
       ["change", CHANGE, ["decline"], deny],
       ["none", CHANGE, [], "Deny"],
     ] as [string, string, unknown[], string][]) {
-      await receive({ id, method, params: { ...ids, ...(method === RUN ? { command: "ls" } : {}), availableDecisions: list } });
+      await receive({ id, method, params: { ...about(method), ...(method === RUN ? { command: "ls" } : {}), availableDecisions: list } });
       await onlyRefuses(id, refusal);
     }
-    await receive({ id: "garbled", method: RUN, params: { ...ids, command: "ls", availableDecisions: "accept" } });
+    await receive({ id: "garbled", method: RUN, params: { ...about(RUN), command: "ls", availableDecisions: "accept" } });
     expect(card().textContent).toContain("cannot show (availableDecisions)");
     await onlyRefuses("garbled", "Deny");
     // The wider answer alone is offered, and Enter, which would give the other one, does nothing.
-    await receive({ id: "wider", method: RUN, params: { ...ids, command: "ls", availableDecisions: ["acceptForSession", "decline"] } });
+    await receive({ id: "wider", method: RUN, params: { ...about(RUN), command: "ls", availableDecisions: ["acceptForSession", "decline"] } });
     expect(approving()).toHaveLength(1);
     await key("Enter");
     expect(answerOf("wider")).toBeUndefined();
@@ -239,7 +242,7 @@ describe("the approval card", () => {
   it("the plain card shows the command and what happens to each file while its details are closed", async () => {
     await openTask({ desk_work: true }, { [FOLDER]: "files" });
     const closed = () => host.querySelector(".desk-approval-details-toggle")!.getAttribute("aria-expanded");
-    await receive({ id: "run", method: RUN, params: { ...ids, command: "make all; rm -rf /srv/old", reason: "to build" } });
+    await receive({ id: "run", method: RUN, params: { ...about(RUN), command: "make all; rm -rf /srv/old", reason: "to build" } });
     expect(closed()).toBe("false");
     for (const words of ["make all; rm -rf /srv/old", "to build"]) expect(card().textContent).toContain(words);
     await press("Allow");
@@ -367,11 +370,11 @@ describe("the approval card", () => {
 
     it("takes a request sent again under its id as the one that waits", async () => {
       await openTask(features, views);
-      await receive({ id: "again", method: RUN, params: { ...ids, command: "make" } });
-      await receive({ id: "again", method: RUN, params: { ...ids, command: "make install" } });
+      await receive({ id: "again", method: RUN, params: { ...about(RUN), command: "make" } });
+      await receive({ id: "again", method: RUN, params: { ...about(RUN), command: "make install" } });
       expect(host.querySelectorAll(".approval")).toHaveLength(1);
       expect(card().textContent).toContain("make install");
-      await receive({ id: "again", method: RUN, params: { ...ids, command: "make install", deviceAccess: ["usb"] } });
+      await receive({ id: "again", method: RUN, params: { ...about(RUN), command: "make install", deviceAccess: ["usb"] } });
       await onlyRefuses("again", "Deny");
     });
 
@@ -399,7 +402,7 @@ describe("the approval card", () => {
       ["thread/deleted", { threadId: "thread-1" }],
     ])("has no card any more after %s", async (method, params) => {
       await openTask(features, views);
-      await receive({ id: "gone", method: RUN, params: { ...ids, command: "make" } });
+      await receive({ id: "gone", method: RUN, params: { ...about(RUN), command: "make" } });
       expect(host.querySelector(".approval")).not.toBeNull();
       await receive({ method, params });
       expect(host.querySelector(".approval")).toBeNull();
@@ -482,18 +485,18 @@ describe("the approval card", () => {
       { applyNetworkPolicyAmendment: { network_policy_amendment: { host: "files.example", action: "allow" }, session: true } }, { ...rule("allow"), unsandboxed: true }, rule("ask"),
     ].entries()) {
       const id = `more-${index}`;
-      await receive({ id, method: RUN, params: { ...ids, command: "make all", availableDecisions: [decision, "decline"] } });
+      await receive({ id, method: RUN, params: { ...about(RUN), command: "make all", availableDecisions: [decision, "decline"] } });
       await onlyRefuses(id, "Deny");
     }
     for (const [index, [decision, label]] of ([[prefix, "Always allow make all …"], [rule("allow"), "Always allow files.example"], [rule("deny"), "Always block files.example"]] as const).entries()) {
       const id = `known-${index}`;
-      await receive({ id, method: RUN, params: { ...ids, command: "make all", availableDecisions: ["accept", decision, "decline"] } });
+      await receive({ id, method: RUN, params: { ...about(RUN), command: "make all", availableDecisions: ["accept", decision, "decline"] } });
       expect(lasting()).toEqual([label]);
       await press(label);
       expect(answerOf(id)!.result).toEqual({ decision });
     }
     // A rule beside one that is not understood stays usable; what cannot be seen in it is written out.
-    await receive({ id: "both", method: RUN, params: { ...ids, command: "make", availableDecisions: [{ ...prefix, unsandboxed: true }, { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["ma\u202eke"] } }] } });
+    await receive({ id: "both", method: RUN, params: { ...about(RUN), command: "make", availableDecisions: [{ ...prefix, unsandboxed: true }, { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["ma\u202eke"] } }] } });
     expect(lasting()).toEqual(["Always allow ma\\u{202e}ke …"]);
     await press(lasting()[0]!);
     expect(answerOf("both")!.result).toEqual({ decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["ma\u202eke"] } } });
