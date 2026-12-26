@@ -459,3 +459,24 @@ def test_every_text_on_which_macs_can_be_a_node_says_what_the_installer_accepts(
 
     for name, text in texts.items():
         assert all(word in text for word in wanted), (name, text)
+
+
+def test_the_desktop_caption_stages_hunks_and_files_as_the_review_pane_does() -> None:
+    """It said lines are staged and reverted; the pane does that by hunk or file (tracker #2744)."""
+    pane = (ROOT / "desktop/ui/src/ReviewPane.tsx").read_text(encoding="utf-8")
+    assert all(label in pane for label in ("Stage hunk", "Revert hunk", "Comment on this line"))
+    assert "Stage line" not in pane and "Revert line" not in pane
+    file_words = {
+        "ar": "ملف", "bn": "ফাইল", "de": "Datei", "en": "files", "es": "archivo", "fr": "fichier",
+        "ha": "fayil", "hi": "फ़ाइल", "id": "berkas", "ja": "ファイル", "mr": "फाइल", "pcm": "files",
+        "pt": "arquivo", "ru": "файл", "sw": "faili", "te": "ఫైళ్ల", "tr": "dosya", "ur": "فائل",
+        "vi": "tệp", "zh": "文件",
+    }  # fmt: skip
+    folder = WEBSITE / "i18n" / "next" / "desktop-app"
+    assert {path.stem for path in folder.glob("*.json")} == set(file_words)
+    for code, word in file_words.items():
+        body = json.loads((folder / f"{code}.json").read_text(encoding="utf-8"))["desktop-app.body"]
+        assert word in body, (code, body)
+        if code == "en":
+            assert "comment on lines and stage or revert hunks or files" in body
+            assert body in (ROOT / "README.md").read_text(encoding="utf-8")
