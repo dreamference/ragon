@@ -9,9 +9,9 @@ use crate::entries;
 #[cfg(target_os = "linux")]
 use crate::machine::LOCK_PATIENCE;
 use crate::machine::{Machine, PLACE, Place};
-#[cfg(windows)]
-use crate::services;
 use crate::{Folders, RECORD, Result, files, os};
+#[cfg(windows)]
+use crate::{Record, State, services};
 use std::path::Path;
 
 /// One client-only installation of several.
@@ -22,6 +22,9 @@ const START: &str = "--start=";
 /// What `ragon-containers.service` asks for.
 #[cfg(target_os = "linux")]
 pub(crate) const CONTAINERS: &str = "--containers";
+/// What the node's own set-up of a service asks after this was set up (`beside.rs` of ragon-supervisor).
+#[cfg(windows)]
+const GUARD: &str = "--guard=";
 const WHICH: &str = "--which";
 const WHICH_USAGE: &str = "usage: ragon-rescue --which -- <program>";
 
@@ -100,6 +103,18 @@ pub fn run_on(
     #[cfg(target_os = "linux")]
     if args == [CONTAINERS] {
         return match start_containers(folders, trusted, replace) {
+            Ok(()) => 0,
+            Err(why) => {
+                say(io, &why);
+                1
+            }
+        };
+    }
+    #[cfg(windows)]
+    if let [arg] = args
+        && let Some(service) = arg.strip_prefix(GUARD)
+    {
+        return match guard_service(folders, trusted, replace, service) {
             Ok(()) => 0,
             Err(why) => {
                 say(io, &why);
@@ -237,6 +252,43 @@ fn start_containers(
         replace(Machine::new(folders, &place)).start_containers_locked()?;
     }
     Ok(())
+}
+
+/// `--guard=<service>`: a service that was made after the set-up starts through its guard as well. Without
+/// that it would start one version for ever, and no update or rollback would run beside it.
+#[cfg(windows)]
+fn guard_service(
+    folders: &Folders,
+    trusted: fn(&Path) -> Result<()>,
+    replace: &dyn for<'a> Fn(Machine<'a>) -> Machine<'a>,
+    service: &str,
+) -> Result<()> {
+    let found = folders.installations(RECORD)?;
+    if found.is_empty() {
+        return Err(NOT_SET_UP.into());
+    }
+    for state in found {
+        trusted(&state)?;
+        let place = trusted_place(folders, trusted, &state, &state.join(RECORD))?;
+        let layout = place.layout(folders);
+        let machine = replace(Machine {
+            trusted,
+            ..Machine::new(folders, &place)
+        });
+        let _locks = [
+            files::lock(&layout.lock())?,
+            files::lock(&layout.install_lock)?,
+        ];
+        // Read under the locks: no update, rollback or undo is under way, and none begins.
+        let record = Record::read(&layout)?.ok_or(NOT_SET_UP)?;
+        if !matches!(record.state, State::Stable | State::Adopting) {
+            return Err("an update or rollback is unfinished; run ragon-rescue --resume first. Nothing was changed.".into());
+        }
+        if machine.guard_one(service)? {
+            return Ok(());
+        }
+    }
+    Err(format!("the service {service} starts no installed program"))
 }
 
 /// `--which -- <program>`: the command line that starts the installed version of the program at an old
