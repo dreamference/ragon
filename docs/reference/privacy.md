@@ -19,6 +19,8 @@ Ragon sends model requests to your selected node. If the node is on another comp
 |---|---|
 | Install, update or download a model | The release host or package and model registries needed for that download. |
 | Ask Ragon to search the web or find images | Your node's search service queries public search engines. Fetching a page or image contacts the site that hosts it. |
+| Let the agent run a command that has network access, such as a package install or a `git fetch` | Whatever the command chooses to contact. You can keep sandboxed commands off the network with [air gap](#air-gapped-sessions) or with the [sandbox network setting](../terminal/permissions.md#the-network). |
+| Turn on telemetry export as an administrator, on a Mac or Windows node (off by default) | The one collector that administrator sets and controls, over HTTPS: records of the node's operations, such as their names, timings and errors. |
 | Connect Google services and ask Ragon to use them | Google receives read-only requests for the mail, files or events you asked Ragon to use. |
 | Add a plugin from an online marketplace | The marketplace or repository host. An installed plugin can also make its own requests. |
 | Use a paired messenger | The service that carries the chat. Telegram, Discord, KakaoTalk and WeChat can read your messages and Ragon's answers. Signal's Note to Self is end-to-end encrypted. See [Phone messengers](../apps/messengers/overview.md). |

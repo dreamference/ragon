@@ -1582,6 +1582,10 @@ async fn with_browser_server(
         browser_first_run::mark_composer(codex_home, state == BrowserUse::OffBySettings);
     }
     let Some(binary) = binary else { return args };
+    // Every call of a declared tool would fail on a machine that cannot drive a browser (#2960).
+    if !can_drive {
+        return args;
+    }
     if state != BrowserUse::On {
         return if composer && state == BrowserUse::OffBySettings && app_server {
             // The chat that `@Browser` switches on has the browser's tools from its first message.
@@ -2955,6 +2959,15 @@ mod tests {
     async fn a_machine_that_cannot_drive_a_browser_declares_no_switched_off_server() -> anyhow::Result<()> {
         let home = tempfile::tempdir()?;
         assert_eq!(composer_launch(home.path(), false, false, false).await, ["ragon", "app-server"]);
+        Ok(())
+    }
+
+    #[test]
+    async fn a_machine_that_cannot_drive_a_browser_declares_no_browser_server() -> anyhow::Result<()> {
+        // #2960: its tools would be listed and every call would fail.
+        let home = tempfile::tempdir()?;
+        assert_eq!(composer_launch(home.path(), true, false, false).await, ["ragon", "app-server"]);
+        assert_eq!(composer_launch(home.path(), true, true, false).await, ["ragon"]);
         Ok(())
     }
 
