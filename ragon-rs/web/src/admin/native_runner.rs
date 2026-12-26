@@ -2866,7 +2866,7 @@ fn job_cancel_op(home: &Path, request: &Value) -> Value {
 }
 
 /// `job.cancel`, with `end` for what ends the job's process once it is known to be that.
-fn job_cancel_with(home: &Path, request: &Value, end: impl FnOnce(&job_process::Held)) -> Value {
+fn job_cancel_with(home: &Path, request: &Value, end: impl FnOnce(&job_process::Held) -> Result<(), &'static str>) -> Value {
     let Some(id) = request
         .get("job")
         .and_then(Value::as_str)
