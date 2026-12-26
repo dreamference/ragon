@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NamedTuple
 
 import pytest
 from test_advisor_real import needs_proc
@@ -758,10 +759,37 @@ def _node_program(name: str) -> Path:
     return WindowsServiceManager.node_folder() / name
 
 
+class Ace(NamedTuple):
+    """One entry of an access list, in the words Windows writes it down with."""
+
+    kind: str  # A allows, D denies
+    flags: str  # OICI: what is in the folder takes it over; ID: it came from the folder above
+    rights: str
+    who: str
+
+    @classmethod
+    def granted(cls, word: str) -> "Ace":
+        """The entry that `icacls /grant` makes of `word`."""
+        who, _, rest = word.partition(":")
+        inherit = "(OI)(CI)" in rest
+        rights = ICACLS_RIGHTS[rest.replace("(OI)(CI)", "").strip("()")]
+        return cls("A", "OICI" if inherit else "", rights, who.removeprefix("*"))
+
+    def word(self) -> str:
+        """The same entry as a word of `icacls`."""
+        name = next(name for name, mask in ICACLS_RIGHTS.items() if mask == self.rights)
+        who = f"*{self.who}" if self.who.startswith("S-") else self.who
+        return f"{who}:(OI)(CI){name}" if self.flags else f"{who}:({name})"
+
+
+ICACLS_RIGHTS = {"RX": "0x1200a9", "F": "FA", "M": "0x1301bf", "R,W": "0x12019f"}
+
+
 class FakeWindowsSCM:
-    """Track registration, running state and model ACLs without spawning processes."""
+    """Track registration, running state and access lists without spawning processes."""
 
     SID = "S-1-5-80-1-2-3-4-5"
+    READS = Ace("A", "OICI", ICACLS_RIGHTS["RX"], SID)  # what setup grants on the model folder
 
     def __init__(self) -> None:
         self.commands: list[list[str]] = []
@@ -770,15 +798,47 @@ class FakeWindowsSCM:
         self.running = False
         self.fail: str | None = None
         self.keep_registration = False
-        self.grants: set[str] = set()
+        self.access: dict[str, list[Ace]] = {}
         self.owner = "own"
-        self.opened: dict[str, list[str]] = {}
         self.port: str | None = None
         self.says: str | None = None  # the stage's health instead of the one that serves
+
+    @property
+    def grants(self) -> set[str]:
+        """The model folders that setup's own entry is on."""
+        self._forget_deleted()
+        named = {path for path, entries in self.access.items() if self.READS in entries}
+        return named - set(self.opened)
+
+    @property
+    def opened(self) -> dict[str, list[str]]:
+        """Who is allowed what in the box's Advisor folder, as words of `icacls`."""
+        box = WindowsServiceManager.machine_path()
+        return {
+            path: [ace.word() for ace in entries if ace.kind == "A"]
+            for path, entries in self.access.items()
+            if box in Path(path).parents and Path(path).exists()
+        }
+
+    def _forget_deleted(self) -> None:
+        """An access list goes with its file, so one made again later starts without it."""
+        self.access = {path: each for path, each in self.access.items() if Path(path).exists()}
+
+    def _allow(self, path: str, *words: str) -> None:
+        """`/grant:r`: replaces what the account was allowed there, and leaves what it is denied."""
+        for ace in map(Ace.granted, words):
+            others = [
+                each
+                for each in self.access.get(path, [])
+                if (each.kind, each.who) != ("A", ace.who) or "ID" in each.flags
+            ]
+            at = next((i for i, each in enumerate(others) if "ID" in each.flags), len(others))
+            self.access[path] = [*others[:at], ace, *others[at:]]
 
     def run(self, args, *, check, capture_output, encoding, errors, timeout):
         assert check and capture_output and encoding == "utf-8" and errors == "replace"
         assert timeout == 30
+        self._forget_deleted()
         self.commands.append(args)
         tool = Path(args[0]).name
         if tool == "sc.exe":
@@ -822,17 +882,12 @@ class FakeWindowsSCM:
             raise subprocess.CalledProcessError(5, args)
         if Path(model).name == "state.json":
             assert Path(model).exists()
-            self.opened[model] = [grant]
+            self._allow(model, grant)
             return ""
         if operation == self.fail:
             raise subprocess.CalledProcessError(5, args)
-        if operation == "/grant:r":
-            assert grant == f"*{self.SID}:(OI)(CI)RX"
-            self.grants.add(model)
-        else:
-            assert operation == "/remove:g"
-            assert grant == f"*{self.SID}"
-            self.grants.discard(model)
+        assert operation == "/grant:r" and Ace.granted(grant) == self.READS
+        self._allow(model, grant)
         return ""
 
     def _knows(self, args):
@@ -853,13 +908,11 @@ class FakeWindowsSCM:
         if self.fail == "RagonJob" and any("RagonJob" in grant for grant in grants):
             raise subprocess.CalledProcessError(1332, [folder])
         if operation == "/reset":
-            self.opened[folder] = []
-            for name in [each for each in self.opened if not Path(each).exists()]:
-                del self.opened[name]  # what was granted on a file goes with it
+            self.access[folder] = []
         else:
             assert self.opened[folder] == [], "what was granted before must go first"
             assert grants[::2] == ("/grant:r",) * (len(grants) // 2)
-            self.opened[folder] = list(grants[1::2])
+            self._allow(folder, *grants[1::2])
         return ""
 
     def _powershell(self, args):
@@ -873,7 +926,9 @@ class FakeWindowsSCM:
             raise subprocess.CalledProcessError(1, args)
         if "PurgeAccessRules" in script:  # takes the SID as it is, registered or not
             assert f"'{self.SID}'" in script
-            self.grants -= {model for model in self.grants if f"-LiteralPath '{model}'" in script}
+            for path, entries in self.access.items():
+                if f"-LiteralPath '{path}'" in script:  # all that names the account, denied too
+                    entries[:] = [a for a in entries if a.who != self.SID or "ID" in a.flags]
             return ""
         if self.image is None:
             raise subprocess.CalledProcessError(1, args)
@@ -1219,6 +1274,68 @@ def test_windows_remove_without_the_service_deletes_the_key_and_ends_its_access(
     windows_scm.running, windows_scm.image = False, None
     assert run(env, "remove") == 0
     assert _pair_folders() == [] and not windows_scm.grants
+
+
+SERVICE_DENIED = Ace("D", "OICI", "DCLCRPCR", FakeWindowsSCM.SID)  # may not write
+SERVICE_WRITES = Ace("A", "OICI", "DCLCRPCR", FakeWindowsSCM.SID)
+SERVICE_CHANGES = Ace("A", "OICI", ICACLS_RIGHTS["M"], FakeWindowsSCM.SID)
+LOGIN_DENIED = Ace("D", "OICI", ICACLS_RIGHTS["RX"], "RagonJob")
+INHERITED = [
+    Ace("A", "OICIID", ICACLS_RIGHTS["RX"], FakeWindowsSCM.SID),
+    Ace("A", "OICIID", "FA", "S-1-5-32-544"),
+]
+
+
+@pytest.mark.parametrize("end", ["removal", "removal without the service", "failed registration"])
+@pytest.mark.parametrize(
+    "others",
+    [[SERVICE_DENIED], [SERVICE_CHANGES], [SERVICE_WRITES], [SERVICE_DENIED, SERVICE_WRITES]],
+    ids=["denied", "allowed more", "allowed something else", "both"],
+)
+def test_windows_takes_only_what_setup_granted_off_the_model_folder(
+    env, windows_scm, windows_setup, others, end
+):
+    """An administrator's own entries for the service's account outlive every end of a setup."""
+    model = (env.root / "model").resolve()
+    model.mkdir(parents=True)
+    before = [*others, *INHERITED]
+    windows_scm.access[str(model)] = list(before)
+    if end == "failed registration":
+        windows_scm.fail = "create"
+        assert run(env, *windows_setup) == 1
+    else:
+        for _ in range(2):  # a repeat adds nothing
+            assert run(env, *windows_setup) == 0
+            expected = [*others, windows_scm.READS, *INHERITED]
+            assert windows_scm.access[str(model)] == expected
+        if end == "removal without the service":
+            windows_scm.running, windows_scm.image = False, None
+        assert run(env, "remove") == 0
+    assert windows_scm.access[str(model)] == before
+
+
+@pytest.mark.parametrize("again", ["start", "setup"])
+@pytest.mark.parametrize(
+    ("name", "denied"),
+    [
+        ("pair", LOGIN_DENIED),
+        ("link", SERVICE_DENIED),
+        ("run", SERVICE_DENIED),
+        ("pair/state.json", SERVICE_DENIED),
+    ],
+)
+def test_windows_closes_its_folders_again_without_erasing_what_is_denied_there(
+    env, windows_scm, windows_setup, name, denied, again
+):
+    """What somebody else allowed there goes, for the files are secret; a denial opens nothing."""
+    assert run(env, *windows_setup) == 0
+    path = str(WindowsServiceManager.machine_path() / name)
+    ours = windows_scm.access[path]
+    everyone = Ace("A", "OICI", ICACLS_RIGHTS["RX"], "S-1-1-0")
+    folder, closed_now = "/" not in name, name == "pair" or again == "setup"
+    windows_scm.access[path] = [denied, *ours, *([everyone] if folder and closed_now else [])]
+    assert run(env, *(windows_setup if again == "setup" else ("start",))) == 0
+    assert windows_scm.access[path] == [denied, *ours]
 
 
 def _offer(scm) -> dict | None:
@@ -3522,13 +3639,14 @@ class Box:
         self.root, self.scm, self.saved, self.home = env.root, scm, saved, Path.home()
         self.copy, self.clear = shutil.copytree, shutil.rmtree
         self.copy(self.home, saved)
-        self.service = (scm.image, scm.name, scm.running, set(scm.grants))
+        self.service = (scm.image, scm.name, scm.running)
+        self.access = {path: list(entries) for path, entries in scm.access.items()}
 
     def restore(self) -> None:
         self.clear(self.home)
         self.copy(self.saved, self.home)
-        self.scm.image, self.scm.name, self.scm.running = self.service[:3]
-        self.scm.grants = set(self.service[3])
+        self.scm.image, self.scm.name, self.scm.running = self.service
+        self.scm.access = {path: list(entries) for path, entries in self.access.items()}
 
     def stage(self) -> tuple[object, ...]:
         """All that another pairing's request may not change."""
