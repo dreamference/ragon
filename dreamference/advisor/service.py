@@ -768,7 +768,7 @@ class AdvisorService:
             self.say(f"Advisor (Preview): stage {state.half}, peer {state.peer}, link {state.link}")
         self.say(f"Windows service: {'running' if running else 'unavailable'}.")
         half, (health, why) = state.half or 0, said
-        serves = health == SERVES[half]
+        serves = health in SERVES[half]
         self.say(f"Stage {half} on this box: {self._health(health, why, half)}.")
         if half == 0:
             other = "connected" if serves else "not connected"
@@ -789,7 +789,9 @@ class AdvisorService:
         words = {
             "up": "ready, and connected to the other half",
             "listening": "ready, and waiting for stage 0",
-            "down": "loaded, but without the other half",
+            "down": "loaded, but without the other half"
+            if half == 0
+            else "ready, and waiting for stage 0",
             "loaded": "loaded, and connecting to the other half",
             "loading": "loading the model",
             "starting": "starting",
