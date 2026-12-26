@@ -25,7 +25,7 @@ const TABLES = JSON.parse(tableText) as Record<string, Record<string, string>>;
 const LANGS = ["en", "pt", "es", "de", "fr"];
 
 const state = (over: Partial<AccountState> = {}, lang = "en"): AccountState => ({
-  lang, text: TABLES[lang], reachable: true, accounts: true, setup: false, local: true, node: "main-box", primary: "main-box",
+  lang, text: TABLES[lang], reachable: true, accounts: true, setup: false, local: true, node: "main-box", primary: "main-box", primaryId: "node-1",
   signedIn: false, user: null, role: null, apiKey: false, error: null, ...over,
 });
 
@@ -84,8 +84,10 @@ describe("the one rule of the account gate (#4314)", () => {
 
   it("names the account of the window, or says that it cannot be told", async () => {
     const ann = state({ signedIn: true, user: "ann" });
-    expect(windowOwner({ ...ann, reachable: false })).toBe(windowOwner(ann));
-    expect(new Set([ann, { ...ann, user: "bob" }, { ...ann, primary: "other-box" }, state({ accounts: false }), state({ setup: true }), state({ apiKey: true, apiKeyId: "0a" }), state({ apiKey: true, apiKeyId: "0b" })].map(windowOwner)).size).toBe(7);
+    expect(windowOwner(ann)).not.toBeNull();
+    expect(windowOwner({ ...ann, reachable: false })).toBeNull();
+    expect(windowOwner({ ...ann, primaryId: undefined })).toBeNull();
+    expect(new Set([ann, { ...ann, user: "bob" }, { ...ann, primaryId: "node-2" }, state({ accounts: false }), state({ setup: true }), state({ apiKey: true, apiKeyId: "0a" }), state({ apiKey: true, apiKeyId: "0b" })].map(windowOwner)).size).toBe(7);
     // A browser keeps its sign-in itself: one that is kept and cannot be confirmed is nobody's.
     const kept: { token: string | null } = { token: null };
     vi.stubGlobal("localStorage", { getItem: () => kept.token });
@@ -105,7 +107,7 @@ describe("the one rule of the account gate (#4314)", () => {
     expect([key1 === null, (await webWindowOwner(null)) === key1]).toEqual([false, false]);
     vi.unstubAllGlobals();
     // Nobody signed in, a node that does not answer, a key without its mark, no node: none of them is an account.
-    expect([state(), state({ reachable: false, accounts: false }), state({ apiKey: true }), state({ accounts: false, node: null, primary: null })].map(windowOwner)).toEqual([null, null, null, null]);
+    expect([state(), state({ reachable: false, accounts: false }), state({ apiKey: true }), state({ accounts: false, node: null, primary: null, primaryId: undefined })].map(windowOwner)).toEqual([null, null, null, null]);
     expect([null, state({ replaced: { name: "x", certificate: "0f" } }), state({ signedIn: true })].map(windowOwner)).toEqual([null, null, null]);
   });
 });

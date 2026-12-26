@@ -14,7 +14,7 @@ const OUT: AccountState = {
   lang: "en", text: {}, reachable: true, accounts: true, passwordLogin: true, setup: false, local: false,
   node: "box", primary: "box", signedIn: false, user: null, role: null, apiKey: false, error: null, replaced: null,
 };
-const ANN: AccountState = { ...OUT, signedIn: true, user: "ann", role: "user" };
+const ANN: AccountState = { ...OUT, primaryId: "node-1", signedIn: true, user: "ann", role: "user" };
 const BOB: AccountState = { ...ANN, user: "bob" };
 const AWAY: AccountState = { ...OUT, reachable: false, accounts: false, error: "box does not answer." };
 
@@ -318,6 +318,18 @@ describe("the window while nobody is signed in (#4314)", () => {
       expect(answered()).toHaveLength(1);
     });
 
+    it("keeps an approval pending when the launcher cannot confirm the account", async () => {
+      account = ANN;
+      await asked();
+      account = AWAY;
+      await accountChanged();
+      await settle();
+      await click(labelled("Not now"));
+      await approve();
+      expect(answered()).toEqual([]);
+      expect(page()).toContain("could not be read which account");
+    });
+
     it("is not answered after a reading of the account that failed", async () => {
       account = ANN;
       await asked();
@@ -350,6 +362,17 @@ describe("the window while nobody is signed in (#4314)", () => {
       expect(await leaving(() => press("Enter", {}, composer()))).toEqual([]);
       expect(composer().value).toBe(words);
       expect(page()).toContain("Sign in first");
+    });
+
+    it("retains the pop-out draft and attachment when the launcher cannot confirm the account", async () => {
+      account = AWAY;
+      await open("#popout=thread-1");
+      await pick([PICTURE()]);
+      await write(composer(), "Review this sketch");
+      expect(await leaving(() => press("Enter", {}, composer()))).toEqual([]);
+      expect(composer().value).toBe("Review this sketch");
+      expect(document.body.innerHTML).toContain("plan.png");
+      expect(page()).toContain("could not be read which account");
     });
 
     it("is shut in a pop-out for a picture, which stays there", async () => {
@@ -507,6 +530,20 @@ describe("a new project saved while another account signs in (#4288)", () => {
     account = { ...same };
     await finish("/projects/delta");
     expect(requests("project/create")).toHaveLength(1);
+  });
+
+  it("keeps the project draft when the launcher supplies only display names", async () => {
+    account = { ...ANN, primaryId: undefined };
+    await open();
+    await click(document.querySelector<HTMLButtonElement>('button[aria-label="Add new project"]')!);
+    await write(document.querySelector<HTMLInputElement>('.project-dialog input[aria-label="Name"]')!, "Delta");
+    const instructions = document.querySelector<HTMLTextAreaElement>(".project-instructions")!;
+    await write(instructions, "Project notes");
+    await click(document.querySelector<HTMLButtonElement>(".project-buttons .primary")!);
+    await settle();
+    expect(sent.filter((message) => message.type === "project/folder-create")).toEqual([]);
+    expect(requests("project/create")).toEqual([]);
+    expect(instructions.value).toBe("Project notes");
   });
 
   it("makes nothing for a window of which it is not known whose it is", async () => {
