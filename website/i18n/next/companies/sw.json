@@ -42,7 +42,7 @@
   "companies.page_group_data": "Taarifa",
   "companies.page_group_support": "Msaada",
   "companies.page_f_accounts": "Akaunti zenye jina la mtumiaji na nenosiri kwenye nodi yako mwenyewe",
-  "companies.page_f_oidc": "Kuingia kwa akaunti ya kampuni kupitia mtoa huduma wako wa OpenID Connect, katika programu ya kompyuta na terminal. Ukurasa wa wavuti bado unaomba jina la mtumiaji na nenosiri la Ragon",
+  "companies.page_f_oidc": "Kuingia kwa akaunti ya kampuni kupitia mtoa huduma wako wa OpenID Connect, katika programu ya kompyuta, terminal na ukurasa wa wavuti",
   "companies.page_f_scim": "Watumiaji na vikundi vinavyoundwa kutoka saraka yako (SCIM)",
   "companies.page_f_saml": "Kuingia kwa SAML, LDAP na Active Directory",
   "companies.page_f_kerberos": "Kuingia bila kuandika chochote kwenye mtandao wa kampuni (Kerberos)",
