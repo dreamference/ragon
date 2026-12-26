@@ -22,7 +22,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 
 import { automationsRequest, closeLocalWebSession, machineRequirements, nothingRunsHere } from "./automations";
 import { realRagon, requireReal } from "./real-ragon";
@@ -423,12 +423,16 @@ describe.skipIf(!canRunReal)("the Automations bridge against the real ragon", ()
   }, 90_000);
 
   // Bugs #3879 and #4155: `ragon web`, the app's own list and the doctor name one file for one state.
-  it("names the requirements file `ragon web` and the doctor name, wherever the scheduler reads the machine's", async () => {
+  // A name without a folder is read in the folder of the program that asks: all of them run in the scratch home here.
+  it.each([path.join("policy", "machine.toml"), "invalid automation policy.toml"])("names the requirements file `ragon web` and the doctor name, wherever the scheduler reads the machine's (%s)", async (name) => {
     const scratch = homes();
     cleanup.push(scratch.home);
     const own = path.join(scratch.codexHome, "requirements.toml");
-    const machines = path.join(scratch.home, "policy", "machine.toml");
-    fs.mkdirSync(path.dirname(machines));
+    const machines = name.includes(path.sep) ? path.join(scratch.home, name) : name;
+    fs.mkdirSync(path.join(scratch.home, "policy"));
+    const before = process.cwd();
+    process.chdir(scratch.home);
+    onTestFinished(() => process.chdir(before));
     scratch.env.RAGON_REQUIREMENTS_TOML = machines;
     const put = (file: string, text: string | null) => (text === null ? fs.rmSync(file, { force: true }) : fs.writeFileSync(file, text));
     const list = async () => {
