@@ -1406,6 +1406,39 @@ fn a_refused_install_leaves_no_service_and_a_closed_folder_of_ones_own_works() {
     node.jobs = Some(node.root().join("jobs"));
     node.ok(&["install"]);
     node.ok(&["uninstall"]);
+    // A configured plan must be available before renewal can touch retained data.
+    let policy = node.base.join(r"sidecars\policy.json");
+    let policy_bytes = std::fs::read(&policy).unwrap();
+    let identity = |path: &Path| {
+        let out = Command::new("fsutil").args(["file", "queryfileid"]).arg(path).output().unwrap();
+        assert!(out.status.success(), "{}", said(&out));
+        out.stdout
+    };
+    let retained = node.root().join("standin");
+    let before = [identity(node.root()), identity(&retained)];
+    std::fs::remove_file(&policy).unwrap();
+    std::fs::create_dir(&policy).unwrap();
+    node.refused(&["policy.json"]);
+    assert_eq!([identity(node.root()), identity(&retained)], before);
+    std::fs::remove_dir(&policy).unwrap();
+    std::fs::write(&policy, policy_bytes).unwrap();
+
+    // A renewal may preserve all streams or refuse with the retained object intact.
+    let file = retained.join("record");
+    let stream = retained.join("record:metadata");
+    std::fs::write(&file, b"main content").unwrap();
+    std::fs::write(&stream, b"retained stream").unwrap();
+    let original = identity(&file);
+    let result = node.run(&["install"]);
+    assert_eq!(std::fs::read(&file).unwrap(), b"main content");
+    assert_eq!(std::fs::read(&stream).unwrap(), b"retained stream");
+    if result.status.success() {
+        node.ok(&["uninstall"]);
+    } else {
+        assert_eq!(identity(&file), original, "{}", said(&result));
+        assert!(said(&result).contains("stream"), "{}", said(&result));
+    }
+    std::fs::remove_file(&file).unwrap();
     // Beside the folders, in the web home, and in a sidecar's folder, which is looked at last.
     let settings = node.root().join("sidecars.json");
     for place in [

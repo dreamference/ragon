@@ -1535,6 +1535,8 @@ mod tests {
         held: Vec<(PathBuf, bool, bool)>,
         /// Whether the copying began: what was opened late shows from then on.
         began: Cell<bool>,
+        /// Complete a save to this source immediately after the copier finishes its read.
+        save_after_copy: Option<PathBuf>,
         /// A list that is set on what is made under this name is not taken.
         deaf: Option<&'static str>,
         /// What somebody does once the new folder has its place.
@@ -1576,6 +1578,7 @@ mod tests {
                 unread: None,
                 held: Vec::new(),
                 began: Cell::new(false),
+                save_after_copy: None,
                 deaf: None,
                 after: None,
             }
@@ -1802,6 +1805,9 @@ mod tests {
         fn copy(&self, from: &Path, to: &Path) -> Result<(), String> {
             assert!(!to.exists(), "{}", to.display());
             std::fs::copy(from, to).map_err(|e| told(from, e))?;
+            if self.save_after_copy.as_deref() == Some(from) {
+                std::fs::write(from, b"save").unwrap();
+            }
             let made = (UPDATING.to_string(), Self::private());
             self.kept.borrow_mut().insert(to.into(), made);
             Ok(())
@@ -2215,6 +2221,21 @@ mod tests {
             let why = renew_root(&root, &node).unwrap_err();
             assert!(why.contains("restart the computer"), "{why}");
             assert_eq!(node.all(), before, "{why}");
+        }
+    }
+
+    #[test]
+    fn renewal_preserves_a_save_completed_after_the_copy() {
+        for settings in [false, true] {
+            let mut node = Drawn::new("completed-save");
+            let file = node.home.join("file");
+            node.save_after_copy = Some(file.clone());
+            let _result = if settings {
+                renew_file(&file, &Accounts { service: SERVICE.into(), installer: UPDATING.into() }, &node)
+            } else {
+                node.prepare(Reach::Kept).map(|_| ())
+            };
+            assert_eq!(std::fs::read(file).unwrap(), b"save", "settings={settings}");
         }
     }
 
