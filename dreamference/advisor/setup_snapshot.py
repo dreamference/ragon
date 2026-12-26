@@ -58,17 +58,18 @@ class SetupSnapshot:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
 
-    def restore_files(self, services_off: list[str]) -> None:
+    def restore_files(self, stopped: AdvisorState) -> None:
         """Puts the state and link files back; one that did not exist is removed.
 
         A setup that was killed left a half on record, but none that serves, so that half goes: it
         would keep the services off.
 
         Args:
-            services_off: What was stopped and has to start again. It is written with the state, so
-                that an undo which is cut off after this has it on record.
+            stopped: The record of the setup that failed. What it stopped, and what is still
+                stopping, is written with the state, so that an undo which is cut off after this has
+                it on record.
         """
-        state = replace(self.state, services_off=services_off)
+        state = replace(self.state, services_off=stopped.services_off, stopping=stopped.stopping)
         if not state.installed:
             state.forget_setup()
         for name, data in self.files.items():

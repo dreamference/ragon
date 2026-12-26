@@ -1575,3 +1575,160 @@ def test_status_says_that_too_few_other_nodes_hold_a_copy(box, monkeypatch):
 def test_a_record_of_the_wrong_type_is_a_damaged_file(tmp_path, value):
     (tmp_path / "state.json").write_text(json.dumps({"half": 0, "services_off": value}))
     assert AdvisorState.read(tmp_path) == AdvisorState()
+
+
+# -- what a review of the states found --------------------------------------------------------------------
+
+
+def test_an_installed_record_without_its_half_admits_no_model_server(box):
+    """The record says that something is set up and not what, so it counts as one that is damaged."""
+    box.set_containers({})
+    assert box.setup() == 0
+    path = box.root / "state.json"
+    record = json.loads(path.read_text())
+    del record["half"]
+    path.write_text(json.dumps(record))
+    with pytest.raises(SystemExit), AdvisorServeOnly.admission():
+        pytest.fail("a model server was let in")
+    assert run(box.env, "remove") == 0
+    with AdvisorServeOnly.admission():
+        pass
+
+
+def test_a_record_of_an_older_version_is_read(box):
+    """It has no list of the services that are still stopping."""
+    AdvisorState(services_off=[SERVER]).write(box.root)
+    path = box.root / "state.json"
+    record = json.loads(path.read_text())
+    del record["stopping"]
+    path.write_text(json.dumps(record))
+    assert AdvisorState.read(box.root).services_off == [SERVER]
+    assert not AdvisorState.damaged(box.root)
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("cut_at", ["gate", "guard"])
+def test_a_launch_that_is_cut_off_gives_the_guard_back_to_the_server_that_runs(
+    box, guard, monkeypatch, cut_at
+):
+    """One guard for all servers: it watched the replaced engine, or already the one to come."""
+    box.set_containers({OTHER_PORT: "running", SERVER: "exited"})
+    guard.watches = SERVER
+    monkeypatch.setattr(psi_watchdog.MemoryPressureWatchdog, "start", lambda self: True)
+
+    def cut(*_) -> None:
+        raise KeyboardInterrupt
+
+    if cut_at == "guard":
+        monkeypatch.setattr(psi_watchdog.MemoryPressureWatchdog, "stop", cut)
+    with pytest.raises(KeyboardInterrupt):
+        launch_for_real(monkeypatch, cut if cut_at == "gate" else lambda: None)
+    assert box.states() == {OTHER_PORT: "running"} and guard.watches == OTHER_PORT
+
+
+def test_a_late_refusal_leaves_the_server_that_a_removal_brought_back(box, monkeypatch):
+    """The start had seen the half; the removal ended before the start stopped anything."""
+    box.set_containers({SERVER: "running"})
+    assert box.setup() == 0
+    turn_off = AdvisorServeOnly.turn_off
+
+    def after_a_removal(self, *args):
+        monkeypatch.setattr(AdvisorServeOnly, "turn_off", turn_off)
+        assert run(box.env, "remove") == 0
+        assert box.started_servers() == [SERVER_START]
+        box.set_containers({SERVER: "running"})
+        AdvisorServeOnly().server_answers(8000)
+        return turn_off(self, *args)
+
+    monkeypatch.setattr(AdvisorServeOnly, "turn_off", after_a_removal)
+    AdvisorServeOnly().refuse_a_server()  # there is no half any more, so nothing to refuse
+    assert box.states()[SERVER] == "running"
+
+
+def test_a_late_refusal_leaves_the_forge_that_a_removal_brought_back(advisor):
+    assert run(advisor.env, "remove") == 0 and advisor.units.on
+    AdvisorServeOnly().note_forge()
+    assert advisor.units.on and AdvisorState.read(advisor.root).services_off == []
+
+
+@pytest.fixture
+def slow_stop(box, monkeypatch):
+    """Docker accepts each stop of a container and does not end it in time, until `end` is set."""
+    docker, slow = AdvisorServeOnly._docker, SimpleNamespace(end=False)
+
+    def command(*arguments: str) -> str:
+        if arguments[0] == "stop" and not slow.end:
+            raise subprocess.TimeoutExpired(("docker", *arguments), 60)
+        return docker(*arguments)
+
+    monkeypatch.setattr(AdvisorServeOnly, "_docker", staticmethod(command))
+    return slow
+
+
+@pytest.mark.parametrize("name", [SERVER, SEARCH])
+def test_a_service_whose_stop_did_not_end_in_time_stays_on_record(box, slow_stop, name):
+    """It still answers when the setup is undone, and ends a moment later."""
+    box.set_containers({SERVER: "running", SEARCH: "running"})
+    assert box.setup() == 1
+    assert box.states()[name] == "running"
+    record = AdvisorState.read(box.root)
+    assert name in record.services_off and name in record.stopping
+
+
+def test_a_server_whose_stop_ends_later_is_started_by_the_next_remove(box, slow_stop):
+    box.set_containers({SERVER: "running"})
+    assert box.setup() == 1 and box.started_servers(0.5) == []
+    slow_stop.end = True
+    assert run(box.env, "remove") == 0
+    assert box.states()[SERVER] == "exited" and box.started_servers() == [SERVER_START]
+    assert AdvisorState.read(box.root).stopping == []
+    AdvisorServeOnly().server_answers(8000)
+    assert AdvisorState.read(box.root).services_off == []
+
+
+def test_a_server_that_docker_does_not_remove_stays_on_record(waiting, monkeypatch, capsys):
+    monkeypatch.setattr(Cli, "_end_node_sidecars", lambda *a, **k: None)
+    monkeypatch.setenv("FAKE_DOCKER_RM_FAILS", "daemon refuses removal")
+    with pytest.raises(SystemExit) as end:
+        Cli.run_cli(["server", "remove", "--port", "8011"])
+    assert "daemon refuses removal" in str(end.value.code)
+    assert "removed." not in capsys.readouterr().out
+    assert OTHER_PORT in waiting.states()
+    assert OTHER_PORT in AdvisorState.read(waiting.root).services_off
+
+
+def test_a_server_remove_guards_the_server_of_another_port(box, guard):
+    guard.watches = SERVER
+    box.set_containers({SERVER: "running", OTHER_PORT: "running"})
+    VLLMServerManager(host="http://localhost:8000").remove_server(port=8000)
+    assert box.states() == {OTHER_PORT: "running"} and guard.watches == OTHER_PORT
+
+
+@pytest.mark.parametrize("command", ["stop", "remove"])
+def test_the_gate_of_an_advisor_machine_outlives_its_model_server(advisor, command):
+    """The advisor is reached through it."""
+    advisor.set_containers({GATE: "running", SERVER: "exited"})
+    manager = VLLMServerManager(host="http://localhost:8000")
+    getattr(manager, f"{command}_server")(port=8000)
+    assert advisor.states()[GATE] == "running"
+    assert run(advisor.env, "remove") == 0
+    getattr(manager, f"{command}_server")(port=8000)
+    assert advisor.states().get(GATE) != "running"
+
+
+def test_the_gate_stays_while_a_setup_runs(box, held):
+    box.set_containers({GATE: "running", SERVER: "exited"})
+    VLLMServerManager(host="http://localhost:8000").stop_server(port=8000)
+    assert box.states()[GATE] == "running"
+
+
+def test_a_load_that_fails_after_a_setup_took_over_leaves_the_gate(box, monkeypatch):
+    box.set_containers({GATE: "running", SERVER: "running"})
+
+    def setup_before_fatal(*_) -> None:
+        assert box.setup() == 0
+        box.loading.fatal = "model load failed"
+
+    monkeypatch.setattr(Cli, "_wait_for_model_server", setup_before_fatal)
+    assert box.server_start() == 1
+    assert AdvisorState.read(box.root).installed and box.states()[GATE] == "running"

@@ -296,7 +296,7 @@ class AdvisorService:
                     signals.hold_off()
             except BaseException as error:
                 with OptionalOutput.of_this_program():
-                    self._undo(before, error, state.services_off)
+                    self._undo(before, error, state)
                 if isinstance(error, STEP_ERRORS):
                     return 1
                 raise
@@ -373,7 +373,7 @@ class AdvisorService:
         )
         self.env.engine.load(self.store.dir, half)
 
-    def _undo(self, before: SetupSnapshot, error: BaseException, off: list[str]) -> None:
+    def _undo(self, before: SetupSnapshot, error: BaseException, failed: AdvisorState) -> None:
         """Puts this box back as it was before a setup that failed, an earlier engine included.
 
         An engine that does not stop still holds the memory, so then nothing else is put back: the
@@ -386,7 +386,7 @@ class AdvisorService:
             self.say(ENGINE_STAYS.format(problem=problem))
             return
         steps: list[Callable[[], None]] = [
-            lambda: before.restore_files(off),
+            lambda: before.restore_files(failed),
             lambda: before.restore_target(self.env.system),
             AdvisorServeOnly(self.env.root, self.say).turn_on_again,
         ]

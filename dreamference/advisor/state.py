@@ -35,7 +35,8 @@ class AdvisorState:
     (both empty for this one), and `peer` is the machine that this stage dials, for the last stage
     the one before it.
 
-    `services_off` names what `AdvisorServeOnly` stopped here and has to start again.
+    `services_off` names what `AdvisorServeOnly` stopped here and has to start again, and `stopping`
+    those of them whose stop docker has not confirmed.
 
     `program` is the stage program that a Windows setup registers with the service manager, and
     `setup_id` the id it registers it under: the proof that the service is this setup's.
@@ -56,6 +57,7 @@ class AdvisorState:
     program: str = ""
     setup_id: str = ""
     services_off: list[str] = field(default_factory=list)
+    stopping: list[str] = field(default_factory=list)
     machines: list[dict[str, str]] = field(default_factory=list)
 
     def begin_setup(
@@ -134,13 +136,17 @@ class AdvisorState:
 
     @staticmethod
     def _typed(known: dict[str, Any]) -> bool:
-        """Whether every recorded field has the type the state declares (a bool is no half)."""
+        """Whether every recorded field has the type the state declares (a bool is no half).
+
+        A setup that is installed names its half; without it the record has lost some of itself.
+        """
         half = known.get("half")
-        files, off = known.get("files", {}), known.get("services_off", [])
+        files = known.get("files", {})
         target, machines = known.get("previous_target"), known.get("machines", [])
         return (
             isinstance(known.get("installed", False), bool)
             and (half is None or (isinstance(half, int) and not isinstance(half, bool)))
+            and not (known.get("installed", False) and half is None)
             and isinstance(known.get("peer", ""), str)
             and isinstance(known.get("link", ""), str)
             and isinstance(known.get("peer_node", ""), str)
@@ -152,8 +158,10 @@ class AdvisorState:
             )
             and isinstance(files, dict)
             and all(type(size) is int for size in files.values())
-            and isinstance(off, list)
-            and all(isinstance(name, str) for name in off)
+            and all(
+                isinstance(names, list) and all(isinstance(name, str) for name in names)
+                for names in (known.get("services_off", []), known.get("stopping", []))
+            )
             and (target is None or isinstance(target, str))
             and isinstance(machines, list)
             and len(machines) in (0, MAC_CHAIN.stages)
