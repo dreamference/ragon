@@ -41,9 +41,9 @@ pub(super) fn state_of(pid: u32) -> State {
 
 /// Ends the process a job's `.pid` file (`None`: it could not be read) names, through `end`.
 /// `Ok` once that process runs no more; `Err` says why it may still run.
-pub(super) fn stop(record: Option<&str>, end: impl FnOnce(&Held)) -> Result<(), &'static str> {
+pub(super) fn stop(record: Option<&str>, end: impl FnOnce(&Held) -> Result<(), &'static str>) -> Result<(), &'static str> {
     let Some((pid, started)) = record.and_then(recorded) else { return Err(NO_RECORD) };
-    // Held before it is checked: what is checked is then what is ended.
+    // Check before acting. A backend may signal only while it can keep that identity stable.
     let held = match Held::open(pid) {
         Ok(held) => held,
         Err(State::Gone) => return Ok(()),
@@ -56,7 +56,7 @@ pub(super) fn stop(record: Option<&str>, end: impl FnOnce(&Held)) -> Result<(), 
         (State::Since(now), Some(started)) if now != started => return Ok(()),
         (State::Since(_), Some(_)) => {}
     }
-    end(&held);
+    end(&held)?;
     if held.ended_within(WAIT) { Ok(()) } else { Err(STILL_RUNNING) }
 }
 
@@ -92,12 +92,13 @@ impl Held {
     }
 
     /// Asks the process to end.
-    pub(super) fn end(&self) {
+    pub(super) fn end(&self) -> Result<(), &'static str> {
         use std::os::fd::AsRawFd;
         // SAFETY: the descriptor is this value's own; no signal information is passed.
         unsafe {
             libc::syscall(libc::SYS_pidfd_send_signal, self.fd.as_raw_fd(), libc::SIGTERM, std::ptr::null::<libc::siginfo_t>(), 0);
         }
+        Ok(())
     }
 
     fn ended_within(&self, wait: Duration) -> bool {
@@ -119,8 +120,7 @@ impl Held {
     }
 }
 
-/// A process by its number and start time: macOS has no handle to one, so [`Held::end`] checks the
-/// start time again right before the signal.
+/// An observation by number and start time. It can establish exit, but cannot address a signal.
 #[cfg(all(unix, not(target_os = "linux")))]
 pub(super) struct Held {
     pid: u32,
@@ -173,27 +173,12 @@ impl Held {
         }
     }
 
-    /// Asks the process to end.
-    pub(super) fn end(&self) {
-        if self.state() == State::Since(self.started) && let Ok(pid) = i32::try_from(self.pid) {
-            // SAFETY: a number above 1, checked one call ago to be the held process.
-            unsafe {
-                libc::kill(pid, libc::SIGTERM);
-            }
-        }
+    pub(super) fn end(&self) -> Result<(), &'static str> {
+        Err("The job was not cancelled: this system cannot safely stop a job by its process number.")
     }
 
-    fn ended_within(&self, wait: Duration) -> bool {
-        let asked = std::time::Instant::now();
-        loop {
-            if self.state() == State::Gone {
-                return true;
-            }
-            if asked.elapsed() >= wait {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+    fn ended_within(&self, _wait: Duration) -> bool {
+        self.state() == State::Gone
     }
 }
 
@@ -238,8 +223,9 @@ impl Held {
     }
 
     /// Ends the process and those it started.
-    pub(super) fn end(&self) {
+    pub(super) fn end(&self) -> Result<(), &'static str> {
         self.taskkill(&["/T", "/F"]);
+        Ok(())
     }
 
     fn taskkill(&self, how: &[&str]) -> bool {
@@ -304,11 +290,14 @@ pub(super) mod tests {
 
     /// An end that the system refuses (Windows: a program without a window ends only by force), or
     /// that the process does not follow.
-    pub(in crate::admin) fn end_in_vain(held: &Held) {
+    pub(in crate::admin) fn end_in_vain(held: &Held) -> Result<(), &'static str> {
         #[cfg(windows)]
-        assert!(!held.taskkill(&["/T"]), "the system was to refuse this");
+        {
+            assert!(!held.taskkill(&["/T"]), "the system was to refuse this");
+            Ok(())
+        }
         #[cfg(not(windows))]
-        held.end();
+        held.end()
     }
 
     #[test]
@@ -328,7 +317,7 @@ pub(super) mod tests {
         let mut held = Held::open(first.0.id()).ok().unwrap();
         drop(first);
         held.pid = next.0.id();
-        held.end();
+        let _ = held.end();
         assert!(next.alive(), "a process that only has the number was ended");
         assert!(held.ended_within(Duration::ZERO));
     }
