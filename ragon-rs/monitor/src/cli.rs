@@ -427,7 +427,13 @@ fn doctor(config: &Config, now: i64) -> i32 {
     let counts = &table.counts;
     println!("transcripts:     {} ({} files, {} lines of the last day read)", config.projects_dir.display(), sources.len(), lines.len());
     println!("state, summary:  {}", config.state_dir.display());
-    println!("notify command:  {}", config.notify_command.as_deref().unwrap_or("(none: alerts reach the summary only)"));
+    let notify_command = config.notify_command.as_deref();
+    let missing = notify_command.filter(|command| !can_run(command, std::env::var_os("PATH").as_deref()));
+    println!(
+        "notify command:  {}{}",
+        notify_command.unwrap_or("(none: alerts reach the summary only)"),
+        if missing.is_some() { " (cannot be run)" } else { "" }
+    );
     println!("Claude Code:     {}", counts.versions.iter().cloned().collect::<Vec<_>>().join(", "));
     println!(
         "lines:           {} used, {} skipped on purpose, {} of unknown types, {} unreadable",
@@ -437,7 +443,31 @@ fn doctor(config: &Config, now: i64) -> i32 {
         println!("unknown types:   {}", counts.unknown_types.iter().cloned().collect::<Vec<_>>().join(", "));
     }
     println!("rules (C5a):     {}", if config.commit_author.is_some() || !config.forbidden_trailers.is_empty() { "set" } else { "none set" });
+    if let Some(command) = missing {
+        eprintln!("❌ the notify command cannot be run: {command} is not a program here, so no alert is sent");
+        return 1;
+    }
     0
+}
+
+/// Whether `command` names a program that starts: a file that may be run, at the path it names or,
+/// for a bare name, in a folder of `path`.
+fn can_run(command: &str, path: Option<&std::ffi::OsStr>) -> bool {
+    let runnable = |file: &Path| {
+        let Ok(found) = std::fs::metadata(file) else {
+            return false;
+        };
+        #[cfg(unix)]
+        let may_run = std::os::unix::fs::PermissionsExt::mode(&found.permissions()) & 0o111 != 0;
+        #[cfg(not(unix))]
+        let may_run = true;
+        found.is_file() && may_run
+    };
+    let either = |file: PathBuf| runnable(&file) || (cfg!(windows) && runnable(&file.with_extension("exe")));
+    if Path::new(command).components().count() > 1 {
+        return either(PathBuf::from(command));
+    }
+    path.is_some_and(|path| std::env::split_paths(path).any(|folder| either(folder.join(command))))
 }
 
 /// What a replay over history found: the gate's evidence for M0 (§10).
@@ -574,6 +604,31 @@ mod tests {
         fn git(&self, _dir: &Path, args: &[&str]) -> Option<String> {
             Some(if args[0] == "rev-parse" { "/home/u/repo/.git\n".to_string() } else { self.log.clone() })
         }
+    }
+
+    #[test]
+    fn doctor_fails_with_a_notify_command_that_cannot_be_run() {
+        let home = std::env::temp_dir().join(format!("ragon-monitor-doctor-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut config = Config::defaults(&home);
+        assert_eq!(doctor(&config, 0), 0);
+        config.notify_command = Some(std::env::current_exe().unwrap().to_string_lossy().into_owned());
+        assert_eq!(doctor(&config, 0), 0);
+        for broken in [home.join("none/notify").to_string_lossy().into_owned(), "ragon-no-such-program".to_string()] {
+            config.notify_command = Some(broken.clone());
+            assert_eq!(doctor(&config, 0), 1, "{broken}");
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bare_notify_command_is_looked_for_on_the_path() {
+        let path = std::ffi::OsStr::new("/usr/bin:/bin");
+        assert!(can_run("sh", Some(path)));
+        assert!(!can_run("sh", None));
+        assert!(!can_run("/etc/hosts", Some(path)));
+        assert!(!can_run("/bin", Some(path)));
     }
 
     #[test]
