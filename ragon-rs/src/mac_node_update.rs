@@ -215,19 +215,19 @@ fn undo(node: &MacNode, new_version: &str, moved: Moved) -> Vec<String> {
 }
 
 /// Notes in the install record what [`swap`] is about to put in place; the engine folder has its own. An
-/// install of before the record gets one here.
+/// install of before the record gets one here. All of it is noted, or nothing when this fails.
 fn note_update(node: &MacNode, new_version: &str) -> std::io::Result<()> {
     let record = node.prefix.join(crate::install_record::NAME);
     let (new, old) = (crate::install_record::sha256(&node.staged_ragon())?, crate::install_record::sha256(&node.ragon())?);
     let file = |sum: &str, path: PathBuf| ("file", sum.to_string(), path.display().to_string());
     let target = format!("{ENGINE_PREFIX}{new_version}");
     let prefix = node.prefix.display().to_string();
-    crate::install_record::begin(&record, &[
+    let first = [
         ("older", "-".into(), prefix.clone()),
         ("root", "prefix".into(), prefix),
         // A rollback puts the old one back.
         file(&old, node.ragon()),
-    ])?;
+    ];
     let mut lines = vec![
         file(&new, node.staged_ragon()),
         file(&new, node.ragon()),
@@ -242,7 +242,7 @@ fn note_update(node: &MacNode, new_version: &str) -> std::io::Result<()> {
             lines.extend([file(&old, node.exporter()), file(&old, node.previous_exporter())]);
         }
     }
-    crate::install_record::note(&record, &lines)
+    crate::install_record::begin_and_note(&record, &first, &lines)
 }
 
 /// Swaps the staged `ragon`, exporter (when the release has one) and engine folder in. The staging is `bin/.ragon.new` and
@@ -667,6 +667,38 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&record).unwrap(), before);
         assert_eq!(std::fs::read_to_string(node.ragon()).unwrap(), "old");
         assert_eq!(calls(&host), ["jobs", "stop", "start old engine-0.9.10 old"]);
+    }
+
+    /// The record is written whole or not at all, so the sentence that nothing was changed is true (#3787).
+    #[test]
+    fn a_record_that_cannot_be_written_is_as_it_was_and_the_daemon_runs_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let rights = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        // An install of before the record has none; its first one must not be left behind half made.
+        for (legacy, unreadable) in [(true, true), (false, true), (true, false), (false, false)] {
+            let (_dir, node) = node("mac-no-record");
+            let record = node.prefix.join(crate::install_record::NAME);
+            let before = (!legacy).then(|| format!("{}\n", crate::install_record::HEADER));
+            if let Some(text) = &before {
+                std::fs::write(&record, text).unwrap();
+            }
+            // Either a file it is to name cannot be read, or the folder takes no new file.
+            if unreadable {
+                std::fs::write(node.staged_exporter(), "new").unwrap();
+                rights(&node.staged_exporter(), 0o000);
+                assert!(std::fs::File::open(node.staged_exporter()).is_err(), "this test does not run as root");
+            } else {
+                rights(&node.prefix, 0o555);
+            }
+            let host = Fake::new(&node);
+            let result = swap(&node, &host, "0.9.11");
+            rights(&node.prefix, 0o755);
+            let error = format!("{:#}", result.unwrap_err());
+            assert!(error.contains("could not write the install record") && error.contains("nothing of the node was changed"), "{error}");
+            assert_eq!(std::fs::read_to_string(&record).ok(), before, "legacy {legacy}, unreadable {unreadable}");
+            assert_eq!(std::fs::read_to_string(node.ragon()).unwrap(), "old");
+            assert_eq!(calls(&host), ["jobs", "stop", "start old engine-0.9.10 old"]);
+        }
     }
 
     #[test]
