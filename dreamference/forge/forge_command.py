@@ -12,7 +12,6 @@ from dreamference.config.ports import WEB_PORT
 from dreamference.forge.forge_settings import (
     HTTP_PORT,
     OWNER,
-    ROLE_MIRROR,
     ROLE_RECORD,
     WEB_PATH,
     ForgeSettings,
@@ -59,7 +58,7 @@ class ForgeCommand:
             "status",
             help="Role, repositories, mirror freshness, last backup, GitHub mirror, storage",
         )
-        on = commands.add_parser("on", help="Turn the forge on (and set it up)")
+        on = commands.add_parser("on", help="Set up the forge on the primary")
         on.add_argument(
             "--record",
             metavar="NODE",
@@ -67,6 +66,11 @@ class ForgeCommand:
             "(provisioning passes it)",
         )
         on.add_argument("--record-name", default="", help="The forge of record's host name")
+        destination = on.add_mutually_exclusive_group()
+        destination.add_argument("--backup-dir", type=Path, help="Existing dedicated backup folder")
+        destination.add_argument(
+            "--backup-node", help="One paired node to receive the nightly backup"
+        )
         follow = commands.add_parser(
             "follow",
             help="Take a provisioning node's word on who holds the forge of record; a forge that is "
@@ -75,7 +79,7 @@ class ForgeCommand:
         follow.add_argument("node", help="The node id of the forge of record")
         follow.add_argument("--name", default="", help="The forge of record's host name")
         commands.add_parser("off", help="Stop the forge and its advertisement; the data is kept")
-        move = commands.add_parser("move", help="Hand the forge of record to another (paired) node")
+        move = commands.add_parser("move", help="Disabled in primary-only mode")
         move.add_argument(
             "node", nargs="?", default=None, help="The paired node that becomes the record"
         )
@@ -84,12 +88,10 @@ class ForgeCommand:
         )
         promote = commands.add_parser(
             "promote",
-            help="Make a node the forge of record from its newest backup (when the record is lost)",
+            help="Restore the newest backup on the primary",
         )
-        promote.add_argument(
-            "node", nargs="?", default=None, help="A paired node, or none for this one"
-        )
-        commands.add_parser("backup", help="Take a backup now and send it to two other nodes")
+        promote.add_argument("node", nargs="?", default=None, help="This node only")
+        commands.add_parser("backup", help="Take a backup now and save it to one destination")
         restore = commands.add_parser(
             "restore", help="Check that the newest backup restores, every ref"
         )
@@ -144,15 +146,15 @@ class ForgeCommand:
         )
         archive.add_argument("name", help="owner/name on the forge")
         archive.add_argument("bundles", nargs="+", help="Bundle files")
-        mirrors = commands.add_parser("mirrors", help="Mirror nodes")
+        mirrors = commands.add_parser("mirrors", help="Live mirrors are disabled")
         mirrors.add_argument(
             "mirrors_command",
             choices=("sync",),
-            help="sync: hand the record's plan to every paired node",
+            help="Disabled in primary-only mode",
         )
         commands.add_parser("run", help="(The forge's unit) run the container in the foreground")
         commands.add_parser(
-            "tick", help="(The forge's timer) storage budget, hooks, GitHub and node mirrors"
+            "tick", help="(The forge's timer) storage budget, hooks and GitHub mirrors"
         )
 
     @classmethod
@@ -229,8 +231,17 @@ class ForgeCommand:
         Returns:
             int: The exit code.
         """
+        from dreamference.forge.forge_backup import ForgeBackup
         from dreamference.forge.forge_service import ForgeService
 
+        folder = getattr(args, "backup_dir", None)
+        node = getattr(args, "backup_node", None)
+        if (folder is not None or node is not None) and not ForgeService.primary_refusal():
+            try:
+                ForgeBackup.configure(folder=folder, node=node)
+            except (OSError, RuntimeError, ValueError) as error:
+                print(f"❌ {error}")
+                return 1
         if getattr(args, "record", None) is not None:
             return ForgeService.on(record=(args.record, args.record_name))
         return ForgeService.on()
@@ -297,31 +308,13 @@ class ForgeCommand:
 
     @classmethod
     def run_move(cls, args: argparse.Namespace) -> int:
-        """Hand the forge of record to another node, or back to the one it came from.
-
-        Args:
-            args: The parsed arguments: `node` or `back`, exactly one of them.
-
-        Returns:
-            int: The exit code.
-        """
-        from dreamference.forge.forge_move import ForgeMove
-
-        if bool(args.node) == bool(args.back):
-            print("usage: ragon-admin forge move <node> | --back")
-            return USAGE_EXIT
-        return ForgeMove.move(args.node, back=args.back)
+        """Explain that the former live move command is disabled."""
+        print("❌ Forge moves are disabled. Restore a backup on the primary.")
+        return USAGE_EXIT
 
     @classmethod
     def run_promote(cls, args: argparse.Namespace) -> int:
-        """Make a node the forge of record from its newest backup.
-
-        Args:
-            args: The parsed arguments: `node`, or None for this node.
-
-        Returns:
-            int: The exit code.
-        """
+        """Restore the primary's latest backup on operator request."""
         from dreamference.forge.forge_move import ForgeMove
 
         return ForgeMove.promote(args.node)
@@ -459,17 +452,9 @@ class ForgeCommand:
 
     @classmethod
     def run_mirrors(cls, args: argparse.Namespace) -> int:
-        """Hand the record's plan to every paired node.
-
-        Args:
-            args: The parsed arguments (unused).
-
-        Returns:
-            int: The exit code.
-        """
-        from dreamference.forge.forge_mirrors import ForgeMirrors
-
-        return ForgeMirrors.sync()
+        """Explain that the former live mirror command is disabled."""
+        print("❌ Live forge mirrors are disabled. Nightly backups run on the primary.")
+        return USAGE_EXIT
 
     @classmethod
     def age(cls, at: float | str | None) -> str:
@@ -542,15 +527,8 @@ class ForgeCommand:
             f"http://{ForgeService.host_name()}.local:{WEB_PORT}{WEB_PATH} "
             f"(through `ragon web`; git and the API on port {HTTP_PORT})"
         ]
-        if role == ROLE_MIRROR:
-            lines.append(
-                f"Forge of record: {state.get('record_name') or state.get('record_node') or 'unknown'}"
-            )
-            # A record turned off takes its advertisement away (§2.5).
-            if ForgeService.find_record() is None:
-                lines.append(
-                    "⚠️  The forge of record is off or not on the network: this mirror is not syncing."
-                )
+        if refusal := ForgeService.primary_refusal():
+            lines.append(f"💡 {refusal}")
         if ForgeMove.frozen_flag().exists():
             lines.append("⚠️  Frozen: pushes are refused while the role moves.")
         return lines
@@ -597,16 +575,24 @@ class ForgeCommand:
         from dreamference.forge.forge_github_mirror import ForgeGithubMirror
 
         backup = ForgeBackup.status()
+        _, warning = ForgeBackup.destination_warning()
+        where = (
+            "the backup folder"
+            if backup and backup.get("saved_to_folder")
+            else (", ".join(backup.get("sent_to", [])) if backup else "")
+        )
         lines = [
             "Last backup: "
             + (
                 f"{backup.get('set')} {cls.age(backup.get('at'))}, sent to "
-                f"{', '.join(backup.get('sent_to', [])) or 'no node'}"
+                f"{where or 'no destination'}"
                 f"{' ⚠️ ' + backup['error'] if backup.get('error') else ''}"
                 if backup
                 else "never"
             )
         ]
+        if warning:
+            lines.append(f"⚠️  {warning}")
         if ForgeGithubMirror.settings()["enabled"]:
             summary = cls.github_summary(ForgeGithubMirror.status())
             lines.append(f"GitHub mirror: every branch, {summary}")

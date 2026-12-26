@@ -5,18 +5,14 @@ Setup runs at `node enable` (specs/DREAMFERENCE_RAGON_FORGEJO.md §2, §5.2, §7
 Units, all user units (the node's user lingers):
 
 - `ragon-forge.service` runs the container in the foreground (`ragon-admin forge run`), so
-  the bind addresses and a mirror's record address are resolved at every start;
+  the bind addresses are resolved at every start;
 - `ragon-forge-tick.timer`, every ten minutes: the storage budget, the hooks, the GitHub
-  mirror's sweep and, hourly, the mirror plan on the record; a mirror restarts its container
-  when the forge of record's address changed;
+  mirror's sweep on the primary;
 - `ragon-forge-backup.timer`, 06:30 local: the nightly backup (the record only);
 - `ragon-forge-check.timer`, monthly: `restore --check` of the newest set this node holds;
 - `ragon-forge-mirror.path`: runs the GitHub mirror seconds after a push (the record only).
 
-A machine provisioned from another node is told by that node which machine holds the record
-(`node enable --forge-record`, `forge follow`): it keeps what it was told and never elects
-itself. Otherwise the role is decided at the first setup: a node that finds a forge of record on the network
-(another node's `_ragon-forge._tcp` with `role=record`) is a mirror, else it is the record.
+Only the primary runs the forge. Paired nodes and legacy mirrors keep their existing stores.
 """
 
 import json
@@ -25,7 +21,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import time
 import uuid
 from pathlib import Path
 from typing import Any, Final
@@ -83,8 +78,6 @@ OFF: Final[str] = "off"
 WAITING: Final[str] = "waiting"
 REFUSED: Final[str] = "refused"
 FAILED: Final[str] = "failed"
-# The forge of record hands the mirror plan to its paired nodes at most this often.
-MIRROR_SYNC_INTERVAL_S: Final[int] = 3600
 # `ensure_oauth`: trust the issuer, load the source, then confirm nothing is left to change.
 OAUTH_ROUNDS: Final[int] = 3
 # An IPv6 address has it and an IPv4 one has not.
@@ -93,6 +86,7 @@ IPV6_SEPARATOR: Final[str] = ":"
 
 # What `systemctl --user` says (lower case) when no user session answers.
 BUS_ERROR: Final[str] = "bus"
+PRIMARY_ONLY: Final[str] = "The forge runs only on the primary node. Any local forge data is kept."
 
 
 class ForgeService:
@@ -595,6 +589,27 @@ class ForgeService:
         return min(found, key=lambda address: (IPV6_SEPARATOR in address, address), default=None)
 
     @classmethod
+    def primary_refusal(cls) -> str | None:
+        """Refuse a paired secondary or a legacy mirror without electing a replacement."""
+        from dreamference.node.node_primary_only import NodePrimaryOnly
+
+        if NodePrimaryOnly.on() or ForgeSettings.role() == ROLE_MIRROR:
+            return PRIMARY_ONLY
+        return None
+
+    @classmethod
+    def _retire_secondary(cls) -> bool:
+        """Disable old units and withdraw the service while keeping every store in place."""
+        if ForgeSettings.role() in ROLES or (cls.unit_dir() / UNIT).exists():
+            try:
+                cls.stop_units()
+            except OSError as error:
+                cls.last_failure = str(error)
+                print(f"❌ {error}")
+                return False
+        return True
+
+    @classmethod
     def run_arguments(cls) -> list[str]:
         """Write the forge's files and build the container's `docker run` command, resolved now.
 
@@ -632,6 +647,9 @@ class ForgeService:
         Returns:
             int: Only when docker could not be started.
         """
+        if refusal := cls.primary_refusal():
+            print(f"💡 {refusal}")
+            return 0
         try:
             state = ForgeSettings.decided_state()
         except ForgeStateError as error:
@@ -640,6 +658,8 @@ class ForgeService:
         if not state.get("role") and state.get("told_record"):
             print(f"❌ This node's forge waits: {WAITS}.", file=sys.stderr)
             return 1
+        if state.get("role") != ROLE_RECORD or not ForgeSettings.enabled():
+            return 0
         if not ForgeContainer.ensure_network() or not ForgeContainer.ensure_image():
             print("❌ Docker could not prepare the forge's network or image.", file=sys.stderr)
             return 1
@@ -670,7 +690,11 @@ class ForgeService:
         Returns:
             bool: Whether the forge was restarted.
         """
-        if ForgeSettings.role() not in ROLES or not ForgeContainer.running():
+        if cls.primary_refusal():
+            if not cls._retire_secondary():
+                raise OSError(cls.last_failure)
+            return False
+        if ForgeSettings.role() != ROLE_RECORD or not ForgeContainer.running():
             return False
         from dreamference.forge.forge_oauth_client import STATE_GATEWAY, ForgeOauthClient
 
@@ -755,7 +779,7 @@ class ForgeService:
         """
         cls.last_failure, cls.last_outcome = "", FAILED
         # Kept before anything can return: a forge set up later must still know it.
-        refusal = cls.note_record(*record) if record else ""
+        refusal = cls.note_record(*record) if record and not cls.primary_refusal() else ""
         if refusal:
             print(f"❌ {refusal}")
             cls.last_failure, cls.last_outcome = refusal, REFUSED
@@ -765,19 +789,10 @@ class ForgeService:
     @classmethod
     def _set_up(cls, show_password: bool) -> bool:
         """Settle the role and start the forge; `setup` has kept what it was told."""
-        from dreamference.advisor.serve_only import AdvisorServeOnly
-
-        if not ForgeSettings.enabled():
-            print(
-                "💡 The forge is off on this node ([forge] enabled = false or DREAMFERENCE_FORGE=0)."
-            )
-            cls.last_outcome = OFF
-            return True
-        if AdvisorServeOnly.on():
-            cls.last_outcome = OFF
-            return cls._off_on_an_advisor_machine()
-        role = cls._prepared_role()
-        if role is None or not cls._started(role):
+        outcome = cls._setup_preflight()
+        if outcome is not None:
+            return outcome
+        if cls._prepared_role() is None or not cls._started(ROLE_RECORD):
             return False
         ready, password = ForgeAccounts.ensure()
         if not ready:
@@ -787,7 +802,7 @@ class ForgeService:
             print("⚠️  The forge's owner account is an administrator; it should not be.")
         cls.ensure_oauth()
         cls.systemctl("start", *TIMERS)
-        unpublished = cls.publish(role)
+        unpublished = cls.publish(ROLE_RECORD)
         if unpublished:
             return cls._not_published(unpublished)
         cls.last_outcome = RUNS
@@ -795,25 +810,43 @@ class ForgeService:
         where = (
             ", ".join(f"http://{address}:{HTTP_PORT}/" for address in addresses) or "loopback only"
         )
-        if role == ROLE_RECORD:
-            from dreamference.forge.forge_repositories import ForgeRepositories
+        from dreamference.forge.forge_backup import ForgeBackup
+        from dreamference.forge.forge_repositories import ForgeRepositories
 
-            ForgeRepositories.install_hooks(mirror_trigger=True)
-            cls.ensure_phone()
-            print(
-                f"✅ The forge of record runs: in a browser at http://{cls.host_name()}.local:{WEB_PORT}{WEB_PATH} "
-                f"through `ragon web`, signed in on paired devices; git and the API on {where}."
-            )
-        else:
-            name = ForgeSettings.state().get("record_name") or "the forge of record"
-            print(
-                f"✅ This node's forge runs as a read-only mirror of {name} ({where}). Its repositories arrive "
-                "with `ragon-admin forge mirrors sync`, run on a node paired with this one (the record's "
-                "timer runs it hourly)."
-            )
+        ForgeRepositories.install_hooks(mirror_trigger=True)
+        cls.ensure_phone()
+        print(
+            f"✅ The forge of record runs: in a browser at http://{cls.host_name()}.local:{WEB_PORT}{WEB_PATH} "
+            f"through `ragon web`, signed in on paired devices; git and the API on {where}."
+        )
+        _, warning = ForgeBackup.destination_warning()
+        if warning:
+            print(f"⚠️  {warning}")
         if password and show_password:
             ForgeAccounts.show_password_once(password)
         return True
+
+    @classmethod
+    def _setup_preflight(cls) -> bool | None:
+        """Handle the nodes that run no forge before anything is prepared or started."""
+        from dreamference.advisor.serve_only import AdvisorServeOnly
+
+        if refusal := cls.primary_refusal():
+            print(f"💡 {refusal}")
+            if not cls._retire_secondary():
+                return False
+            cls.last_outcome = OFF
+            return True
+        if not ForgeSettings.enabled():
+            print(
+                "💡 The forge is off on this node ([forge] enabled = false or DREAMFERENCE_FORGE=0)."
+            )
+            cls.last_outcome = OFF
+            return True
+        if AdvisorServeOnly.on():
+            cls.last_outcome = OFF
+            return cls._off_on_an_advisor_machine()
+        return None
 
     @classmethod
     def _started(cls, role: str) -> bool:
@@ -911,6 +944,10 @@ class ForgeService:
         Raises:
             OSError: It did not start.
         """
+        if cls.primary_refusal():
+            if not cls._retire_secondary():
+                raise OSError(cls.last_failure)
+            return
         role = ForgeSettings.role()
         if role is None:
             if not cls.setup(show_password=False):
@@ -957,7 +994,8 @@ class ForgeService:
         from dreamference.advisor.serve_only import AdvisorServeOnly
 
         refusal = (
-            (cls.record_refusal(record[0]) if record else "")
+            cls.primary_refusal()
+            or (cls.record_refusal(record[0]) if record else "")
             or AdvisorServeOnly.refusal()
             or ForgeContainer.fetch_refusal()
         )
@@ -987,14 +1025,11 @@ class ForgeService:
 
     @classmethod
     def housekeeping(cls) -> None:
-        """Keep the storage budget and remove data folders a move set aside more than 30 days ago."""
-        from dreamference.forge.forge_move import ForgeMove
+        """Keep the live forge inside its storage budget."""
         from dreamference.forge.forge_storage import ForgeStorage
 
         for line in ForgeStorage.prune():
             print(line)
-        for name in ForgeMove.prune_old_data():
-            print(f"🧹 Removed {name}, set aside by a move more than 30 days ago.")
 
     @classmethod
     def ensure_phone(cls) -> None:
@@ -1047,45 +1082,27 @@ class ForgeService:
         Returns:
             int: 0.
         """
-        cls.housekeeping()
-        role = ForgeSettings.role()
-        if role in ROLES and ForgeContainer.running():
-            from dreamference.forge.forge_repositories import ForgeRepositories
-
-            try:
-                for line in ForgeRepositories.remove_push_mirrors():
-                    print(line)
-            except RuntimeError as error:
-                print(f"⚠️  Push mirrors not checked: {error}")
-        restarted = cls.rebind()
-        if role in ROLES and not restarted and ForgeContainer.running():
-            restarted = cls.ensure_oauth()
-        if role == ROLE_MIRROR:
-            address = cls.record_address()
-            if (
-                not restarted
-                and address
-                and address != ForgeSettings.state().get("record_address_at_start")
-            ):
-                print(
-                    "💡 The forge of record's address changed; restarting this mirror's container."
-                )
-                cls.restart()
+        if cls.primary_refusal():
+            return 0 if cls._retire_secondary() else 1
+        if ForgeSettings.role() != ROLE_RECORD:
             return 0
-        if restarted or role != ROLE_RECORD or not ForgeContainer.running():
+        cls.housekeeping()
+        if not ForgeContainer.running():
             return 0
         from dreamference.forge.forge_github_mirror import ForgeGithubMirror
-        from dreamference.forge.forge_mirrors import ForgeMirrors
         from dreamference.forge.forge_repositories import ForgeRepositories
 
+        try:
+            for line in ForgeRepositories.remove_push_mirrors():
+                print(line)
+        except RuntimeError as error:
+            print(f"⚠️  Push mirrors not checked: {error}")
+        if cls.rebind() or cls.ensure_oauth():
+            return 0
         try:
             ForgeRepositories.install_hooks(mirror_trigger=True)
         except RuntimeError as error:
             print(f"⚠️  Hooks not refreshed: {error}")
         ForgeGithubMirror.run()
         cls.ensure_phone()
-        last = ForgeSettings.state().get("mirrors_synced_at", 0)
-        if time.time() - float(last) > MIRROR_SYNC_INTERVAL_S:
-            ForgeMirrors.sync(quiet=True)
-            ForgeSettings.update_state(mirrors_synced_at=int(time.time()))
         return 0

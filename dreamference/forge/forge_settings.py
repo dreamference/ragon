@@ -73,7 +73,6 @@ ARTEFACT_DAYS_MIRROR: Final[int] = 14
 # Backups kept on the receiving nodes (§6).
 DAILY_KEPT: Final[int] = 7
 WEEKLY_KEPT: Final[int] = 4
-BACKUP_COPIES: Final[int] = 2
 
 
 class ForgeSettings:

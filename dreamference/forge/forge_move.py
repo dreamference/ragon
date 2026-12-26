@@ -89,10 +89,12 @@ class ForgeMove:
             dict[str, Any]: `ok`, `differences` and `error`.
         """
         from dreamference.advisor.serve_only import NO_FORGE, AdvisorServeOnly
-        from dreamference.forge.forge_service import ForgeService
+        from dreamference.forge.forge_service import TIMERS, ForgeService
 
-        if AdvisorServeOnly.on():
-            return {"ok": False, "error": NO_FORGE}
+        refusal = NO_FORGE if AdvisorServeOnly.on() else ForgeService.primary_refusal()
+        if refusal:
+            return {"ok": False, "error": refusal}
+
         manifest, error = cls._take_set(folder, previous)
         if manifest is None:
             return {"ok": False, "error": error}
@@ -104,14 +106,14 @@ class ForgeMove:
         differences = ForgeBackup.compare(
             manifest, ForgeSettings.data_dir() / "git" / "repositories"
         )
-        unpublished = ForgeService.publish(ROLE_RECORD)
-        if unpublished:
-            return {"ok": False, "error": unpublished}
-        return {
-            "ok": not differences,
-            "differences": differences[:50],
-            "error": f"{len(differences)} refs differ" if differences else "",
-        }
+        problem = f"{len(differences)} refs differ" if differences else ""
+        if not problem:
+            started = ForgeService.systemctl("enable", "--now", *TIMERS)
+            if started.returncode == 0:
+                problem = ForgeService.publish(ROLE_RECORD)
+            else:
+                problem = "the restored forge timers did not start"
+        return {"ok": not problem, "differences": differences[:50], "error": problem}
 
     @classmethod
     def _take_set(cls, folder: Path, previous: str | None) -> tuple[dict[str, Any] | None, str]:
@@ -572,35 +574,25 @@ class ForgeMove:
         Returns:
             int: 0 when the node is the record with every ref of the set.
         """
-        from dreamference.forge.forge_mirrors import ForgeMirrors
-        from dreamference.node.node_pairing import NodePairing
+        from dreamference.forge.forge_service import ForgeService
 
-        if not name or cls.names_this_node(name):
-            folder = ForgeBackup.latest()
-            if folder is None:
-                print("❌ This node holds no backup set to promote from.")
-                return 1
-            print(f"⬆️  Promoting this node from {folder.name}…")
-            result = cls.restore_here(folder, None)
-        else:
-            target = NodePairing.find(name or "")
-            if target is None:
-                print(f"❌ {name} is not a paired node.")
-                return 1
-            answer = NodePairing.run(target, "forge-promote")
-            try:
-                result = json.loads(answer.stdout.strip().splitlines()[-1])
-            except (ValueError, IndexError):
-                result = {
-                    "ok": False,
-                    "error": (answer.stderr or answer.stdout).strip()[-300:] or "no answer",
-                }
+        if name and not cls.names_this_node(name):
+            print("❌ Run the restore locally on the primary.")
+            return 1
+        if refusal := ForgeService.primary_refusal():
+            print(f"❌ {refusal}")
+            return 1
+        folder = ForgeBackup.latest()
+        if folder is None:
+            print("❌ This node holds no backup set to restore.")
+            return 1
+        print(f"⬆️  Restoring {folder.name} on this node…")
+        result = cls.restore_here(folder, None)
         if not result.get("ok"):
             print(f"❌ Promotion failed: {result.get('error')}")
             return 1
-        ForgeMirrors.sync()
         print(
-            "✅ Promoted. Pushes made after that backup must be pushed again from the worktrees that made them."
+            "✅ Restored. Pushes made after that backup must be pushed again from the worktrees that made them."
         )
         return 0
 

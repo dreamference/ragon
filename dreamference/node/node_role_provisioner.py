@@ -4,7 +4,7 @@
 role it also leaves the machine as the last one was provisioned by hand (docs/dev/node.md): the
 main node's key authorised, docker's daemon.json merged, the root helper and the sudoers drop-in
 that allows it alone, the
-model downloaded when this machine has no copy, the forge mirror, SSH key-only, the role's own
+model downloaded when this machine has no copy, SSH key-only, the role's own
 setup and a readiness report. That is the persistent access FLEET's decisions 3 and 6 rule out for a plain
 `node provision`, so it is only ever done when `--role` asks for it.
 
@@ -31,7 +31,6 @@ from dreamference.node.fleet_session import (
     REMOTE_ADMIN,
     FleetSession,
 )
-from dreamference.node.node_forge_record import NodeForgeRecord
 from dreamference.node.node_pairing import NodePairing
 from dreamference.vllm_server.host_root_helper import (
     DESKTOP_RELEASE_PROFILE,
@@ -116,7 +115,7 @@ class NodeRoleProvisioner:
 
         Returns:
             list: The same steps with the key before the install, docker, the root helper and
-            sudoers after the prepare, the download after the copy, and the node list, forge and key-only SSH after
+            sudoers after the prepare, the download after the copy, and the node list and key-only SSH after
             the pairing.
         """
         probe, os_update, install, prepare, advertise, models, assign, pair = base
@@ -135,7 +134,6 @@ class NodeRoleProvisioner:
             assign,
             pair,
             self.listed,
-            self.forge_mirror,
             self.key_only_ssh,
         ]
 
@@ -152,7 +150,6 @@ class NodeRoleProvisioner:
             self.root_helper,
             self.sudoers,
             self.download_missing,
-            self.forge_mirror,
             self.key_only_ssh,
             self.role_setup,
         ):
@@ -473,48 +470,6 @@ class NodeRoleProvisioner:
         return self.provisioner._fail(
             host, "node list", "not listed after pairing", "ragon-admin node list"
         )
-
-    def forge_mirror(self, host: str, session: FleetSession) -> bool:
-        """Start the node's forge (a mirror once a record exists) and hand it the mirror plan.
-
-        Args:
-            host: The machine.
-            session: Its open session.
-
-        Returns:
-            bool: True when its forge runs (or `--no-forge`, or an advisor machine, which has none).
-        """
-        forge = NodeForgeRecord(self.provisioner)
-        if forge.has_no_forge(host):
-            return True
-        running = session.run(
-            FleetSession.with_docker_group("docker ps --format '{{.Names}}' | grep -qx ragon-forge")
-        )
-        if running.returncode != 0 and not forge.is_off(host):
-            from dreamference.forge.forge_service import ForgeService
-
-            if forge.record()[0] is None:
-                if not self.dry_run:
-                    return forge.deliver(host, session)
-                forge.waits(host)
-                return True
-            if (self.dry_run or forge.takes_a_record(session)) and not self._change(
-                host,
-                "ragon-admin forge on",
-                lambda: session.run_admin(
-                    ["forge", "on", *ForgeService.record_arguments()], docker=True
-                ),
-            ):
-                return False
-        # One that runs may hold an empty record of its own.
-        if not self.dry_run and not forge.deliver(host, session):
-            return False
-        if not self.dry_run:
-            from dreamference.forge.forge_mirrors import ForgeMirrors
-
-            if ForgeMirrors.sync(quiet=True) != 0:
-                print(f"⚠️  {host}: `ragon-admin forge mirrors sync` did not complete; re-run it.")
-        return True
 
     def key_only_ssh(self, host: str, session: FleetSession) -> bool:
         """Turn password SSH off, only once a separate login with the key alone has worked.

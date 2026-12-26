@@ -52,7 +52,7 @@ PORT_LEFT: Final[str] = (
 )
 FORGE_LEFT: Final[str] = (
     "⚠️  The forge of this machine may still listen where it did: {error}. "
-    "Run `ragon-admin forge on` here.\n"
+    "Run `ragon-admin forge off` on this secondary.\n"
 )
 
 
@@ -152,7 +152,7 @@ class NodePrimaryOnly:
 
     @staticmethod
     def _move_forge() -> None:
-        """Starts a running forge again where it may listen now, instead of at its next tick."""
+        """Retire a legacy secondary forge or refresh the primary forge bindings."""
         from dreamference.forge.forge_service import ForgeService
 
         try:
