@@ -86,9 +86,17 @@ pub fn find() -> Result<Option<FoundNode>, Unsure> {
     Ok(None)
 }
 
-/// The node among Windows services (name, command line): the one that `server install` made.
-pub fn among(services: &[(String, String)]) -> Result<Option<FoundNode>, Unsure> {
-    let entry = |(name, line): &(String, String)| {
+/// A Windows service: its name, and its command line or why this account cannot read that.
+pub type Service = (String, Result<String, String>);
+
+/// The node among Windows services: the one that `server install` made. One that cannot be read may be
+/// a node when it is named as Ragon's; the others are other programs', which some PCs lock.
+pub fn among(services: &[Service]) -> Result<Option<FoundNode>, Unsure> {
+    let entry = |(name, line): &Service| {
+        let line = match line {
+            Ok(line) => line,
+            Err(reason) => return name.to_lowercase().contains("ragon").then(|| Entry::Unread(format!("the service {name} cannot be read: {reason}"))),
+        };
         let words = split_windows(line);
         let at = words.windows(3).position(|three| three == ["server", "run", "--service"])?;
         Some(match crate::cli::parse(&words[at + 1..]) {
@@ -167,18 +175,24 @@ pub fn split_windows(line: &str) -> Vec<String> {
 }
 
 /// The command lines of the installed services, from the registry: every account may read them
-/// there, while the service manager lists its services to nobody who came over SSH.
+/// there, while the service manager lists its services to nobody who came over SSH. It tells everybody
+/// about a node's service that is asked for by name (`windows_service::service_sddl`), and so is asked
+/// about one whose entry in the registry is closed to this account (tracker #1970).
 #[cfg(windows)]
 pub mod services {
     use std::ffi::c_void;
+    use std::io;
     use std::ptr::{null, null_mut};
 
-    type Key = isize;
+    use super::Service;
+
+    pub(super) type Key = isize;
     const LOCAL_MACHINE: Key = 0x8000_0002_u32 as i32 as Key;
     const READ: u32 = 0x0002_0019;
     /// A plain or an expandable text, given as it is written.
     const TEXT: u32 = 0x1000_0000 | 0x2 | 0x4;
     const DONE: i32 = 0;
+    const NOT_THERE: i32 = 2;
     const NO_MORE: i32 = 259;
     const NAME_MAX: usize = 256;
     /// Characters of the longest command line Windows takes.
@@ -196,13 +210,18 @@ pub mod services {
         text.encode_utf16().chain([0]).collect()
     }
 
-    /// (name, command line) of each service that has one this account may read.
-    pub fn command_lines() -> Result<Vec<(String, String)>, String> {
-        let failed = |code: i32| format!("the installed services cannot be read: {}", std::io::Error::from_raw_os_error(code));
-        let (path, value) = (wide(r"SYSTEM\CurrentControlSet\Services"), wide("ImagePath"));
+    /// Each service that has a command line.
+    pub fn command_lines() -> Result<Vec<Service>, String> {
+        command_lines_in(LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services", crate::windows_service::command_line)
+    }
+
+    /// Those under `path`; `manager` says the command line of one that cannot be read there.
+    pub(super) fn command_lines_in(root: Key, path: &str, manager: impl Fn(&str) -> io::Result<Option<String>>) -> Result<Vec<Service>, String> {
+        let failed = |code: i32| format!("the installed services cannot be read: {}", io::Error::from_raw_os_error(code));
+        let (path, value) = (wide(path), wide("ImagePath"));
         let mut services: Key = 0;
         // SAFETY: the path ends in a NUL; the key is written before it is used and closed once.
-        let opened = unsafe { RegOpenKeyExW(LOCAL_MACHINE, path.as_ptr(), 0, READ, &mut services) };
+        let opened = unsafe { RegOpenKeyExW(root, path.as_ptr(), 0, READ, &mut services) };
         if opened != DONE {
             return Err(failed(opened));
         }
@@ -219,10 +238,13 @@ pub mod services {
                 }
                 RegGetValueW(services, name.as_ptr(), value.as_ptr(), TEXT, null_mut(), line.as_mut_ptr().cast(), &mut size)
             };
-            if read == DONE {
-                let text = String::from_utf16_lossy(&line[..size as usize / 2]);
-                lines.push((String::from_utf16_lossy(&name[..length as usize]), text.trim_end_matches('\0').to_string()));
-            }
+            let name = String::from_utf16_lossy(&name[..length as usize]);
+            let said = match read {
+                DONE => Some(Ok(String::from_utf16_lossy(&line[..size as usize / 2]).trim_end_matches('\0').to_string())),
+                NOT_THERE => None,
+                _ => manager(&name).map_err(|error| error.to_string()).transpose(),
+            };
+            lines.extend(said.map(|said| (name, said)));
             None
         });
         // SAFETY: opened above.
@@ -257,6 +279,48 @@ mod tests {
         ] {
             assert_eq!(one(entries), Err(Unsure::Several { reason: reason.into(), nodes: None }));
         }
+    }
+
+    /// Tracker #1970: a node's service that this account may not read was left out, and the other one
+    /// taken for the only one.
+    #[test]
+    fn a_ragon_service_that_cannot_be_read_makes_the_answer_unknown_and_a_foreign_one_does_not() {
+        let node = |name: &str| (name.to_string(), Ok(format!(r#""C:\Ragon\ragon.exe" server run --service --name {name} --state-dir C:\{name} -- e.exe"#)));
+        let closed = |name: &str| (name.to_string(), Err("access is denied".to_string()));
+        let found = |services: &[Service]| among(services).map(|node| node.map(|node| node.name));
+        assert_eq!(found(&[closed("AntiVirus"), closed("vendor-guard")]), Ok(None), "other programs' services");
+        assert_eq!(found(&[closed("AntiVirus"), node("ragon-node")]), Ok(Some("ragon-node".into())));
+        for services in [vec![node("ragon-node"), closed("Ragon-two")], vec![closed("ragon-node"), node("custom")]] {
+            let Err(Unsure::Several { reason, nodes: None }) = among(&services) else { panic!("{services:?}: {:?}", among(&services)) };
+            assert!(reason.contains("cannot be read: access is denied"), "{reason}");
+        }
+        let alone = among(&[closed("ragon-node")]);
+        assert!(matches!(&alone, Err(Unsure::Unread(reason)) if reason.contains("ragon-node")), "{alone:?}");
+    }
+
+    /// Needs no administrator: the services are in this account's own part of the registry. A value of
+    /// another kind cannot be read there, like one in a closed entry.
+    #[cfg(windows)]
+    #[test]
+    fn the_service_manager_is_asked_about_a_service_whose_registry_entry_cannot_be_read() {
+        const CURRENT_USER: services::Key = 0x8000_0001_u32 as i32 as services::Key;
+        let path = format!(r"Software\ragon-test-services-{}", std::process::id());
+        let reg = |words: &[&str]| assert!(std::process::Command::new("reg").args(words).output().unwrap().status.success(), "{words:?}");
+        let key = |name: &str| format!(r"HKCU\{path}\{name}");
+        reg(&["add", &key("a-plain"), "/v", "ImagePath", "/t", "REG_SZ", "/d", "plain.exe", "/f"]);
+        reg(&["add", &key("b-none"), "/f"]);
+        for name in ["c-told", "d-gone", "e-closed"] {
+            reg(&["add", &key(name), "/v", "ImagePath", "/t", "REG_DWORD", "/d", "1", "/f"]);
+        }
+        let found = services::command_lines_in(CURRENT_USER, &path, |name| match name {
+            "c-told" => Ok(Some("told.exe".into())),
+            "d-gone" => Ok(None),
+            "e-closed" => Err(std::io::Error::other("denied")),
+            _ => panic!("asked about {name}"),
+        });
+        reg(&["delete", &format!(r"HKCU\{path}"), "/f"]);
+        let wanted = [("a-plain", Ok("plain.exe")), ("c-told", Ok("told.exe")), ("e-closed", Err("denied"))];
+        assert_eq!(found.unwrap(), wanted.map(|(name, line)| (name.to_string(), line.map(String::from).map_err(String::from))));
     }
 
     #[test]
