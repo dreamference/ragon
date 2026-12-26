@@ -1,6 +1,6 @@
 //! `ragon-forge secure`, `prepare` and `setup`, run as the built binary: what each leaves on disk,
-//! and what `setup` asks of Forgejo (a stand-in script here, which records every call). On Windows
-//! only `secure` runs, and what `icacls` then says of the root is read.
+//! and what `setup` asks of Forgejo (a stand-in program compiled here, which records every call).
+//! `secure` has one test per system: the root's mode, or on Windows what `icacls` says of it.
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
@@ -41,7 +41,6 @@ fn secure_makes_the_folders_and_closes_the_root() {
     assert_eq!(mode, 0o700, "others can still enter the forge's folder: {mode:o}");
 }
 
-#[cfg(unix)]
 #[test]
 fn prepare_writes_the_config_with_the_ports_it_is_given() {
     let dir = tempfile::tempdir().unwrap();
@@ -63,7 +62,36 @@ fn prepare_writes_the_config_with_the_ports_it_is_given() {
     assert_eq!(value("SSH_PORT").as_deref(), Some("2401"), "{ini}");
 }
 
-#[cfg(unix)]
+/// `install/forgejo`: appends its arguments to `install/calls` and answers as Forgejo's account
+/// commands do. A compiled program, since `setup` starts `forgejo.exe` on Windows.
+fn stand_in_forgejo(dir: &Path, install: &Path) {
+    let source = dir.join("forgejo.rs");
+    std::fs::write(
+        &source,
+        r#"use std::io::Write;
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let calls = std::env::current_exe().unwrap().with_file_name("calls");
+    let mut log = std::fs::OpenOptions::new().create(true).append(true).open(calls).unwrap();
+    writeln!(log, "{}", args.join(" ")).unwrap();
+    match args.get(2).map(String::as_str) {
+        Some("create") => println!("generated random password is 'pw-{}'", args[4]),
+        Some("generate-access-token") => println!("0123456789abcdef0123456789abcdef01234567"),
+        _ => {}
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .args(["--edition", "2024", "-o"])
+        .arg(install.join(format!("forgejo{}", std::env::consts::EXE_SUFFIX)))
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 #[test]
 fn setup_makes_both_accounts_once_and_keeps_their_secrets() {
     let dir = tempfile::tempdir().unwrap();
@@ -72,15 +100,9 @@ fn setup_makes_both_accounts_once_and_keeps_their_secrets() {
     std::fs::create_dir_all(&install).unwrap();
     std::fs::create_dir_all(root.join("data")).unwrap();
     std::fs::create_dir_all(root.join("secrets")).unwrap();
-    let calls = dir.path().join("calls");
+    stand_in_forgejo(dir.path(), &install);
+    let calls = install.join("calls");
     let token = "0123456789abcdef0123456789abcdef01234567";
-    let script = format!(
-        "#!/bin/sh\necho \"$*\" >> '{calls}'\ncase \"$3\" in\n  create) echo \"generated random password is 'pw-$5'\" ;;\n  generate-access-token) echo {token} ;;\nesac\n",
-        calls = calls.display(),
-    );
-    let program = install.join("forgejo");
-    std::fs::write(&program, script).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let (code, text) = forge(&["setup"], &root, &install);
     assert_eq!(code, 0, "{text}");
@@ -89,12 +111,16 @@ fn setup_makes_both_accounts_once_and_keeps_their_secrets() {
     assert_eq!(secret("admin-password").trim(), "pw-forge-admin");
     assert_eq!(secret("admin-token").trim(), token);
     assert_eq!(secret("owner-password").trim(), "pw-owner");
+    // Windows has no modes: there the files get the root's list, which `secure` sets.
+    #[cfg(unix)]
     for name in ["admin-password", "admin-token", "owner-password"] {
         let mode = std::fs::metadata(root.join("secrets").join(name)).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "{name} is readable by others: {mode:o}");
     }
     let made = std::fs::read_to_string(&calls).unwrap();
-    let lines: Vec<&str> = made.lines().collect();
+    // One spelling of the separators: Windows takes both.
+    let spelled = made.replace('\\', "/");
+    let lines: Vec<&str> = spelled.lines().collect();
     assert_eq!(lines.len(), 3, "{made}");
     assert!(
         lines[0].starts_with("admin user create --username forge-admin ") && lines[0].contains(" --admin "),
@@ -104,7 +130,10 @@ fn setup_makes_both_accounts_once_and_keeps_their_secrets() {
     assert!(lines[1].contains("--scopes all"), "{made}");
     assert!(lines[2].starts_with("admin user create --username owner ") && !lines[2].contains(" --admin "), "{made}");
     let ini = root.join("data/custom/conf/app.ini");
-    assert!(lines.iter().all(|l| l.contains(&format!("--config {}", ini.display()))), "{made}");
+    assert!(
+        lines.iter().all(|l| l.contains(&format!("--config {}", ini.display().to_string().replace('\\', "/")))),
+        "{made}"
+    );
 
     let (code, text) = forge(&["setup"], &root, &install);
     assert_eq!(code, 0, "{text}");
