@@ -1674,6 +1674,70 @@ describe("worktrees", { timeout: 120_000 }, () => {
     });
   });
 
+  describe("a cloud task that is answered late (#3874)", () => {
+    const task = { id: "task-1", title: "in the cloud", prompt: "in the cloud", status: "pending", environmentId: "env-1", environmentLabel: "Spark", branch: "main", assistantMessages: [], diff: "", error: null, url: null, updatedAt: null };
+    const shown = () => host.querySelector(".cloud-task-view");
+    /** Answers to `type` from the main process that wait until the test lets them go. */
+    function heldMain(type: string) {
+      const answer = later();
+      mainAnswers[type] = async () => { await answer.promise; return task; };
+      return answer;
+    }
+    const asks: Record<string, () => Promise<ReturnType<typeof later>>> = {
+      "just sent": async () => {
+        cloud = [{ id: "env-1", label: "Spark" }];
+        await open(4);
+        await click(folderHeader());
+        await click(host.querySelector(".location-chip"));
+        await click(await vi.waitFor(() => {
+          const found = [...host.querySelectorAll('[role="menuitemradio"]')].find((candidate) => candidate.textContent?.includes("Cloud: Spark"));
+          expect(found).toBeDefined();
+          return found!;
+        }));
+        const answer = heldMain("cloud/create");
+        await sendNow("in the cloud");
+        await until(() => sent.some((message) => message.type === "cloud/create"), "the task is asked for");
+        return answer;
+      },
+      "opened from the list": async () => {
+        cloud = [{ id: "env-1", label: "Spark" }];
+        mainAnswers["cloud/tasks"] = () => ({ enabled: true, tasks: [{ id: "task-1", title: "in the cloud", status: "ready", environmentLabel: "Spark", updatedAt: null, url: null }], cursor: null, error: null });
+        await open(4);
+        await click(folderHeader());
+        await click(host.querySelector(".location-chip"));
+        const answer = heldMain("cloud/task");
+        await click(await vi.waitFor(() => {
+          const found = host.querySelector('[role="menuitem"][title="in the cloud"]');
+          expect(found).not.toBeNull();
+          return found!;
+        }));
+        await until(() => sent.some((message) => message.type === "cloud/task"), "the task is read");
+        return answer;
+      },
+    };
+    it.each(Object.keys(asks))("%s, does not take the place of a folder chosen meanwhile", async (way) => {
+      const answer = await asks[way]();
+      picked = folderNamed("chosen");
+      await press("o");
+      await answer.make();
+      await settle();
+      expect(shown()).toBeNull();
+      expect(composer()).not.toBeNull();
+    });
+    it.each(Object.keys(asks))("%s, is in front when nothing else was chosen", async (way) => {
+      const answer = await asks[way]();
+      await answer.make();
+      await until(shown, "the task is shown");
+    });
+    it("just sent, leaves the words typed since when it fails", async () => {
+      const answer = await asks["just sent"]();
+      await act(async () => type(composer(), "typed since"));
+      await answer.fail("no room in the cloud");
+      await until(() => host.textContent?.includes("no room in the cloud"), "the failure is said");
+      expect(composer().value).toBe("in the cloud\n\ntyped since");
+    });
+  });
+
   it("a chat read again when the page is shown again does not take the place of a folder chosen meanwhile (#3874)", async () => {
     inBrowser = true;
     await open(4);
@@ -1712,8 +1776,12 @@ describe("worktrees", { timeout: 120_000 }, () => {
       await press("o");
       await read.make();
       await settle();
-      expect(fileTabs()).toEqual([]);
       expect((await goesTo("for the folder")).cwd).toBe(picked);
+      await settle();
+      expect(fileTabs()).toEqual([]);
+      await follow({ thread: "question-0" });
+      await settle();
+      expect(fileTabs()).toEqual([]);
     });
     it("is shown when nothing else was chosen", async () => {
       const read = await opening();
