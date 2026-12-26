@@ -33,6 +33,8 @@ pub struct Fake {
     pub listed: RefCell<BTreeMap<u32, u32>>,
     /// The number of a program that has ended is another program's at once.
     pub reused: Cell<bool>,
+    /// What starts just before the first process ends.
+    pub late: RefCell<BTreeMap<u32, Program>>,
 }
 
 struct Open {
@@ -70,6 +72,9 @@ impl Machine for Fake {
         Ok(Some(Box::new(Open { pid, program: program.clone(), ended: self.ended.clone() })))
     }
     fn processes(&self) -> io::Result<Vec<Listed>> {
+        if !self.ended.borrow().is_empty() {
+            self.programs.borrow_mut().append(&mut self.late.borrow_mut());
+        }
         let programs = self.programs.borrow();
         let running = programs.iter().filter(|(_, program)| !program.gone.get());
         Ok(running
@@ -508,6 +513,8 @@ fn a_record_that_takes_the_place_of_the_examined_one_is_put_back() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), next);
     // Nothing of it is left beside the record.
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    // The record is another's already: it is not even moved.
+    record.remove(dir.path(), || panic!("it was taken"));
     // The same text written again is another record.
     std::fs::write(&file, &record.file.text).unwrap();
     std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() + Duration::from_secs(5)).unwrap();
@@ -524,4 +531,23 @@ fn a_hidden_program_of_a_session_is_left_alone() {
     machine.change(11, |program| program.closed = true);
     assert_eq!(stop(dir.path(), &machine), Ok(true));
     assert!(machine.runs(11));
+}
+
+/// The server starts something while it is ended: it goes too, or the person reads that it stayed.
+#[test]
+fn what_the_server_starts_in_its_last_moments_goes_too() {
+    for (owner, closed) in [(ME, false), (OTHER, false), (ME, true)] {
+        let (dir, machine) = (state(10, Some(500)), Fake::default());
+        machine.add(10, 1, NODE, ME, 500);
+        machine.add(12, 10, NODE, owner, 520);
+        machine.change(12, |program| program.closed = closed);
+        let late = machine.programs.borrow_mut().remove(&12).unwrap();
+        machine.late.borrow_mut().insert(12, late);
+        let result = stop(dir.path(), &machine);
+        assert_eq!(machine.runs(12), owner == OTHER || closed);
+        assert_eq!(result.is_err(), closed, "{result:?}");
+        if let Err(why) = result {
+            assert!(why.contains("has ended, but") && why.contains("process 12"), "{why}");
+        }
+    }
 }

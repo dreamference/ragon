@@ -217,6 +217,16 @@ mod tests {
         machine.add(10, 5, CLIENT, ME, 500);
         assert!(with(&dir, &machine, &|_| panic!("no task"), |node| node.look().unwrap().is_none()));
         assert!(machine.runs(10));
+        // Nobody may look at it, and it started when the record says: under any name it may be the page.
+        let (dir, machine) = (state(10, Some(500)), Fake::default());
+        machine.add(10, 5, r"C:\x\other.exe", ME, 500);
+        machine.change(10, |program| program.closed = true);
+        let why = with(&dir, &machine, &|_| panic!("no task"), |node| node.look().err()).unwrap();
+        assert!(why.contains("process 10") || why.contains("Process 10"), "{why}");
+        assert!(why.contains("then update again"), "{why}");
+        // Nothing runs from the folder, so a record that cannot be read is not a page of it.
+        std::fs::write(dir.path().join("server.json"), "{").unwrap();
+        assert!(with(&dir, &machine, &|_| panic!("no task"), |node| node.look().unwrap().is_none()));
     }
 
     #[test]
