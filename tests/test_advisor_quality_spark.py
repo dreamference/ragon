@@ -26,7 +26,7 @@ ITEMS = NIGHT[375:]
 NEW = NIGHT[385:]
 FACTS = {
     "hold_s": 60, "restore_s": 25, "pause_s": 0, "lock_s": [5, 5], "listen_s": 15, "load_s": 0,
-    "last_question_s": 0, "silent_s": 3, "available_mb": 0, "disk_mb": 1, "idle_s": 1,
+    "last_question_s": 0, "silent_s": 3, "available_mb": 0, "disk_mb": 1, "idle_s": 1, "memory_s": 5,
 }  # fmt: skip
 
 # The far end runs in its own session. Killed, this end closes both pipes; stopped (SIGSTOP), it is a silent link.
@@ -79,7 +79,9 @@ esac""",
 ADMIN = """#!/bin/bash
 flock -n ~/.ling-gpu.lock true && echo "$* without the lock" >> ~/violations
 [ -e ~/broken ] && { echo "no server"; exit 1; }
+[ -e ~/slow ] && { echo "$2" > ~/doing; /bin/sleep 3; }
 [ "$2" = stop ] && rm -f ~/server || touch ~/server
+flock -n ~/.ling-gpu.lock true && echo "$* ended without the lock" >> ~/violations
 """
 # Ends, exit codes and lines are those of tools/ragon_glm53_pair.cpp at the recorded build. Like that program it does
 # not look at what a write returned, prints `generated` all the same, and stops with 2 at a cut line in --out.
@@ -433,6 +435,34 @@ def test_a_killed_holder(pair: Spark, stage: int, who: str) -> None:
     pair.complete()
 
 
+@pytest.mark.parametrize("step", ["stop", "start"])
+@pytest.mark.parametrize("who", ["guard", "worker"])
+def test_a_holder_killed_while_the_server_stops_or_starts(pair: Spark, who: str, step: str) -> None:
+    """The call that the dead process had begun may not go on beside the one that brings the server back."""
+    home = pair.root / "spark1"
+    driver = pair.start("run", booked(60)) if step == "stop" else running(pair, 5)
+    if step == "start":
+        (home / "slow").touch()
+        driver.kill()
+    else:
+        until(
+            lambda: (
+                (home / "quality/hold.json").exists()
+                or pair.processes("spark_box.py", "hold") != []
+            ),
+            20,
+        )
+        (home / "slow").touch()
+    until(lambda: (home / "doing").exists() and (home / "doing").read_text() == f"{step}\n", 30)
+    os.kill(pair.holders(1)[who == "worker"], signal.SIGKILL)
+    driver.kill()
+    (home / "slow").unlink()
+    pair.back()
+    time.sleep(5)  # longer than the slow call would have gone on
+    assert not pair.faults()
+    pair.complete()
+
+
 @pytest.mark.parametrize("stage", [0, 1])
 def test_a_holder_killed_whole_is_replaced_by_the_driver(pair: Spark, stage: int) -> None:
     driver = running(pair)
@@ -498,6 +528,14 @@ def test_a_full_disk_is_noticed_at_the_first_lost_answer(pair: Spark) -> None:
 
 def test_a_disk_that_is_really_full_does_not_keep_the_server_down(pair: Spark) -> None:
     """The box's folder is a small file system of its own; the program fills it in the middle of its answers."""
+    probe = ["unshare", "-rm", "sh", "-c", "mount -t tmpfs none /mnt"]
+    if (
+        not shutil.which("unshare")
+        or subprocess.run(probe, capture_output=True, check=False).returncode
+    ):
+        pytest.skip(
+            "this host lets no user mount a small file system; the full disk of the test above runs here too"
+        )
     box, copy = pair.root / "spark0/quality", pair.root / "copy"
     pair.act(0, fill_at=ITEMS[40].split()[0], each=0.02)
     shutil.copytree(box, copy)
@@ -661,6 +699,14 @@ def test_a_program_without_its_libraries_stops_no_server(pair: Spark) -> None:
     assert code == 1 and said.count("the program does not start") == 2, said
     assert pair.run()[0] == 1
     assert not list(pair.root.glob("spark*/quality/facts.before"))
+
+
+def test_a_box_that_waits_for_its_memory_is_not_silent(pair: Spark) -> None:
+    pair.times(available_mb=10**9, memory_s=6)
+    assert pair("ship")[0] == 0
+    code, said = pair.run()
+    assert code == 0, said
+    assert "the hold ends" not in said, said
 
 
 def test_a_whole_hold_and_its_pause_keep_the_lanes_rule() -> None:
