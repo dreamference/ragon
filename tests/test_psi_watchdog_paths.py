@@ -346,6 +346,7 @@ def test_a_docker_cli_that_cannot_run_is_not_a_kill(monkeypatch):
 
     monkeypatch.setattr(psi_watchdog.subprocess, "Popen", run)
     monkeypatch.setattr(MemoryPressureWatchdog, "_kill_via_docker_socket", lambda self: False)
+    monkeypatch.setattr(MemoryPressureWatchdog, "_look_up", lambda self, container: None)
     assert MemoryPressureWatchdog("test-container")._kill() is False
 
 
