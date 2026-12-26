@@ -1455,6 +1455,8 @@ async fn accounts_service(initial: u16) -> (String, Arc<std::sync::atomic::Atomi
             };
             (StatusCode::from_u16(code).unwrap(), axum::Json(body))
         }))
+        // Every key was revoked.
+        .route("/ragon/v1/bindings", axum::routing::get(|| async { StatusCode::UNAUTHORIZED }))
         .with_state((status.clone(), answered.clone()));
     let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let gate = format!("http://{}", socket.local_addr().unwrap());
@@ -1495,4 +1497,29 @@ async fn real_invalid_code_answers_still_exhaust_a_members_budget() {
     rig.deliver(callback("req-ok", "m-ok", STRANGER, None, "ABC234"));
     settle().await;
     assert!(ragon_chat::bindings::Bindings::load(&rig.dir).get("wecom", STRANGER).is_none(), "ten wrong codes lock this member out");
+}
+
+/// A member unpaired on the Account page pairs again with `/pair <code>` inside the adapter's own
+/// limits: ten wrong codes, however they came, end it (#3860).
+#[tokio::test]
+async fn a_revoked_member_pairs_again_inside_the_members_budget() {
+    use std::sync::atomic::Ordering;
+    for (tag, wrong, pairs) in [("again", 9, true), ("again-locked", 10, false)] {
+        let (gate, status, answered) = accounts_service(400).await;
+        let rig = rig_with_primary(tag, &gate).await;
+        let mut bindings = ragon_chat::bindings::Bindings::default();
+        bindings.bind("wecom", STRANGER, ragon_chat::bindings::Binding { username: "member".into(), key: "sk-ragon-old".into(), chat: format!("wecom:{STRANGER}") });
+        bindings.save(&rig.dir).unwrap();
+        let key = || ragon_chat::bindings::Bindings::load(&rig.dir).get("wecom", STRANGER).map(|b| b.key.clone());
+        for n in 0..wrong {
+            rig.deliver(callback(&format!("req-{n}"), &format!("m{n}"), STRANGER, None, "/pair ZZZ999"));
+        }
+        until("the wrong codes", || answered.load(Ordering::SeqCst) == wrong).await;
+        settle().await;
+        assert_eq!(key(), None, "{tag}: the revoked pairing is gone");
+        status.store(200, Ordering::SeqCst);
+        rig.deliver(callback("req-ok", "m-ok", STRANGER, None, "/pair ABC234"));
+        settle().await;
+        assert_eq!((key().as_deref(), answered.load(Ordering::SeqCst)), (pairs.then_some("sk-ragon-bound"), wrong + u16::from(pairs)), "{tag}");
+    }
 }

@@ -246,6 +246,20 @@ async fn a_revoked_account_pairs_again_with_a_fresh_code() {
     assert_eq!(ragon_chat::bindings::Bindings::load(&dir).get("telegram", "111").unwrap().key, "sk-ragon-fresh");
 }
 
+/// The limit on wrong codes holds for an account that pairs again too.
+#[tokio::test]
+async fn a_revoked_account_pairs_again_only_inside_the_limit() {
+    let (_stand, api) = stand_in(default_answer()).await;
+    let dir = revoked_primary(&scratch("revoked-limit")).await;
+    let (hub, _inbound) = mpsc::unbounded_channel();
+    let mut poller = Poller::new(api, dir.clone(), hub);
+    for _ in 0..10 {
+        poller.handle(&private_message(111, "/pair OLD999")).await;
+    }
+    poller.handle(&private_message(111, "/pair ABC234")).await;
+    assert!(ragon_chat::bindings::Bindings::load(&dir).get("telegram", "111").is_none());
+}
+
 /// A message is judged by who sent it, not by the chat it is in.
 #[tokio::test]
 async fn a_message_from_a_stranger_is_refused_even_in_a_paired_users_chat() {

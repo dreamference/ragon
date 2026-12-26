@@ -1618,7 +1618,8 @@ async fn redeem_primary() -> (String, Arc<std::sync::atomic::AtomicU16>, Arc<std
             };
             (status, axum::Json(body))
         }
-    }));
+        // Every key was revoked.
+    })).route("/ragon/v1/bindings", axum::routing::get(|| async { StatusCode::UNAUTHORIZED }));
     let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let gate = format!("http://{}", socket.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
@@ -1705,4 +1706,31 @@ async fn ten_wrong_codes_still_lock_wechat_pairing() {
     send_codes(&stand, &mut poller, 11, 1).await;
     assert_eq!(hits.load(Ordering::SeqCst), 10, "the eleventh code is not tried");
     assert!(!paired(&dir));
+}
+
+/// The binder unpaired on the Account page pairs again with `/pair <code>` inside the adapter's own
+/// limit of ten wrong codes (#3860).
+#[tokio::test]
+async fn a_revoked_binder_pairs_again_inside_the_limit() {
+    use std::sync::atomic::Ordering;
+    for (tag, wrong, pairs) in [("again", 9u32, true), ("again-locked", 10, false)] {
+        let (stand, dir, mut poller) = unpaired_poller(tag).await;
+        let (gate, status, hits) = redeem_primary().await;
+        ragon_chat::bindings::write_primary(&dir, &gate, "node", None).unwrap();
+        let mut bindings = Bindings::default();
+        bindings.bind("wechat", USER, Binding { username: "ada".into(), key: "sk-ragon-old".into(), chat: format!("wechat:{USER}") });
+        bindings.save(&dir).unwrap();
+        status.store(400, Ordering::SeqCst);
+        for n in 0..=u64::from(wrong) {
+            if n == u64::from(wrong) {
+                status.store(200, Ordering::SeqCst);
+            }
+            stand.queue_updates(batch(&format!("c{n}"), vec![msg(n + 1, USER, "/pair ABC234", &format!("ctx-{n}"))]));
+            poller.step().await;
+            if n == 0 {
+                assert!(!paired(&dir), "{tag}: the revoked pairing is gone");
+            }
+        }
+        assert_eq!((hits.load(Ordering::SeqCst), paired(&dir)), (wrong + u32::from(pairs), pairs), "{tag}");
+    }
 }

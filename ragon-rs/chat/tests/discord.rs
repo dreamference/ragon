@@ -307,6 +307,20 @@ async fn a_revoked_account_pairs_again_with_a_fresh_code() {
     assert_eq!(ragon_chat::bindings::Bindings::load(&dir).get("discord", "111").unwrap().key, "sk-ragon-fresh");
 }
 
+/// The limit on wrong codes holds for an account that pairs again too.
+#[tokio::test]
+async fn a_revoked_account_pairs_again_only_inside_the_limit() {
+    let (_stand, api) = stand_in(default_answer()).await;
+    let dir = revoked_primary(&scratch("revoked-limit")).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut events = Events::new(api, dir.clone(), tx, None);
+    for _ in 0..10 {
+        events.handle("MESSAGE_CREATE", &dm("111", "222", "/pair OLD999")).await;
+    }
+    events.handle("MESSAGE_CREATE", &dm("111", "222", "/pair ABC234")).await;
+    assert!(ragon_chat::bindings::Bindings::load(&dir).get("discord", "111").is_none());
+}
+
 #[tokio::test]
 async fn the_test_peers_pair_drops_its_last_pairing() {
     let (stand, api) = stand_in(default_answer()).await;

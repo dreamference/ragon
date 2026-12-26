@@ -861,8 +861,12 @@ impl Shared {
         let paired = |user: &str| self.authorized(user);
         let value = match hooks::gate(body, Some(&self.bot_id), &paired) {
             Gate::Refuse => return self.stranger(body),
-            Gate::Pair if self.options.accounts => self.pair_account(body, setup).await,
+            Gate::Pair if self.options.accounts => self.pair_account(body, setup, self.options.pair_wait).await,
             Gate::Pair => self.pair(body),
+            Gate::Pass if self.options.accounts => match self.revoked(body).await {
+                Some(left) => self.pair_account(body, setup, left).await,
+                None => self.pass(body),
+            },
             Gate::Pass => self.pass(body),
         }?;
         serde_json::to_vec(&value).ok()
@@ -925,11 +929,31 @@ impl Shared {
     }
 
 
+    /// How much of the reply's time is left once a paired key that sends `/pair` was found revoked and
+    /// its binding dropped; `None` when it stands, the primary did not say in time, or pairing is
+    /// locked: the hub answers those.
+    async fn revoked(&self, body: &[u8]) -> Option<Duration> {
+        let request = Request::parse(body)?;
+        let code = request.utterance.trim_start().strip_prefix("/pair")?;
+        if !(code.is_empty() || code.starts_with(char::is_whitespace)) || self.lock().pairing_locked(self.options.pairing_attempts, self.options.pairing_window) {
+            return None;
+        }
+        let asked = Instant::now();
+        let home = crate::bindings::home_of(&self.dir);
+        let dropped = tokio::time::timeout(self.options.pair_wait, crate::bindings::forget_revoked(&self.dir, &home, ADAPTER, &request.user)).await;
+        if dropped != Ok(true) {
+            return None;
+        }
+        // Clears what was kept for the revoked key.
+        self.authorized(&request.user);
+        Some(self.options.pair_wait.saturating_sub(asked.elapsed()))
+    }
+
     /// `/pair <code>` on a node with accounts: the code is redeemed at the primary, which binds this
     /// `botUserKey` to the code's user; the binding (and its key) is saved in `bindings.json`. The
     /// redeem runs as its own task, so a slow primary costs this reply (a "try again" line) but never
     /// strands a code that was redeemed. Wrong codes count like the local ones.
-    async fn pair_account(self: &Arc<Self>, body: &[u8], setup: KakaoConfig) -> Option<Value> {
+    async fn pair_account(self: &Arc<Self>, body: &[u8], setup: KakaoConfig, wait: Duration) -> Option<Value> {
         let request = Request::parse(body)?;
         let lang = lines::pick(&request.utterance, None);
         let say = |line: Line<'_>| Some(reply(&[lines::render(&line, lang)], &[]));
@@ -955,7 +979,7 @@ impl Shared {
             let home = crate::bindings::home_of(&dir);
             crate::bindings::pair_kakao(&dir, &home, &code, &user, &setup).await
         }));
-        match tokio::time::timeout(self.options.pair_wait, task).await {
+        match tokio::time::timeout(wait, task).await {
             Ok(Ok(Ok(_))) => say(Line::Paired),
             Ok(Ok(Err(crate::bindings::Refused::Invalid))) => say(Line::WrongCode),
             Ok(Ok(Err(crate::bindings::Refused::Unreachable))) => say(Line::CodeNotChecked),
