@@ -1,4 +1,4 @@
-"""The faults that the first review of the packed pair's quality run found, each once: none may end in PASS or start a half."""
+"""The faults that the review of the packed pair's quality run found: none may end in PASS or start a half."""
 
 import hashlib
 import json
