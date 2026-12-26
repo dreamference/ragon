@@ -99,14 +99,12 @@ pub struct Closed {
 /// What `server install` has every node's service called in `services.msc`, whatever its `--name`.
 pub const DISPLAY_NAME: &str = "Ragon node model server";
 
-/// The node among Windows services: the one that `server install` made. One that cannot be read is one
-/// too when it is called as `server install` calls it, and may be one when that cannot be read either.
-/// The others are other programs', which some PCs lock.
+/// Find the installed node by its service command line. If a command line is unreadable,
+/// ownership is unknown: both the service key and the display name can be custom.
 pub fn among(services: &[Service]) -> Result<Option<FoundNode>, Unsure> {
     let entry = |(name, line): &Service| {
         let line = match line {
             Ok(line) => line,
-            Err(Closed { display: Ok(display), .. }) if !display.eq_ignore_ascii_case(DISPLAY_NAME) => return None,
             Err(Closed { reason, .. }) => return Some(Entry::Unread(format!("the service {name} cannot be read: {reason}"))),
         };
         let words = split_windows(line);
