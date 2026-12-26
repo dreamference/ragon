@@ -666,7 +666,7 @@ fn a_job_whose_rollback_needs_repair_hears_no_claim_about_the_version() {
     let root = tempfile::tempdir().unwrap();
     let mut machine = updated(root.path());
     let saved = machine.layout.state.join("saved").join(N).join("0");
-    fs::write(saved, "damaged").unwrap();
+    machine.damaged_after_stop = Some(saved);
     let (code, out) = asked_by_job(&mut machine, N, "job-1");
     assert_eq!((code, machine.record().state), (1, State::Repair), "{out}");
     for found in [
@@ -857,11 +857,7 @@ fn a_missing_set_of_copies_refuses_before_the_hold() {
 fn a_copy_that_cannot_be_restored_starts_nothing() {
     let root = tempfile::tempdir().unwrap();
     let mut machine = updated(root.path());
-    fs::write(
-        machine.layout.state.join("saved").join(N).join("0"),
-        "damaged",
-    )
-    .unwrap();
+    machine.damaged_after_stop = Some(machine.layout.state.join("saved").join(N).join("0"));
     machine.alerts.clear();
     assert!(machine.rollback().unwrap_err().contains("needs repair"));
     assert_eq!(machine.record().state, State::Repair);
@@ -933,4 +929,132 @@ fn an_interrupted_rollback_restores_nothing_that_a_user_can_write() {
     let kept = fs::read_to_string(&other).expect("the file of somebody else is gone");
     assert_eq!(kept, "stays");
     assert_ne!(machine.record().installed.version, N);
+}
+
+/// Tracker #3867: a service that still runs goes on when what was cut off can neither go on nor go back.
+#[test]
+fn an_interrupted_operation_that_cannot_go_back_stops_nothing() {
+    type Way = fn(&mut Machine);
+    let ways: [(&str, Way, &[&str]); 5] = [
+        (
+            "a rollback before its first stop",
+            |machine| crash_when(machine, Machine::rollback, is_held),
+            &[N, N1],
+        ),
+        (
+            "an update before its first stop",
+            |machine| crash_when(machine, |machine| machine.update(true, N2), is_held),
+            &[N1],
+        ),
+        (
+            "an update on its way back",
+            |machine| {
+                machine.sick.insert(N2.into());
+                let update = |machine: &mut Machine| machine.update(true, N2);
+                crash_when(machine, update, |record| record.returning);
+            },
+            &[N1],
+        ),
+        (
+            "a rollback for the second time",
+            |machine| crash_twice(machine),
+            &[N1],
+        ),
+        (
+            "a rollback from a broken version for the second time",
+            |machine| {
+                machine.sick.insert(N1.into());
+                crash_twice(machine);
+            },
+            &[N, N1],
+        ),
+    ];
+    for (name, way, changed) in ways {
+        for theirs in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let mut machine = updated(&root.path().join("machine"));
+            way(&mut machine);
+            if theirs {
+                machine.theirs = Some("saved");
+            } else {
+                for version in changed {
+                    let copy = machine.layout.state.join("saved").join(version).join("0");
+                    assert!(copy.is_file(), "{name}: {}", copy.display());
+                    fs::write(copy, "changed").unwrap();
+                }
+            }
+            // The power stayed on: only the program that did the work is gone.
+            machine.running = Some(N1.into());
+            machine.log.clear();
+            let bridge = fs::read(machine.root.join("bridge.json")).unwrap();
+            let why = machine.resume().unwrap_err();
+            assert!(
+                why.contains("a saved file could not be restored"),
+                "{name}: {why}"
+            );
+            assert_eq!(machine.running.as_deref(), Some(N1), "{name}: {why}");
+            assert!(machine.log.is_empty(), "{name}: {:?}", machine.log);
+            assert_eq!(machine.record().state, State::Repair, "{name}");
+            let now = fs::read(machine.root.join("bridge.json")).unwrap();
+            assert_eq!(now, bridge, "{name}");
+        }
+    }
+}
+
+fn is_held(record: &ragon_update_rollback::Record) -> bool {
+    record.state == State::Held
+}
+
+fn crash_twice(machine: &mut Machine) {
+    crash_when(machine, Machine::rollback, |record| {
+        record.state == State::Checking
+    });
+    crash_when(machine, Machine::resume, |record| {
+        record.state == State::Checking && record.retries == 1
+    });
+}
+
+/// Tracker #3867: the launch record of the version to go back to is read before the stop, too.
+#[test]
+fn an_interrupted_update_without_its_way_back_stops_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(&root.path().join("machine"));
+    crash_when(&mut machine, |machine| machine.update(true, N2), is_held);
+    fs::remove_file(machine.layout.generation(N1).join("manifest.json")).unwrap();
+    machine.running = Some(N1.into());
+    machine.log.clear();
+    let why = machine.resume().unwrap_err();
+    assert_eq!(machine.running.as_deref(), Some(N1), "{why}");
+    assert!(machine.log.is_empty(), "{:?}", machine.log);
+    assert_eq!(machine.record().state, State::Repair);
+}
+
+/// Tracker #3867: a new rollback reads every saved copy before it stops anything.
+#[test]
+fn a_rollback_with_a_changed_copy_is_refused_before_the_stop() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(root.path());
+    let copy = machine.layout.state.join("saved").join(N).join("0");
+    let good = fs::read(&copy).unwrap();
+    fs::write(&copy, "changed").unwrap();
+    machine.log.clear();
+    refuses(&mut machine, &["was changed"], Machine::rollback);
+    assert!(machine.log.is_empty(), "{:?}", machine.log);
+    fs::write(&copy, good).unwrap();
+    assert_eq!(machine.rollback().unwrap(), Outcome::Done);
+}
+
+/// Tracker #3867: only the copy of the target is broken, so the version from before comes back.
+#[test]
+fn an_interrupted_rollback_with_a_changed_copy_goes_back() {
+    let root = tempfile::tempdir().unwrap();
+    let mut machine = updated(&root.path().join("machine"));
+    crash_when(&mut machine, Machine::rollback, is_held);
+    fs::write(
+        machine.layout.state.join("saved").join(N).join("0"),
+        "changed",
+    )
+    .unwrap();
+    assert!(matches!(machine.resume().unwrap(), Outcome::Returned(_)));
+    machine.assert_installed(N1, &[N, N1]);
 }
