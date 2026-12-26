@@ -4,9 +4,10 @@
 // It is an allow-list: a field that is not known here, or whose value cannot be put into words, is
 // named in `unshown`, and a card with anything in `unshown` offers no Approve. `mayAnswer` is the one
 // decision made from it: every button, the Enter key and every sender ask it.
-// What a card shows and what its answer sends are one value, built from the newest message of the
-// item (`Newest`). When a newer message cannot be read nothing is known of the item any more, so the
-// card says so and only declining stays possible. Pure: no DOM.
+// What a card shows and what its answer names are one value (`Seen`), kept by one follower of the
+// connection (`Asked`): the request, and what its item said when it was asked. The server fixes what
+// it will do before it asks, so a later message can only withdraw that; then only declining stays
+// possible. The last component on this side checks an approval against its own follower. Pure: no DOM.
 
 import { commandChoices, plainLine, UNSEEN, unseen } from "./approvals";
 
@@ -123,79 +124,21 @@ export interface AskedItem {
   command?: string;
   /** The files of a change, one line each; none, or not given: the card does not know them. */
   files?: readonly string[];
+  /** The request does not wait any more: nothing can be approved. */
+  ended?: boolean;
 }
 
-/** What the newest message of an item says of it: its command, or its changes as they came; neither when it could not be read. */
-export interface Evidence {
-  command?: string;
-  changes?: readonly unknown[];
-}
+/** What an item will do, as far as a card shows it: its command, or its changes without their text. */
+export type Evidence = { command: string } | { changes: Json[] };
 
-/** The newest message of each item, by item id. */
-export type Newest = Readonly<Record<string, Evidence>>;
-
-const UNREAD: Evidence = {};
-const PATCHED = "item/fileChange/patchUpdated";
-const idOf = (value: unknown): string => (typeof value === "string" ? value : "");
-const forgotten = (known: Newest): Newest => Object.fromEntries(Object.keys(known).map((id) => [id, UNREAD]));
-
-/** An item as evidence; null for one of a kind no request asks about. */
-function evidenceOf(item: Json): Evidence | null {
-  if (item.type === "commandExecution") return typeof item.command === "string" ? { command: item.command } : UNREAD;
-  if (item.type === "fileChange") return Array.isArray(item.changes) ? { changes: item.changes } : UNREAD;
-  return typeof item.type === "string" ? null : UNREAD;
-}
-
-function noteItem(known: Newest, item: unknown): Newest {
-  if (!isObject(item) || !idOf(item.id)) return forgotten(known);
-  const id = idOf(item.id);
-  const evidence = evidenceOf(item) ?? (Object.hasOwn(known, id) ? UNREAD : null);
-  return evidence ? { ...known, [id]: evidence } : known;
-}
-
-/**
- * The newest message of each item after one more notification. One that was cut or cannot be read
- * leaves nothing known of the item it names, and of no item when it does not name one.
- */
-export function noteItems(known: Newest, method: string, params: unknown): Newest {
-  const p = isObject(params) ? params : {};
-  switch (method) {
-    case "item/started":
-    case "item/completed":
-    case PATCHED: {
-      const named = idOf(isObject(p.item) ? p.item.id : null) || idOf(p.itemId);
-      if (!absent(p.truncated)) return named ? { ...known, [named]: UNREAD } : forgotten(known);
-      return noteItem(known, method === PATCHED ? { type: "fileChange", id: p.itemId, changes: p.changes } : p.item);
-    }
-    case "turn/started":
-    case "turn/completed": {
-      const items = isObject(p.turn) ? p.turn.items : null;
-      if (!absent(p.truncated) || (!absent(items) && !Array.isArray(items))) return forgotten(known);
-      return Array.isArray(items) ? items.reduce(noteItem, known) : known;
-    }
-    default:
-      return known;
-  }
-}
-
-/** The changes without their text, which no card shows. */
-const operations = ({ changes }: Evidence): unknown[] | undefined => changes?.map((change) => (isObject(change) ? Object.fromEntries(Object.entries(change).filter(([key]) => key !== "diff")) : change));
-
-/**
- * The newest message of each item after a snapshot of the thread (`thread/resume`, `thread/read`).
- * It may have been taken before what is known, or after: an item it tells otherwise is not known.
- */
-export function noteSnapshot(known: Newest, items: readonly unknown[]): Newest {
-  const next: Record<string, Evidence> = { ...known };
-  for (const item of items) {
-    if (!isObject(item) || !idOf(item.id)) return forgotten(known);
-    const id = idOf(item.id);
-    const now = evidenceOf(item);
-    if (!Object.hasOwn(next, id)) {
-      if (now) next[id] = now;
-    } else if (!now || next[id].command !== now.command || !same(operations(next[id]), operations(now))) next[id] = UNREAD;
-  }
-  return next;
+/** A request as a card shows it: what an approval is given for. */
+export interface Seen {
+  method: string;
+  params: unknown;
+  /** What its item says, where the request does not say it itself; null when that is not known. */
+  item: Evidence | null;
+  /** The mark its host gave this arrival of the request. Only an editor's host gives one; the other followers know none. */
+  arrival?: string | number;
 }
 
 /** Whether two values of a message are the same one, whatever the order of their fields. */
@@ -206,37 +149,234 @@ export function same(one: unknown, other: unknown): boolean {
   return isObject(other) && Object.keys(other).length === keys.length && keys.every((key) => Object.hasOwn(other, key) && same(one[key], other[key]));
 }
 
-/** A turn a window holds: its items, and what came later of them. */
-export interface HeldTurn {
-  id?: string;
-  items: readonly unknown[];
-  newest?: Newest;
+const FILE_CHANGE = "item/fileChange/requestApproval";
+const PATCHED = "item/fileChange/patchUpdated";
+/** Items kept for the requests that may name them: the newest. */
+const MAX_ITEMS = 256;
+const idOf = (value: unknown): string => (typeof value === "string" ? value : "");
+
+/**
+ * What an item says: evidence, null when it cannot be read, undefined for a kind no request asks
+ * about. The only place that decides whether an item can be read.
+ */
+function evidenceOf(item: Json): Evidence | null | undefined {
+  if (item.type === "commandExecution") return typeof item.command === "string" ? { command: item.command } : null;
+  if (item.type !== "fileChange") return typeof item.type === "string" ? undefined : null;
+  if (!changeLines(item.changes).length) return null;
+  return {
+    changes: (item.changes as { path: string; kind: Json }[]).map(({ path, kind }) => ({ path, kind: { type: kind.type, ...(absent(kind.move_path) ? {} : { move_path: kind.move_path }) } })),
+  };
 }
 
-/** What is known of each item of a turn. */
-export const newestIn = (turn: HeldTurn): Newest => ({ ...noteSnapshot({}, turn.items), ...turn.newest });
+interface Waiting {
+  method: string;
+  params: unknown;
+  thread: string;
+  turn: string;
+  item: string;
+  /** What the server routes its answer by, within the turn. */
+  call: string;
+  /** What the item said when this was asked; null once that is withdrawn, undefined if it said nothing. */
+  evidence: Evidence | null | undefined;
+  /** The mark its host gave this arrival of it, if it gives any (`arrival` beside the id). */
+  arrival?: string | number;
+}
 
-/** The newest message of the item a request is about: of its own turn, for ids can come again in another. */
-export function evidenceFor(turns: readonly HeldTurn[], params: unknown): Evidence {
-  const { itemId, turnId } = isObject(params) ? params : { itemId: null, turnId: null };
-  const own = typeof turnId === "string" ? turns.filter((turn) => turn.id === turnId) : [];
-  for (const turn of own.length ? own : [...turns].reverse()) {
-    const known = newestIn(turn);
-    if (Object.hasOwn(known, idOf(itemId))) return known[idOf(itemId)];
+/** A request that another one took the place of. */
+export interface Ended {
+  id: unknown;
+  thread: string;
+}
+
+/**
+ * Follows one connection to an agent's server: every message, in the order it came. The same rule as
+ * `Asked` of ragon-rs/web/src/approvals.rs and of the phone page; all three are held to
+ * ragon-rs/web/vectors.
+ */
+export class Asked {
+  /** The newest message of each item, by thread, turn and item; null when it could not be read. */
+  private readonly items = new Map<string, Evidence | null>();
+  /** The approvals waiting, by request id, whatever their thread. */
+  private readonly waiting = new Map<string, Waiting>();
+  /** Counts the changes to what waits. */
+  version = 0;
+
+  clone(): Asked {
+    const copy = new Asked();
+    for (const [key, evidence] of this.items) copy.items.set(key, evidence);
+    for (const [key, entry] of this.waiting) copy.waiting.set(key, { ...entry });
+    copy.version = this.version;
+    return copy;
   }
-  return UNREAD;
+
+  clear(): void {
+    this.items.clear();
+    this.waiting.clear();
+    this.version += 1;
+  }
+
+  /** Takes in one message of the server. Returns the approvals that a newer request took the place of. */
+  take(message: unknown): Ended[] {
+    if (!isObject(message)) return [];
+    const params = isObject(message.params) ? message.params : {};
+    if (typeof message.method === "string") {
+      if ("id" in message) return this.ask(message.id, message.method, params, message.arrival);
+      this.notice(message.method, params);
+    } else if (isObject(message.result) && isObject(message.result.thread)) this.snapshot(message.result.thread);
+    return [];
+  }
+
+  private ask(id: unknown, method: string, params: Json, mark: unknown): Ended[] {
+    const key = JSON.stringify(id);
+    const ended: Ended[] = [];
+    const before = this.waiting.get(key);
+    const arrival = typeof mark === "string" || typeof mark === "number" ? mark : undefined;
+    const again = before !== undefined && before.method === method && same(before.params, params) && before.arrival === arrival;
+    if (before && !again) {
+      this.end(key);
+      ended.push({ id, thread: before.thread });
+    }
+    if (!Object.hasOwn(KNOWN, method)) return ended;
+    const [thread, turn, item] = [idOf(params.threadId) || idOf(params.conversationId), idOf(params.turnId), idOf(params.itemId) || idOf(params.callId)];
+    const call = idOf(params.approvalId) || item;
+    // The server keeps one waiting question for each call of a turn: an answer to an older one would reach this one.
+    if (method !== "item/permissions/requestApproval") {
+      for (const [other, entry] of [...this.waiting]) {
+        if (other === key || entry.method === "item/permissions/requestApproval" || !call || entry.thread !== thread || entry.turn !== turn || entry.call !== call) continue;
+        this.end(other);
+        ended.push({ id: JSON.parse(other) as unknown, thread });
+      }
+    }
+    const now = thread && turn && item ? this.items.get(JSON.stringify([thread, turn, item])) : undefined;
+    // Sent again as it was (a thread opened again): what was withdrawn stays so.
+    const evidence = again && before.evidence !== undefined ? (same(before.evidence, now) ? before.evidence : null) : now;
+    if (!again || !same(before.evidence, evidence)) this.version += 1;
+    this.waiting.set(key, { method, params, thread, turn, item, call, evidence, ...(arrival === undefined ? {} : { arrival }) });
+    return ended;
+  }
+
+  private notice(method: string, params: Json): void {
+    const thread = idOf(params.threadId);
+    const cut = !absent(params.truncated);
+    switch (method) {
+      case "serverRequest/resolved":
+        this.end(JSON.stringify(params.requestId));
+        break;
+      case "item/started":
+      case "item/completed":
+      case PATCHED: {
+        const item = method === PATCHED ? { type: "fileChange", id: params.itemId, changes: params.changes } : params.item;
+        if (cut) this.unread(thread, idOf(params.turnId), idOf(params.itemId) || idOf(isObject(item) ? item.id : null));
+        else this.tell(thread, idOf(params.turnId), item);
+        break;
+      }
+      case "turn/started":
+      case "turn/completed": {
+        const turn = isObject(params.turn) ? params.turn : {};
+        const id = idOf(turn.id) || idOf(params.turnId);
+        if (cut || !(absent(turn.items) || Array.isArray(turn.items))) this.unread(thread, id, "");
+        else for (const item of (turn.items ?? []) as unknown[]) this.tell(thread, id, item);
+        // The server withdraws what a turn asked when it ends and when another begins.
+        for (const [key, entry] of [...this.waiting]) {
+          if (thread && entry.thread !== thread) continue;
+          if (method === "turn/completed" ? !id || entry.turn === id : id && entry.turn && entry.turn !== id) this.end(key);
+        }
+        break;
+      }
+    }
+  }
+
+  /** A thread as the server describes it (`thread/resume`, `thread/read`): from before what is known, or after. One told otherwise is not known. */
+  private snapshot(described: Json): void {
+    const thread = idOf(described.id);
+    for (const turn of Array.isArray(described.turns) ? (described.turns as unknown[]) : []) {
+      const id = isObject(turn) ? idOf(turn.id) : "";
+      for (const item of isObject(turn) && Array.isArray(turn.items) ? (turn.items as unknown[]) : []) this.tell(thread, id, item, true);
+    }
+  }
+
+  private tell(thread: string, turn: string, item: unknown, snapshot = false): void {
+    const id = isObject(item) ? idOf(item.id) : "";
+    // One that does not say whose it is may be about any.
+    if (!thread || !turn || !id) return this.unread(thread, turn, id);
+    const key = JSON.stringify([thread, turn, id]);
+    const known = this.items.get(key);
+    let evidence = evidenceOf(item as Json);
+    if (evidence === undefined) {
+      if (known === undefined) return;
+      evidence = null;
+    }
+    if (snapshot && known !== undefined && !same(known, evidence)) evidence = null;
+    this.keep(key, evidence);
+    this.withdraw((entry) => entry.thread === thread && entry.turn === turn && entry.item === id && !same(entry.evidence, evidence));
+  }
+
+  private keep(key: string, evidence: Evidence | null): void {
+    this.items.delete(key);
+    this.items.set(key, evidence);
+    if (this.items.size > MAX_ITEMS) this.items.delete(this.items.keys().next().value as string);
+  }
+
+  /** Nothing is known any more of the items this names; an empty name is any. */
+  private unread(thread: string, turn: string, item: string): void {
+    const about = (of: string, on: string, id: string) => (!thread || of === thread) && (!turn || !on || on === turn) && (!item || !id || id === item);
+    for (const key of this.items.keys()) {
+      const [of, on, id] = JSON.parse(key) as [string, string, string];
+      if (about(of, on, id)) this.items.set(key, null);
+    }
+    if (thread && turn && item) this.keep(JSON.stringify([thread, turn, item]), null);
+    this.withdraw((entry) => about(entry.thread, entry.turn, entry.item));
+  }
+
+  private withdraw(from: (entry: Waiting) => boolean): void {
+    for (const entry of this.waiting.values()) {
+      if (!entry.evidence || !from(entry)) continue;
+      entry.evidence = null;
+      this.version += 1;
+    }
+  }
+
+  private end(key: string): void {
+    if (this.waiting.delete(key)) this.version += 1;
+  }
+
+  /** What a card shows of a waiting approval; null when it does not wait. */
+  seen(id: unknown): Seen | null {
+    const entry = this.waiting.get(JSON.stringify(id));
+    if (!entry) return null;
+    const { method, params, evidence, arrival } = entry;
+    const wants = method === FILE_CHANGE ? "changes" : method === "item/commandExecution/requestApproval" && !idOf((params as Json).command) ? "command" : null;
+    return { method, params, item: wants && evidence && wants in evidence ? evidence : null, ...(arrival === undefined ? {} : { arrival }) };
+  }
+
+  /** Whether an approval of what a card showed may still be given. */
+  passes(id: unknown, seen: unknown): boolean {
+    const now = this.seen(id);
+    return now !== null && same(seen, now) && (now.method !== FILE_CHANGE || now.item !== null);
+  }
+
+  /**
+   * Why an answer is not passed on, or null: asked by the last component on this side, with nothing
+   * between this and the sending. An approval says what its card showed (`seen`); a refusal always may.
+   */
+  refusal(message: unknown): string | null {
+    if (!isObject(message) || "method" in message || !("id" in message)) return null;
+    const answer = isObject(message.result) ? message.result : {};
+    if (!absent(message.error) || refuses(answer)) return null;
+    // Another kind of question may wait under the id by now: only an answer that approves nothing goes to it.
+    if (!this.waiting.has(JSON.stringify(message.id)) && absent(message.seen) && absent(answer.decision) && absent(answer.permissions)) return null;
+    return this.passes(message.id, message.seen) ? null : CHANGED;
+  }
 }
 
-/** Evidence as a card takes it. */
-const asked = ({ command, changes }: Evidence): AskedItem => ({ ...(command === undefined ? {} : { command }), files: changeLines(changes) });
+/** The refusal of an approval of what is not asked any more; `CHANGED` of ragon-rs/web/src/approvals.rs says the same. */
+export const CHANGED = "this request has changed since it was shown";
 
-/** The item a request is about, from the turns a window holds. */
-export const askedItem = (turns: readonly HeldTurn[], params: unknown): AskedItem => asked(evidenceFor(turns, params));
-
-/** The item a request is about, from the newest message of each. */
-export function askedOf(known: Newest, params: unknown): AskedItem {
-  const id = idOf(isObject(params) ? params.itemId : null);
-  return asked(Object.hasOwn(known, id) ? known[id] : UNREAD);
+/** The item of a request as a card takes it. */
+export function askedItem(seen: Seen | null): AskedItem {
+  if (!seen) return { files: [], ended: true };
+  if (seen.item && "command" in seen.item) return { command: seen.item.command, files: [] };
+  return { files: seen.item ? seen.item.changes.map((change) => changeLine(change.path, change.kind)) : [] };
 }
 
 /**
@@ -334,28 +474,6 @@ export function mayAnswerFrom(params: unknown, decision: unknown, known: { whole
   return decision === "decline" || (decision === "accept" && known.whole && known.shown && permits(params, decision));
 }
 
-/** What a page showed of a request: its parameters, and the item where they do not say what it does. */
-export interface Seen {
-  params: unknown;
-  item: { command: string } | { changes: unknown[] } | null;
-}
-
-/** What a card built from these showed, for the device that answers (`seen_of` in sync_live.rs is the same). */
-export function seenOf(method: string, params: unknown, known: Newest): Seen {
-  const p = isObject(params) ? params : {};
-  const evidence = Object.hasOwn(known, idOf(p.itemId)) ? known[idOf(p.itemId)] : UNREAD;
-  const changes = operations(evidence);
-  if (method === "item/fileChange/requestApproval") return { params, item: changes ? { changes } : null };
-  const own = typeof p.command === "string" && p.command !== "";
-  return { params, item: own || evidence.command === undefined ? null : { command: evidence.command } };
-}
-
-/** Whether what another device showed is still what the request and the newest message of its item say. */
-export function stillSeen(method: string, params: unknown, known: Newest, seen: unknown): boolean {
-  const now = seenOf(method, params, known);
-  return same(seen, now) && (method !== "item/fileChange/requestApproval" || now.item !== null);
-}
-
 /** What an answer to an approval request holds: a decision, or for `item/permissions` what is granted. */
 export interface ApprovalAnswer {
   decision?: unknown;
@@ -365,7 +483,7 @@ export interface ApprovalAnswer {
 /** Whether an answer allows nothing. */
 export function refuses({ decision, permissions }: ApprovalAnswer): boolean {
   if (decision === undefined) return isObject(permissions) && Object.keys(permissions).length === 0;
-  return decision === "decline" || decision === "cancel" || decision === "abort" || (isObject(decision) && Object.keys(decision).join() === "denied");
+  return decision === "decline" || decision === "cancel" || decision === "abort" || decision === "denied" || (isObject(decision) && Object.keys(decision).join() === "denied");
 }
 
 /** Whether a request takes this approving answer. */
@@ -397,5 +515,5 @@ export const isApproval = (method: string): boolean => Object.hasOwn(KNOWN, meth
  */
 export function mayAnswer(method: string, params: unknown, item: AskedItem, answer: ApprovalAnswer, complete = true): boolean {
   if (refuses(answer)) return true;
-  return complete && approvalScope(method, params, item).unshown.length === 0 && takes(method, params, answer);
+  return complete && !item.ended && approvalScope(method, params, item).unshown.length === 0 && takes(method, params, answer);
 }

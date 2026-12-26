@@ -2,7 +2,7 @@ import { spawn, type SpawnOptionsWithoutStdio } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { ChildProcess } from "../../shared/server";
-import { permits } from "../../ui/src/approval-scope";
+import { Asked, permits } from "../../ui/src/approval-scope";
 import { socketStdio } from "./ssh-socket";
 import { parseToml } from "./toml";
 
@@ -81,6 +81,8 @@ export class SshProject {
   private readonly threads = new Set<string>();
   /** What each waiting approval asks, by id. */
   private readonly approvals = new Map<string, Record<string, unknown>>();
+  /** What each of them asks for: what an answer is held to as it is written. */
+  private readonly asked = new Asked();
   private failOpen: ((error: Error) => void) | null = null;
 
   constructor(
@@ -152,6 +154,9 @@ export class SshProject {
           throw new Error("This SSH approval is no longer waiting.");
         }
         if (decision === "accept" && !permits(asked, decision)) throw new Error("This SSH request does not take that answer.");
+        // An approval is held to what its card showed, by the last message the host wrote.
+        const refused = this.asked.refusal(message);
+        if (refused) throw new Error(refused);
         this.approvals.delete(key);
         this.write({ id, result: { decision } });
         return;
@@ -214,6 +219,7 @@ export class SshProject {
     this.lists.clear();
     this.threads.clear();
     this.approvals.clear();
+    this.asked.clear();
     this.failOpen?.(new Error(detail));
     this.failOpen = null;
   }
@@ -247,6 +253,11 @@ export class SshProject {
     const message = record(value);
     const key = JSON.stringify(message.id);
     const params = record(message.params);
+    // What a request ends is over, whether or not this project can answer the newer one.
+    for (const { id, thread } of this.asked.take(message)) {
+      this.approvals.delete(JSON.stringify(id));
+      if (thread === this.thread) this.message({ method: "serverRequest/resolved", params: { threadId: thread, requestId: id } });
+    }
     if (typeof message.method === "string") {
       const current = this.thread !== null && params.threadId === this.thread;
       if ("id" in message) {

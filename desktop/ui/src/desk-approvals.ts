@@ -5,7 +5,7 @@
 // native decision (`accept`, `acceptForSession`, `decline`, `cancel`), offered only when the request
 // lists it. Undo (§7.3) is named only where it applies: a change inside the task folder. Pure: no DOM.
 
-import { approvalScope, evidenceFor, mayAnswer, plainLine, type AskedItem, type HeldTurn, type ScopeLine } from "./approval-scope";
+import { approvalScope, mayAnswer, plainLine, type AskedItem, type ScopeLine, type Seen } from "./approval-scope";
 import { commandChoices, type CommandDecision } from "./approvals";
 
 type Json = Record<string, unknown>;
@@ -344,7 +344,8 @@ export function plainApproval(method: string, params: unknown, root: string, fil
   return view && choices.length > 0 ? { ...view, sentence: plainLine(view.sentence), choices, scope: lines, undoNote: options.undoCovered !== false ? view.undoNote : null } : null;
 }
 
-/** The paths of the file-change item a request is about (`itemId`), from the turns the window holds; none when unknown. */
-export function fileChangePaths(turns: readonly HeldTurn[], params: unknown): string[] {
-  return (evidenceFor(turns, params).changes ?? []).flatMap((change) => (isObject(change) && typeof change.path === "string" ? [change.path, ...(isObject(change.kind) && typeof change.kind.move_path === "string" ? [change.kind.move_path] : [])] : []));
+/** The paths of the change a request is about; none when they are not known. */
+export function fileChangePaths(seen: Seen | null): string[] {
+  const changes = seen?.item && "changes" in seen.item ? seen.item.changes : [];
+  return changes.flatMap(({ path, kind }) => [path, isObject(kind) ? kind.move_path : null].filter((name) => typeof name === "string"));
 }

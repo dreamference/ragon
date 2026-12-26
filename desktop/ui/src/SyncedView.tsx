@@ -210,8 +210,8 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
     // `view` and `request` are what the pressed button was drawn with.
     const seen = seenIn(request, view);
     if (decision === "accept") {
-      const now = newest.current.live?.pending.find((entry) => entry.id === request.id && entry.method === request.method);
-      if (!approvalOf(request, view, complete(request))?.accept || !now || !same(seenIn(now, newest.current.view), seen)) return;
+      const now = newest.current.live?.pending.find((entry) => same(entry.id, request.id) && entry.method === request.method);
+      if (!seen || !approvalOf(request, view, complete(request))?.accept || !now || !same(seenIn(now, newest.current.view), seen)) return;
     }
     const key = JSON.stringify(request.id);
     setAnswering((now) => [...now, key]);

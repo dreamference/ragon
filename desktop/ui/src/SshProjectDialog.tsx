@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { approvalScope, askedOf, mayAnswer, noteItems, noteSnapshot, plainLine, same, type Newest } from "./approval-scope";
+import { approvalScope, Asked, askedItem, mayAnswer, plainLine } from "./approval-scope";
 import { sshProject } from "./bridge";
 import { ScopeLines, ScopeUnshown } from "./ScopeLines";
 import { RpcClient } from "./rpc";
@@ -36,10 +36,9 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  /** What the newest message of each item says: the approval of a change names the item alone. */
-  const [items, setItems] = useState<Newest>({});
-  // The newest of both, drawn or not: an approval is checked against them as it is sent.
-  const newest = useRef<{ items: Newest; approvals: Approval[] }>({ items, approvals });
+  // The approvals waiting, up to the last message that came, drawn or not; its version draws the cards again.
+  const [asked] = useState(() => new Asked());
+  const [, drawAsked] = useState(0);
   const streamed = useRef("");
   const lifecycle = useRef(0);
 
@@ -51,20 +50,12 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
     setCursor(null);
     setTurnPending(false);
     setTurnId(null);
-    pend(() => []);
-    know(() => ({}));
+    setApprovals([]);
+    asked.clear();
     setTranscript([]);
     setDraft("");
     setBusy(false);
     streamed.current = "";
-  };
-  const know = (change: (known: Newest) => Newest) => {
-    newest.current.items = change(newest.current.items);
-    setItems(newest.current.items);
-  };
-  const pend = (change: (pending: Approval[]) => Approval[]) => {
-    newest.current.approvals = change(newest.current.approvals);
-    setApprovals(newest.current.approvals);
   };
   const failed = (reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason));
   const disconnect = () => {
@@ -87,8 +78,14 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
     };
   }, [client]);
 
+  client.onMessage = (message) => {
+    const before = asked.version;
+    // One that a newer request took the place of has no card any more, whatever the newer one is.
+    const ended = asked.take(message).map(({ id }) => id);
+    if (ended.length) setApprovals((pending) => pending.filter((entry) => !ended.includes(entry.id)));
+    if (asked.version !== before) drawAsked(asked.version);
+  };
   client.onNotification = (notice) => {
-    know((known) => noteItems(known, notice.method, notice.params));
     if (notice.method === "turn/started") {
       streamed.current = "";
       setTurnId(notice.params.turn.id);
@@ -107,12 +104,12 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
       setTurnPending(false);
       if (notice.params.turn.error) failed(notice.params.turn.error.message);
     } else if (notice.method === "serverRequest/resolved") {
-      pend((pending) => pending.filter((entry) => entry.id !== notice.params.requestId));
+      setApprovals((pending) => pending.filter((entry) => entry.id !== notice.params.requestId));
     }
   };
   client.onServerRequest = (request) => {
     if (request.method === "item/commandExecution/requestApproval" || request.method === "item/fileChange/requestApproval") {
-      pend((pending) => [...pending.filter((entry) => entry.id !== request.id), request]);
+      setApprovals((pending) => [...pending.filter((entry) => entry.id !== request.id), request]);
     }
   };
 
@@ -154,7 +151,6 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
       ? await client.request("thread/resume", { threadId })
       : await client.request("thread/start", {});
     if (!active()) return;
-    know((known) => noteSnapshot(known, answer.thread.turns.flatMap((turn) => turn.items)));
     setThread(answer.thread);
     setTranscript(history(answer.thread));
   });
@@ -209,38 +205,36 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                 </div>
                 {approvals.map((approval) => {
                   const file = approval.method === "item/fileChange/requestApproval";
-                  const item = askedOf(items, approval.params);
+                  // What this card shows goes with its answer: the app's own process holds an approval to it.
+                  const seen = asked.seen(approval.id);
+                  const item = askedItem(seen);
                   const scope = file ? changeScope(approval.params.grantRoot, item.files ?? []) : [];
-                  const asked = approvalScope(approval.method, approval.params, item);
+                  const scoped = approvalScope(approval.method, approval.params, item);
                   const may = (decision: "accept" | "decline") => mayAnswer(approval.method, approval.params, item, { decision });
-                  const stillShown = () => {
-                    const now = newest.current.approvals.find((entry) => entry.id === approval.id);
-                    return now?.method === approval.method && same(now.params, approval.params) && same(askedOf(newest.current.items, approval.params), item);
-                  };
                   return (
                     <div key={approval.id} role="group" aria-label="Approval">
                       <strong>{file ? "Apply changes on the SSH host?" : "Run this command on the SSH host?"}</strong>
                       {file ? (
                         <>
-                          {asked.reason ? <p>{asked.reason}</p> : null}
+                          {scoped.reason ? <p>{scoped.reason}</p> : null}
                           {scope.length
                             ? <ul>{scope.map((line) => <li key={line}><code>{line}</code></li>)}</ul>
                             : <p>The host did not say which files this changes, so it can only be declined.</p>}
                         </>
                       ) : (
                         <>
-                          {asked.command ? <pre>{asked.command}</pre> : null}
-                          {asked.reason ? <p>{asked.reason}</p> : null}
-                          <ScopeLines lines={asked.lines} />
+                          {scoped.command ? <pre>{scoped.command}</pre> : null}
+                          {scoped.reason ? <p>{scoped.reason}</p> : null}
+                          <ScopeLines lines={scoped.lines} />
                         </>
                       )}
-                      <ScopeUnshown unshown={asked.unshown} where="Answer it in Ragon on the SSH host." />
-                      {asked.unshown.length || may("accept") ? null : <p className="warn">This request cannot be approved from here. Answer it in Ragon on the SSH host.</p>}
+                      <ScopeUnshown unshown={scoped.unshown} where="Answer it in Ragon on the SSH host." />
+                      {scoped.unshown.length || may("accept") ? null : <p className="warn">This request cannot be approved from here. Answer it in Ragon on the SSH host.</p>}
                       {(["accept", "decline"] as const).map((decision) => (
                         <button key={decision} disabled={busy || !may(decision)} onClick={() => void run(async (active) => {
-                          if (!may(decision) || (decision === "accept" && !stillShown())) return;
-                          await client.respond(approval.id, { decision });
-                          if (active()) pend((entries) => entries.filter((entry) => entry.id !== approval.id));
+                          if (!may(decision) || asked.refusal({ id: approval.id, result: { decision }, seen })) return;
+                          await client.respond(approval.id, { decision }, seen);
+                          if (active()) setApprovals((entries) => entries.filter((entry) => entry.id !== approval.id));
                         })}>{decision === "accept" ? "Approve once" : "Decline"}</button>
                       ))}
                     </div>

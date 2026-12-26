@@ -23,6 +23,7 @@ import { ApprovalPolicies } from "./approval-policies";
 import { BusyTracker, HeartbeatTurns, approvalReviewConfig, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
 import { ChildProcess } from "../../shared/server";
 import { Producer, TurnTraces, endpoint, telemetryDir, telemetryOn } from "./telemetry";
+import { Asked } from "../../ui/src/approval-scope";
 import { POLICY, airgapThread, levelMatters, namedPrompt, threadPlace, vetOutgoing } from "../../shared/policy";
 import type { ForView, Started } from "./api";
 import type { RemoteHostAction } from "../../shared/remote-sessions";
@@ -69,6 +70,8 @@ export class AppServer {
   /** What each thread's approval policy was before "Approve for me"; kept with the switch off too, for a thread left in the mode. */
   private approvalPolicies: ApprovalPolicies | null = null;
   private readonly pending = new Set<string>();
+  /** What each approval waiting asks for: what an answer is held to as it is written. */
+  private readonly asked = new Asked();
   private heartbeatTurns = new HeartbeatTurns();
   /** Thread openers whose new thread works in an Ask folder, by request id: answered, the folder is named after the thread. */
   private readonly openers = new Map<string, string>();
@@ -307,6 +310,13 @@ export class AppServer {
   private incoming(line: string): void {
     if (line.trim() === "") return;
     const [kind, value] = classify(line);
+    // Before anything is withheld: what a request ends is over, whoever answers the newer one.
+    for (const { id, thread } of kind.kind === "notProtocol" ? [] : this.asked.take(value)) {
+      this.pending.delete(JSON.stringify(id));
+      const over = { method: "serverRequest/resolved", params: { threadId: thread, requestId: id } };
+      this.observer?.(over, "notification");
+      this.events.deliver({ channel: "work://message", payload: over });
+    }
     if (kind.kind === "response") {
       const key = JSON.stringify((value as { id?: unknown }).id);
       const resolve = this.own.get(key);
@@ -386,6 +396,7 @@ export class AppServer {
     this.initialized = false;
     this.experimental = null;
     this.pending.clear();
+    this.asked.clear();
     this.openers.clear();
     this.own.clear();
     this.places.clear();
@@ -434,7 +445,12 @@ export class AppServer {
     const desk = opener ? await deskShellPath(launch.ragon, opener.cwd, opener.view, launch.env) : null;
     const deskPaths = new Map<string, string>(opener && desk ? [[opener.cwd, desk]] : []);
     const prompts = new MessagePrompts(root, prompt, on, deskPaths, home ? browserSwitchableIn(home, this.child.pid) : false);
+    // From here to the write nothing else runs: an approval is held to what its card showed (`seen`),
+    // by the last message the server wrote. A refused one leaves the request waiting.
+    const refused = this.asked.refusal(message);
+    if (refused) throw new Error(refused);
     const vetted = vetOutgoing(message, this.pending, prompts);
+    delete vetted.seen;
     const child = this.child;
     if (!child || !child.running) throw new Error("the agent's server is not running");
     const method = typeof vetted.method === "string" ? vetted.method : null;

@@ -52,7 +52,7 @@ import type { UserInput } from "./protocol/v2/UserInput";
 import type { Project } from "./protocol/v2/Project";
 import {
   contextUse, initialState, isWorking, pauseLine, permissionChoices, projects, reduce, rowMark, SERVER_EXITED, subagents, workingCount,
-  type Action, type PendingRequest, type ThreadView, type TurnView,
+  type PendingRequest, type ThreadView, type TurnView,
   keepStops,
   readStops,
 } from "./store";
@@ -110,7 +110,7 @@ import { answersFor, composerOf, type WindowsState } from "./windows";
 import { NewThreadOptions, WorktreeHeader, type NewThreadChoice } from "./WorktreeControls";
 import { CloudTaskView } from "./CloudTaskView";
 import { ApprovalStrip } from "./ApprovalStrip";
-import { approvalScope, askedItem, isApproval, mayAnswer, refuses, same, type ApprovalAnswer, type AskedItem } from "./approval-scope";
+import { approvalScope, Asked, askedItem, isApproval, mayAnswer, same, type ApprovalAnswer, type AskedItem, type Seen } from "./approval-scope";
 import { ChatMenu } from "./ChatMenu";
 import { chatMenuEntries } from "./chatMenuItems";
 import { blocks, isResult, stepsLabel, workBlocks, workedFor, type Block } from "./steps";
@@ -257,14 +257,10 @@ const IMAGE_TYPES = /^image\/(png|jpe?g|gif|webp)$/i;
 const NAME_THE_FOLDER = "Name the project folder for the new chat.";
 
 export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
-  const [state, take] = useReducer(reduce, initialState, (initial) => ({ ...initial, stops: readStops() }));
-  // What came after this render: an answer given before the next one is checked against it (`stillShown`).
-  const unrendered = useRef<Action[]>([]);
-  useLayoutEffect(() => { unrendered.current = []; }, [state]);
-  const dispatch = useCallback((action: Action) => {
-    unrendered.current.push(action);
-    take(action);
-  }, []);
+  const [state, dispatch] = useReducer(reduce, initialState, (initial) => ({ ...initial, stops: readStops() }));
+  // The approvals waiting, up to the last message that came, drawn or not; its version draws the cards again.
+  const [asked] = useState(() => new Asked());
+  const [, drawAsked] = useState(0);
   useEffect(() => keepStops(state.stops), [state.stops]);
   const client = useMemo(() => new RpcClient(bridge.bridgeTransport), []);
   const [servedModel, setServedModel] = useState<string | null>(null);
@@ -950,6 +946,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const connected = useRef(false);
   useEffect(() => {
     client.onAdvisorProgress = (progress) => dispatch({ type: "advisorProgress", progress });
+    client.onMessage = (message) => {
+      const before = asked.version;
+      // One that a newer request took the place of has no card any more, whatever the newer one is.
+      for (const { id } of asked.take(message)) dispatch({ type: "answered", id: id as PendingRequest["id"] });
+      if (asked.version !== before) drawAsked(asked.version);
+    };
     client.onNotification = (notification) => {
       // A terminal's output goes to its tab, not to the store.
       if (hub.deliver(notification)) return;
@@ -988,8 +990,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       })();
       // An MCP server's question and an automation_update create card show in their thread; only the vendor's identity check is declined unseen.
       if ((ASKED.has(request.method) && (request.method !== "mcpServer/elicitation/request" || shownElicitation(request.params))) || asksCreate) dispatch({ type: "serverRequest", request });
-      // Every window hears the request; one answers it (windows.ts `answersFor`): the composer's, or the most recent.
-      else if (answersFor(windowsRef.current, requestThread(request))) answerUnasked(request).catch(notice);
+      else {
+        // A question from before under this id does not wait any more.
+        dispatch({ type: "answered", id: request.id });
+        // Every window hears the request; one answers it (windows.ts `answersFor`): the composer's, or the most recent.
+        if (answersFor(windowsRef.current, requestThread(request))) answerUnasked(request).catch(notice);
+      }
     };
     let stop: (() => void) | undefined;
     bridge.listenBridge({
@@ -1015,6 +1021,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       protocolError: (line) => dispatch({ type: "protocolError", line }),
       exit: (code) => {
         setUpdateVersion(null);
+        asked.clear();
         client.fail(`${SERVER_EXITED}${code === null ? "" : ` with code ${code}`}`);
         loader.reset();
         dispatch({ type: "server", status: "exited" });
@@ -3022,29 +3029,27 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
   };
 
-  /** Whether a request and its item are still as this render shows them, with what came since. */
-  const stillShown = (request: PendingRequest): boolean => {
-    const now = unrendered.current.reduce(reduce, stateRef.current);
-    const waiting = now.requests.find((entry) => same(entry.id, request.id));
-    const turns = selected ? now.threads[selected.thread.id]?.turns ?? [] : [];
-    return waiting?.method === request.method && same(waiting.params, request.params) && same(askedItem(turns, request.params), askedOf(request));
-  };
-
   const answer = (request: PendingRequest, result: unknown) => {
     const refused = refusal.current();
     if (refused) return notice(refused);
-    if (isApproval(request.method)) {
-      const given = result as ApprovalAnswer;
-      if (!mayAnswer(request.method, request.params, askedOf(request), given) || (!refuses(given) && !stillShown(request))) return;
-    }
+    // What this render's card shows goes with the answer: the app's own process, or `ragon web`, holds an approval to it.
+    const seen = seenOf(request);
+    if (isApproval(request.method) && (!mayAnswer(request.method, request.params, askedItem(seen), result as ApprovalAnswer) || asked.refusal({ id: request.id, result, seen }))) return;
     setApprovalRequested(false);
-    client.respond(request.id, result).then(() => dispatch({ type: "answered", id: request.id })).catch(notice);
+    client.respond(request.id, result, seen).then(() => dispatch({ type: "answered", id: request.id })).catch(notice);
   };
 
   const threadRequests = state.requests.filter((request) => request.threadId === null || request.threadId === selected?.thread.id);
 
+  // What this render's cards show: news that came since is in `asked` alone.
+  const drawn = new Map(state.requests.map((request) => {
+    const seen = asked.seen(request.id);
+    return [request, seen?.method === request.method && same(seen.params, request.params) ? seen : null] as const;
+  }));
+  const seenOf = (request: PendingRequest): Seen | null => drawn.get(request) ?? null;
+
   /** The item a request is about: its command or its files. */
-  const askedOf = (request: PendingRequest): AskedItem => askedItem(selected?.turns ?? [], request.params);
+  const askedOf = (request: PendingRequest): AskedItem => askedItem(seenOf(request));
 
   /** Enter or Esc on the first open approval of the shown thread. */
   const answerByKey = (key: "approve" | "decline") => {
@@ -4346,7 +4351,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           // A phone checkout keeps the developer card: it offers only once-only answers there.
           // So does a request the shared list cannot show whole: that card says so and offers no Allow.
           const item = askedOf(request);
-          const plain = desk.approvals && deskRoot && !phoneRepo ? plainApproval(request.method, request.params, deskRoot, selected ? fileChangePaths(selected.turns, request.params) : [], airgap?.level === "on", { item, undoCovered: false, offerDeny: prefs.shellApprovalDeny }) : null;
+          const plain = desk.approvals && deskRoot && !phoneRepo ? plainApproval(request.method, request.params, deskRoot, fileChangePaths(seenOf(request)), airgap?.level === "on", { item, undoCovered: false, offerDeny: prefs.shellApprovalDeny }) : null;
           return (
             // Mirrored read-only while another window holds the thread's composer: that window answers.
             <div key={JSON.stringify(request.id)} className={composerHere ? "approval-host" : "approval-host mirrored"} inert={!composerHere}>
