@@ -158,7 +158,12 @@ if (process.argv[2] === "docs") {
       && fs.existsSync(pathMod.resolve(realDir, "..", "models", "snowflake-arctic-embed-m-v2.0-int8", "model.onnx"));
     const child = require("node:child_process").spawnSync(realDocs, process.argv.slice(3), {
       stdio: "inherit",
-      env: { ...process.env, RAGON_DOCS_TEST_HOST: "direct", ...(hasRuntime ? {} : { RAGON_DOCS_TEST_EMBEDDER: "1" }) },
+      env: {
+        ...process.env,
+        // The user's systemd, whose scopes cap the index's workers: named here, not for the app itself.
+        XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || "/run/user/" + process.getuid(),
+        ...(hasRuntime ? {} : { RAGON_DOCS_TEST_EMBEDDER: "1" }),
+      },
     });
     process.exit(child.status ?? 1);
   }
