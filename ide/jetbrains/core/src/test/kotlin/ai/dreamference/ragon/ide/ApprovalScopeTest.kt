@@ -78,11 +78,24 @@ class ApprovalScopeTest {
         fileChange to mapOf("reason" to ("seen-reason" to "seen-reason"), "grantRoot" to ("/seen/root" to "/seen/root")),
     )
 
+    /**
+     * The fields that ask for nothing, written out here and not read from the code under test: a field that
+     * leaves this card has to leave this list too. `availableDecisions` is not one: ApprovalAnswerTest holds Accept to it.
+     */
+    private val askNothing = mapOf(
+        command to setOf(
+            "threadId", "turnId", "itemId", "startedAtMs", "approvalId",
+            "commandActions", "proposedExecpolicyAmendment", "proposedNetworkPolicyAmendments",
+        ),
+        fileChange to setOf("threadId", "turnId", "itemId", "startedAtMs"),
+    )
+
     @Test fun everyFieldOfTheProtocolIsOnTheCard() {
         for ((method, type) in mapOf(
             command to "CommandExecutionRequestApprovalParams", fileChange to "FileChangeRequestApprovalParams",
         )) {
-            val asking = fieldsOf(type) - ApprovalScope.NAMING - ApprovalScope.NOT_ASKED
+            assertEquals(emptySet(), askNothing.getValue(method) - fieldsOf(type), "$type: a field the protocol does not have")
+            val asking = fieldsOf(type) - askNothing.getValue(method) - "availableDecisions"
             assertEquals(asking, samples.getValue(method).keys, "$type: a field the card is not known to show")
             assertEquals(asking, ApprovalScope.WORDED.getValue(method), type)
             for ((field, sample) in samples.getValue(method)) {

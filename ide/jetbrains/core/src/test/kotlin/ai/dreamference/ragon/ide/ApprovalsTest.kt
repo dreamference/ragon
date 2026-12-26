@@ -136,7 +136,7 @@ class ApprovalsTest {
         val refreshed = r.card()
         assertEquals(listOf("f.txt"), original.files)
         assertEquals(listOf("other.txt"), refreshed.files)
-        assertEquals(listOf("Ragon wants to change other.txt"), ApprovalText.cardLines(refreshed))
+        assertEquals(listOf("Ragon wants to change files", "Change: other.txt"), ApprovalText.cardLines(refreshed))
         assertEquals(refreshed, r.host.events.filterIsInstance<ApprovalEvent.Updated>().last().approval)
     }
 
@@ -183,7 +183,7 @@ class ApprovalsTest {
         val r = Rig()
         r.c.handleServerMessage(change())
         r.c.handleServerMessage(withApprovalDetails(request(), "reason" to "Regenerate sources", "grantRoot" to "/work/p/generated"))
-        assertEquals(listOf("Ragon wants to change f.txt", "Reason: Regenerate sources", "Grant write access to: /work/p/generated"),
+        assertEquals(listOf("Ragon wants to change files", "Change: f.txt", "Reason: Regenerate sources", "Grant write access to: /work/p/generated"),
             ApprovalText.cardLines(r.card()))
     }
 
