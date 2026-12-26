@@ -154,6 +154,18 @@ def test_a_speech_model_that_lacks_a_file_does_not_reach_the_server(node, tmp_pa
     assert hub.files(SPEECH.model) == set()
 
 
+def test_a_start_leaves_a_same_named_container_that_is_not_this_nodes(node, capsys):
+    """#2643: the name alone does not say whose container it is, for a start as for a stop."""
+    for name in (EMBEDDINGS, TTS):
+        subprocess.run(["docker", "run", "-d", "--name", name, "image"], check=True)
+    node.start()
+    assert not [argv for argv in node.docker.argv() if argv[0] == "rm"]
+    assert statuses(node) == {EMBEDDINGS: "running", TTS: "running"}
+    assert not node.runs()
+    out = capsys.readouterr().out
+    assert "left as it is" in out and EMBEDDINGS in out and TTS in out
+
+
 def test_a_second_start_creates_them_anew(node):
     node.start()
     node.start()
