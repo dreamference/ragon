@@ -1,0 +1,28 @@
+{
+  "files": [
+    ["", false],
+    ["[features]\nin_app_local_automation = true\n", false],
+    ["[features]\nin_app_local_automation = false\n", true],
+    ["[features]\nin_app_local_automation = \"false\"\n", true],
+    ["[features]\nin_app_local_automation = \"true\"\n", true],
+    ["[features]\nin_app_local_automation = 0\n", true],
+    ["[features]\nin_app_local_automation = []\n", true],
+    ["[feature_requirements]\nin_app_local_automation = false\n", true],
+    ["[feature_requirements]\nin_app_local_automation = true\n", false],
+    ["[features]\nbrowser_use = false\n[feature_requirements]\nin_app_local_automation = false\n", true],
+    ["[features]\nin_app_local_automation = true\n[feature_requirements]\nin_app_local_automation = false\n", true]
+  ],
+  "responses": [
+    [{}, false],
+    [{ "featureRequirements": null }, false],
+    [{ "featureRequirements": {} }, false],
+    [{ "featureRequirements": { "in_app_local_automation": true } }, false],
+    [{ "featureRequirements": { "in_app_local_automation": false } }, true],
+    [{ "featureRequirements": { "in_app_local_automation": "false" } }, true],
+    [{ "featureRequirements": { "in_app_local_automation": 0 } }, true],
+    [{ "featureRequirements": { "in_app_local_automation": null } }, true],
+    [{ "featureRequirements": { "inAppLocalAutomation": false } }, true],
+    [{ "featureRequirements": { "inAppLocalAutomation": true, "in_app_local_automation": null } }, true],
+    [{ "featureRequirements": "off" }, true]
+  ]
+}

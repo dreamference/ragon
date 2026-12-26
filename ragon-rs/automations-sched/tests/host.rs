@@ -1278,3 +1278,19 @@ fn a_night_template_prompt_never_becomes_an_option() {
     let argv = std::fs::read_to_string(&log).unwrap();
     assert_eq!(argv.lines().collect::<Vec<_>>(), ["night", "add", "--", prompt]);
 }
+
+/// The cases every reader of the administrator's switch is held to (#2653, #2655, #2656).
+#[test]
+fn the_scheduler_reads_every_case_of_the_shared_switch_table() {
+    use ragon_automations_sched::Machine as _;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let sys = dir.path().join("system-requirements.toml");
+    let table: serde_json::Value = serde_json::from_str(include_str!("fixtures/automation_switch.json")).unwrap();
+    for case in table["files"].as_array().unwrap() {
+        std::fs::write(&sys, case[0].as_str().unwrap()).unwrap();
+        let machine = host::HostMachine::new(dir.path(), &home).with_requirements_paths(vec![sys.clone()]);
+        assert_eq!(machine.automations_disabled(), case[1].as_bool().unwrap(), "{}", case[0]);
+    }
+}

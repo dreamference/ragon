@@ -16,6 +16,7 @@ import {
   unreadInboxRuns,
 } from "./automations";
 import { sampleAutomation, sampleRun } from "./automationsamples";
+import switchTable from "../../../ragon-rs/automations-sched/tests/fixtures/automation_switch.json";
 
 describe("the switch", () => {
   it("is on only when config.toml says true, and never in the editor", () => {
@@ -113,3 +114,12 @@ describe("the permissions of an unattended run", () => {
     expect(resolveAutomationPermissions({ requirements: { featureRequirements: { in_app_local_automation: false } } }).automationsDisabledByRequirements).toBe(true);
   });
 });
+
+describe("the administrator's automation switch (#2655)", () => {
+  it("reads every case of the table the runner is held to", () => {
+    for (const [requirements, off] of switchTable.responses) {
+      expect(resolveAutomationPermissions({ requirements: { requirements } }).automationsDisabledByRequirements, JSON.stringify(requirements)).toBe(off);
+    }
+  });
+});
+

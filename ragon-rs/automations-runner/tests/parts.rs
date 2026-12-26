@@ -439,6 +439,15 @@ fn a_malformed_feature_requirement_turns_automations_off() {
 }
 
 #[test]
+fn the_runner_reads_every_case_of_the_shared_switch_table() {
+    let table: serde_json::Value = serde_json::from_str(include_str!("../../automations-sched/tests/fixtures/automation_switch.json")).unwrap();
+    for case in table["responses"].as_array().unwrap() {
+        let req = Requirements::from_response(&json!({"requirements": case[0]}));
+        assert_eq!(req.automations_disabled(), case[1].as_bool().unwrap(), "{}", case[0]);
+    }
+}
+
+#[test]
 fn only_the_elevated_windows_sandbox_that_is_set_up_holds_a_run() {
     let holds = |config: serde_json::Value, status: &str| windows_sandbox_holds(&json!({"config": config}), &json!({"status": status}));
     assert!(holds(json!({"windows": {"sandbox": "elevated"}}), "ready"));

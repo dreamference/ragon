@@ -568,6 +568,17 @@ if [ "$5" = large ]; then head -c 17000 /dev/zero; else echo '{"results":[]}'; f
         }
     }
 
+    // Bug #2653: a switch under the second table counts when the first table is there without it.
+    #[test]
+    fn a_switch_under_either_requirements_table_turns_automations_off() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("requirements.toml");
+        for first in ["browser_use = false", "in_app_local_automation = true"] {
+            std::fs::write(&file, format!("[features]\n{first}\n[feature_requirements]\nin_app_local_automation = false\n")).unwrap();
+            assert!(!automations_enabled_in(std::slice::from_ref(&file)), "{first}");
+        }
+    }
+
     #[test]
     fn requirements_toml_can_disable_in_app_local_automation() {
         let home = scratch("requirements");

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import switchTable from "../../../ragon-rs/automations-sched/tests/fixtures/automation_switch.json";
 import { configuredGate } from "./admin-connection";
 import { automationsEnabledByRequirements, featureInFile, ideVersionCheckEnabled } from "./ask";
 import { scheduledViewEnabled } from "./automations";
@@ -108,5 +109,20 @@ describe("the TOML cases every part of Ragon reads alike", () => {
 
   it.each(vectors.invalid)("refuses: $name", ({ toml }) => {
     expect(() => parseToml(toml)).toThrow();
+  });
+});
+
+describe("the administrator's automation switch (#2656)", () => {
+  it("reads every case of the table the scheduler is held to", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-switch-"));
+    try {
+      for (const [toml, off] of switchTable.files) {
+        fs.writeFileSync(path.join(home, "requirements.toml"), String(toml));
+        // win32 with an empty ProgramData folder: the machine's own file of the test box is not read.
+        expect(automationsEnabledByRequirements(home, "win32", path.join(home, "none")), String(toml)).toBe(!off);
+      }
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });

@@ -1187,6 +1187,19 @@ fn exercise_foreign_owner(third_machine: bool) {
     assert!(calls.lock().unwrap().len() >= 6);
 }
 
+// Bug #2653: the same table the scheduler is held to.
+#[test]
+fn doctor_reads_every_case_of_the_shared_switch_table() {
+    let h = Harness::new();
+    let table: Value = serde_json::from_str(include_str!("../../automations-sched/tests/fixtures/automation_switch.json")).unwrap();
+    for case in table["files"].as_array().unwrap() {
+        std::fs::write(h.env.codex_home.join("requirements.toml"), case[0].as_str().unwrap()).unwrap();
+        let out = h.run(&["doctor", "--json"]);
+        let json: Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_eq!(json["automations_enabled"], !case[1].as_bool().unwrap(), "{}: {}", case[0], out.stdout);
+    }
+}
+
 // Bug #2462.
 #[test]
 fn doctor_reads_a_requirements_switch_that_is_not_plain_true_as_off() {
