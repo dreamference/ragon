@@ -331,12 +331,14 @@ time.sleep(240)
         f"Path({str(pid_file)!r}).write_text(str(os.getpid()))\ntime.sleep(240)\n",
     )
     dump(home / "gate.jsonl", [{"id": "large", "tokens": [12000] * 30000, "max_new": 4}])
-    (home / f"{name}.order.json").write_text(
-        json.dumps({"block": name, "set": "gate", "run": "r", "hold": "h", "ask": ["large"]})
-    )
+    token = "1" * 32
+    order = {"block": name, "set": "gate", "run": "r", "hold": token, "ask": ["large"]}
+    # Exercise the historical stage and the owner-specific order with identical input.
+    for order_file in (f"{name}.order.json", f"{name}.{token}.order.json"):
+        (home / order_file).write_text(json.dumps(order))
     stage = [sys.executable, home / "stage.py"]
-    subprocess.run([*stage, "lock", "0", f"quality-{name}"], check=True, timeout=5)
-    with subprocess.Popen([*stage, "run", "0", name, "0"], start_new_session=True) as proc:
+    subprocess.run([*stage, "lock", "0", f"quality-{name}", token], check=True, timeout=5)
+    with subprocess.Popen([*stage, "run", "0", name, "0", token], start_new_session=True) as proc:
         try:
             proc.wait(timeout=15)
         finally:

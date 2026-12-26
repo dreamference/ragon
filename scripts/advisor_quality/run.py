@@ -33,7 +33,7 @@ from stage import CLOSING_S, REFUSED, read, sha256
 HERE: Final = Path(__file__).resolve().parent
 RECORDS: Final = HERE / "records"
 UNLOCK_S: Final = 60
-SHIPPED: Final = ("stage.py", "kit.json", "boxes.json", "gate.jsonl", "night.jsonl")
+SHIPPED: Final = ("stage.py", "lease.py", "kit.json", "boxes.json", "gate.jsonl", "night.jsonl")
 
 
 class NotNowError(Exception):
@@ -84,9 +84,7 @@ class Pair:
     def copy(self, stage: int, names: list[str], limit: float = 600) -> bool:
         """Copies files of this folder to a box and says whether all arrived in time."""
         box = self.boxes["boxes"][stage]
-        return self._scp(
-            limit, *(str(HERE / n) for n in names), f"{box['ssh']}:{box['folder']}/"
-        )
+        return self._scp(limit, *(str(HERE / n) for n in names), f"{box['ssh']}:{box['folder']}/")
 
     def _scp(self, limit: float, *words: str) -> bool:
         argv = ["scp", "-q", "-o", "BatchMode=yes", *words]
@@ -126,7 +124,8 @@ class Pair:
         lists = had[-1] if had else [None, None]
         if None in lists:
             lists = [
-                have or last_line(self.call(i, "mark", name).stdout) for i, have in enumerate(lists)
+                have or last_line(self.call(i, "mark", name, lines[0]["hold"]).stdout)
+                for i, have in enumerate(lists)
             ]
             self.write(
                 "end", **{k: lines[0][k] for k in ("block", "run", "hold", "set")}, lists=lists
@@ -153,38 +152,72 @@ class Hold:
     def __init__(self, pair: Pair, name: str) -> None:
         """`name` goes into the label, so that nobody else's lock is ever removed."""
         self.pair, self.label, self.held = pair, f"{pair.kit['label']}-{name}", []
-        self.late = [0.0, 0.0]
+        if not re.fullmatch(r"[a-z0-9-]{1,40}", name):
+            raise SystemExit("invalid hold name")
+        self.journal = HERE / ".leases" / name
+        self.token = uuid.uuid4().hex
 
     def __enter__(self) -> "Hold":
         """Takes stage 1's lock, then stage 0's; without both, neither."""
+        (self.journal / self.token).mkdir(parents=True)
+        for directory in (self.journal, self.journal.parent, HERE):
+            fd = os.open(directory, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
         since = time.monotonic()
         self.pair.deadline = since + self.pair.kit["hold_s"] - UNLOCK_S
+        expires = time.time() + self.pair.kit["hold_s"]
         for stage in (1, 0):
-            asked = time.monotonic()
-            done = self.pair.call(stage, "lock", self.label)
+            done = self.pair.call(stage, "lock", self.label, self.token, str(expires))
             if done.returncode != REFUSED:
                 self.held.append(stage)  # also when it did not answer: the lock may be there
             if done.returncode:
                 self.__exit__()
                 raise NotNowError(f"stage {stage}: {(done.stdout + done.stderr).strip()[-200:]}")
-            self.late[stage] = asked - since
         return self
 
     def start(self, stage: int, what: str, name: str) -> subprocess.Popen:
-        """Starts `pack` or `run` on a box, which learns how much older the hold is than its own lock."""
-        words = self.pair.words(stage, what, name, f"{self.late[stage]:.1f}")
+        """Ask the owner of this acquisition to start its worker."""
+        words = self.pair.words(stage, what, name, self.token)
         return subprocess.Popen(words, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True)
 
-    def __exit__(self, *_: object) -> None:
-        """Gives back what was taken."""
+    def release(self) -> bool:
+        """Cancel only the acquisition recorded here. Keep its identity while a reply is missing."""
         self.pair.deadline = math.inf
+        complete = True
         for stage in self.held:
-            done = self.pair.call(stage, "unlock", self.label, limit=UNLOCK_S / 2)
+            done = self.pair.call(stage, "unlock", self.label, self.token, limit=UNLOCK_S / 2)
             if done.returncode:
+                complete = False
                 say(
-                    f"stage {stage}: THE LOCK IS STILL THERE: {(done.stdout + done.stderr).strip()[-200:]}"
+                    f"stage {stage}: release was not confirmed: {(done.stdout + done.stderr).strip()[-200:]}"
                 )
+        if complete:
+            with suppress(FileNotFoundError):
+                (self.journal / self.token).rmdir()
         self.held = []
+        return complete
+
+    def recover(self) -> bool:
+        """Recover exactly the acquisition identities previously recorded by this kit."""
+        tokens = [
+            p.name
+            for p in self.journal.glob("*")
+            if p.is_dir() and re.fullmatch("[0-9a-f]{32}", p.name)
+        ]
+        if not tokens:
+            say("this folder has no recorded acquisition for that hold")
+            return False
+        complete = True
+        for self.token in tokens:
+            self.held = [0, 1]
+            complete = self.release() and complete
+        return complete
+
+    def __exit__(self, *_: object) -> None:
+        self.release()
 
 
 def window_left(kit: dict[str, Any], now: datetime) -> float:
@@ -261,8 +294,8 @@ def block(pair: Pair, name: str, which: str) -> int:
         say(f"{which}: every question has its answer")
         return 0
     with Hold(pair, name) as hold:
-        ids = {"block": name, "run": uuid.uuid4().hex, "hold": uuid.uuid4().hex, "set": which}
-        path = HERE / f"{name}.order.json"
+        ids = {"block": name, "run": uuid.uuid4().hex, "hold": hold.token, "set": which}
+        path = HERE / f"{name}.{hold.token}.order.json"
         path.write_text(json.dumps({**ids, "ask": ask}), encoding="utf-8")
         arrived = all([pair.copy(stage, [path.name]) for stage in (0, 1)])
         path.unlink()
@@ -275,7 +308,7 @@ def block(pair: Pair, name: str, which: str) -> int:
         said = ["", ""]
         try:
             said[0] = both[0].communicate(timeout=pair.within(math.inf))[0]
-            pair.call(1, "stop", name)
+            pair.call(1, "stop", name, hold.token)
             said[1] = both[1].communicate(timeout=pair.within(2 * CLOSING_S))[0]
         except subprocess.TimeoutExpired:
             say(f"{name}: a stage does not end")
@@ -283,7 +316,7 @@ def block(pair: Pair, name: str, which: str) -> int:
             for one in both:
                 one.kill()
         lists = [
-            last_line(text) or last_line(pair.call(i, "mark", name).stdout)
+            last_line(text) or last_line(pair.call(i, "mark", name, hold.token).stdout)
             for i, text in enumerate(said)
         ]
         pair.write("end", **ids, lists=lists)
@@ -339,10 +372,7 @@ def main(argv: list[str]) -> int:
             case ["mend"]:
                 return 0
             case ["unlock", name]:
-                hold = Hold(pair, name)
-                hold.held = [0, 1]
-                hold.__exit__()
-                return 0
+                return 0 if Hold(pair, name).recover() else 1
     except records.LedgerError as why:
         say(f"{why}; nothing was started")
         return 1
