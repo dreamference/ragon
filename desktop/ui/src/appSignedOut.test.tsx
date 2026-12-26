@@ -208,6 +208,70 @@ describe("the window while nobody is signed in (#4314)", () => {
     expect(page()).toContain("Sign in first");
   });
 
+  describe("an Ask link refused behind the dialog", () => {
+    const QUICK_ENTRY = { page: "ask", prompt: "What is new?", send: true };
+    const ASK_LINK = { page: "ask", prompt: "What is new?" };
+    const shown = () => ({
+      view: document.querySelector(".new-thread-button")?.textContent,
+      thread: document.querySelector(".thread-row.selected")?.getAttribute("data-thread-id"),
+      draft: composer().value,
+      address: window.location.hash,
+    });
+    /** Signs in again and reads the new question's own draft, which the dialog hid. */
+    async function newQuestionDraft(): Promise<string> {
+      account = ANN;
+      await accountChanged();
+      await vi.waitFor(() => expect(gate()).toBeNull());
+      await news("view", "ask");
+      await settle();
+      expect(composer().placeholder, "Ask was not shown").toBe("Ask anything…");
+      return composer().value;
+    }
+
+    it.each([
+      ["Quick Entry's question", OUT, async () => news("link", QUICK_ENTRY)],
+      ["ragon://ask or the pet's question", OUT, async () => news("link", ASK_LINK)],
+      ["Quick Entry's question with the view the main process asks for first", OUT, async () => { await news("view", "ask"); await news("link", QUICK_ENTRY); }],
+      ["a link with the view the main process asks for first", OUT, async () => { await news("view", "ask"); await news("link", ASK_LINK); }],
+      ["a link while the node does not answer", AWAY, async () => news("link", ASK_LINK)],
+    ] as [string, AccountState, () => Promise<void>][])("leaves the view, the open chat and the drafts as they were: %s", async (_name, refusedBy, deliver) => {
+      account = ANN;
+      await open();
+      await openChat();
+      await settle();
+      await write(composer(), "Fix the login page");
+      account = refusedBy;
+      await accountChanged();
+      await vi.waitFor(() => expect(gate()).not.toBeNull());
+      const before = shown();
+      expect(before).toMatchObject({ thread: "thread-1", draft: "Fix the login page", address: "#work" });
+      await deliver();
+      await settle();
+      expect(page()).toContain("Sign in first");
+      expect(shown()).toEqual(before);
+      expect(left()).toEqual([]);
+      expect(await newQuestionDraft()).toBe("");
+    });
+
+    it.each([["Quick Entry's question", QUICK_ENTRY], ["a link", ASK_LINK]])("leaves them as they were when it waited for the first reading: %s", async (_name, link) => {
+      let answer: (state: AccountState) => void = () => {};
+      account = new Promise<AccountState>((resolve) => { answer = resolve; });
+      await open();
+      await openChat();
+      await settle();
+      const before = shown();
+      expect(before).toMatchObject({ thread: "thread-1", address: "#work" });
+      await news("link", link);
+      await act(async () => answer(OUT));
+      await vi.waitFor(() => expect(gate()).not.toBeNull());
+      await settle();
+      expect(page()).toContain("Sign in first");
+      expect(shown()).toEqual(before);
+      expect(left()).toEqual([]);
+      expect(await newQuestionDraft()).toBe("");
+    });
+  });
+
   it("holds the question the app was launched with until it is known who is signed in", async () => {
     let answer: (state: AccountState) => void = () => {};
     account = new Promise<AccountState>((resolve) => { answer = resolve; });
