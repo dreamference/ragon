@@ -8,7 +8,7 @@
 //! That folder is made for this account alone and shown to be so before anything is moved into it.
 //! Windows differs twice: an account can open a file by its path past a folder that is closed to it,
 //! so what was set aside is held against writing too; and a file keeps the access list of the folder
-//! it was made in, so a new one is made at its place, where nobody opens it before it is whole.
+//! it was made in, so a new file is filled beside its destination and published there when whole.
 //! Until [`TakeOver::keep`] everything can go back, and does when the value is dropped.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -349,8 +349,7 @@ impl<'a> TakeOver<'a> {
         Ok(())
     }
 
-    /// Makes the new file `path` where nothing stands: its access list is that of its folder. It is
-    /// open to nobody else until it is whole, and goes again when it does not become so.
+    /// Publishes a finished file that inherited its destination folder's access list.
     #[cfg(windows)]
     fn put_file(
         &mut self,
@@ -361,15 +360,9 @@ impl<'a> TakeOver<'a> {
     ) -> Result<(), String> {
         let old = self.rights_of(old).map_err(said(path))?;
         let (folder, name) = above(path);
-        let folder = self.folder(folder)?;
-        let mut file = folder.make_file(name).map_err(said(path))?;
-        write(&mut file, bytes, program, old).map_err(|e| {
-            let gone = folder.unmake(&file);
-            let left = gone
-                .err()
-                .map(|e| format!("; what was written is left: {e}"));
-            format!("{path}: {e}{}", left.unwrap_or_default())
-        })
+        self.folder(folder)?
+            .publish_file(name, |file| write(file, bytes, program, old))
+            .map_err(said(path))
     }
 
     /// The rights of the file `old` in the task's folder.

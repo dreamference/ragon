@@ -341,6 +341,7 @@ mod system {
 mod system {
     use std::ffi::c_void;
     use std::fs::{File, Permissions};
+    use std::hash::{BuildHasher, RandomState};
     use std::io::{Error, Result};
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
@@ -349,7 +350,7 @@ mod system {
 
     use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
     use windows_sys::Wdk::Storage::FileSystem::{
-        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
+        FILE_CREATE, FILE_DELETE_ON_CLOSE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN,
         FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile, NtSetInformationFile,
     };
     use windows_sys::Win32::Foundation::{
@@ -385,8 +386,9 @@ mod system {
 
     use super::{Folder, Id, Kind, kind_of, single, there};
 
-    /// `FileRenameInformation` and `FileDispositionInformation` of `FILE_INFORMATION_CLASS`.
+    /// Rename, hard link and disposition classes of `FILE_INFORMATION_CLASS`.
     const RENAME: i32 = 10;
+    const LINK: i32 = 11;
     const DISPOSITION: i32 = 13;
     /// `OBJ_CASE_INSENSITIVE`: names are compared as every program here compares them.
     const ANY_CASE: u32 = 0x40;
@@ -607,6 +609,31 @@ mod system {
             self.entry(name, access, 0, FILE_CREATE, FILE_NON_DIRECTORY_FILE)
         }
 
+        /// Gives a completed file its final name without replacing an existing entry.
+        /// The temporary name inherits this folder's ACL and disappears on handle close,
+        /// including when the writer is terminated. Both names refer to the same file.
+        pub fn publish_file(
+            &self,
+            name: &str,
+            fill: impl FnOnce(&mut File) -> Result<()>,
+        ) -> Result<()> {
+            // An 8.3 name has no separate short alias. The numeric extension differs from
+            // the destination even on a case-insensitive filesystem.
+            let extension = if name.ends_with(".0") { 1 } else { 0 };
+            let random = RandomState::new().hash_one(0) as u32;
+            let temporary = format!("{random:08X}.{extension}");
+            let access = FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | DELETE;
+            let mut file = self.entry(
+                &temporary,
+                access,
+                0,
+                FILE_CREATE,
+                FILE_NON_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE,
+            )?;
+            fill(&mut file)?;
+            self.name_entry(&file, LINK, name)
+        }
+
         /// Removes the open file or link `made`, wherever it is.
         pub fn unmake(&self, made: &File) -> Result<()> {
             self.set(made, DISPOSITION, (&raw const REMOVED).cast(), 1)
@@ -673,12 +700,16 @@ mod system {
         /// Moves the entry `name` to `folder`, where nothing is called `to` yet.
         pub fn rename(&self, name: &str, folder: &Folder, to: &str) -> Result<()> {
             let entry = self.entry(name, DELETE | FILE_READ_ATTRIBUTES, ANY, FILE_OPEN, 0)?;
+            folder.name_entry(&entry, RENAME, to)
+        }
+
+        /// Both NT information classes take the same layout: a zero replace flag, this
+        /// directory's handle, the byte length and the UTF-16 destination name.
+        fn name_entry(&self, entry: &File, class: i32, to: &str) -> Result<()> {
             let to = wide(to)?;
-            // `FILE_RENAME_INFORMATION`: whether to replace, the folder, the length of the name in
-            // bytes, the name. The first two take the room of two pointers.
             let word = size_of::<usize>();
             let mut info = vec![0usize; 3 + to.len().div_ceil(word / 2)];
-            info[1] = folder.handle() as usize;
+            info[1] = self.handle() as usize;
             let start = info.as_mut_ptr().cast::<u8>();
             // SAFETY: the buffer has room for the length after two words and for the name behind it.
             unsafe {
@@ -689,7 +720,7 @@ mod system {
             }
             // At least the size of the structure, which ends in one letter and padding.
             let size = (2 * word + 4 + to.len() * 2).max(3 * word);
-            self.set(&entry, RENAME, start.cast(), size)
+            self.set(entry, class, start.cast(), size)
         }
 
         fn set(&self, entry: &File, class: i32, info: *const c_void, size: usize) -> Result<()> {
