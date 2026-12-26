@@ -569,6 +569,8 @@
 /dreamference/toml_reader.py                    @dreamference/agent
 /dreamference/link_or_copy.py                   @dreamference/agent
 /dreamference/remove_tree.py                    @dreamference/agent
+/dreamference/git_bash.py                       @dreamference/agent
+/tests/test_node_job_git_bash.py                @dreamference/agent
 /tests/test_oldest_python.py                    @dreamference/agent
 /tests/test_toml_reader.py                      @dreamference/agent
 /ragon-rs/src/web.rs                             @dreamference/web

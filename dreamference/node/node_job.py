@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Final
 
 from dreamference.config.file_lock import FileLock
+from dreamference.git_bash import GitBash
 from dreamference.runner.safe_git import SafeGit
 
 GIT_DIR_FLAG: Final[str] = "--git-dir"
@@ -697,12 +698,14 @@ class NodeJob:
                         tree, command, network, job_id, readable=readable, environment=variables
                     )
 
-                code = cls._run(sandboxed(record["command"]), sink, tree)
+                code = cls._run(sandboxed(GitBash.command(record["command"])), sink, tree)
                 record["exit_code"] = code
                 if code == 0 and record.get("test"):
                     sink.write(f"\n--- test: {record['test']}\n".encode())
                     sink.flush()
-                    test_code = cls._run(sandboxed(["bash", "-c", record["test"]]), sink, tree)
+                    test_code = cls._run(
+                        sandboxed(GitBash.command(["bash", "-c", record["test"]])), sink, tree
+                    )
                     record["test_exit_code"] = test_code
                     code = test_code
             if code != 0 and not env_dir and cls.missing_module(log):
@@ -823,7 +826,7 @@ class NodeJob:
                 sink.flush()
                 argv = cls.sandbox_command(
                     tree,
-                    ["bash", "-c", setup],
+                    GitBash.command(["bash", "-c", setup]),
                     network,
                     record["id"],
                     writable=[str(env_dir)],
