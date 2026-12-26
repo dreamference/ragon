@@ -167,7 +167,7 @@ fn requirements_files(codex_home: &Path, windows: bool, program_data: Option<Pat
 }
 
 fn automations_enabled_in(paths: &[PathBuf]) -> bool {
-    !paths.iter().any(|path| ragon_automations_sched::host::requirements_switch_off(path, "in_app_local_automation"))
+    !paths.iter().any(|path| ragon_automations_sched::host::requirements_disable_automations(path))
 }
 
 /// Whether `in_app_local_automation` is enabled by requirements (AUTOMATIONS §1.1 row 2).

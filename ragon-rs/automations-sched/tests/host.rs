@@ -1113,10 +1113,10 @@ fn a_requirements_file_that_cannot_be_read_turns_automations_off() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("requirements.toml");
     assert_eq!(host::read_requirements_file(&file), Ok(None));
-    assert!(!host::requirements_switch_off(&file, "in_app_local_automation"));
+    assert!(!host::requirements_disable_automations(&file));
     for text in [&b"[features\n"[..], b"feature_requirements = []\n", b"\xff\n", b"[features]\nx = true\n[feature_requirements]\nin_app_local_automation = false\n"] {
         std::fs::write(&file, text).unwrap();
-        assert!(host::requirements_switch_off(&file, "in_app_local_automation"), "{text:?}");
+        assert!(host::requirements_disable_automations(&file), "{text:?}");
     }
     std::fs::write(&file, "[features\n").unwrap();
     assert!(host::requirements_fault([file.clone()]).unwrap().contains("could not be read"));
@@ -1124,9 +1124,9 @@ fn a_requirements_file_that_cannot_be_read_turns_automations_off() {
     {
         let link = dir.path().join("linked.toml");
         std::os::unix::fs::symlink(dir.path().join("gone.toml"), &link).unwrap();
-        assert!(host::requirements_switch_off(&link, "in_app_local_automation"), "a link to nothing");
+        assert!(host::requirements_disable_automations(&link), "a link to nothing");
         std::fs::write(dir.path().join("gone.toml"), "[features]\nin_app_local_automation = false\n").unwrap();
-        assert!(host::requirements_switch_off(&link, "in_app_local_automation"), "a link is followed");
+        assert!(host::requirements_disable_automations(&link), "a link is followed");
     }
 }
 

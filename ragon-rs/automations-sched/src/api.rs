@@ -196,9 +196,12 @@ impl Api {
         (self.needs_sandbox && !self.dispatch_available.load(Ordering::Relaxed)).then_some(NOT_RUN_HERE)
     }
 
-    /// 200 with `body`, which also says so when nothing here runs automations.
+    /// 200 with `body`, which also says so when nothing here runs automations. A reason already in
+    /// `body` stays: the list names an unreadable requirements file first, as the desktop's own does.
     fn done(&self, mut body: Value) -> ApiResponse {
-        if let Some(why) = self.not_run_here() {
+        if let Some(why) = self.not_run_here()
+            && body.get("not_run_here").is_none()
+        {
             body["not_run_here"] = json!(why);
         }
         reply(200, body)
@@ -426,7 +429,7 @@ impl Api {
                 let next_due = self.next_due();
                 let mut body = json!({ "machine": self.machine, "automations": all.iter().map(|automation| self.view(automation, &next_due)).collect::<Vec<_>>() });
                 // The page says it where it says why nothing runs: the scheduler fires nothing then.
-                let files = crate::host::system_requirements_path().into_iter().chain([self.store.codex_home().join("requirements.toml")]);
+                let files = [self.store.codex_home().join("requirements.toml")].into_iter().chain(crate::host::system_requirements_path());
                 if let Some(fault) = crate::host::requirements_fault(files) {
                     body["not_run_here"] = fault.into();
                 }
