@@ -652,6 +652,8 @@ class AdvisorService:
     ) -> None:
         """Registers the stage, or takes back all that this box has of the setup.
 
+        The model folder is left as it is then: its access is granted only after the registration.
+
         Raises:
             OSError: It is not registered.
         """
@@ -661,7 +663,8 @@ class AdvisorService:
         except OSError as error:
             try:
                 manager.uninstall(
-                    RegisteredStage(state.setup_id, model.resolve(), Path(state.program))
+                    RegisteredStage(state.setup_id, model.resolve(), Path(state.program)),
+                    granted=False,
                 )
             except OSError as left:
                 raise OSError(

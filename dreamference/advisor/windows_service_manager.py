@@ -299,11 +299,12 @@ class WindowsServiceManager:
         """Whether a stage was set up on this box whose service somebody else deleted since."""
         return not self.exists() and (self.machine_path() / LINK_FOLDER).is_dir()
 
-    def uninstall(self, setup: RegisteredStage) -> Path | None:
+    def uninstall(self, setup: RegisteredStage, *, granted: bool = True) -> Path | None:
         """Stop the stage, revoke its model grant, and confirm the registration is gone.
 
         Args:
             setup: The registration that ends. One that another setup made since is left alone.
+            granted: False when the setup that ends had granted nothing yet; no access is revoked then.
 
         Returns:
             Path | None: The model folder, if another entry of it still allows the account something.
@@ -314,10 +315,10 @@ class WindowsServiceManager:
             if setup.setup_id is not None and not own:
                 return None
             self.stop()
-            stays = self._revoke_model_access(found.model)
+            stays = self._revoke_model_access(found.model) if granted else None
             self._run("remove", "sc.exe", "delete", SERVICE_NAME, missing_ok=True)
         else:
-            stays = self._revoke_model_access(setup.model)
+            stays = self._revoke_model_access(setup.model) if granted else None
         if self.exists():
             raise OSError(f"Windows service {SERVICE_NAME} still exists. Retry removal.")
         self.close_link_port()
