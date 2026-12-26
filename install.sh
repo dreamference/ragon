@@ -2480,8 +2480,8 @@ if [ "$ROLE" = "node" ]; then
     if [ "${upgraded:-0}" = 1 ]; then
         admin node upgrade --notice || true
     elif [ "${existing_admin:-0}" = 1 ]; then
-        # An update that settles no role here still says that a server left running lost its guard.
-        admin node upgrade --guard || true
+        # The notice above says it too. Here no role was settled, but a server may run without its guard.
+        admin server guard || true
     fi
     if [ "$FAILED" = 0 ] && [ -n "$UNFINISHED" ]; then rm -f "$UNFINISHED"; fi
     if [ "$FAILED" = 1 ]; then
