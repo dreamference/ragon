@@ -100,12 +100,12 @@ fn a_folder_or_a_record_that_a_user_can_write_is_ignored() {
     let root = tempfile::tempdir().unwrap();
     let machine = Machine::open_at(&root.path().canonicalize().unwrap());
     let layout = &machine.layout;
-    assert_eq!(ignored(layout, only_administrators_write), None);
+    assert_eq!(ignored(layout, only_administrators_write), Ok(None));
     fs::create_dir_all(&layout.state).unwrap();
     fs::write(layout.record(), "x").unwrap();
-    let why = ignored(layout, only_administrators_write).unwrap();
+    let why = ignored(layout, only_administrators_write).unwrap().unwrap();
     assert!(why.contains("without administrator rights"), "{why}");
-    assert_eq!(ignored(layout, |_| Ok(())), None);
+    assert_eq!(ignored(layout, |_| Ok(())), Ok(None));
     // A user's own record in a folder that was closed later.
     let why = ignored(layout, |path| {
         if path.ends_with("record.json") {
@@ -114,7 +114,25 @@ fn a_folder_or_a_record_that_a_user_can_write_is_ignored() {
             Ok(())
         }
     });
-    assert_eq!(why, Some("the record".into()));
+    assert_eq!(why, Ok(Some("the record".into())));
+    // Tracker #1867: all but the file beside the record is an administrator's. That is an installation, and
+    // what its record means is not known.
+    let more = |path: &std::path::Path| {
+        if path.ends_with("record-more.json") {
+            Err("the file beside it".into())
+        } else {
+            Ok(())
+        }
+    };
+    assert_eq!(ignored(layout, more), Ok(None), "there is no such file");
+    fs::write(layout.record_more(), "[]").unwrap();
+    assert_eq!(ignored(layout, more), Err("the file beside it".into()));
+    // A folder of a user is still nobody's installation.
+    let nobody = |_: &std::path::Path| Err("the folder".into());
+    assert_eq!(ignored(layout, nobody), Ok(Some("the folder".into())));
+    fs::remove_file(layout.record()).unwrap();
+    assert_eq!(ignored(layout, more), Ok(None), "without a record");
+    fs::remove_file(layout.record_more()).unwrap();
     // Tracker #2497: programs are started from the other folder, with or without a state folder.
     let generations = |path: &std::path::Path| {
         if path.ends_with("generations") {
@@ -125,13 +143,20 @@ fn a_folder_or_a_record_that_a_user_can_write_is_ignored() {
     };
     assert_eq!(
         ignored(layout, generations),
-        None,
+        Ok(None),
         "there is no such folder"
     );
     fs::create_dir_all(&layout.generations).unwrap();
-    assert_eq!(ignored(layout, generations), Some("the generations".into()));
+    assert_eq!(
+        ignored(layout, generations),
+        Ok(Some("the generations".into()))
+    );
     fs::remove_dir_all(&layout.state).unwrap();
-    assert!(ignored(layout, only_administrators_write).is_some());
+    assert!(
+        ignored(layout, only_administrators_write)
+            .unwrap()
+            .is_some()
+    );
 }
 
 /// Tracker #1327: a sandbox on Linux is a user namespace, where root's folders show the overflow owner.
@@ -185,7 +210,11 @@ fn a_new_folder_in_program_data_is_ignored_until_an_administrator_closes_it() {
     let layout = &machine.layout;
     fs::create_dir_all(&layout.state).unwrap();
     fs::write(layout.record(), "x").unwrap();
-    assert!(ignored(layout, only_administrators_write).is_some());
+    assert!(
+        ignored(layout, only_administrators_write)
+            .unwrap()
+            .is_some()
+    );
     let icacls = |rights: &[&str]| {
         std::process::Command::new("icacls")
             .arg(root.path())
@@ -199,7 +228,7 @@ fn a_new_folder_in_program_data_is_ignored_until_an_administrator_closes_it() {
     if icacls(&["/setowner", "*S-1-5-32-544", "/T"])
         && icacls(&["/inheritance:r", "/grant:r", administrators])
     {
-        assert_eq!(ignored(layout, only_administrators_write), None);
+        assert_eq!(ignored(layout, only_administrators_write), Ok(None));
         assert!(refused(&machine).contains("cannot be read"));
     }
 }

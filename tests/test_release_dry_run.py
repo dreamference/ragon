@@ -649,7 +649,8 @@ def test_the_file_index_that_ships_cannot_be_told_its_free_memory() -> None:
     assert crate["dev-dependencies"]["ragon-docs"] == {"path": ".", "features": ["test-host"]}
     assert "ragon-docs" not in crate["dependencies"]
     text = (WORKFLOWS / "release-build.yml").read_text(encoding="utf-8")
-    assert '! grep -aq RAGON_DOCS_TEST_MEM "$bin/ragon-docs"' in text, "the built program is read"
+    assert 'grep -aq RAGON_DOCS_TEST_MEM "$bin/ragon-docs" || marker=$?' in text, "it is read"
+    assert '[ "$marker" = 1 ] || {' in text, "only a program without the marker passes"
     builder = (ROOT / "dreamference/runner/codex_branded_builder.py").read_text(encoding="utf-8")
     assert "test-host" not in builder and "--all-features" not in builder
 

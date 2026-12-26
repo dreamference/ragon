@@ -2,8 +2,9 @@
 //! what `ragon update` asks before it changes a file.
 //!
 //! Both read the record of `ragon-rs/update-rollback`. Only `ragon update --set-up-rollback` creates one,
-//! when the switch is on and a person at a terminal agrees. On Linux this version still
-//! refuses it before that question, because it lacks [`ragon_update_rollback::machine::MISSING`].
+//! when the switch is on and a person at a terminal agrees. Before that question it compares every
+//! installed program with the release, and refuses a mixture. On Linux this version still refuses it there,
+//! because it lacks [`ragon_update_rollback::machine::MISSING`].
 //! Without a record a rollback is refused with one line and an update works as before.
 //!
 //! With a record, `--rollback` says why the record allows none. Where the record allows one, this
@@ -16,12 +17,13 @@
 use anyhow::Context;
 use ragon_update_rollback::machine::{KeptBy, Machine, Place};
 use ragon_update_rollback::{
-    Adopt, Engine, Folders, Host, Installed, Launch, Layout, NOT_SET_UP, OFF, Outcome, Stage, UpdateLock, cli,
+    Adopt, Engine, Folders, Host, Installed, Launch, Layout, NOT_SET_UP, OFF, Outcome, Release, Stage, UpdateLock, cli,
     only_administrators_write,
 };
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 const USAGE: &str = "usage: ragon update --rollback [--yes | --check [--json]]";
 const SET_UP: &str = "--set-up-rollback";
@@ -34,6 +36,14 @@ pub struct Here {
     pub(crate) layout: Layout,
     /// What stands in for the services, the fence and the restart in a test; otherwise [`Machine`].
     pub(crate) host: Option<Box<dyn Host + Send>>,
+    /// What a test puts in place of the parts of [`Machine`] that only an administrator has.
+    #[cfg(test)]
+    replace: for<'a> fn(Machine<'a>) -> Machine<'a>,
+    /// Gets the installed release for the set-up, which compares it with what is installed.
+    fetch: Box<dyn Fn(&Installed) -> anyhow::Result<Release> + Send + Sync>,
+    /// Why it is not known whether the desktop app is installed. That stops a set-up and nothing else: every
+    /// start of `ragon` looks for its installation, and an app says nothing about the client.
+    app_unknown: Option<String>,
     /// Where an update says how it ended.
     pub(crate) out: Box<dyn io::Write + Send>,
 }
@@ -41,7 +51,21 @@ pub struct Here {
 impl Here {
     pub(crate) fn new(folders: Folders, place: Place) -> Self {
         let layout = place.layout(&folders);
-        Self { folders, place, layout, host: None, out: Box::new(io::stdout()) }
+        let fetch = Box::new(|installed: &Installed| {
+            let version = crate::update::RAGON_VERSION.context("this ragon was built from source")?;
+            crate::update::installed_release(installed, version)
+        });
+        Self {
+            folders,
+            place,
+            layout,
+            host: None,
+            #[cfg(test)]
+            replace: |machine| machine,
+            fetch,
+            app_unknown: None,
+            out: Box::new(io::stdout()),
+        }
     }
 
     fn say(&mut self, line: &str) {
@@ -52,7 +76,18 @@ impl Here {
         let layout = &self.layout;
         match &mut self.host {
             Some(host) => work(&mut Engine { layout, host: host.as_mut(), enabled }),
-            None => work(&mut Engine { layout, host: &mut Machine::new(&self.folders, &self.place), enabled }),
+            None => {
+                // Asked up to three times by a set-up, and by nothing else.
+                let fetched = OnceLock::new();
+                let fetch = || (self.fetch)(&self.place.installed).map_err(|why| format!("{why:#}"));
+                let release = || fetched.get_or_init(fetch).as_ref().map_err(Clone::clone);
+                let mut machine = Machine { release: &release, ..Machine::new(&self.folders, &self.place) };
+                #[cfg(test)]
+                {
+                    machine = (self.replace)(machine);
+                }
+                work(&mut Engine { layout, host: &mut machine, enabled })
+            }
         }
     }
 
@@ -190,6 +225,10 @@ fn set_up(
                 );
                 return 1;
             }
+            if let Some(why) = &here.app_unknown {
+                let _ = writeln!(io.out, "Update rollback cannot be set up here: {why}. Nothing was changed.");
+                return 1;
+            }
             let adopt = Adopt {
                 id: version,
                 version,
@@ -239,10 +278,13 @@ fn rollback_where(
         // Off is off, whatever else is wrong.
         _ if !enabled => OFF.to_string(),
         Ok(None) => NOT_SET_UP.to_string(),
-        Ok(Some(here)) if !counts(&here.layout, trusted) => NOT_SET_UP.to_string(),
-        Ok(Some(mut here)) => {
-            return here.with_engine(enabled, |engine| cli::run(&args, engine, "ragon update --rollback", io));
-        }
+        Ok(Some(mut here)) => match counts(&here.layout, trusted) {
+            Ok(true) => {
+                return here.with_engine(enabled, |engine| cli::run(&args, engine, "ragon update --rollback", io));
+            }
+            Ok(false) => NOT_SET_UP.to_string(),
+            Err(why) => format!("{why}. Nothing was changed."),
+        },
         Err(why) => format!("{why:#}. Nothing was changed."),
     };
     let line = if rest.contains(&"--json") {
@@ -256,21 +298,22 @@ fn rollback_where(
 
 /// The installation of the running `ragon` for an update; `None` where its folders do not count.
 pub fn here_for_update() -> anyhow::Result<Option<Here>> {
-    Ok(here()?.and_then(|here| that_counts(here, only_administrators_write)))
+    here()?.map_or(Ok(None), |here| that_counts(here, only_administrators_write))
 }
 
-fn that_counts(here: Here, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> Option<Here> {
-    Some(here).filter(|here| counts(&here.layout, trusted))
+fn that_counts(here: Here, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> anyhow::Result<Option<Here>> {
+    let counts = counts(&here.layout, trusted).map_err(|why| anyhow::anyhow!("{why}; nothing was changed"))?;
+    Ok(counts.then_some(here))
 }
 
 /// Whether the record and the kept versions may stop, start or change anything: not if a user could have
-/// written one of them. Says so, once in a run.
-fn counts(layout: &Layout, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> bool {
-    let ignored = ragon_update_rollback::ignored(layout, trusted);
+/// written one of them. Says so, once in a run. An error: they do, and what they say is not known.
+fn counts(layout: &Layout, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> Result<bool, String> {
+    let ignored = ragon_update_rollback::ignored(layout, trusted)?;
     if let Some(why) = &ignored {
         say_ignored(why);
     }
-    ignored.is_none()
+    Ok(ignored.is_none())
 }
 
 fn say_ignored(why: &str) {
@@ -287,8 +330,10 @@ pub fn doctor_line() -> Option<String> {
 }
 
 fn open_line(layout: &Layout, trusted: fn(&Path) -> ragon_update_rollback::Result<()>) -> Option<String> {
-    if !counts(layout, trusted) {
-        return None;
+    match counts(layout, trusted) {
+        Ok(true) => {}
+        Ok(false) => return None,
+        Err(why) => return Some(format!("Update rollback: {why}. Nothing is started or updated until that is repaired.")),
     }
     let why = ragon_update_rollback::open_paths(layout, trusted)?;
     Some(format!(
@@ -311,7 +356,7 @@ pub fn undo_before_uninstall() -> Result<Option<Undo>, String> {
         return Ok(None);
     }
     let Some(here) = here().map_err(|why| format!("{why:#}"))? else { return Ok(None) };
-    if !counts(&here.layout, only_administrators_write) {
+    if !counts(&here.layout, only_administrators_write)? {
         return Ok(None);
     }
     undo_there(&here)
@@ -399,14 +444,16 @@ pub(crate) fn installation_of(
     } else {
         crate::mac_node_update::installed().map(|node| node.prefix)
     };
+    let app = crate::update::recorded_app(client);
+    let app_unknown = app.as_ref().err().map(|why| format!("whether the desktop app is installed is not known: {why:#}"));
     let installed = Installed {
         client: Some(client.into()),
-        app: crate::update::recorded_app(client),
+        app: app.ok().flatten(),
         node,
         venv: admin.filter(|_| cfg!(target_os = "linux")).and_then(|admin| environment(&admin)),
         user: Some(owner(client)?),
     };
-    Ok(Some(Here::new(folders, Place::new(installed, config))))
+    Ok(Some(Here { app_unknown, ..Here::new(folders, Place::new(installed, config)) }))
 }
 
 /// The path of `exe` below `generations`, written as that folder is; `None` for a program outside it. The
@@ -458,7 +505,7 @@ fn program_to_start(
     own: &Path,
     trusted: fn(&Path) -> ragon_update_rollback::Result<()>,
 ) -> Result<Option<PathBuf>, String> {
-    if !counts(layout, trusted) {
+    if !counts(layout, trusted)? {
         return Ok(None);
     }
     ragon_update_rollback::hand_over(layout, own)
@@ -496,7 +543,9 @@ fn owner(_client: &Path) -> anyhow::Result<String> {
 mod tests {
     use super::*;
     use ragon_update_rollback::machine::{MISSING, NOT_YET};
-    use ragon_update_rollback::{FORMAT, Generation, Record, State, atomic_write, build};
+    use ragon_update_rollback::{
+        FORMAT, FirstCopy, Generation, NOT_SET_UP, Record, State, atomic_write, build,
+    };
 
     const N: &str = "0.9.12";
     const N1: &str = "0.9.13";
@@ -531,6 +580,12 @@ mod tests {
         let client = root.join("client/bin");
         std::fs::create_dir_all(&client).unwrap();
         std::fs::write(client.join("ragon"), N1).unwrap();
+        installed_in(root)
+    }
+
+    /// The same without a change to its programs.
+    fn installed_in(root: &Path) -> Here {
+        let client = root.join("client/bin");
         let folders = Folders { generations: root.join("generations"), state: root.join("state") };
         let installed = Installed { client: Some(client), user: Some("501".into()), ..Installed::default() };
         let layout = Layout { reserve_bytes: 0, ..Layout::unix(&folders, &installed) };
@@ -553,6 +608,7 @@ mod tests {
             installed: generation(N1),
             previous: Some(generation(N)),
             activated: 0,
+            since: None,
             operation: None,
             target: None,
             operation_id: String::new(),
@@ -563,6 +619,9 @@ mod tests {
             result: "broken".into(),
             leftovers: Vec::new(),
             boot: None,
+            copy: FirstCopy::Sealed,
+            prepared: false,
+            tried: None,
             watchdog: None,
         };
         atomic_write(&layout.record(), &serde_json::to_vec(&record).unwrap()).unwrap();
@@ -626,19 +685,86 @@ mod tests {
         for (enabled, here, version, words) in [
             (false, here(), Some(N), OFF),
             (true, here(), None, "built from source"),
-            // On a Mac and on Windows nothing is missing, but this test is not run by an administrator.
-            (true, here(), Some(N), if MISSING.is_empty() { "administrator" } else { MISSING }),
         ] {
-            // It may be on Windows, and would be set up there.
-            if words == "administrator" && ragon_update_rollback::is_administrator() {
-                continue;
-            }
             let (code, out) = asked_to_set_up(&[SET_UP], enabled, here, version);
             assert_eq!((code, out.lines().count()), (1, 1), "{out}");
             assert!(out.contains(words), "{out}");
         }
         assert_eq!(files(root.path()), before);
         assert!(!layout.state.exists() && !layout.generations.exists());
+    }
+
+    /// Tracker #1858: a Mac and Windows are set up as long as every program is of one version. On Linux the
+    /// guarded containers are still missing, and are named first.
+    #[test]
+    fn one_version_reaches_the_question_and_a_mixture_is_refused_before_it() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let client = test_install(&path).place.installed.client.unwrap();
+        let file = |name: &str| crate::update::installed_name(name);
+        let programs = ["ragon", "ragon-rescue", crate::update::CODE_MODE_HOST].map(file);
+        let write = |name: &str, version: &str| std::fs::write(client.join(name), format!("{name} {version}")).unwrap();
+        for name in &programs {
+            write(name, N);
+        }
+        let here = |fetch: fn(&[String]) -> anyhow::Result<Release>| {
+            let programs = programs.clone();
+            Here {
+                fetch: Box::new(move |_| fetch(&programs)),
+                replace: |machine| Machine {
+                    trusted: |_| Ok(()),
+                    can_close: |_| Ok(()),
+                    // A Mac without a service. An empty list would mean there that the folder is unknown.
+                    entries: if cfg!(target_os = "macos") {
+                        vec![machine.folders.state.with_file_name("daemons")]
+                    } else {
+                        Vec::new()
+                    },
+                    ..machine
+                },
+                ..installed_in(&path)
+            }
+        };
+        let release = |programs: &[String]| {
+            let mut release = Release::new(N);
+            for name in programs {
+                release.add_bytes(&format!("client/{name}"), format!("{name} {N}").as_bytes());
+            }
+            Ok(release)
+        };
+        let ask = |here: Here| {
+            let before = files(&path);
+            let (code, out) = asked_to_set_up(&[SET_UP], true, here, Some(N));
+            assert!(!path.join("state").exists() && !path.join("generations").exists());
+            assert_eq!(files(&path), before);
+            (code, out)
+        };
+        let refused = |here: Here, why: &str| {
+            let (code, out) = ask(here);
+            let why = if MISSING.is_empty() { why } else { MISSING };
+            assert_eq!((code, out.lines().count()), (1, 1), "{out}");
+            assert!(out.contains(why) && out.contains("Nothing was changed"), "{out}");
+        };
+
+        if MISSING.is_empty() {
+            let mut out = Vec::new();
+            let mut io = cli::Io { input: &mut io::Cursor::new("no\n"), out: &mut out, terminal: true };
+            assert_ne!(set_up(&[SET_UP.to_string()], true, Ok(Some(here(release))), Some(N), &mut io), 0);
+            let out = String::from_utf8(out).unwrap();
+            assert!(out.contains("Set update rollback up on this machine?"), "{out}");
+            assert!(!path.join("state").exists() && !path.join("generations").exists());
+        } else {
+            refused(here(release), MISSING);
+        }
+        refused(here(|_| anyhow::bail!("could not reach GitHub")), "could not reach GitHub");
+        for name in &programs {
+            write(name, N1);
+            refused(here(release), name);
+            write(name, N);
+        }
+        // A program that the release does not have.
+        std::fs::write(client.join(file("ragon-search")), b"#!/bin/sh\n").unwrap();
+        refused(here(release), &file("ragon-search"));
     }
 
     #[test]
@@ -667,16 +793,16 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let layout = test_install(&root.path().canonicalize().unwrap()).layout;
         let own = layout.old[0].path.join("ragon");
-        assert!(counts(&layout, only_administrators_write), "nothing is there");
+        assert_eq!(counts(&layout, only_administrators_write), Ok(true), "nothing is there");
         std::fs::create_dir_all(&layout.state).unwrap();
         std::fs::write(layout.record(), "x").unwrap();
         // This folder belongs to the user of the test, as one below C:\ProgramData would.
         assert_eq!(program_to_start(&layout, &own, only_administrators_write), Ok(None));
-        assert!(!counts(&layout, only_administrators_write));
+        assert_eq!(counts(&layout, only_administrators_write), Ok(false));
         // The same record in a folder of an administrator does stop.
         let why = program_to_start(&layout, &own, |_| Ok(())).unwrap_err();
         assert!(why.contains("cannot be read"), "{why}");
-        assert!(counts(&layout, |_| Ok(())));
+        assert_eq!(counts(&layout, |_| Ok(())), Ok(true));
     }
 
     /// Tracker #2497: nothing is started from, or read in, a folder that a user can write, and nobody is
@@ -703,7 +829,7 @@ mod tests {
         // In folders of an administrator the kept version is started, and all three go on.
         let kept = program_to_start(&layout, &own, |_| Ok(())).unwrap().unwrap();
         assert!(kept.starts_with(&layout.generations), "{}", kept.display());
-        assert!(that_counts(here(), |_| Ok(())).is_some());
+        assert!(that_counts(here(), |_| Ok(())).unwrap().is_some());
 
         let mut wrong = Vec::new();
         for (name, trusted) in users {
@@ -711,7 +837,7 @@ mod tests {
             if started != Ok(None) {
                 wrong.push(format!("{name}: start: {started:?}"));
             }
-            if that_counts(here(), trusted).is_some() {
+            if that_counts(here(), trusted).unwrap().is_some() {
                 wrong.push(format!("{name}: update: goes by the record"));
             }
             let json = serde_json::json!({ "possible": false, "reason": NOT_SET_UP }).to_string();
@@ -731,6 +857,102 @@ mod tests {
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         assert_eq!(files(&root), before, "nothing was written, not even a lock");
+    }
+
+    /// Tracker #1867: all but the file beside the record is an administrator's, so the machine is set up. What
+    /// is installed is then not known, so nothing starts or changes, and the file is named.
+    #[test]
+    fn an_installation_whose_second_file_a_user_can_write_is_refused_and_not_ignored() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let layout = test_install(&root).layout;
+        let theirs: Trusted = |path| refuse(path, "record-more.json");
+        let own = root.join("client/bin/ragon");
+        std::fs::create_dir_all(&layout.state).unwrap();
+        std::fs::write(layout.record_more(), "[]").unwrap();
+        assert_eq!(program_to_start(&layout, &own, theirs), Ok(None), "without a record nothing is set up");
+        keep_both(&layout, State::Stable);
+        let before = files(&root);
+        let mut wrong = Vec::new();
+        let started = program_to_start(&layout, &own, theirs);
+        if !started.as_ref().is_err_and(|why| why.contains("record-more.json")) {
+            wrong.push(format!("start: {started:?}"));
+        }
+        let updated = that_counts(installed_in(&root), theirs).err().map(|why| format!("{why:#}"));
+        for (what, said) in [("update", updated), ("doctor", open_line(&layout, theirs))] {
+            if !said.as_ref().is_some_and(|said| said.contains("record-more.json")) {
+                wrong.push(format!("{what}: {said:?}"));
+            }
+        }
+        for args in [&["--rollback"] as &[&str], &["--rollback", "--yes"], &["--rollback", "--check", "--json"]] {
+            let (code, out) = asked_where(args, true, installed_in(&root), theirs);
+            if code != 1 || !out.contains("record-more.json") || out.lines().count() != 1 {
+                wrong.push(format!("{args:?}: {code} {out}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        assert_eq!(files(&root), before, "nothing was written, not even a lock");
+    }
+
+    /// Tracker #1858: whether the desktop app is installed has to be known before the question. Only a record
+    /// or an app that is not there says that it is not.
+    #[test]
+    fn a_desktop_app_that_cannot_be_found_out_about_is_refused_before_the_question() {
+        const LINE: &str = "whether the desktop app is installed is not known";
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        test_install(&root);
+        let record = root.join("client").join(crate::update::APP_RECORD);
+        let ask = || {
+            let folders = Folders { generations: root.join("generations"), state: root.join("state") };
+            let found = installation_of(&root.join("client/bin/ragon"), folders, None, None, |_| Ok(())).unwrap();
+            let here = Here { fetch: Box::new(|_| anyhow::bail!("no release here")), ..found.unwrap() };
+            let before = files(&root.join("client/bin"));
+            let (code, out) = asked_to_set_up(&[SET_UP], true, here, Some(N));
+            assert_eq!((code, out.lines().count()), (1, 1), "{out}");
+            assert!(out.contains("Nothing was changed") && !out.contains("[y/N]"), "{out}");
+            assert_eq!(files(&root.join("client/bin")), before);
+            assert!(!root.join("state").exists() && !root.join("generations").exists());
+            out
+        };
+        let mut wrong = Vec::new();
+        let mut expect = |what: &str, refused: bool| {
+            let out = ask();
+            if out.contains(LINE) != refused {
+                wrong.push(format!("{what}: {out}"));
+            }
+        };
+        expect("no record", false);
+        let gone = root.join("Ragon.app").display().to_string();
+        let path = |app: &str| format!("path={app}\nversion=v{N}\n").into_bytes();
+        let twice = [path(&gone), path("/another/Ragon.app")].concat();
+        for (what, text, refused) in [
+            ("the app was removed", path(&gone), false),
+            ("empty", Vec::new(), true),
+            ("no path", b"version=v1\n".to_vec(), true),
+            ("no text", b"path=\xff\xfe\n".to_vec(), true),
+            ("a path from nowhere", path("Ragon.app"), true),
+            ("two paths", twice, true),
+            ("a path that no system can look at", path(&format!("{gone}\0")), true),
+        ] {
+            std::fs::write(&record, text).unwrap();
+            expect(what, refused);
+        }
+        std::fs::remove_file(&record).unwrap();
+        std::fs::create_dir(&record).unwrap();
+        expect("a record that cannot be read", true);
+        std::fs::remove_dir(&record).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink("nowhere", &record).unwrap();
+            expect("a record that is a link to nothing", true);
+            std::fs::remove_file(&record).unwrap();
+            std::fs::write(&record, path(&gone)).unwrap();
+            symlink("elsewhere", &gone).unwrap();
+            expect("an app that is a link to nothing", true);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     /// Tracker #2664: a kept version looks for its installation before anything is started, stopped or

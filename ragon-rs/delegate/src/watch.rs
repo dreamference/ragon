@@ -460,12 +460,12 @@ impl WatchRequest {
                     })?;
                 let argv = parse_and_check_allowlisted_command(raw_cmd)?;
                 let pattern = self.pattern.clone().filter(|s| !s.is_empty());
-                if self.regex {
-                    if let Some(ref p) = pattern {
-                        Regex::new(p).map_err(|e| {
-                            WatchError::InvalidArgument(format!("invalid regex pattern: {e}"))
-                        })?;
-                    }
+                if self.regex
+                    && let Some(ref p) = pattern
+                {
+                    Regex::new(p).map_err(|e| {
+                        WatchError::InvalidArgument(format!("invalid regex pattern: {e}"))
+                    })?;
                 }
                 let expected_exit = match (self.exit_code, &pattern) {
                     (Some(code), _) => Some(code),
@@ -663,12 +663,12 @@ impl Probe for SystemProbe {
     fn is_pid_alive(&mut self, pid: i32) -> bool {
         let proc_stat = PathBuf::from(format!("/proc/{pid}/stat"));
         if proc_stat.exists() {
-            if let Ok(contents) = std::fs::read_to_string(&proc_stat) {
-                if let Some(rparen) = contents.rfind(')') {
-                    let rest = contents[rparen + 1..].trim_start();
-                    if rest.starts_with('Z') {
-                        return false;
-                    }
+            if let Ok(contents) = std::fs::read_to_string(&proc_stat)
+                && let Some(rparen) = contents.rfind(')')
+            {
+                let rest = contents[rparen + 1..].trim_start();
+                if rest.starts_with('Z') {
+                    return false;
                 }
             }
             return true;

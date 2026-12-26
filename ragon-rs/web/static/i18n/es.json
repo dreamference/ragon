@@ -188,5 +188,22 @@
   "access.js.authorizeAppHost": "{app} en {host} pide iniciar sesión con tu cuenta de Ragon.",
   "access.js.authorizeApp": "{app} pide iniciar sesión con tu cuenta de Ragon.",
   "access.js.allowNamed": "Permitir {app}",
-  "access.js.wrongAccount": "Este ragon web pertenece a otra cuenta."
+  "access.js.wrongAccount": "Este ragon web pertenece a otra cuenta.",
+  "access.invite.pageTitle": "Elige tu contraseña - Ragon",
+  "access.invite.heading": "Elige tu contraseña",
+  "access.invite.inviteIntro": "Elige un nombre y una contraseña para tu cuenta en este nodo.",
+  "access.invite.resetIntro": "Elige una contraseña nueva para tu cuenta. Tus sesiones abiertas se cerrarán.",
+  "access.invite.codeIntro": "Introduce el código de tu invitación o abre el enlace que te dieron.",
+  "access.invite.repeat": "Repite la contraseña",
+  "access.invite.save": "Guardar contraseña",
+  "access.invite.next": "Continuar",
+  "access.invite.notEncrypted": "Esta dirección no está cifrada, así que aquí no se puede establecer una contraseña. Pide un enlace nuevo a un administrador.",
+  "access.js.inviteInvalid": "Este enlace o código no es válido, ya se usó o ha caducado. Pide uno nuevo.",
+  "access.js.inviteLimited": "Demasiados intentos. Espera unos minutos e inténtalo de nuevo.",
+  "access.js.inviteName": "Un nombre tiene de 1 a 32 letras, dígitos, puntos, guiones bajos o guiones.",
+  "access.js.invitePassword": "Esa contraseña no se puede usar. Usa de 12 a 256 caracteres y ninguna contraseña común.",
+  "access.js.inviteMismatch": "Las dos contraseñas no coinciden.",
+  "access.js.inviteCompany": "Inicia sesión con tu cuenta de empresa.",
+  "access.js.inviteDone": "Tu contraseña está guardada. Inicia sesión como {name}.",
+  "access.js.inviteElsewhere": "Tu contraseña está guardada. Inicia sesión como {name} en la aplicación Ragon o con ragon login en tu propio dispositivo."
 }

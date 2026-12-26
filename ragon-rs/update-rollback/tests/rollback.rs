@@ -43,8 +43,10 @@ fn b1_update_then_roll_back() {
     machine.assert_installed(N, &[N]);
     // Everything but the record is byte for byte what it was, the launch record included.
     let (mut after, mut before) = (machine.files(), before);
-    after.remove(&machine.layout.record());
-    before.remove(&machine.layout.record());
+    for record in [machine.layout.record(), machine.layout.record_more()] {
+        after.remove(&record);
+        before.remove(&record);
+    }
     assert_eq!(after, before);
     machine.boot();
     machine.assert_installed(N, &[N]);

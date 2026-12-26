@@ -79,6 +79,7 @@ fn set_up(root: &Path, place: &Place, state: State) -> Layout {
         installed: kept(N1),
         previous: Some(kept(N)),
         activated: 0,
+        since: None,
         operation: None,
         target: None,
         operation_id: String::new(),
@@ -89,6 +90,9 @@ fn set_up(root: &Path, place: &Place, state: State) -> Layout {
         result: String::new(),
         leftovers: Vec::new(),
         boot: None,
+        copy: FirstCopy::Sealed,
+        prepared: false,
+        tried: None,
         watchdog: None,
     };
     atomic_write(&layout.record(), &serde_json::to_vec(&record).unwrap()).unwrap();
@@ -154,6 +158,83 @@ fn the_containers_are_started_only_by_files_that_no_user_can_write() {
     fs::remove_file(layout.state.join("place.json")).unwrap();
     let (code, said) = run(anybody);
     assert!(code == 1 && said.contains("place.json"), "{said}");
+}
+
+/// Tracker #1867. The program at the fixed path guards every start, so it has to read what the installed
+/// version writes: an update brings its own.
+#[cfg(unix)]
+#[test]
+fn an_update_puts_its_own_program_at_the_fixed_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let place = client(root.path(), "501");
+    let layout = Layout {
+        // Linux reserves no empty file.
+        reserve_bytes: 1,
+        ..set_up(root.path(), &place, State::Stable)
+    };
+    let folders = folders(root.path());
+    let fixed = || fs::read_to_string(folders.rescue()).unwrap();
+    let daemons = root.path().join("daemons");
+    fs::create_dir_all(&daemons).unwrap();
+    let machine = || Machine {
+        trusted: anybody,
+        // No service is defined there.
+        entries: vec![daemons.clone()],
+        tool: |_| Ok(String::new()),
+        patience: std::time::Duration::from_millis(200),
+        ..Machine::new(&folders, &place)
+    };
+    machine().guard_starts(true).unwrap();
+    let update = |version: &str, starts: bool, brings: bool| {
+        let source = root.path().join("new").join(version);
+        fs::create_dir_all(source.join("client")).unwrap();
+        let ragon = source.join("client/ragon");
+        let code = i32::from(!starts);
+        fs::write(&ragon, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+        fs::set_permissions(&ragon, fs::Permissions::from_mode(0o755)).unwrap();
+        if brings {
+            let rescue = source.join("client").join(program());
+            fs::write(rescue, format!("rescue of {version}")).unwrap();
+        }
+        let mut engine = Engine {
+            layout: &layout,
+            host: &mut machine(),
+            enabled: true,
+        };
+        engine.update(&Update {
+            id: version,
+            version,
+            source: &source,
+            launch: Launch::default(),
+            stores: known_stores(),
+            changes: Vec::new(),
+            asked_by: "test",
+        })
+    };
+    assert_eq!(fixed(), "rescue of 501");
+    assert_eq!(update("0.9.14", true, true), Ok(Outcome::Done));
+    assert_eq!(fixed(), "rescue of 0.9.14");
+    assert_eq!(
+        fs::metadata(folders.rescue()).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    // A version that does not start is taken back. The newer program reads the older records, so it stays.
+    let done = update("0.9.15", false, true);
+    assert!(matches!(done, Ok(Outcome::Returned(_))), "{done:?}");
+    assert_eq!(fixed(), "rescue of 0.9.15");
+    // A version without the program would leave its records to one that may not read them.
+    let done = update("0.9.16", true, false);
+    assert!(
+        matches!(&done, Ok(Outcome::Returned(why)) if why.contains(&program())),
+        "{done:?}"
+    );
+    assert_eq!(fixed(), "rescue of 0.9.15");
+    let record = Record::read(&layout).unwrap().unwrap();
+    assert_eq!(
+        (record.state, &*record.installed.version),
+        (State::Stable, "0.9.14")
+    );
 }
 
 #[test]
@@ -285,7 +366,8 @@ fn a_kept_version_that_a_user_can_write_is_not_started() {
 
 /// Tracker #2692: on Windows every user may create the folders, so what one of them wrote stops no command
 /// that a person starts: the program at the old path goes on itself. Elsewhere only root makes the
-/// folders, and it is an error.
+/// folders, and it is an error. Tracker #1867: so it is everywhere if all but the file beside the record is
+/// an administrator's. Then the machine is set up, and nobody knows what to start.
 #[test]
 fn a_command_at_an_old_path_is_not_stopped_by_what_a_user_wrote() {
     fn refuse(path: &Path, name: &str) -> Result<()> {
@@ -295,9 +377,10 @@ fn a_command_at_an_old_path_is_not_stopped_by_what_a_user_wrote() {
         Ok(())
     }
     type Check = fn(&Path) -> Result<()>;
-    let users: [(&str, Check); 5] = [
+    let users: [(&str, Check); 6] = [
         ("state/501", |path| refuse(path, "state/501")),
         ("record.json", |path| refuse(path, "record.json")),
+        ("record-more.json", |path| refuse(path, "record-more.json")),
         ("place.json", |path| refuse(path, "place.json")),
         ("generations", |path| refuse(path, "generations")),
         ("generations/501", |path| refuse(path, "generations/501")),
@@ -305,12 +388,13 @@ fn a_command_at_an_old_path_is_not_stopped_by_what_a_user_wrote() {
     let folder = tempfile::tempdir().unwrap();
     let root = &folder.path().canonicalize().unwrap();
     let layout = set_up(root, &client(root, "501"), State::Stable);
+    fs::write(layout.state.join("record-more.json"), "[]").unwrap();
     let old = root.join("501/bin/ragon");
     let old = old.to_str().unwrap();
     let mut wrong = Vec::new();
     for (name, trusted) in users {
         let (code, out) = ask(root, trusted, &["--which", "--", old]);
-        let expected = if cfg!(windows) {
+        let expected = if cfg!(windows) && name != "record-more.json" {
             (code, out.trim()) == (0, &serde_json::json!([old]).to_string())
         } else {
             // Only the services ask for the state folder itself.

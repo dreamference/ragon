@@ -295,7 +295,7 @@ def test_invites_reset_groups_limits_stop_and_lifecycle(
     hand = primary_env.run("node.user.reset", {"name": "ana", "handOver": True}, step_up=True)
     assert hand["ok"] is True
     assert "Give this link to ana only; using it yourself is recorded." in hand["summary"]
-    assert hand["once"]["link"].startswith("/invite?token=")
+    assert hand["once"]["link"].startswith("/invite#token=")
 
     delivered: list[tuple[str, str, str]] = []
     monkeypatch.setattr(
@@ -318,7 +318,7 @@ def test_invites_reset_groups_limits_stop_and_lifecycle(
 
     sent = primary_env.run("node.user.reset", {"name": "ana", "channel": bound["id"]}, step_up=True)
     assert sent["ok"] is True and sent["once"] == {}
-    assert "/invite?token=" not in json.dumps(sent)
+    assert "/invite#token=" not in json.dumps(sent)
     assert len(delivered) == 1 and delivered[0][0] == "telegram"
 
     # Device stop leaves notice.

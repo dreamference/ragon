@@ -527,15 +527,20 @@ fn default_lists(home: &Path) -> AdminLists {
         "cert.list".into(),
         vec!["web".into(), "forge".into(), "accounts".into()],
     );
-    let models = list_local_models(home);
-    if !models.is_empty() {
-        lists.insert("model.list".into(), models);
-    }
     let backups = list_backup_files(home);
     lists.insert("backup.list".into(), backups);
     let dests = list_backup_destinations(home);
     lists.insert("backup.destinations".into(), dests);
     lists
+}
+
+/// A model pick requires a complete inventory, even when the name contains no slash.
+fn action_lists(home: &Path, entry: &Value) -> Result<AdminLists, String> {
+    let mut lists = default_lists(home);
+    if entry["inputs"].as_object().is_some_and(|fields| fields.values().any(|kind| kind == "pick:model.list")) {
+        lists.insert("model.list".into(), list_local_models(home)?);
+    }
+    Ok(lists)
 }
 
 fn run_action(home: &Path, request: &Value, show_only: bool) -> Value {
@@ -558,7 +563,10 @@ fn run_action(home: &Path, request: &Value, show_only: bool) -> Value {
     let Some(entry) = cat.actions().get(action) else {
         return refused(UNKNOWN_ACTION_MSG, "unknown_action");
     };
-    let lists = default_lists(home);
+    let lists = match action_lists(home, entry) {
+        Ok(lists) => lists,
+        Err(why) => return refused(&why, "unreadable"),
+    };
     if let Err(err) = cat.vet_inputs(action, &inputs, &lists) {
         return refused(&err, "inputs");
     }
@@ -824,13 +832,16 @@ fn choices_op(home: &Path, request: &Value) -> Value {
     else {
         return refused(BAD_REQUEST_MSG, "request");
     };
-    let lists = default_lists(home);
-    let key = if list_name == "labs.switches" {
-        "labs.list"
-    } else {
-        list_name
+    let values = match list_name {
+        "model.list" => match list_local_models(home) {
+            Ok(models) => models,
+            Err(why) => return refused(&why, "unreadable"),
+        },
+        name => {
+            let key = if name == "labs.switches" { "labs.list" } else { name };
+            default_lists(home).remove(key).unwrap_or_default()
+        }
     };
-    let values = lists.get(key).cloned().unwrap_or_default();
     let items: Vec<Value> = values
         .into_iter()
         .map(|v| json!({ "id": v, "label": v }))
@@ -870,28 +881,34 @@ fn configured_model(home: &Path) -> Option<String> {
     None
 }
 
-fn list_local_models(home: &Path) -> Vec<String> {
+/// The models on the disk and in the settings; a folder that is not there has none, and one that
+/// cannot be read is an error for the page.
+fn list_local_models(home: &Path) -> Result<Vec<String>, String> {
+    use std::io::ErrorKind::NotFound;
     let mut set = BTreeSet::new();
-    for dir in [
-        home.join(".local/share/dreamference/models"),
-        home.join(".cache/huggingface/hub"),
-    ] {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if entry.path().is_dir() && !name.starts_with('.') {
-                    let id = name
-                        .strip_prefix("models--")
-                        .map_or(name.clone(), |rest| rest.replace("--", "/"));
-                    set.insert(id);
-                }
+    for folder in [".local/share/dreamference/models", ".cache/huggingface/hub"] {
+        let unread = |why: std::io::Error| format!("Could not read the model folder ~/{folder}: {why}.");
+        let path = home.join(folder);
+        let entries = match std::fs::read_dir(&path) {
+            Ok(entries) => entries,
+            Err(why) if why.kind() == NotFound && path.symlink_metadata().is_err_and(|e| e.kind() == NotFound) => continue,
+            Err(why) => return Err(unread(why)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(unread)?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if entry.path().is_dir() && !name.starts_with('.') {
+                let id = name
+                    .strip_prefix("models--")
+                    .map_or(name.clone(), |rest| rest.replace("--", "/"));
+                set.insert(id);
             }
         }
     }
     if let Some(cfg_m) = configured_model(home) {
         set.insert(cfg_m);
     }
-    set.into_iter().collect()
+    Ok(set.into_iter().collect())
 }
 
 fn host_disk_bytes(path: &Path) -> (u64, u64) {
@@ -1600,7 +1617,10 @@ fn action_fleet_tag(home: &Path, action: &str, inputs: &Value) -> Value {
 }
 
 fn action_model_list(home: &Path) -> Value {
-    let models = list_local_models(home);
+    let models = match list_local_models(home) {
+        Ok(models) => models,
+        Err(why) => return refused(&why, "unreadable"),
+    };
     let items: Vec<Value> = models
         .iter()
         .map(|m| json!({ "id": m, "name": m }))
@@ -1613,8 +1633,7 @@ fn action_model_list(home: &Path) -> Value {
 
 fn action_main_model_set(home: &Path, inputs: &Value) -> Value {
     let Some(model) = inputs
-        .get("model")
-        .or_else(|| inputs.get("name"))
+        .get("modelName")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     else {
@@ -2683,7 +2702,10 @@ fn job_start_op(home: &Path, request: &Value) -> Value {
     let Some(entry) = cat.actions().get(action) else {
         return refused(UNKNOWN_ACTION_MSG, "unknown_action");
     };
-    let lists = default_lists(home);
+    let lists = match action_lists(home, entry) {
+        Ok(lists) => lists,
+        Err(why) => return refused(&why, "unreadable"),
+    };
     if let Err(err) = cat.vet_inputs(action, inputs, &lists) {
         return refused(&err, "inputs");
     }
@@ -3002,6 +3024,61 @@ mod tests {
     }
 
     use super::*;
+
+    /// An empty model folder is a list without models; one that cannot be listed is an error
+    /// (tracker #4273).
+    #[cfg(unix)]
+    #[test]
+    fn a_model_folder_that_cannot_be_read_is_no_empty_list() {
+        let home = tempfile::tempdir().unwrap();
+        let hub = home.path().join(".cache/huggingface/hub");
+        let choices = || choices_op(home.path(), &json!({ "op": "choices", "list": "model.list" }));
+        assert_eq!((&choices()["ok"], &choices()["fields"]["items"]), (&json!(true), &json!([])));
+        std::fs::create_dir_all(hub.join("models--org--big")).unwrap();
+        assert_eq!(choices()["fields"]["items"][0]["id"], "org/big");
+        std::fs::remove_dir_all(&hub).unwrap();
+        // A loop: listing it fails for every user, root included.
+        std::os::unix::fs::symlink(&hub, &hub).unwrap();
+        for answer in [choices(), action_model_list(home.path())] {
+            assert_eq!(answer["ok"], false, "{answer}");
+            assert!(answer["summary"].as_str().unwrap().contains("~/.cache/huggingface/hub"), "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_file_in_place_of_model_inventory_refuses_both_reads() {
+        let home = tempfile::tempdir().unwrap();
+        let hub = home.path().join(".cache/huggingface/hub");
+        std::fs::create_dir_all(hub.parent().unwrap()).unwrap();
+        std::fs::write(&hub, b"not a directory").unwrap();
+        for request in [json!({"op":"choices","list":"model.list"}), json!({"action":"model.list"})] {
+            let answer = run_one(home.path(), &request);
+            assert_eq!(answer["ok"], false, "{answer}");
+            assert!(answer["summary"].as_str().unwrap().contains(".cache/huggingface/hub"));
+        }
+    }
+
+    #[test]
+    fn setting_the_main_model_requires_and_saves_an_offered_model() {
+        let home = tempfile::tempdir().unwrap();
+        let set = |name| run_one(home.path(), &json!({"action":"main-model.set","inputs":{"modelName":name}}));
+        let policy = user_config_path(home.path());
+        for name in ["plain", "org/model"] {
+            assert_eq!(set(name)["ok"], false);
+            assert!(!policy.exists());
+        }
+        let hub = home.path().join(".cache/huggingface/hub");
+        std::fs::create_dir_all(hub.join("models--org--model")).unwrap();
+        let answer = set("org/model");
+        assert_eq!(answer["ok"], true, "{answer}");
+        let saved = std::fs::read_to_string(&policy).unwrap();
+        assert_eq!(saved.parse::<toml::Table>().unwrap()["model"].as_str(), Some("org/model"));
+        assert_eq!(set("unlisted")["ok"], false);
+        std::fs::remove_dir_all(&hub).unwrap();
+        std::fs::write(&hub, b"not a directory").unwrap();
+        assert_eq!(set("org/model")["ok"], false);
+        assert_eq!(std::fs::read_to_string(policy).unwrap(), saved);
+    }
 
     fn projected_policy_writable(home: &Path) -> bool {
         let result = run_one(home, &json!({"action":"airgap.status"}));

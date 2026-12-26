@@ -55,6 +55,7 @@ from dreamference.vllm_server import (
     VLLMServerManager,
 )
 from dreamference.vllm_server.model_loading_monitor import create_model_loading_monitor
+from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 
 if TYPE_CHECKING:
     from rich.console import Console
@@ -223,6 +224,7 @@ _ADVISOR_SETUP: Final[str] = "setup"
 _ADVISOR_REMOVE: Final[str] = "remove"
 _ADVISOR_TEXT_ONLY: Final[str] = "text-only"
 _ARG_SERVER: Final[str] = "server"
+_ARG_GUARD: Final[str] = "guard"
 _ARG_SERVE_JOB: Final[str] = "serve-job"
 _ARG_CERTIFICATES: Final[str] = "certificates"
 _ARG_DOOR: Final[str] = "door"
@@ -1929,6 +1931,8 @@ class DreamferenceCLIController:
         engine_row = cls._running_engine_status(config, vllm_status["healthy"])
         if engine_row:
             agent_table.add_row("Engine", engine_row)
+        if (lost_guard := PsiGuardUnit.notice()) is not None:
+            agent_table.add_row("Memory Guard", f"[yellow]{lost_guard}[/yellow]")
         agent_table.add_row(
             "Active Served Models",
             ", ".join(vllm_status["models"]) if vllm_status["models"] else "None (vLLM idle)",
@@ -2606,6 +2610,12 @@ class DreamferenceCLIController:
             type=int,
             default=DEFAULT_DIFFUSION_PORT,
             help=diffusion_help("Port of the diffusion sidecar to remove"),
+        )
+
+        # Command: ragon-admin server guard
+        server_subparsers.add_parser(
+            _ARG_GUARD,
+            help="Report a lost memory guard and how to check the container identity",
         )
 
         # Command: ragon-admin server logs
@@ -6329,6 +6339,8 @@ class DreamferenceCLIController:
                     ).remove_server(port=args.diffusion_port)
                 else:
                     DiffusionServerManager.remove_leftover(args.diffusion_port)
+            elif args.server_command == _ARG_GUARD:
+                PsiGuardUnit.tell()
             elif args.server_command == _ARG_LOGS:
                 cls.display_header()
                 vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
@@ -6715,6 +6727,9 @@ class DreamferenceCLIController:
             cls._refuse_during_night_run("index")
             cls.display_header()
             target_dir = args.dir or str(pathlib.Path.cwd())
+            if not pathlib.Path(target_dir).is_dir():
+                console.print("❌ There is no such folder; nothing was indexed.")
+                sys.exit(1)
             from dreamference.context_engine import ContextEngine
 
             ctx_engine = ContextEngine(workspace_root=target_dir)

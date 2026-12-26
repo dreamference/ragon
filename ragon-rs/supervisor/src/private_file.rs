@@ -231,6 +231,8 @@ mod tests {
         let out = std::process::Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", script])
             .env("RAGON_TEST_FILE", &path)
+            // Of a newer PowerShell that started the tests: its modules do not load in this one (tracker #4228).
+            .env_remove("PSModulePath")
             .output()
             .unwrap();
         let sid = crate::windows_service::current_user_sid().unwrap();

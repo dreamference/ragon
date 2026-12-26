@@ -915,7 +915,8 @@ export function createMessageHandler({
     ];
   };
 
-  let handoffInProgress = false;
+  /** Settles when the handoff in progress has ended; null while there is none. */
+  let handoffInProgress: Promise<void> | null = null;
   return async function handle(message: FromView, own: BrowserWindow): Promise<unknown> {
     // Admin mode: checked against `adminActions` here, then forwarded over HTTPS under the pin (admin-forward.ts).
     if (typeof message.type === "string" && message.type.startsWith("admin/")) return adminForwarder.forward(message);
@@ -1236,6 +1237,8 @@ export function createMessageHandler({
         if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
         return git.repositories(message.cwd);
       }
+      case "git/enclosing":
+        return git.enclosing(message.cwd);
       case "git/missing":
         return git.gitToolsMissing();
       case "git/status":
@@ -1286,7 +1289,7 @@ export function createMessageHandler({
       }
       case "worktree/create": {
         const root = worktreeRoot(message.root);
-        return worktree.create({ sourceCwd: await folder(message.sourceCwd), base: message.base, withChanges: Boolean(message.withChanges), worktreeRoot: root });
+        return worktree.create({ sourceCwd: await folder(message.sourceCwd), base: message.base, withChanges: Boolean(message.withChanges), worktreeRoot: root, permanent: message.permanent === true });
       }
       case "worktree/bind":
         return worktree.bindThread(await git.checkRoot(message.checkout), message.thread);
@@ -1300,16 +1303,21 @@ export function createMessageHandler({
         return worktree.createBranch(await git.checkRoot(message.checkout), message.name);
       case "handoff/enabled":
         return handoff.enabled(codexHome());
-      case "handoff/interrupted": {
+      case "handoff/interrupted":
+      case "handoff/dismiss": {
         const home = codexHome();
-        return home && !startupAudit && !handoffInProgress ? handoff.interrupted(home) : [];
+        if (!home || startupAudit) return message.type === "handoff/interrupted" ? [] : undefined;
+        // The folder of a handoff that still runs looks like one that was cut off: answered once it ended.
+        while (handoffInProgress) await handoffInProgress;
+        return message.type === "handoff/interrupted" ? handoff.interrupted(home) : handoff.dismiss(home, message.id);
       }
       case "handoff/send":
       case "handoff/receive": {
         const home = codexHome();
         if (!home || !await handoff.enabled(home)) throw new Error("Remote sessions are disabled.");
         if (handoffInProgress) throw new Error("Another chat handoff is in progress.");
-        handoffInProgress = true;
+        let ended = () => {};
+        handoffInProgress = new Promise((resolve) => { ended = resolve; });
         const request = server.request.bind(server);
         const filters = [{ name: "Ragon handoff", extensions: ["ragon-handoff"] }];
         try {
@@ -1336,7 +1344,8 @@ export function createMessageHandler({
           if (folder.canceled || !folder.filePaths[0]) return null;
           return await handoff.receive(home, request, folder.filePaths[0], picked.filePaths[0]);
         } finally {
-          handoffInProgress = false;
+          handoffInProgress = null;
+          ended();
         }
       }
       case "worktree/handoff":
@@ -1480,6 +1489,8 @@ export function createMessageHandler({
       case "folder/check":
         // A link's folder (DESKTOP §16 B19): taken only when it is an absolute folder that exists.
         return folder(message.dir).then(() => true, () => false);
+      case "folder/same":
+        return userFs.sameFolders(message.dir, message.others);
       case "git/origin": {
         // The open projects' remotes, compared with a link's `originUrl` (DESKTOP §16 B19); asked only when a link names one.
         const root = await git.checkRoot(message.dir).catch(() => null);

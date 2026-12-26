@@ -11,7 +11,7 @@ use crate::machine::LOCK_PATIENCE;
 use crate::machine::{Machine, PLACE, Place};
 #[cfg(windows)]
 use crate::services;
-use crate::{Folders, RECORD, Result, files, os};
+use crate::{Folders, RECORD, RECORD_MORE, Result, files, os};
 use std::path::Path;
 
 /// One client-only installation of several.
@@ -246,7 +246,8 @@ fn start_containers(
 ///
 /// On Windows every user may create the state folder, so there an installation that a user could have
 /// written does not count, as in [`crate::ignored`]. Elsewhere only root makes the folder, and it is an
-/// error.
+/// error. The file beside the record is one everywhere: without it nobody knows what an installation that
+/// counts would start (tracker #1867).
 pub(crate) fn which(
     folders: &Folders,
     trusted: fn(&Path) -> Result<()>,
@@ -289,7 +290,7 @@ pub(crate) fn which(
 /// versions. The place is read only if not, and one that cannot be read is for [`trusted_place`] to name.
 fn is_open(folders: &Folders, trusted: fn(&Path) -> Result<()>, state: &Path) -> bool {
     let is_open = |path: &Path| !files::is_gone(path) && trusted(path).is_err();
-    let (record, place) = (state.join(RECORD), state.join(PLACE));
+    let [record, place] = [RECORD, PLACE].map(|name| state.join(name));
     [state, &record, &place, &folders.generations]
         .into_iter()
         .any(is_open)
@@ -306,6 +307,10 @@ fn trusted_place(
 ) -> Result<Place> {
     for path in [record, &state.join(PLACE), &folders.generations] {
         trusted(path)?;
+    }
+    let more = state.join(RECORD_MORE);
+    if !files::is_gone(&more) {
+        trusted(&more)?;
     }
     let place = Place::read(state)?;
     let kept = place.layout(folders).generations;

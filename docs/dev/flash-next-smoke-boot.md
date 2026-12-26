@@ -34,7 +34,7 @@ python3 -m venv ~/flash-next-trial/.venv
 LA=~/flash-next-trial/.venv/bin/ragon-admin
 MODEL=qwen3.8-flash-next-nvfp4-mtp
 REPO=local-inference-lab/Qwen3.8-Flash-Next-NVFP4
-REV=6c01ac378d22f6652c9f392c87700496eca8e5dc
+REV=c7905098299b9db92f4fa6814759be6e609632f7
 IMAGE=vllm/vllm-openai@sha256:1ff6716fe240a922d0d518b8884261e25b0c02eda8e2ce90888e364978249cad
 
 # The checkpoint at the pinned commit (106.4 GB, about 16 min at 110 MB/s). The node downloads it
@@ -58,7 +58,7 @@ print(' '.join(VLLMServerManager().build_launch_command(model='$MODEL', gate=Fal
 ```
 
 Review the printed command for the following:
-- `vllm serve local-inference-lab/Qwen3.8-Flash-Next-NVFP4` with `--revision`/`--tokenizer-revision 6c01ac37…`;
+- `vllm serve local-inference-lab/Qwen3.8-Flash-Next-NVFP4` with `--revision`/`--tokenizer-revision c7905098…`;
 - `--max-model-len 131072`, `--gpu-memory-utilization 0.86` and `--kv-cache-dtype fp8`;
 - `--speculative-config {"method": "mtp", "num_speculative_tokens": 3}`;
 - `--chat-template /root/.cache/dreamference/chat-templates/…`;

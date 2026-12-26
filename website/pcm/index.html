@@ -392,7 +392,7 @@ Route wey dem check (UDP connect, nothing comot): e no get</pre>
 </div>
 </section>
 <section id="desktop-app" class="desktop-app">
-<header class="section-intro"><h2>Threads, side-by-side diffs and commits wey dey one window</h2><p>Keep projects and tori for left side, put comment for hunk or stage and comot lines for right side, and fit commit or push from dat same screen. <a href="/docs/apps/desktop/use/">Guide: desktop</a></p></header>
+<header class="section-intro"><h2>Threads, side-by-side diffs and commits wey dey one window</h2><p>Keep projects and tori for left side, put comment for lines and stage or comot hunks or files for right side, and fit commit or push from dat same screen. <a href="/docs/apps/desktop/use/">Guide: desktop</a></p></header>
 <!-- A real picture of the packaged app: docs/assets/desktop/review.png in 64 colours. -->
 <img src="/assets/desktop/review.webp" alt="Desktop window wey get list of sessions and one diff" width="1280" height="800" loading="lazy">
 </section>
@@ -566,7 +566,7 @@ ragon</code></pre>
 </ul>
 <div class="hardware-list"><h3>Four node platform dem</h3><p>64 GB unified memory dey run entry node; 128 GB dey run full node. For Linux and Windows, physical 32 GB machine dem no go gree start and e go show plain message for GiB (use client mode instead). You still fit install Apple M5 Mac wey get 32 GB by hand (install.sh --role node), for one short conversation at a time, and e dey start with small-memory warning, unless macOS no report di memory size or even one short session no fit enter di memory wey dey free. AMD and Apple silicon node dem dey serve text and code only and dem dey refuse picture request.</p><ul>
 <li>NVIDIA DGX Spark (128 GB unified memory wey dey, Linux, text and picture input)</li>
-<li>Apple silicon Mac (M5 Max and M5 Pro, 64 GB abi 128 GB, macOS 27.2+)</li>
+<li>Apple silicon Mac (M3 abi one wey new pass, with 48 GB abi more; for M5, by hand from 32 GB; full speed for M5; macOS 27.2+)</li>
 <li>Windows 11 for AMD Ryzen AI Max (Strix Halo, 64 GB abi 128 GB)</li>
 <li>Linux for AMD Ryzen AI Max (Strix Halo, 64 GB abi 128 GB, Ubuntu 24.04)</li>
 </ul></div>
@@ -611,7 +611,7 @@ ragon</code></pre>
 <section id="faq">
 <h2>Questions wey dey common</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>You need one DGX Spark?</summary><p>Di DGX Spark dey run di model. Ragon dey run di model too for Linux with AMD Ryzen AI Max (64 GB abi 128 GB); physical 32 GB machine no go gree start with plain message for GiB. Apple silicon Mac dem (M5 Max and M5 Pro, 64 GB abi 128 GB) and Windows 11 with AMD Ryzen AI Max (Strix Halo, 64 GB abi 128 GB) dey supported. Any Linux, macOS abi Windows 11 computer fit connect as client (Windows dey use <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">di PowerShell install script</a>).</p></details>
+<details class="faq-item"><summary>You need one DGX Spark?</summary><p>Di DGX Spark dey run di model. Ragon dey run di model too for Linux with AMD Ryzen AI Max (64 GB abi 128 GB); physical 32 GB machine no go gree start with plain message for GiB. Apple silicon Mac dem (M3 abi one wey new pass, with 48 GB abi more; for M5, by hand from 32 GB; full speed for M5) and Windows 11 with AMD Ryzen AI Max (Strix Halo, 64 GB abi 128 GB) dey supported. Any Linux, macOS abi Windows 11 computer fit connect as client (Windows dey use <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">di PowerShell install script</a>).</p></details>
 <details class="faq-item"><summary>E really cost nothing?</summary><p>Nothing for di program or di model. Ragon na open source under di AGPL (<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">read di LICENSE for GitHub</a>), and di model weights dey free to use. You pay for di machine and di light wey e dey use.</p></details>
 <details class="faq-item"><summary>Wetin you need besides di machine?</summary><p>For DGX Spark: DGX OS 7 abi Ubuntu 24.04, Docker with NVIDIA Container Toolkit, Python 3 and Git. For Linux with AMD Ryzen AI Max na Ubuntu 24.04 with firmware GPU memory carve-out and Docker. For Apple silicon Mac na macOS 27.2 abi newer; for Windows 11 with AMD Ryzen AI Max na PowerShell (e no need Docker). <code>ragon-admin host check</code> go tell you wetin remain.</p></details>
 <details class="faq-item"><summary>Anything dey go di internet?</summary><p>Na only wetin you or di helper ask for: web search through search service wey dey run for your own machine, and di downloads for di first use. With <code>/airgapped on</code>, di agent commands wey dey run for sandbox no get network, and web search and page fetch dey off. E no off everytin: <a href="https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions">see wetin air gap no cover</a>.</p></details>

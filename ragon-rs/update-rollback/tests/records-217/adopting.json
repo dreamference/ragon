@@ -1,0 +1,22 @@
+{
+  "format": 0,
+  "state": "adopting",
+  "installed": {
+    "id": "0.9.12",
+    "version": "0.9.12",
+    "manifest": "061d46df1b83b985cd6d7fedf048cc50e68079476e99ddc6167d5aa28532a4eb"
+  },
+  "previous": null,
+  "activated": 0,
+  "operation": null,
+  "target": null,
+  "operation_id": "",
+  "asked_by": "test",
+  "was_healthy": true,
+  "returning": false,
+  "retries": 0,
+  "result": "",
+  "leftovers": [],
+  "boot": null,
+  "watchdog": null
+}

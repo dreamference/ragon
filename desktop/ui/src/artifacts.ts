@@ -4,6 +4,7 @@
 // PDFs from bytes the server read, HTML sanitised into a shadow root with no script, no form and
 // no navigation. A page that should run for real goes to the preview tab (item 4).
 
+import { changeOperation } from "./diff";
 import { parentOf, resolvedPath } from "./files";
 
 export type ArtifactKind = "markdown" | "image" | "pdf" | "html" | "latex" | "table" | "office";
@@ -136,10 +137,10 @@ const AUTO_OPENED = new Set<ArtifactKind>(["markdown", "pdf", "html", "image"]);
  * The documents and images a finished file-change item created, as absolute paths (the server's
  * paths are absolute; a relative one is the thread folder's): what "open what the agent made" opens.
  */
-export function createdArtifacts(item: { type: string; status?: string; changes?: { path: string; kind: { type: string } }[] }, cwd: string | null): string[] {
+export function createdArtifacts(item: { type: string; status?: string; changes?: { path: string; kind?: { type: string } }[] }, cwd: string | null): string[] {
   if (item.type !== "fileChange" || item.status !== "completed" || !item.changes) return [];
   return item.changes
-    .filter((change) => change.kind.type === "add" && AUTO_OPENED.has(artifactKind(change.path) as ArtifactKind))
+    .filter((change) => changeOperation(change) === "add" && AUTO_OPENED.has(artifactKind(change.path) as ArtifactKind))
     .map((change) => resolvedPath(cwd, change.path));
 }
 

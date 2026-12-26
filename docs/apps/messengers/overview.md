@@ -61,7 +61,8 @@ At `/airgapped on`, Signal, Telegram, Discord, KakaoTalk and WeChat pause. A Tel
 
 The node can keep the private messages of the KakaoTalk, WeChat and WeCom bridges, received and
 sent, for 30 days, so that an admin can read them. It is off by default, and nothing is kept until
-you turn it on. Tell the people who write to the node before you do.
+you turn it on. Tell the people who write to the node before you do. To turn it on, set this in the
+node's user configuration at `~/.config/dreamference/config.toml`:
 
 ```toml
 [features]

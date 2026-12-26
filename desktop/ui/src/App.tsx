@@ -21,10 +21,10 @@ import { Composer, PermissionPicker, permissionText, type ComposerAttachment } f
 import { advisorLine } from "./advisor";
 import { PromptHistory, browserMentioned, browserState, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, hasEffortLevels, isLongPaste, isServed, keyAnswer, mentionPath, modelFallbackLine, parseShell, parseSlash, pasteLabel, rememberModel, servedModels, turnErrorText, turnModel, userTexts, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
-import { changeDiff, revertQuestion, underDirectory } from "./diff";
+import { changeDiff, changeOperation, revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
 import { DeskApprovalCard, DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
-import { deskViewField, folderViewMode, withFolderView } from "./desk";
+import { deskViewField, folderViewMode, otherSpellings, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import { ThreadLoader, readThread } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
@@ -169,7 +169,7 @@ import { ProjectPage } from "./ProjectPage";
 import { contextItem, contextStamp, isContextText, isRemoved, knowledgeCollection, movedBefore, ordered, needsFolder, canComposeHere, startsWithoutFolder, looksLikeFilesTask, primaryFolder, projectContext, secondaryFolders, shownProjects, withMetadata, REMOVED_KEY, type KnowledgeFile } from "./projects";
 import { ElicitationCard } from "./ElicitationCard";
 import { elicitationAnswer, shownElicitation } from "./elicitation";
-import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, defaultCheckout, projectFolder, protectedOwners, repoRoot, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
+import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, defaultCheckout, projectFolder, protectedOwners, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
 import { clicked, deleteQuestion, forgetThreads, NO_CHOICE, present, type Choice } from "./selection";
 import { SelectionBar } from "./SelectionBar";
 import { commitMessage, dropQueued, forkAt, forkThread, interruptTurn, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, takeBack, updateQueued, type Listen } from "./turns";
@@ -215,6 +215,8 @@ function useAppPage<T>(closed: T, say: { readonly current: (words: string) => vo
 
 /** A pop-out window's thread (`#popout=<id>`, DESKTOP_PARITY §2.1): that thread alone, no sidebar. */
 const POPOUT: string | null = typeof location !== "undefined" && location.hash.startsWith("#popout=") ? decodeURIComponent(location.hash.slice(8)) : null;
+/** The commands that work behind the account gate: they leave the app or size what it shows, and reach nothing in it. */
+const GATE_COMMANDS: ReadonlySet<string> = new Set(["quit", "fullScreen", "fontBigger", "fontSmaller", "fontReset"]);
 
 
 /** The thread a server request is about, if it names one. */
@@ -394,6 +396,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [companyEnded, setCompanyEnded] = useState<{ seq: number; success: boolean; loginId: string | null } | null>(null);
   const accountFace = accountView(account);
   const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT ? account : null;
+  /** Whether a command may run now: behind the account gate only those that leave the app or size what it shows. */
+  const commandAllowed = (id: string) => !accountGate || GATE_COMMANDS.has(id);
   /** A web address clicked in an answer, waiting for the user's yes (LinkDialog.tsx). */
   const [linkAsked, setLinkAsked] = useState<{ url: string; thread: string | null; airgappedOn: boolean } | null>(null);
   /** An Ask question being continued in a project (DESKTOP §16 B33, ContinueDialog.tsx); busy while it is forked. */
@@ -638,9 +642,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [cloudTasks, setCloudTasks] = useState<CloudTaskList>(NO_CLOUD_TASKS);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [activeCloudTask, setActiveCloudTask] = useState<bridge.CloudTaskSnapshot | null>(null);
-  const [newBranches, setNewBranches] = useState<{ current: string | null; branches: string[] } | null>(null);
+  // A new chat's branches and environments, with the folder they were read for: another folder's are never offered (tracker #4359).
+  const [branchesRead, setBranchesRead] = useState<{ folder: string; branches: { current: string | null; branches: string[] } } | null>(null);
   const [envs, setEnvs] = useState<{ project: string; found: bridge.LocalEnvironment[]; problems: string[] } | null>(null);
-  const [newEnvs, setNewEnvs] = useState<bridge.LocalEnvironment[]>([]);
+  const [envsRead, setEnvsRead] = useState<{ folder: string; found: bridge.LocalEnvironment[] } | null>(null);
   const [editingEnv, setEditingEnv] = useState(false);
   const [missingWorktree, setMissingWorktree] = useState<string | null>(null);
   // In the app a tab drawn here starts from what it showed so far, which the main process keeps (several windows, §13).
@@ -1336,9 +1341,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // What shell commands changed is in no diff: the question says so when the turns ran any.
     if (!window.confirm(revertQuestion(selected.turns, selected.turns.findIndex((entry) => entry.id === turn.id)))) return;
     if (diff) {
-      const [root] = bridge.git.available() ? await bridge.git.repos(thread.cwd) : [];
-      if (!root) throw new Error("Undoing a turn's file changes needs its folder in a git repository: nothing was changed.");
-      const inside = thread.cwd.startsWith(root) ? thread.cwd.slice(root.length).replace(/^[\\/]+/, "") : "";
+      const place = bridge.git.available() ? await bridge.git.enclosing(thread.cwd) : null;
+      if (!place) throw new Error("Undoing a turn's file changes needs its folder in a git repository: nothing was changed.");
+      const { root, inside } = place;
       try {
         await bridge.git.apply(root, diff, { reverse: true });
       } catch (error) {
@@ -1422,7 +1427,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (newChoice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd, browserUse);
       const chatRepoFields = HOST === "web" && isChatRepoCwd(cwd) ? { prompt: CHAT_WORK_PROMPT } : {};
       const reviewFields = await commandReviewFields();
-      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
+      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews, await sameNames(cwd)), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
       if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
       dispatch({ type: "opened", thread: started.thread });
       setDrawer(false);
@@ -1444,6 +1449,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (link) next[threadId] = link;
     else delete next[threadId];
     updatePrefs({ worktreeThreads: next });
+  };
+
+  /** The names in other cases a view is saved under that are this same folder on the disk (Windows). None when it cannot be asked. */
+  const sameNames = async (cwd: string): Promise<string[]> => {
+    const names = otherSpellings(cwd, prefsRef.current.folderViews);
+    return names.length ? await bridge.sameFolders(cwd, names).catch(() => []) : [];
   };
 
   /** A new thread in a new managed worktree (§2.6): created, bound to the thread, its setup run, the oldest cleaned up. */
@@ -1479,7 +1490,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }))));
       const running = Object.values(state.threads).filter((entry) => entry.activeTurnId).map((entry) => entry.thread.id);
       const kept = protectedOwners(running, state.selected, prefsRef.current.pinnedThreads);
-      const victims = cleanupVictims(listed.map((entry) => ({ root: entry.root, owner: entry.owner ?? null, modified: entry.modified ?? 0 })), wtSettings.keep, kept, prefsRef.current.permanentWorktrees, spare);
+      const victims = cleanupVictims(listed.map((entry) => ({ root: entry.root, owner: entry.owner ?? null, modified: entry.modified ?? 0, permanent: entry.permanent })), wtSettings.keep, kept, prefsRef.current.permanentWorktrees, spare);
       for (const checkout of victims) {
         const owner = listed.find((entry) => entry.root === checkout)?.owner ?? null;
         const source = listed.find((entry) => entry.root === checkout)?.sourceRoot ?? sourceCwd;
@@ -2616,10 +2627,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const selectedChatRepoThread = HOST === "web" && view === "work" ? checkoutThreadForCwd(workFolder) : null;
   const [remoteHandoff, setRemoteHandoff] = useState(false);
   const [handoffBusy, setHandoffBusy] = useState(false);
+  /** What the main process tells of the handoffs a quit cut off: here and there until each is dismissed (tracker #2178). */
+  const [cutOffHandoffs, setCutOffHandoffs] = useState<bridge.CutOffHandoff[]>([]);
   useEffect(() => {
     if (state.server !== "ready" || HOST !== "electron") return;
     void bridge.chatHandoff.enabled().then(setRemoteHandoff);
-    bridge.chatHandoff.interrupted().then((told) => told?.forEach(notice)).catch(notice);
+    bridge.chatHandoff.interrupted().then((told) => { if (told) setCutOffHandoffs(told); }).catch(notice);
   }, [state.server, notice]);
   const transferChat = async (direction: "send" | "receive") => {
     setHandoffBusy(true);
@@ -2660,26 +2673,36 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       current = false;
     };
   }, [envProject, editingEnv, state.server]);
-  const environment = envs?.found[0] ?? null;
+  const shownEnvs = envs?.project === envProject ? envs : null;
+  const environment = shownEnvs?.found[0] ?? null;
 
   // A new thread's options: its repository's branches and environments.
   const newFolder = view === "work" && !selected ? newCwd.trim() : "";
+  const newBranches = branchesRead?.folder === newFolder ? branchesRead.branches : null;
+  const newEnvs = envsRead?.folder === newFolder ? envsRead.found : [];
+  // What was chosen among them goes with the folder: the next one may have a branch or an environment file of the same name.
+  const choiceFolder = useRef("");
+  useEffect(() => {
+    if (!newFolder) return;
+    if (choiceFolder.current && choiceFolder.current !== newFolder) setNewChoice((choice) => ({ ...choice, base: null, environment: null }));
+    choiceFolder.current = newFolder;
+  }, [newFolder]);
   useEffect(() => {
     if (HOST !== "electron" || !newFolder || !bridge.git.available() || state.server !== "ready") {
-      setNewBranches(null);
-      setNewEnvs([]);
+      setBranchesRead(null);
+      setEnvsRead(null);
       return;
     }
     let current = true;
     const timer = setTimeout(() => {
-      bridge.git.repos(newFolder).then(async (repos) => {
+      // Each on its own: a repository that cannot be looked up says nothing about the folder's environments.
+      bridge.git.enclosing(newFolder).then(async (place) => {
         if (!current) return;
-        const inside = repoRoot(newFolder, repos);
-        const branches = inside ? await bridge.worktrees.branches(inside) : null;
-        if (current) setNewBranches(branches);
-        const found = await bridge.localEnvironments(newFolder).catch(() => ({ found: [], problems: [] }));
-        if (current) setNewEnvs(found.found);
-      }).catch(() => current && setNewBranches(null));
+        const branches = place ? await bridge.worktrees.branches(place.root) : null;
+        if (current) setBranchesRead(branches && { folder: newFolder, branches });
+      }).catch(() => current && setBranchesRead(null));
+      bridge.localEnvironments(newFolder).then(({ found }) => current && setEnvsRead({ folder: newFolder, found }))
+        .catch(() => current && setEnvsRead(null));
     }, 300);
     return () => {
       current = false;
@@ -2762,8 +2785,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       return;
     }
     let current = true;
-    bridge.git.repos(workFolder).then(async (repos) => {
-      const root = repoRoot(workFolder, repos);
+    bridge.git.enclosing(workFolder).then(async (place) => {
+      const root = place?.root ?? null;
       const branch = root ? (await bridge.git.status(root)).branch : null;
       if (current) setHeaderGit({ folder: workFolder, root, branch });
     }).catch(() => current && setHeaderGit({ folder: workFolder, root: null, branch: null }));
@@ -2773,7 +2796,18 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [selected?.thread.id, workFolder, view, gitTick, selected?.activeTurnId]);
 
   const deskRoot = view === "work" && selected ? workFolder : null;
-  const deskMode = folderViewMode(deskRoot, prefs.folderViews);
+  // A Windows folder whose view was saved under a name in another case: the disk says whether it is the same folder (#2803).
+  const [deskNames, setDeskNames] = useState<{ folder: string; same: string[] } | null>(null);
+  useEffect(() => {
+    if (!deskRoot) return;
+    let current = true;
+    void sameNames(deskRoot).then((same) => current && setDeskNames((now) => (same.length || now ? { folder: deskRoot, same } : now)));
+    return () => {
+      current = false;
+    };
+  }, [deskRoot, prefs.folderViews]);
+  const deskSame = deskNames && deskNames.folder === deskRoot ? deskNames.same : [];
+  const deskMode = folderViewMode(deskRoot, prefs.folderViews, deskSame);
   const plainWork = deskMode === "files";
   const desk = deskFeatures(userConfig, plainWork, bridge.deskUndo.available() && composerHere);
   const detailsOpen = plainWork && deskDetails === selected?.thread.id;
@@ -2838,7 +2872,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   windowEvents.current = {
     command: (command) => {
       // File › New thread, Open folder…, Settings… (DESKTOP §16 B20): the same as their keys.
-      commands[command]?.();
+      if (commandAllowed(command)) commands[command]?.();
     },
   };
 
@@ -2853,7 +2887,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** A permanent worktree of the project: a project of its own, never cleaned up. */
   const permanentWorktree = async (project: string) => {
     try {
-      const created = await bridge.worktrees.create(project, null, false, wtSettings.root);
+      const created = await bridge.worktrees.create(project, null, false, wtSettings.root, true);
       updatePrefs({ permanentWorktrees: [...prefsRef.current.permanentWorktrees, created.root] });
       setNewCwd(created.cwd);
     } catch (error) {
@@ -3333,10 +3367,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (id === "copyWorkingDirectory" && previewInFront) continue;
       if (matches(event, action)) {
         event.preventDefault();
-        commands[id]();
+        if (commandAllowed(id)) commands[id]();
         return;
       }
     }
+    if (accountGate) return;
     // Go to line (Ctrl+L) when a file tab is in front; the terminal's Ctrl+L (clear) is the terminal's own.
     const frontTab = paneActive;
     if (matches(event, keyAction("goToLine")) && tabsShown && frontTab?.kind === "file" && !(document.activeElement as HTMLElement | null)?.closest(".terminal-host, .xterm")) {
@@ -3964,7 +3999,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           ) : null}
           {deskRoot ? (
             <DeskHeaderSwitch mode={deskMode} onToggle={() => updatePrefs({
-              folderViews: withFolderView(prefsRef.current.folderViews, deskRoot, plainWork ? "code" : "files"),
+              folderViews: withFolderView(prefsRef.current.folderViews, deskRoot, plainWork ? "code" : "files", deskSame),
             })} />
           ) : null}
           {plainWork && showWorkspaceTabs ? (
@@ -4033,7 +4068,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             })}>Copy update command</button>
           </div>
         ) : null}
-        <Toasts messages={state.notices} onDismiss={(index) => dispatch({ type: "dismissNotice", index })} />
+        <Toasts messages={state.notices} onDismiss={(index) => dispatch({ type: "dismissNotice", index })}
+          kept={cutOffHandoffs} onDismissKept={(id) => {
+            setCutOffHandoffs((known) => known.filter((each) => each.id !== id));
+            bridge.chatHandoff.dismiss(id).catch(notice);
+          }} />
         {state.protocolErrors.length > 0 ? <div className="notice">The agent's server wrote something that is not a protocol message: {state.protocolErrors[state.protocolErrors.length - 1]}</div> : null}
 
         {missingWorktree && missingWorktree === selected?.thread.id ? (
@@ -4347,7 +4386,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           />
         ) : null}
         {prefs.bottomPanel && (!plainWork || detailsOpen) && view === "work" && HOST === "electron" && bridge.git.available() ? (
-          <BottomPanel tasks={tasks} environment={environment} problems={envs?.problems ?? []} project={envProject}
+          <BottomPanel tasks={tasks} environment={environment} problems={shownEnvs?.problems ?? []} project={envProject}
             terminals={terminals.filter((entry) => entry.threadId === (selected?.thread.id ?? null) && !tabbedTerminals(tabs).has(entry.processId))} hub={hub} front={front}
             onNewTerminal={() => openTerminal()} onCloseTerminal={closeTerminal} onSendToThread={sendTerminal}
             onRun={runAction} onStop={(id) => void bridge.stopTask(id).catch(notice)}
@@ -4650,8 +4689,11 @@ function CopyButton({ text: value }: { text: string }) {
 }
 
 
-/** Recoverable errors and short confirmations as toasts (spec R22): they leave on their own, or by a click. */
-function Toasts(props: { messages: string[]; onDismiss: (index: number) => void }) {
+/**
+ * Recoverable errors and short confirmations as toasts (spec R22): they leave on their own, or by a click.
+ * A `kept` one holds a path or a name to copy: it stays, its text can be marked, and its button alone dismisses it.
+ */
+function Toasts(props: { messages: string[]; onDismiss: (index: number) => void; kept: bridge.CutOffHandoff[]; onDismissKept: (id: string) => void }) {
   const latest = useRef(props);
   latest.current = props;
   const seen = useRef(new Set<string>());
@@ -4666,9 +4708,14 @@ function Toasts(props: { messages: string[]; onDismiss: (index: number) => void 
       }, Math.min(15_000, 5_000 + message.length * 40));
     }
   }, [props.messages]);
-  if (props.messages.length === 0) return null;
+  if (props.messages.length === 0 && props.kept.length === 0) return null;
   return (
     <div className="toasts">
+      {props.kept.map(({ id, text }) => (
+        <div key={id} className="toast notice kept" role="status">
+          <span>{text}</span> <button type="button" className="link-button" onClick={() => props.onDismissKept(id)}>Dismiss</button>
+        </div>
+      ))}
       {props.messages.map((message, index) => (
         <div key={`${index}-${message}`} className="toast notice" role="status" onClick={() => props.onDismiss(index)}>{message}</div>
       ))}
@@ -4959,15 +5006,15 @@ function Item({ item, folded, progress, onOpenOutput, onUndo }: { item: ThreadIt
     case "fileChange": {
       const at = (path: string) => resolvedPath(files?.cwd, path);
       // In Ask, a file the answer made is a card, as the compared app shows what it made (§4.1); edits stay diffs.
-      const made = files?.ask ? item.changes.filter((change) => change.kind.type === "add") : [];
-      const edited = files?.ask ? item.changes.filter((change) => change.kind.type !== "add") : item.changes;
+      const made = files?.ask ? item.changes.filter((change) => changeOperation(change) === "add") : [];
+      const edited = files?.ask ? item.changes.filter((change) => changeOperation(change) !== "add") : item.changes;
       return (
         <div className={`item files status-${item.status}`}>
           {made.map((change) => <MadeFile key={change.path} path={change.path} diff={changeDiff(change)} onOpen={() => files?.open(at(change.path), null)} />)}
           {edited.map((change) => (
             <details key={change.path}>
-              <summary><Icon name="fileDiff" size={14} />{change.kind.type === "add" ? "Added" : change.kind.type === "delete" ? "Deleted" : "Edited"} <code data-path={at(change.path)}>{change.path}</code><DiffStat text={changeDiff(change)} />
-                {files && change.kind.type !== "delete" ? (
+              <summary><Icon name="fileDiff" size={14} />{{ add: "Added", delete: "Deleted", update: "Edited", unknown: "Changed" }[changeOperation(change)]} <code data-path={at(change.path)}>{change.path}</code><DiffStat text={changeDiff(change)} />
+                {files && changeOperation(change) !== "delete" ? (
                   <button className="icon open-file" title="Open in a tab" aria-label={`Open ${change.path} in a tab`}
                     onClick={(event) => { event.preventDefault(); files.open(at(change.path), null); }}><Icon name="file" size={14} /></button>
                 ) : null}

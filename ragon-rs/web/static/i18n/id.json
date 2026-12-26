@@ -188,5 +188,22 @@
   "access.js.authorizeAppHost": "{app} di {host} meminta masuk dengan akun Ragon Anda.",
   "access.js.authorizeApp": "{app} meminta masuk dengan akun Ragon Anda.",
   "access.js.allowNamed": "Izinkan {app}",
-  "access.js.wrongAccount": "ragon web ini milik akun lain."
+  "access.js.wrongAccount": "ragon web ini milik akun lain.",
+  "access.invite.pageTitle": "Pilih kata sandi Anda - Ragon",
+  "access.invite.heading": "Pilih kata sandi Anda",
+  "access.invite.inviteIntro": "Pilih nama dan kata sandi untuk akun Anda di node ini.",
+  "access.invite.resetIntro": "Pilih kata sandi baru untuk akun Anda. Sesi Anda yang terbuka akan berakhir.",
+  "access.invite.codeIntro": "Masukkan kode undangan Anda, atau buka tautan yang Anda terima.",
+  "access.invite.repeat": "Ulangi kata sandi",
+  "access.invite.save": "Tetapkan kata sandi",
+  "access.invite.next": "Lanjutkan",
+  "access.invite.notEncrypted": "Alamat ini tidak terenkripsi, jadi kata sandi tidak dapat dibuat di sini. Minta tautan baru kepada administrator.",
+  "access.js.inviteInvalid": "Tautan atau kode ini tidak valid, sudah dipakai, atau kedaluwarsa. Minta yang baru.",
+  "access.js.inviteLimited": "Terlalu banyak percobaan. Tunggu beberapa menit lalu coba lagi.",
+  "access.js.inviteName": "Nama terdiri dari 1 sampai 32 huruf, angka, titik, garis bawah, atau tanda hubung.",
+  "access.js.invitePassword": "Kata sandi itu tidak dapat dipakai. Gunakan 12 sampai 256 karakter dan hindari kata sandi umum.",
+  "access.js.inviteMismatch": "Kedua kata sandi tidak sama.",
+  "access.js.inviteCompany": "Masuklah dengan akun perusahaan Anda.",
+  "access.js.inviteDone": "Kata sandi Anda sudah ditetapkan. Masuk sebagai {name}.",
+  "access.js.inviteElsewhere": "Kata sandi Anda sudah ditetapkan. Masuk sebagai {name} di aplikasi Ragon atau dengan ragon login di perangkat Anda sendiri."
 }

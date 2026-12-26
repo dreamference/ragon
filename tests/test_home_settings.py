@@ -48,7 +48,8 @@ CODEX = {
         "experimental_windows_sandbox",
     ),
     *("guardian_approval", "in_app_local_automation", "memories", "network_proxy"),
-    *("non_prefixed_mcp_tool_names", "plugins", "remote_plugin", "remote_sessions", "shell_tool"),
+    *("non_prefixed_mcp_tool_names", "plugin_sharing", "plugins", "remote_plugin"),
+    *("remote_sessions", "shell_tool"),
     *("view_image",),
 }
 # No switch of a user's: a test's recorder, a Cargo feature, a requirements table and made-up names.

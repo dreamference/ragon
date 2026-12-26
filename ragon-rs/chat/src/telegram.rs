@@ -1039,6 +1039,7 @@ pub struct Renderer {
     pub mini_app_url: Option<String>,
     group_topics: GroupTopics,
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
+    unshown: crate::hub::Unshown,
     state: Arc<Mutex<RenderState>>,
 }
 
@@ -1094,8 +1095,15 @@ impl Renderer {
             mini_app_url: None,
             group_topics: GroupTopics::default(),
             airgapped: Arc::new(|| false),
+            unshown: crate::hub::Unshown::default(),
             state: Arc::default(),
         }
+    }
+
+    /// The hub that hears of an approval the chat was not shown.
+    pub fn with_hub(mut self, hub: &mpsc::UnboundedSender<Inbound>) -> Renderer {
+        self.unshown = crate::hub::Unshown::to(hub);
+        self
     }
 
     pub fn with_dir(mut self, dir: PathBuf) -> Renderer {
@@ -1281,7 +1289,14 @@ impl Renderer {
             Outbound::Notice { .. } | Outbound::RepoNotice { .. } | Outbound::RepoTypedRefusal { .. } => Some(airgap_pause("telegram")),
             _ => None,
         };
-        if self.deliver(out, &key, chat_id, topic).await.is_none()
+        let approval = if let Outbound::Approval { id, .. } = &out { Some(id.clone()) } else { None };
+        let delivered = self.deliver(out, &key, chat_id, topic).await;
+        if let Some(approval) = approval
+            && !self.state.lock().await.approvals.contains_key(&approval)
+        {
+            self.unshown.tell(&key, &approval);
+        }
+        if delivered.is_none()
             && let Some(line) = line
             && self.state.lock().await.gap_told.insert(key)
         {
@@ -1354,8 +1369,10 @@ impl Renderer {
                 let _ = self.conversation("sendMessage", params).await?;
             }
             Outbound::NodePairApproval { .. } => {}
+            Outbound::Approval { options, .. } if !crate::offer::can_be_offered("telegram", &options) => {}
             Outbound::Approval { id, text, options, .. } => {
-                let keyboard = approval_keyboard(&id, &options);
+                let (text, labels) = crate::offer::on_buttons("telegram", &text, &options);
+                let keyboard = approval_keyboard(&id, &labels);
                 let params = in_topic(json!({ "chat_id": chat_id, "text": render::to_html(&text), "parse_mode": "HTML", "reply_markup": keyboard }), topic);
                 // A refused render must not hide the buttons: the request would be declined unseen.
                 let sent = match self.conversation("sendMessage", params).await? {
@@ -1444,6 +1461,7 @@ pub async fn start(
             .with_group_topics(group_topics.clone())
             .with_mini_app_url(options.mini_app_url.clone())
             .with_airgapped(airgapped)
+            .with_hub(&hub)
             .run(outbound),
     );
     let mut poller = Poller::new(api, dir, hub).with_accounts(options.accounts).with_groups(options.groups).with_group_topics(group_topics);
@@ -1497,6 +1515,7 @@ pub async fn start_supervised(
     let (status_tx, status_rx) = watch::channel(initial_state);
     let group_topics = GroupTopics::default();
     let renderer = Renderer::styled(api.clone(), Style { rich: options.rich })
+        .with_hub(&hub)
         .with_group_topics(group_topics.clone())
         .with_dir(dir.clone())
         .with_topics(use_topics)

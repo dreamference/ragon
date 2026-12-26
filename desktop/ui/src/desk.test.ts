@@ -4,13 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { localReference } from "./artifacts";
 import { DeskHeaderSwitch, DeskWorkspaceContent } from "./DeskView";
-import { DeskFolderSession, deskViewField, describeDeskCommand, ensureDeskFolder, folderViewMode, inTaskFolder, withFolderView } from "./desk";
+import { DeskFolderSession, deskViewField, turnDeskSteps, describeDeskCommand, ensureDeskFolder, folderViewMode, inTaskFolder, otherSpellings, withFolderView } from "./desk";
 import { DEFAULT_PREFS, loadPrefs, savePrefs } from "./prefs";
 import type { Thread } from "./protocol/v2/Thread";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
 import { ScriptedServer } from "./scripted-server";
 import { initialState, reduce, type TurnView } from "./store";
-import { repoRoot } from "./worktrees";
 
 const root = "/work/documents";
 const file = (fileName: string) => ({ fileName, isFile: true, isDirectory: false });
@@ -198,17 +197,20 @@ describe("the plain Work view", () => {
     const server = new ScriptedServer({ "fs/readDirectory": () => ({ entries: [] }) });
     const folder = await ensureDeskFolder(server.client, home);
     expect(folder).toBe(root);
-    expect(repoRoot(folder, [root])).toBe(root);
   });
 });
 
 describe("saved folder choices on Windows (#2561)", () => {
   it("finds a choice saved under another spelling of the same folder", () => {
-    // 0.9.11 saved the default folder with the mixed spelling; case and separators do not tell folders apart there.
+    // 0.9.11 saved the default folder with the mixed spelling; separators do not tell folders apart there.
     const saved = { "D:\\p/Documents/Ragon": "files" };
     expect(folderViewMode("D:\\p\\Documents\\Ragon", saved)).toBe("files");
     expect(deskViewField("D:\\p\\Documents\\Ragon\\", saved)).toEqual({ deskView: "files" });
-    expect(folderViewMode("d:\\P\\documents\\ragon", { "D:\\p\\Documents\\Ragon": "files" })).toBe("files");
+    // Case does in some folders: a name in another case counts once the disk says it is this folder (#2803).
+    const other = { "D:\\p\\Documents\\Ragon": "files" };
+    const same = otherSpellings("d:\\P\\documents\\ragon", other);
+    expect(same).toEqual(["D:\\p\\Documents\\Ragon"]);
+    expect(folderViewMode("d:\\P\\documents\\ragon", other, same)).toBe("files");
     expect(folderViewMode("D:\\p\\Documents\\Ragon2", saved)).toBe("code");
   });
 
@@ -216,6 +218,26 @@ describe("saved folder choices on Windows (#2561)", () => {
     const next = withFolderView({ "D:\\p/Documents/Ragon": "files" }, "D:\\p\\Documents\\Ragon", "code");
     expect(next).toEqual({ "D:\\p\\Documents\\Ragon": "code" });
     expect(folderViewMode("/work/App", { "/work/app": "files" })).toBe("code");
+  });
+});
+
+describe("folders on Windows that differ in case only, or have the verbatim prefix (#2803)", () => {
+  it("keeps the choices of two folders apart, and moves one the disk knows as the same", () => {
+    const saved = { "C:\\w\\App": "files" as const };
+    expect(folderViewMode("C:\\w\\app", saved)).toBe("code");
+    expect(deskViewField("C:\\w\\app", saved)).toEqual({});
+    expect(withFolderView(saved, "C:\\w\\app", "code")).toEqual({ "C:\\w\\App": "files", "C:\\w\\app": "code" });
+    expect(withFolderView(saved, "C:\\w\\app", "code", ["C:\\w\\App"])).toEqual({ "C:\\w\\app": "code" });
+    expect(otherSpellings("/w/app", { "/w/App": "files" })).toEqual([]);
+  });
+
+  it.each([
+    ["\\\\?\\D:\\p\\Documents\\Ragon", "D:\\p\\Documents\\Ragon"],
+    ["\\\\?\\UNC\\server\\share\\repo", "\\\\server\\share\\repo"],
+  ])("takes %s for the plain name, both ways", (verbatim, plain) => {
+    expect(folderViewMode(verbatim, { [plain]: "files" })).toBe("files");
+    expect(folderViewMode(plain, { [verbatim]: "files" })).toBe("files");
+    expect(withFolderView({ [verbatim]: "files" }, plain, "code")).toEqual({ [plain]: "code" });
   });
 });
 
@@ -229,4 +251,10 @@ describe("deskViewField", () => {
     expect(deskViewField("", saved)).toEqual({});
     expect(deskViewField(null, undefined)).toEqual({});
   });
+});
+
+it("lists a file entry that names no operation as changed, not as written (tracker #3967)", () => {
+  const item = { type: "fileChange", id: "f1", status: "completed", changes: [{ path: "odd.docx" }, { path: "new.docx", kind: { type: "add" }, diff: "x" }] };
+  const turn = { id: "u1", status: "completed", items: [item], error: null, diff: null } as never;
+  expect(turnDeskSteps([turn], "/work/documents").map((step) => step.text)).toEqual(["Changed odd.docx", "Wrote new.docx"]);
 });

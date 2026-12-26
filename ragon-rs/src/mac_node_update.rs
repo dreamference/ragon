@@ -215,19 +215,19 @@ fn undo(node: &MacNode, new_version: &str, moved: Moved) -> Vec<String> {
 }
 
 /// Notes in the install record what [`swap`] is about to put in place; the engine folder has its own. An
-/// install of before the record gets one here.
+/// install of before the record gets one here. All of it is noted, or nothing when this fails.
 fn note_update(node: &MacNode, new_version: &str) -> std::io::Result<()> {
     let record = node.prefix.join(crate::install_record::NAME);
     let (new, old) = (crate::install_record::sha256(&node.staged_ragon())?, crate::install_record::sha256(&node.ragon())?);
     let file = |sum: &str, path: PathBuf| ("file", sum.to_string(), path.display().to_string());
     let target = format!("{ENGINE_PREFIX}{new_version}");
     let prefix = node.prefix.display().to_string();
-    crate::install_record::begin(&record, &[
+    let first = [
         ("older", "-".into(), prefix.clone()),
         ("root", "prefix".into(), prefix),
         // A rollback puts the old one back.
         file(&old, node.ragon()),
-    ])?;
+    ];
     let mut lines = vec![
         file(&new, node.staged_ragon()),
         file(&new, node.ragon()),
@@ -242,7 +242,7 @@ fn note_update(node: &MacNode, new_version: &str) -> std::io::Result<()> {
             lines.extend([file(&old, node.exporter()), file(&old, node.previous_exporter())]);
         }
     }
-    crate::install_record::note(&record, &lines)
+    crate::install_record::begin_and_note(&record, &first, &lines)
 }
 
 /// Swaps the staged `ragon`, exporter (when the release has one) and engine folder in. The staging is `bin/.ragon.new` and
@@ -258,14 +258,20 @@ pub fn swap(node: &MacNode, host: &dyn MacHost, new_version: &str) -> anyhow::Re
     if running > 0 {
         bail!("{running} job(s) running or queued on this node; update when they finish (ragon server job list). Nothing was changed");
     }
-    note_update(node, new_version).context("could not write the install record; nothing was changed")?;
-    host.stop().context("could not stop the node daemon; nothing was changed")?;
     let restart = |why: String| -> anyhow::Error {
         match host.start_healthy() {
             Ok(()) => anyhow::anyhow!("{why}; the old version was started again"),
             Err(e) => anyhow::anyhow!("{why}; and the old version did not start: {e:#}"),
         }
     };
+    // Nothing of the node is written before the daemon is stopped, the record included. A stop that fails
+    // may have taken the daemon down all the same.
+    if let Err(e) = host.stop() {
+        return Err(restart(format!("could not stop the node daemon, so nothing of the node was changed: {e:#}")));
+    }
+    if let Err(e) = note_update(node, new_version) {
+        return Err(restart(format!("could not write the install record, so nothing of the node was changed: {e:#}")));
+    }
     let same = new_version == node.version;
     let mut moved = Moved::default();
     let placed = (|| -> anyhow::Result<()> {
@@ -610,11 +616,12 @@ mod tests {
         calls: RefCell<Vec<String>>,
         failing_starts: Vec<usize>,
         failing_install: bool,
+        failing_stop: bool,
     }
 
     impl<'a> Fake<'a> {
         fn new(node: &'a MacNode) -> Self {
-            Fake { node, jobs: 0, calls: RefCell::new(Vec::new()), failing_starts: Vec::new(), failing_install: false }
+            Fake { node, jobs: 0, calls: RefCell::new(Vec::new()), failing_starts: Vec::new(), failing_install: false, failing_stop: false }
         }
     }
 
@@ -625,7 +632,7 @@ mod tests {
         }
         fn stop(&self) -> anyhow::Result<()> {
             self.calls.borrow_mut().push("stop".into());
-            Ok(())
+            if self.failing_stop { bail!("bootout failed") } else { Ok(()) }
         }
         fn start_healthy(&self) -> anyhow::Result<()> {
             let number = self.calls.borrow().iter().filter(|c| c.starts_with("start")).count() + 1;
@@ -644,6 +651,83 @@ mod tests {
 
     fn calls(host: &Fake) -> Vec<String> {
         host.calls.borrow().clone()
+    }
+
+    #[test]
+    fn a_daemon_that_does_not_stop_is_started_again_and_the_record_stays_as_it_was() {
+        let (_dir, node) = node("mac-no-stop");
+        let record = node.prefix.join(crate::install_record::NAME);
+        let before = format!("{}\n", crate::install_record::HEADER);
+        std::fs::write(&record, &before).unwrap();
+        let mut host = Fake::new(&node);
+        host.failing_stop = true;
+        let error = format!("{:#}", swap(&node, &host, "0.9.11").unwrap_err());
+        assert!(error.contains("could not stop the node daemon") && error.contains("bootout failed"), "{error}");
+        assert!(error.contains("nothing of the node was changed") && error.contains("started again"), "{error}");
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(node.ragon()).unwrap(), "old");
+        assert_eq!(calls(&host), ["jobs", "stop", "start old engine-0.9.10 old"]);
+    }
+
+    /// The record is written whole or not at all, so the sentence that nothing was changed is true (#3787).
+    #[test]
+    fn a_record_that_cannot_be_written_is_as_it_was_and_the_daemon_runs_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let rights = |path: &Path, mode| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        // An install of before the record has none; its first one must not be left behind half made.
+        for (legacy, unreadable) in [(true, true), (false, true), (true, false), (false, false)] {
+            let (_dir, node) = node("mac-no-record");
+            let record = node.prefix.join(crate::install_record::NAME);
+            let before = (!legacy).then(|| format!("{}\n", crate::install_record::HEADER));
+            if let Some(text) = &before {
+                std::fs::write(&record, text).unwrap();
+            }
+            // Either a file it is to name cannot be read, or the folder takes no new file.
+            if unreadable {
+                std::fs::write(node.staged_exporter(), "new").unwrap();
+                rights(&node.staged_exporter(), 0o000);
+                assert!(std::fs::File::open(node.staged_exporter()).is_err(), "this test does not run as root");
+            } else {
+                rights(&node.prefix, 0o555);
+            }
+            let host = Fake::new(&node);
+            let result = swap(&node, &host, "0.9.11");
+            rights(&node.prefix, 0o755);
+            let error = format!("{:#}", result.unwrap_err());
+            assert!(error.contains("could not write the install record") && error.contains("nothing of the node was changed"), "{error}");
+            assert_eq!(std::fs::read_to_string(&record).ok(), before, "legacy {legacy}, unreadable {unreadable}");
+            assert_eq!(std::fs::read_to_string(node.ragon()).unwrap(), "old");
+            assert_eq!(calls(&host), ["jobs", "stop", "start old engine-0.9.10 old"]);
+        }
+    }
+
+    /// The record is replaced by a new file, which must be open to nobody that the old one was closed to,
+    /// and no more trusted by the uninstaller (dreamference/ragon-tracker#4298).
+    #[test]
+    fn an_update_leaves_the_records_rights_as_they_were() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // A second group of the user the test runs as, where there is one: only that can be given without root.
+        let groups = std::process::Command::new("id").arg("-G").output().unwrap().stdout;
+        let groups: Vec<u32> = String::from_utf8(groups).unwrap().split_whitespace().map(|id| id.parse().unwrap()).collect();
+        for mode in [None, Some(0o600), Some(0o640), Some(0o644), Some(0o400), Some(0o440), Some(0o444), Some(0o604), Some(0o664), Some(0o666)] {
+            let (_dir, node) = node("mac-rights");
+            let record = node.prefix.join(crate::install_record::NAME);
+            let before = mode.map(|mode| {
+                std::fs::write(&record, format!("{}\n", crate::install_record::HEADER)).unwrap();
+                std::os::unix::fs::chown(&record, None, groups.last().copied()).unwrap();
+                std::fs::set_permissions(&record, std::fs::Permissions::from_mode(mode)).unwrap();
+                std::fs::metadata(&record).unwrap()
+            });
+            assert_eq!(swap(&node, &Fake::new(&node), "0.9.11").unwrap(), Outcome::Updated);
+            let after = std::fs::metadata(&record).unwrap();
+            // The first record of an install is for all to read.
+            assert_eq!(after.mode() & 0o7777, mode.unwrap_or(0o644), "{mode:?} became {:o}", after.mode() & 0o7777);
+            if let Some(before) = before {
+                assert_eq!((after.uid(), after.gid()), (before.uid(), before.gid()), "{mode:?}");
+            }
+            let text = std::fs::read_to_string(&record).unwrap();
+            assert!(text.contains(&format!("link\tengine-0.9.11\t{}\n", node.engine_link().display())), "{mode:?}: {text}");
+        }
     }
 
     #[test]

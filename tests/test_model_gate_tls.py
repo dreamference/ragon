@@ -632,6 +632,7 @@ def test_the_copied_service_serves_https_on_its_own_as_the_container_runs_it(tmp
         [
             sys.executable,
             "-I",
+            "-S",  # no installed `dreamference`, as in the container (#3691)
             str(copy / "model_gate_service.py"),
             "--listen",
             f"127.0.0.1:{port}",

@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from dreamference.admin.availability import READY, TICKET, AdminAvailability
+from dreamference.admin.jobs import AdminJobs
 from dreamference.admin.local_reads import AdminLocalReads
 from dreamference.admin.runner import AdminRunner
 from dreamference.admin.update_power_actions import AdminUpdatePowerActions
@@ -290,6 +291,36 @@ def test_update_rollback_fails_when_a_stashed_sibling_is_gone(
     assert rolled["ok"] is False and "codex-code-mode-host" in rolled["summary"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="shell stand-ins for the installed programs")
+def test_a_rollback_that_restores_ragon_but_not_a_sibling_says_programs_changed(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bug #2853: the node the rollback stops on has already had one program put back."""
+    bin_dir = update_home / "bin"
+    bin_dir.mkdir()
+    ragon, host = bin_dir / "ragon", bin_dir / "codex-code-mode-host"
+    for path in (ragon, host):
+        path.write_text("#!/bin/sh\necho old\n")
+        path.chmod(0o755)
+    monkeypatch.setattr(
+        AdminUpdatePowerActions, "_ragon_executable", staticmethod(lambda: str(ragon))
+    )
+
+    def update_everything(_binary: str) -> tuple[bool, str]:
+        for path in (ragon, host):
+            path.write_text("#!/bin/sh\necho new\n")
+        return True, "ok"
+
+    monkeypatch.setattr(AdminUpdatePowerActions, "UPDATE_RUNNER", update_everything)
+    assert _run("update.run", {})["ok"] is True
+    (bin_dir / ".codex-code-mode-host.rollback").unlink()
+    rolled = AdminUpdatePowerActions.update_rollback({"nodes": [LOCAL_NODE]})
+    assert rolled["ok"] is False and "codex-code-mode-host" in rolled["summary"]
+    assert "echo old" in ragon.read_text() and "echo new" in host.read_text()
+    assert rolled["fields"]["stoppedOn"] == LOCAL_NODE
+    assert rolled["fields"]["changed"] is True
+
+
 class _FakeMember:
     """The member node's Admin API as `NodeApiRoute.send` sees it: 202 + Operation, then the operation's states."""
 
@@ -437,3 +468,148 @@ def test_an_update_that_changes_nothing_keeps_the_older_rollback_backup(
     assert rolled["fields"]["items"][0]["version"] == "0.9.10"
     assert "0.9.10" in fake_bin.read_text()
     assert not list(fake_bin.parent.glob(".ragon*.keep"))
+
+
+FAILED_UPDATE_JOBS = [
+    ("update.run", {}),
+    ("update.roll", {"nodes": [LOCAL_NODE, MEMBER_NODE]}),
+    ("update.rollback", {"nodes": [LOCAL_NODE, MEMBER_NODE]}),
+]
+# Nothing registers these as secrets, so `AdminJobs.scrub` cannot know them.
+PRIVATE_ERROR = "could not write /home/user/.ragon/key on box-7.internal: pin QZ-4711"
+
+
+def _failed_job(
+    monkeypatch: pytest.MonkeyPatch, action: str, inputs: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Runs one queued job to its failed end; its stored record and the record as it is shown."""
+    monkeypatch.setattr(AdminRunner, "platform_name", classmethod(lambda _cls: "linux"))
+    monkeypatch.setattr(AdminRunner, "airgap_level", classmethod(lambda _cls: "off"))
+    job = AdminJobs.create(LOCAL_NODE, action, inputs, {"id": "u1", "username": "ana"})["id"]
+    assert AdminRunner.execute_job(job) == 1
+    stored = AdminJobs.read(job)
+    assert stored is not None and stored["state"] == "failed"
+    return stored, AdminJobs.present(stored)
+
+
+def _tells_nothing_private(record: dict[str, Any]) -> None:
+    text = json.dumps(record)
+    for part in (PRIVATE_ERROR, "/home/user", "box-7.internal", "QZ-4711"):
+        assert part not in text
+
+
+@pytest.mark.parametrize("changed", [True, False])
+@pytest.mark.parametrize(("action", "inputs"), FAILED_UPDATE_JOBS)
+def test_a_failed_update_job_keeps_only_whether_it_changed_a_node(
+    update_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    inputs: dict[str, Any],
+    changed: bool,
+) -> None:
+    """Bug #4417: `changed` reaches the stored and the shown record, and nothing else does."""
+    del update_home
+    ran: list[str] = []
+
+    def half_done(_inputs: Any) -> dict[str, Any]:
+        ran.append(action)
+        return {
+            "ok": False,
+            "summary": f"Stopped: {PRIVATE_ERROR}",
+            "error": PRIVATE_ERROR,
+            "fields": {
+                "changed": changed,
+                "items": [{"id": MEMBER_NODE, "ok": False, "summary": PRIVATE_ERROR}],
+                "stoppedOn": MEMBER_NODE,
+                "host": "box-7.internal",
+                "version": "0.9.10",
+            },
+        }
+
+    monkeypatch.setitem(AdminRunner.HANDLERS, action, half_done)
+    stored, shown = _failed_job(monkeypatch, action, inputs)
+    assert ran == [action], "the job was refused before its handler ran"
+    for record in (stored, shown):
+        assert set(record["result"]) == {"ok", "summary", "fields"}
+        assert record["result"]["ok"] is False
+        assert record["result"]["fields"] == {"changed": changed}
+        assert record["result"]["fields"]["changed"] is changed
+        _tells_nothing_private(record)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        None,
+        "changed",
+        [["changed", True]],
+        {},
+        {"stoppedOn": MEMBER_NODE},
+        *({"changed": odd} for odd in (None, 1, 0, "true", PRIVATE_ERROR, [True], {"a": True})),
+    ],
+)
+@pytest.mark.parametrize(("action", "inputs"), FAILED_UPDATE_JOBS)
+def test_a_failed_update_job_leaves_out_a_changed_that_is_no_boolean(
+    update_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    inputs: dict[str, Any],
+    fields: Any,
+) -> None:
+    del update_home
+    ran: list[str] = []
+
+    def malformed(_inputs: Any) -> dict[str, Any]:
+        ran.append(action)
+        return {"ok": False, "summary": PRIVATE_ERROR, "fields": fields}
+
+    monkeypatch.setitem(AdminRunner.HANDLERS, action, malformed)
+    stored, shown = _failed_job(monkeypatch, action, inputs)
+    assert ran == [action], "the job was refused before its handler ran"
+    for record in (stored, shown):
+        assert set(record["result"]) == {"ok", "summary"}
+        _tells_nothing_private(record)
+
+
+@pytest.mark.parametrize(
+    ("action", "local"), [("update.roll", "UPDATE_RUNNER"), ("update.rollback", "_own_rollback")]
+)
+def test_a_members_error_text_stays_out_of_the_failed_job_of_the_real_handler(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch, action: str, local: str
+) -> None:
+    """The handler itself puts a member's words in its rows; one node was changed before it."""
+    del update_home
+    other = "33333333-3333-4333-8333-333333333333"
+    monkeypatch.setattr(
+        AdminLocalReads, "known_node_ids", staticmethod(lambda: [LOCAL_NODE, other, MEMBER_NODE])
+    )
+    asked: list[str] = []
+
+    def member(node: str, _path: str, _payload: dict[str, Any]) -> dict[str, Any]:
+        asked.append(node)
+        if len(asked) == 1:
+            return {"ok": True, "summary": "ok", "fields": {"version": "0.9.10", "changed": True}}
+        return {"ok": False, "summary": PRIVATE_ERROR}
+
+    def never(*_args: Any) -> Any:
+        raise AssertionError("the primary was changed after a member failed")
+
+    monkeypatch.setattr(AdminUpdatePowerActions, "REMOTE_NODE_CALL", member)
+    monkeypatch.setattr(AdminUpdatePowerActions, local, never)
+    stored, shown = _failed_job(monkeypatch, action, {"nodes": [other, MEMBER_NODE]})
+    assert sorted(asked) == [MEMBER_NODE, other]
+    for record in (stored, shown):
+        assert record["result"]["fields"] == {"changed": True}
+        _tells_nothing_private(record)
+
+
+def test_a_failed_queued_job_of_another_action_still_drops_its_fields(
+    update_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del update_home
+    monkeypatch.setitem(
+        AdminRunner.HANDLERS,
+        "services.restart",
+        lambda _i: {"ok": False, "fields": {"changed": True, "x": 1}},
+    )
+    assert "fields" not in AdminRunner._run_queued_action("services.restart", {})

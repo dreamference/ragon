@@ -149,8 +149,11 @@ class AdminSignalServerActions:
     def offered_models(cls) -> list[str]:
         """Models valid for `pick:model.list` checks including offered and diffusion models."""
         from dreamference.admin.local_reads import AdminLocalReads
+        from dreamference.admin.unread_list_error import UnreadListError
 
-        seen = list(AdminLocalReads.choices("model.list"))
+        seen: list[str] = []
+        with contextlib.suppress(UnreadListError):  # the registry's models need no folder
+            seen.extend(AdminLocalReads.choices("model.list"))
         for key in sorted(ModelMatrixRegistry.MATRIX):
             if (model_is_diffusion(key) or ModelMatrixRegistry.is_offered(key)) and key not in seen:
                 seen.append(key)

@@ -1,0 +1,118 @@
+// What `main` does when the app quits (main.ts), run with Electron and the app's windows, menus and server
+// stood in: a handoff the quit cuts off is kept for the next start to tell (tracker #2178).
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const desktop = vi.hoisted(() => {
+  // Answers any name and any call with itself: the parts of Electron that say nothing here.
+  const anything = (): any => {
+    const made = new Map<PropertyKey, unknown>();
+    const self: any = new Proxy(function () {}, {
+      get: (_target, key) => {
+        if (key === "then") return undefined;
+        if (key === Symbol.toPrimitive) return () => 0;
+        if (!made.has(key)) made.set(key, anything());
+        return made.get(key);
+      },
+      apply: () => self,
+      construct: () => self,
+    });
+    return self;
+  };
+  return { anything, home: "", heard: [] as [string, (event: unknown) => void][] };
+});
+
+vi.mock("electron", () => {
+  const { anything } = desktop;
+  const known: Record<PropertyKey, unknown> = {
+    isPackaged: false, getPath: () => desktop.home, getVersion: () => "0.0.0",
+    on: (name: string, listener: (event: unknown) => void) => { desktop.heard.push([name, listener]); },
+  };
+  return {
+    app: new Proxy(anything(), { get: (target, key) => known[key] ?? target[key] }),
+    dialog: anything(), BrowserWindow: anything(), globalShortcut: anything(), ipcMain: anything(), Menu: anything(), nativeImage: anything(),
+    nativeTheme: anything(), Notification: anything(), powerMonitor: anything(), powerSaveBlocker: anything(), protocol: anything(),
+    screen: anything(), session: anything(), shell: anything(), Tray: anything(), WebContentsView: anything(),
+  };
+});
+vi.mock("./app-protocol", () => ({ serve: () => {} }));
+vi.mock("./shell", () => ({
+  installMenu: () => {}, installTray: () => {}, keepAwake: () => {}, notify: () => {}, setMenuLanguage: () => {},
+  showAppMenu: () => {}, showContextMenu: () => {}, updateTray: () => {},
+}));
+vi.mock("./work", () => ({ openWork: () => desktop.anything() }));
+vi.mock("./server", () => ({ AppServer: function () { return desktop.anything(); } }));
+vi.mock("./sync-host", () => ({ SyncHost: function () { return desktop.anything(); } }));
+// Nothing of the machine is started or asked: only the handoff's git runs.
+vi.mock("node:child_process", async (original) => {
+  const real = await original<typeof import("node:child_process")>();
+  const gitOnly = <T extends (...args: any[]) => unknown>(start: T): T => new Proxy(start, {
+    apply: (target, self, args) => {
+      // Answer the read-only developer tools probe without starting a system tool.
+      if (target === real.execFileSync && args[0] === "/usr/bin/xcode-select" &&
+          Array.isArray(args[1]) && args[1].length === 1 && args[1][0] === "-p") return desktop.home;
+      if (!/^git(\.exe)?$/i.test(path.basename(String(args[0])))) throw new Error("unexpected subprocess in the quit fixture");
+      return Reflect.apply(target, self, args);
+    },
+  });
+  const methods = { ...real, execFile: gitOnly(real.execFile), execFileSync: gitOnly(real.execFileSync), exec: gitOnly(real.exec),
+    execSync: gitOnly(real.execSync), spawn: gitOnly(real.spawn), spawnSync: gitOnly(real.spawnSync) };
+  return { ...methods, default: methods };
+});
+
+import { gitEnv, gitMissing } from "./git";
+import { interrupted, send } from "./handoff";
+import { main } from "./main";
+
+beforeEach(() => {
+  desktop.home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "desktop-quit-")));
+  // gitMissing checks for usr/bin/git under the developer directory returned by the probe.
+  const tools = path.join(desktop.home, "usr", "bin");
+  fs.mkdirSync(tools, { recursive: true });
+  fs.writeFileSync(path.join(tools, "git"), "");
+  desktop.heard = [];
+  for (const name of ["HOME", "USERPROFILE"]) vi.stubEnv(name, desktop.home);
+  vi.stubEnv("CODEX_HOME", path.join(desktop.home, ".ragon"));
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  fs.rmSync(desktop.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+});
+
+/** A handoff that fails: its file's name is taken by a folder. Its own folder is what the next start reads. */
+async function failedHandoff(): Promise<{ id: string; text: string }[]> {
+  const home = path.join(desktop.home, ".ragon");
+  const project = path.join(desktop.home, "project");
+  const file = path.join(desktop.home, "chat.ragon-handoff");
+  const id = randomUUID();
+  const history = path.join(home, "sessions", `rollout-2026-01-01T00-00-00-${id}.jsonl`);
+  for (const folder of [path.dirname(history), project, path.join(file, "taken")]) fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(home, "config.toml"), "[features]\nremote_sessions = true\n");
+  fs.writeFileSync(history, JSON.stringify({ type: "session_meta", payload: { id, cwd: project } }) + "\n");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: project, env: gitEnv() });
+  git("init", "-q", "-b", "main");
+  git("remote", "add", "origin", "https://example.invalid/project.git");
+  git("-c", "user.name=Quit Test", "-c", "user.email=quit@example.invalid", "commit", "-q", "--allow-empty", "-m", "Start");
+  const thread = { id, path: history, cwd: project, ephemeral: false, status: { type: "idle" }, turns: [] };
+  await expect(send(home, async () => ({ result: { thread } }), id, project, file)).rejects.toMatchObject({ syscall: "rename", dest: file });
+  return interrupted(home);
+}
+
+it("keeps for the next start the handoff that a quit cut off, and none before that", async () => {
+  // Exercise the system Git discovery path even on machines that have a different Git on PATH.
+  expect(gitMissing({ platform: "darwin", pathEnv: "" })).toBeNull();
+  vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
+  await main({ work: null, audit: null });
+  vi.useRealTimers();
+  expect(await failedHandoff()).toEqual([]);
+  const quit = desktop.heard.filter(([name]) => name === "before-quit");
+  expect(quit.length).toBeGreaterThan(0);
+  for (const [, listener] of quit) listener({ preventDefault() {} });
+  fs.rmSync(path.join(desktop.home, "project"), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  expect(await failedHandoff()).toEqual([{ id: expect.stringMatching(/^handoff-/), text: expect.stringContaining("Ragon closed while it saved a chat handoff") }]);
+});

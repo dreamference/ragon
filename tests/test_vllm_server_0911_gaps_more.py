@@ -47,6 +47,7 @@ def test_docker_api_answers_false_without_af_unix_and_never_opens_a_socket(monke
     opened: list[object] = []
     monkeypatch.setattr(psi_watchdog.socket, "socket", lambda *a, **k: opened.append(a))
     dog = MemoryPressureWatchdog("name")
+    dog._container_id = "abc123"
     assert dog._docker_api("kill?signal=SIGKILL") is False
     assert opened == []
 
@@ -55,7 +56,9 @@ def test_docker_api_refuses_a_tcp_docker_host_before_touching_a_socket(monkeypat
     monkeypatch.setenv("DOCKER_HOST", "tcp://127.0.0.1:2375")
     opened: list[object] = []
     monkeypatch.setattr(psi_watchdog.socket, "socket", lambda *a, **k: opened.append(a))
-    assert MemoryPressureWatchdog("name")._docker_api("kill") is False
+    dog = MemoryPressureWatchdog("name")
+    dog._container_id = "abc123"
+    assert dog._docker_api("kill") is False
     assert opened == []
 
 

@@ -501,6 +501,7 @@ function worktreeFixture(f: Fixture, ...replies: GitReply[]) {
   const commands = stubGit(f, [
     [["worktree", "list", "--porcelain", "-z"], `worktree ${checkout}\0HEAD ${sha}\0detached\0\0`],
     [["rev-parse", "--git-path", "codex-thread.json"], "codex-thread.json"],
+    [["rev-parse", "--git-path", "ragon-permanent.json"], "ragon-permanent.json"],
     ...replies,
   ]);
   return { root, checkout, base: { sourceCwd: f.home, root }, ...commands };
@@ -816,6 +817,10 @@ const cases = {
     stubGit(f);
     return [{ cwd: f.home }, value([f.home])];
   },
+  "git/enclosing": (f) => {
+    stubGit(f);
+    return [{ cwd: f.home }, value({ root: f.home, inside: "" })];
+  },
   "git/missing": () => [{}, value(null)],
   "git/status": (f) => {
     stubGit(f, [[gitStatusArgs, gitStatus + "? fixture.txt\0"]]);
@@ -971,7 +976,16 @@ const cases = {
     // Told also with the switch off meanwhile; a folder without the line is not a handoff's to tell.
     for (const name of ["handoff-a", "handoff-b"]) fs.mkdirSync(path.join(agent, name));
     fs.writeFileSync(path.join(agent, "handoff-a", "interrupted.txt"), "A handoff was cut off.");
-    return [{}, value(["A handoff was cut off."], () => {
+    return [{}, value([{ id: "handoff-a", text: "A handoff was cut off." }], () => {
+      expect(fs.readdirSync(agent).filter((name) => name.startsWith("handoff-")).sort()).toEqual(["handoff-a", "handoff-b"]);
+    })];
+  },
+  "handoff/dismiss": ({ agent }) => {
+    for (const name of ["handoff-a", "handoff-b"]) {
+      fs.mkdirSync(path.join(agent, name));
+      fs.writeFileSync(path.join(agent, name, "interrupted.txt"), "A handoff was cut off.");
+    }
+    return [{ id: "handoff-a" }, value(undefined, () => {
       expect(fs.readdirSync(agent).filter((name) => name.startsWith("handoff-"))).toEqual(["handoff-b"]);
     })];
   },
@@ -1088,6 +1102,7 @@ const cases = {
     return [{}, value([expect.objectContaining({ name: bundleName })])];
   },
   "folder/check": ({ home }) => [{ dir: home }, value(true)],
+  "folder/same": ({ home }) => [{ dir: home, others: [home, path.dirname(home)] }, value([home])],
   "preview/open": ({ window }) => [{ id: relative, url: site, thread, cwd: null }, value(null, () => {
     expect(window.contentView.addChildView).toHaveBeenCalledOnce();
     expect(desktop.loadUrl).toHaveBeenCalledWith(site);
@@ -1320,6 +1335,42 @@ it("keeps remote sessions, server sign-in and file editing off by default", asyn
   expect(fs.readFileSync(file, "utf8")).toBe("sample");
   expect(fs.existsSync(path.join(agent, "config.toml"))).toBe(false);
   for (const call of [request, desktop.execFile, desktop.spawn, desktop.messageBox]) expect(call).not.toHaveBeenCalled();
+});
+
+it("tells of a cut-off handoff in every window that is opened, until it is dismissed", async () => {
+  const { agent, handle, own } = fixture();
+  const lines = { "handoff-a": "The changes are in the Git stash.", "handoff-b": "The changes are in the file." };
+  for (const [name, line] of Object.entries(lines)) {
+    fs.mkdirSync(path.join(agent, name));
+    fs.writeFileSync(path.join(agent, name, "interrupted.txt"), line);
+  }
+  const told = async () => Object.fromEntries((await handle({ type: "handoff/interrupted" }, own) as { id: string; text: string }[]).map(({ id, text }) => [id, text]));
+  expect(await told()).toEqual(lines);
+  expect(await told()).toEqual(lines);
+  await handle({ type: "handoff/dismiss", id: "handoff-a" }, own);
+  expect(await told()).toEqual({ "handoff-b": lines["handoff-b"] });
+  await expect(handle({ type: "handoff/dismiss", id: "../sessions" }, own)).rejects.toThrow("not a handoff notice");
+  await handle({ type: "handoff/dismiss", id: "handoff-b" }, own);
+  expect(await told()).toEqual({});
+});
+
+it("tells a window opened during a handoff of the earlier cut-off one once that handoff ended", async () => {
+  const { agent, handle, home, own } = fixture();
+  switchOn(agent, "remote_sessions");
+  fs.mkdirSync(path.join(agent, "handoff-a"));
+  fs.writeFileSync(path.join(agent, "handoff-a", "interrupted.txt"), "A handoff was cut off.");
+  let answer = (_: { response: number }) => {};
+  desktop.messageBox.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  const running = handle({ type: "handoff/send", thread, cwd: home }, own);
+  await vi.waitFor(() => expect(desktop.messageBox).toHaveBeenCalledOnce());
+  const told = handle({ type: "handoff/interrupted" }, own);
+  let early = false;
+  void told.then(() => { early = true; });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(early).toBe(false);
+  answer({ response: 1 });
+  await expect(running).resolves.toBeNull();
+  await expect(told).resolves.toEqual([{ id: "handoff-a", text: "A handoff was cut off." }]);
 });
 
 it("tells the computer's wake lock when its preference is written", async () => {

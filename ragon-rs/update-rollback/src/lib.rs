@@ -38,6 +38,7 @@ mod os;
 mod outside;
 mod platform;
 mod record;
+mod release;
 pub mod rescue;
 #[cfg(any(windows, test))]
 mod sddl;
@@ -56,8 +57,10 @@ pub use os::{is_administrator, only_administrators_write};
 pub use outside::{UpdateLock, before_update, ignored, is_set_up, may_change, open_paths};
 pub use platform::{Folders, Installed, SIDECAR_MODELS, sidecar_models};
 pub use record::{
-    Attempt, Entry, FORMAT, Generation, Operation, Record, State, entry, hand_over, program,
+    Attempt, Entry, FORMAT, FirstCopy, Generation, Moment, Operation, Record, State, entry,
+    hand_over, program,
 };
+pub use release::Release;
 pub use stores::known_stores;
 
 pub use typed::{hand_over_at_start, hand_over_in};
@@ -70,6 +73,7 @@ use std::path::{Path, PathBuf};
 pub const RESERVE_BYTES: u64 = 2_000_000_000;
 
 const RECORD: &str = "record.json";
+const RECORD_MORE: &str = "record-more.json";
 
 /// A message for the person who asked.
 pub type Result<T> = std::result::Result<T, String>;
@@ -108,8 +112,22 @@ impl Layout {
         self.generations.join(id)
     }
 
+    /// Where a version has its part `name`; `None` if it has no such part.
+    pub(crate) fn part(&self, entry: &Entry, name: &str) -> Option<PathBuf> {
+        let path = match entry {
+            Entry::Old => self.old.iter().find(|old| old.name == name)?.path.clone(),
+            Entry::Generation(folder) => folder.join(name),
+        };
+        path.exists().then_some(path)
+    }
+
     pub fn record(&self) -> PathBuf {
         self.state.join(RECORD)
+    }
+
+    /// What the first version of the record did not have, and what its programs refuse to read.
+    pub fn record_more(&self) -> PathBuf {
+        self.state.join(RECORD_MORE)
     }
 
     /// What the last check at a boot found open after the set-up; no file when all was closed.
@@ -158,6 +176,12 @@ pub trait Host {
     /// the first record, because only that program can finish or undo a set-up. Repeatable; the undo
     /// leaves it there, and without a record it does nothing.
     fn prepare_rescue(&mut self, layout: &Layout) -> Result<()>;
+    /// Put the `ragon-rescue` of the generation `folder` at the fixed path. It reads the records of that
+    /// version and of older ones, so a rollback leaves it there. Called while every service is stopped: on
+    /// Windows a service that runs keeps the program in use. Repeatable.
+    fn replace_rescue(&mut self, _folder: &Path) -> Result<()> {
+        Ok(())
+    }
     /// Make every service start through its guarded entry, enable the boot job and give the containers
     /// in scope the restart policy `no`; or, with `on` false, put back what was there, but for the
     /// containers. Repeatable.
@@ -180,10 +204,18 @@ pub trait Host {
     /// Close the old paths of `layout` to every writer, administrators included, or open them again.
     /// The updater's lock file stays writable. Repeatable, and durable when it returns.
     fn fence(&mut self, layout: &Layout, on: bool) -> Result<()>;
+    /// Every program in `folder`, a copy of the old paths under their names in a generation, is of the
+    /// release `version`. Asked before the copy is sealed; an error names what is not. [`Host::can_set_up`]
+    /// asks the same of the old paths, but those can change after every look.
+    fn one_version(&self, folder: &Path, version: &str) -> Result<()>;
     /// Every old path is closed.
     fn fenced(&self, layout: &Layout) -> Result<()>;
-    /// Seconds since 1970, or `None` when the clock cannot be trusted.
+    /// Seconds since 1970, or `None` when they are not known. Only shown to people: this clock can be
+    /// set, so nothing is decided by it.
     fn now(&self) -> Option<u64>;
+    /// Milliseconds on a clock that counts the time the machine is suspended and that nobody can set, or
+    /// `None` without a reading. It compares only within one [`Host::boot`].
+    fn elapsed_ms(&self) -> Option<u64>;
     /// A name for the present boot of the machine; another one after every restart.
     fn boot(&self) -> Result<String>;
     /// Whether the image with this local ID is present. Never pulls.
@@ -201,6 +233,10 @@ pub trait Host {
     fn stop(&mut self) -> Result<()>;
     /// Start the services of the generation in `folder`, closed to work, from its launch record.
     fn start(&mut self, folder: &Path, launch: &Launch) -> Result<()>;
+    /// Start the services from the old paths as they were started before the set-up, closed to work.
+    fn start_old(&mut self) -> Result<()>;
+    /// Whether every service runs and answers its health check; it waits for one that is starting. A
+    /// part without a service, as in a client-only installation, counts if its programs start.
     fn healthy(&mut self) -> bool;
     /// Open the running services to work.
     fn open(&mut self);
