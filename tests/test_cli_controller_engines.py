@@ -387,3 +387,30 @@ def test_missing_docker_does_not_fall_back_to_or_suggest_sglang(monkeypatch, cap
         with pytest.raises(DockerUnavailableError):
             C._raise_unless_fall_back(fall_back, error, "m", None)
     assert "SGLang" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("engine", ["ragon", "sglang"])
+def test_a_launch_without_docker_raises_the_docker_error(monkeypatch, engine):
+    """Bug #2830: `server start` keys on the type, so every engine's check must raise it."""
+    from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS
+    from dreamference.vllm_server.vllm_server_manager import (
+        DockerUnavailableError,
+        VLLMServerManager,
+    )
+
+    mgr = VLLMServerManager()
+    monkeypatch.setattr(mgr, "is_docker_available", lambda: False)
+    with pytest.raises(DockerUnavailableError):
+        mgr.build_launch_command(model=DEFAULT_MODEL_ALIAS, engine=engine, gate=False)
+
+
+def test_start_server_without_docker_raises_the_docker_error(monkeypatch):
+    from dreamference.vllm_server.vllm_server_manager import (
+        DockerUnavailableError,
+        VLLMServerManager,
+    )
+
+    mgr = VLLMServerManager()
+    monkeypatch.setattr(mgr, "is_docker_available", lambda: False)
+    with pytest.raises(DockerUnavailableError):
+        mgr.start_server(gate=False)
