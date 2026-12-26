@@ -14,6 +14,8 @@ class WindowsStageReport(NamedTuple):
 
     The service writes over the old text and cuts the rest off afterwards, so a reading can find a
     mixture of two reports. That is no report, and neither is one with a field too few.
+
+    `instance` is the process of the service that wrote it (`WindowsServiceManager.instance`).
     """
 
     half: int
@@ -22,6 +24,7 @@ class WindowsStageReport(NamedTuple):
     build: str
     manifest: str
     split: str
+    instance: str
     at: int  # in seconds, by the clock of this box
 
     @classmethod
