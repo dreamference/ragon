@@ -1764,6 +1764,7 @@ def test_windows_setup_that_refuses_leaves_the_box_folder_as_it_is(
 
 # -- a Windows half and the model server of its machine -------------------------------------------------
 
+
 @pytest.fixture
 def windows_box(env, windows_scm, monkeypatch):
     """The Windows box as all three modules see it, with the production opener of its folder.
