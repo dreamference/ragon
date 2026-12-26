@@ -313,7 +313,8 @@ def test_platform_and_machine_labels_are_plain_supported_names() -> None:
         (WEBSITE / "i18n" / "next" / "platforms" / "en.json").read_text(encoding="utf-8")
     )
     assert plat_en["platforms.type1"] == (
-        "Apple silicon Mac (M3 or later with 48 GB or more; full speed on M5; macOS 27.2+)"
+        "Apple silicon Mac (M3 or later with 48 GB or more; by hand on M5 from 32 GB; "
+        "full speed on M5; macOS 27.2+)"
     )
     assert plat_en["platforms.type2"] == (
         "Windows 11 on AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB)"
@@ -435,30 +436,57 @@ def test_no_result_is_called_in_final_testing(code: str) -> None:
 
 
 def test_every_text_on_which_macs_can_be_a_node_says_what_the_installer_accepts() -> None:
-    """The front page named M5 Max and M5 Pro only; install.sh takes more Macs (tracker #3361)."""
+    """The front page named M5 Max and M5 Pro only; install.sh takes more Macs (tracker #3361).
+
+    Each text gives the entry tier (the older chip and later, with its memory floor) and, apart
+    from it, the smaller M5 that is installed by hand: the floor is not one for every chip.
+    """
     install = (ROOT / "install.sh").read_text(encoding="utf-8")
     limits = dict(
-        re.findall(r"^(MAC_(?:FULL_SPEED_CHIP|MIN_CHIP|SLOWER_MIN_GB))=(\d+)", install, re.M)
+        re.findall(
+            r"^(MAC_(?:FULL_SPEED_CHIP|MIN_CHIP|SLOWER_MIN_GB|BY_HAND_MIN_GB|TIGHT_GB))=(\d+)",
+            install,
+            re.M,
+        )
     )
-    wanted = (
-        f"M{limits['MAC_MIN_CHIP']}",
-        f"{limits['MAC_SLOWER_MIN_GB']} GB",
-        f"M{limits['MAC_FULL_SPEED_CHIP']}",
-    )
+    assert limits["MAC_TIGHT_GB"] == limits["MAC_SLOWER_MIN_GB"]
+    oldest = f"M{limits['MAC_MIN_CHIP']}"
+    full_speed = f"M{limits['MAC_FULL_SPEED_CHIP']}"
+    entry = f"{limits['MAC_SLOWER_MIN_GB']} GB"
+    by_hand = f"{limits['MAC_BY_HAND_MIN_GB']} GB"
     texts = {}
     for folder, key in (("platforms", "platforms.type1"), ("faq", "faq.a1")):
         for path in sorted((WEBSITE / "i18n" / "next" / folder).glob("*.json")):
             texts[f"{folder}/{path.name}"] = json.loads(path.read_text(encoding="utf-8"))[key]
     assert len(texts) == 40
-    for page, mark in (
-        ("docs/index.md", "Apple silicon Macs ("),
-        ("docs/get-started/installation.md", "Apple silicon Macs ("),
-    ):
-        text = " ".join((ROOT / page).read_text(encoding="utf-8").split())
-        texts[page] = text[text.index(mark) :].split(")")[0]
+    for page in ("docs/index.md", "docs/get-started/installation.md", "README.md"):
+        texts[page] = " ".join((ROOT / page).read_text(encoding="utf-8").split())
 
     for name, text in texts.items():
-        assert all(word in text for word in wanted), (name, text)
+        found = [part for part in re.findall(r"[(（]([^()（）]*)[)）]", text) if oldest in part]
+        assert found, name
+        for part in found:
+            clauses = re.split(r"[;؛；、]", part)
+            tier = [clause for clause in clauses if entry in clause]
+            manual = [clause for clause in clauses if by_hand in clause]
+            assert len(tier) == 1 and oldest in tier[0], (name, part)
+            assert len(manual) == 1 and full_speed in manual[0], (name, part)
+            assert oldest not in manual[0] and entry not in manual[0], (name, part)
+            assert any(full_speed in clause for clause in clauses if clause not in manual), (name, part)
+
+
+def test_the_installer_guides_give_the_macs_and_memory_the_installer_takes() -> None:
+    """The developer guide asked for an M5 and the install page for an M5 Max or Pro (#3361)."""
+    guide = (ROOT / "docs/dev/install-modes.md").read_text(encoding="utf-8")
+    guide = guide[guide.index("## The Mac node") :].split("\n## ")[0]
+    assert "an Apple M3 or later chip (an M1 or M2 is refused" in guide
+    assert "M3 and M4 need at least 48 GB" in guide
+    assert "from 32 GB to below 48 GB" in guide
+    assert "an Apple M5 or later (" not in guide and "less refused" not in guide
+    page = (ROOT / "docs/get-started/installation.md").read_text(encoding="utf-8")
+    node = next(line for line in page.splitlines() if line.startswith("- **Apple silicon Mac node**"))
+    assert "**Apple M3 or later** chip" in node and "**48 GB or more" in node
+    assert "M5 Max or M5 Pro** chip" not in node
 
 
 def test_the_desktop_caption_stages_hunks_and_files_as_the_review_pane_does() -> None:
