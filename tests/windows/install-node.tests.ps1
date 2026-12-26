@@ -296,24 +296,28 @@ function Test-NodeProcesses {
                 function Get-Item {
                     param([switch]$Force, [string]$LiteralPath, $ErrorAction)
                     if ($LiteralPath -in $Mounts) {
-                        return [pscustomobject]@{ Attributes = [IO.FileAttributes]::ReparsePoint; Target = $Target }
+                        return [pscustomobject]@{ Attributes = [IO.FileAttributes]::ReparsePoint; Target = $MountTarget }
                     }
                     Microsoft.PowerShell.Management\Get-Item @PSBoundParameters
                 }
                 function Get-CimInstance { param($ClassName, $ErrorAction) & $VolumeList }
                 function Remove-NodeRollback { $W.Events.Add("rollback"); throw "unexpected rollback" }
-                $Target = $Device.Substring(4)
-                $VolumeList = { [pscustomobject]@{ DeviceID = $Device.ToUpperInvariant(); DriveLetter = $Paths.Root } }
+                $DriveStandIn = $Paths.Root
+                $MountTarget = $Device.Substring(4)
+                $VolumeRow = [pscustomobject]@{ DeviceID = $Device.ToUpperInvariant(); DriveLetter = $DriveStandIn }
+                $VolumeList = { $VolumeRow }
                 Check "both mount folders resolve to the installed image" (Get-NodeRealPath $Image) (Get-NodeRealPath $Exe)
                 Reset @((New-Row 30 1 $Image 130 $Him "other")) $Record
                 Throws "uninstall sees the other account through the second mount" { Uninstall-RagonNode $MountPaths @{} $Hooks "" $true } 'process 30 .*run by other.*Nothing was removed'
                 foreach ($Case in @(
                     @("no drive letter", { [pscustomobject]@{ DeviceID = $Device; DriveLetter = $null } }, $Device),
                     @("no volume row", { }, $Device),
+                    @("a different volume row", { [pscustomobject]@{ DeviceID = "$Device-extra"; DriveLetter = $DriveStandIn } }, $Device),
+                    @("ambiguous volume rows", { @($VolumeRow, $VolumeRow) }, $Device),
                     @("an unreadable volume list", { throw "no list" }, $Device),
                     @("no reparse target", { }, $null)
                 )) {
-                    $VolumeList = $Case[1]; $Target = $Case[2]
+                    $VolumeList = $Case[1]; $MountTarget = $Case[2]
                     foreach ($EntryPaths in $Paths, $MountPaths) {
                         Reset @((New-Row 30 1 $Image 130 $Him "other")) $Record
                         Throws "uninstall refuses $($Case[0]) under $($EntryPaths.Root)" { Uninstall-RagonNode $EntryPaths @{} $Hooks "" $true } 'the real place of .*cannot be read.*Nothing was removed'
