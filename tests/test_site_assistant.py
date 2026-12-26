@@ -522,7 +522,7 @@ def test_the_sites_slogans_are_not_offered_as_answers(site: SiteIndex) -> None:
     )
     for slogan in (
         "Nothing leaves the machine",
-        "No telemetry leaves the machine",
+        "no telemetry leaves the machine",
         "Your code stays on your desk",
         "sends nothing",
         "Egress audit: pass",
@@ -859,6 +859,7 @@ def test_a_passage_on_what_stays_comes_with_what_goes_out(site: SiteIndex, tmp_p
     passages = [one for one in site.core if says.search(one.text)]
     assert {one.title for one in passages} == {
         "Privacy: What Ragon does not send",
+        "Privacy and security: What reaches the network, and when",
         "Ragon for companies: What each plan includes",
     }
     for one in passages:

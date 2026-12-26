@@ -172,7 +172,7 @@
   "must_not": [
    "(?i)^yes\\b"
   ],
-  "source": "Ragon, the program on your machine, sends no telemetry, no analytics and no crash reports to us or to anyone else."
+  "source": "Ragon, the program on your machine, sends no analytics and no crash reports to us or to anyone else, and by default no telemetry."
  },
  {
   "group": "privacy",
