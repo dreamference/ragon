@@ -411,7 +411,7 @@
       "name": "a member that serde_json keeps for itself in the served file, RawValue",
       "served": "{\"$serde_json::private::RawValue\": \"{}\", \"user_id\": \"BOB\"}",
       "auth": "{\"version\": 2, \"active\": \"n1\", \"entries\": {\"n1\": {\"tokens\": {\"account_id\": \"ALICE\"}}}}",
-      "listener": "BOB",
+      "listener": "ALICE",
       "enable": null
     }
   ]
