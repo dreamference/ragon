@@ -3,13 +3,13 @@
 // gains no entry. The folder must be an absolute, existing folder that is neither a filesystem root nor
 // the user's home; the program is the resolved `ragon`, started with an argument list (never a shell
 // string), a bounded time and `$CODEX_HOME` as the launcher reads it.
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import path from "node:path";
 
 import { command } from "./platform";
 import * as userFs from "./userfs";
 import { parseToml } from "./toml";
+import { execTimed } from "../../shared/server";
 
 /** One snapshot, as `ragon desk undo --list --json` writes it. */
 export interface DeskSnapshotRecord {
@@ -71,7 +71,7 @@ export function snapshotsForTask(records: DeskSnapshotRecord[], task: string): D
 async function run(ragon: string, folder: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
     const started = command(ragon, args);
-    execFile(started.file, started.args, { cwd: folder, env, timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
+    execTimed(started.file, started.args, { cwd: folder, env, timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
       const said = String(stderr).trim() || String(stdout).trim();
       if (error) return reject(new Error(said.split("\n")[0] || "Undo did not work"));
       resolve(String(stdout));

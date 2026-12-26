@@ -12,6 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as userFs from "./userfs";
 import { CADENCES, type Cadence, cadenceArgs } from "./cadence";
+import { execTimed } from "../../shared/server";
 
 export interface NightTask {
   id: string;
@@ -88,7 +89,7 @@ export function readReport(nightDir: string, name: unknown): string {
 function run(ragon: string, args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const started = command(ragon, args);
-    execFile(started.file, started.args, { cwd, timeout: 30_000, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
+    execTimed(started.file, started.args, { cwd, timeout: 30_000, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
       const output = String(stdout || stderr).trim();
       if (error && !output) reject(new Error(error.message));
       else if (error) reject(new Error(output));
@@ -100,7 +101,7 @@ function run(ragon: string, args: string[], cwd: string): Promise<string> {
 function runStdout(program: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
     const started = command(program, args);
-    execFile(started.file, started.args, { cwd, env, timeout: 30_000, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
+    execTimed(started.file, started.args, { cwd, env, timeout: 30_000, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
       const out = String(stdout ?? "").trim();
       const err = String(stderr ?? "").trim();
       if (error) reject(new Error(err || out || error.message));
