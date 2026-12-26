@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  accountView, checkForm, dismissible, ENGLISH, isGate, refusalText, say, validUsername,
+  accountKey, accountView, checkForm, dismissible, ENGLISH, isGate, refusalText, say, validUsername,
   type AccountState, type AccountView, type SignInAnswer,
 } from "./account";
 import { AccountChip, AccountGate, COMPANY_IDLE, endsThisLogin, pressCompany, pressSend, pressTrust, ReplacedDialog, wrapFocus, type FormStatus, type Submit } from "./AccountGate";
@@ -393,5 +393,20 @@ describe("company-account sign-in", () => {
     expect(html).toContain("ABCD-EFGH");
     expect(html).toContain("Annuler");
     expect(html).not.toContain("Se connecter avec le compte d'entreprise");
+  });
+});
+
+describe("accountKey (#3795)", () => {
+  const known = { reachable: true, accounts: true, signedIn: true, user: "ann", apiKey: false, primary: "node-1" };
+
+  it("tells accounts, nodes and a window without an account apart", () => {
+    const keys = [known, { ...known, user: "bob" }, { ...known, primary: "node-2" }, { ...known, accounts: false }, { ...known, signedIn: false, apiKey: true }, { ...known, signedIn: false }].map(accountKey);
+    expect(new Set(keys).size).toBe(6);
+    expect(keys[5]).toBe("");
+    expect(keys).not.toContain(null);
+  });
+
+  it("does not guess from a node that does not answer, was replaced, or names nobody", () => {
+    expect([null, { ...known, reachable: false }, { ...known, replaced: { name: "node-1", certificate: "x" } }, { ...known, user: null }].map(accountKey)).toEqual([null, null, null, null]);
   });
 });

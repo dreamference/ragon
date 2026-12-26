@@ -59,6 +59,20 @@ export function accountView(state: AccountState | null): AccountView {
   return { kind: "none" };
 }
 
+/** Where the browser's pages keep the signed-in account's token (admin/transport.ts); every one of them hears when it changes. */
+export const ACCOUNT_TOKEN_KEY = "ragon.account.token";
+
+/**
+ * Which account a window's messages belong to (drafts.ts `Keeping`): "" when nobody is signed in, null when that cannot be told.
+ * The node and the name are all the window is told; a node that does not answer proves neither.
+ */
+export function accountKey(state: Pick<AccountState, "reachable" | "accounts" | "signedIn" | "user" | "apiKey"> & Partial<Pick<AccountState, "node" | "primary" | "replaced">> | null): string | null {
+  if (!state?.reachable || state.replaced) return null;
+  if (!state.accounts) return "no accounts";
+  if (state.signedIn) return state.user ? JSON.stringify([state.primary ?? state.node ?? null, state.user]) : null;
+  return state.apiKey ? "an API key" : "";
+}
+
 /** Whether the face is a dialog over the window (the signed-in face is a chip in the header). */
 export const isGate = (view: AccountView) => view.kind !== "none" && view.kind !== "signedIn";
 

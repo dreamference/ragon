@@ -22,7 +22,7 @@ import { advisorLine } from "./advisor";
 import { PromptHistory, browserMentioned, browserState, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, hasEffortLevels, isLongPaste, isServed, keyAnswer, mentionPath, modelFallbackLine, parseShell, parseSlash, pasteLabel, rememberModel, servedModels, turnErrorText, turnModel, userTexts, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
 import { changeDiff, revertQuestion, underDirectory } from "./diff";
-import { draftKeyOf, unsentKeyOf, withDraft } from "./drafts";
+import { Keeping, draftKeyOf, unsentKeyOf, withDraft } from "./drafts";
 import { DeskApprovalCard, DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
 import { deskViewField, folderViewMode, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
@@ -143,7 +143,7 @@ import { BrowserFirstRunCard } from "./BrowserFirstRunCard";
 import { decodeFirstRun, firstRunPath, firstRunToShow, parseBrowserComposer, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { InstallQuestionPage } from "./InstallQuestionPage";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
-import { accountView, chipText, isGate, nodeName, type AccountState, type AdminState } from "./account";
+import { ACCOUNT_TOKEN_KEY, accountKey, accountView, chipText, isGate, nodeName, type AccountState, type AdminState } from "./account";
 import { AccountGate, ReplacedDialog } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
@@ -244,6 +244,8 @@ interface PendingFile {
  */
 interface Unsent {
   id: number;
+  /** Whose it is (drafts.ts `Keeping`). */
+  tenure: number;
   view: View;
   place: NextChat;
   /** Local, Worktree or Cloud there; null for a question, and when the window's own mode could not be read. */
@@ -274,6 +276,11 @@ const NO_FILES: PendingFile[] = [];
 const PROJECT_GONE = "The project chosen for this chat is not there any more. Choose a folder or a project for this chat first.";
 /** What to do with a message whose own place is missing. */
 const USE_HERE = "Your message is kept under \"Not sent\": choose a folder or a project, then Use here.";
+/** A message whose account cannot be told is not taken up again (drafts.ts `Keeping`). */
+const ACCOUNT_UNKNOWN = "It is not known right now which account is signed in. Your message is kept: try again in a moment.";
+const ACCOUNT_CHANGED = "The account of this window is another one now. Messages that were not sent were thrown away.";
+const ACCOUNT_LEFT = "You were signed out before this message was sent. It is kept until you sign in again.";
+const INCOGNITO_LEFT = "The incognito question was left before its message was sent: the message was thrown away with it.";
 const forgetPreviews = (files: PendingFile[]) => files.forEach((item) => item.preview && URL.revokeObjectURL(item.preview));
 
 const IMAGE_TYPES = /^image\/(png|jpe?g|gif|webp)$/i;
@@ -355,33 +362,46 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const adminSearch = useSyncExternalStore(watchAdminRoute, adminLocation, () => "");
   const adminOpen = readAdminRoute(adminSearch) !== null;
   const accountRead = useRef(0);
+  /** Whose the words and files are that this window keeps, and what a change of that does (`accountIs`). */
+  const keeping = useMemo(() => new Keeping(), []);
+  const [tenure, setTenure] = useState(keeping.now);
+  const accountIsRef = useRef<(key: string | null) => void>(() => {});
   const readAccount = useCallback(async (refresh = false) => {
     const seq = ++accountRead.current;
     try {
       if (bridge.account.available()) {
         const next = await bridge.account.state();
         if (seq !== accountRead.current) return;
+        accountIsRef.current(accountKey(next));
         setAccount(next);
         if (!refresh) setAccountPutAway(false);
       } else {
         const next = await webSession();
         if (seq !== accountRead.current) return;
+        accountIsRef.current(next === "refused" ? "" : accountKey(next));
         setWebAccount(next);
       }
       setAccountResolved(true);
     } catch {
-      if (seq === accountRead.current) { setAccount(null); setWebAccount(null); }
+      if (seq === accountRead.current) { accountIsRef.current(null); setAccount(null); setWebAccount(null); }
     }
   }, []);
-  const readAccountRef = useRef(readAccount);
-  readAccountRef.current = readAccount;
+  /** Reads the account after a sign-in or a sign-out, here or anywhere else: what is on its way waits for the answer. */
+  const accountChanged = useCallback((refresh = false) => {
+    keeping.changing();
+    return readAccount(refresh);
+  }, [keeping, readAccount]);
+  const accountChangedRef = useRef(accountChanged);
+  accountChangedRef.current = accountChanged;
   useEffect(() => {
     void readAccount();
     const refresh = () => { void readAccount(true); };
+    // The browser's other pages keep the signed-in account in one place (admin/transport.ts).
+    const stored = (event: StorageEvent) => { void (HOST === "web" && event.key === ACCOUNT_TOKEN_KEY ? accountChanged(true) : readAccount(true)); };
     const timer = window.setInterval(refresh, 30_000);
-    window.addEventListener("storage", refresh);
-    return () => { ++accountRead.current; window.clearInterval(timer); window.removeEventListener("storage", refresh); };
-  }, [readAccount]);
+    window.addEventListener("storage", stored);
+    return () => { ++accountRead.current; window.clearInterval(timer); window.removeEventListener("storage", stored); };
+  }, [accountChanged, readAccount]);
   const webSignInRequired = HOST === "web" && webAccount === "refused";
   const adminSession = HOST === "web" ? (webAccount === "refused" ? null : webAccount) : account;
   const allowed = !POPOUT && canAdmin(adminSession);
@@ -479,7 +499,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [activeCloudTask, applyCloudTask] = useState<bridge.CloudTaskSnapshot | null>(null);
   // It is in the composer or in the list, never in both and never in neither: whatever else is put in front, it is listed again.
   const openedMessage = opened && !state.selected && !(view === "work" && activeCloudTask) && opened.turn === windowNext.turn
-    ? unsent.find((message) => message.id === opened.id && message.view === view && missingFor(message) === null) ?? null : null;
+    ? unsent.find((message) => message.id === opened.id && keeping.whose(message.tenure) === "here" && message.view === view && missingFor(message) === null) ?? null : null;
   const left = opened !== null && openedMessage === null;
   // And it stays there: it does not come back by itself, over what is written by then.
   useEffect(() => { if (left) setOpened(null); }, [left]);
@@ -489,16 +509,20 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   useEffect(() => {
     if (next.folder) dispatch({ type: "dropNotice", message: NAME_THE_FOLDER });
   }, [next.folder]);
-  const draftKey = openedMessage ? unsentKeyOf(openedMessage.id) : draftKeyOf(view, state.selected);
+  /** The draft of the chat `threadId`, or of a new one in `where`: the present account's, unless a message brings its own. */
+  const keyOf = (where: View, threadId: string | null, of = keeping.now) => draftKeyOf(where, threadId, of);
+  const draftKey = openedMessage ? unsentKeyOf(openedMessage.id, openedMessage.tenure) : keyOf(view, state.selected, tenure);
   const draft = drafts[draftKey] ?? "";
   const draftKeyRef = useRef(draftKey);
   draftKeyRef.current = draftKey;
   /** The same without waiting for a render, as `attachedRef` below. */
   const draftsRef = useRef(drafts);
   const setDraftFor = useCallback((key: string, value: string | ((current: string) => string)) => {
+    // An answer that comes late writes for whoever asked: nobody else, and no question that is deleted.
+    if (keeping.whoseKey(key) === "gone") return;
     draftsRef.current = withDraft(draftsRef.current, key, value);
     setDrafts(draftsRef.current);
-  }, []);
+  }, [keeping]);
   const setDraft = useCallback((value: string | ((current: string) => string)) => setDraftFor(draftKeyRef.current, value), [setDraftFor]);
   const [search, setSearch] = useState("");
   const [found, setFound] = useState<{ thread: Thread; snippet: string }[] | null>(null);
@@ -509,9 +533,23 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const attachedRef = useRef(attachedTo);
   const pending = attachedTo[draftKey] ?? NO_FILES;
   const setFilesFor = useCallback((key: string, change: (list: PendingFile[]) => PendingFile[]) => {
+    if (keeping.whoseKey(key) === "gone") return;
     attachedRef.current = { ...attachedRef.current, [key]: change(attachedRef.current[key] ?? NO_FILES) };
     showAttached(attachedRef.current);
-  }, []);
+  }, [keeping]);
+  /** Throws away every draft and file that belongs to nobody any more; says whether there was one. */
+  const dropGone = useCallback((): boolean => {
+    const goes = (key: string) => keeping.whoseKey(key) === "gone";
+    const files = Object.keys(attachedRef.current).filter((key) => goes(key) && attachedRef.current[key].length);
+    const written = Object.keys(draftsRef.current).filter((key) => goes(key) && draftsRef.current[key].trim());
+    files.forEach((key) => forgetPreviews(attachedRef.current[key]));
+    attachedRef.current = Object.fromEntries(Object.entries(attachedRef.current).filter(([key]) => !goes(key)));
+    draftsRef.current = Object.fromEntries(Object.entries(draftsRef.current).filter(([key]) => !goes(key)));
+    showAttached(attachedRef.current);
+    setDrafts(draftsRef.current);
+    setUnsent((list) => list.filter((message) => keeping.whose(message.tenure) !== "gone"));
+    return files.length + written.length > 0;
+  }, [keeping]);
   const [sending, setSending] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [narrow, setNarrow] = useState<boolean>(() =>
@@ -799,7 +837,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     listeners.current.add(listener);
     return () => listeners.current.delete(listener);
   }, []);
-  const promptHistory = useMemo(() => new PromptHistory(), []);
+  // Of the present account only (drafts.ts `Keeping`).
+  const promptHistory = useMemo(() => new PromptHistory(), [tenure]); // eslint-disable-line react-hooks/exhaustive-deps
+  const promptHistoryRef = useRef(promptHistory);
+  promptHistoryRef.current = promptHistory;
+  /** Keeps a message that was sent for the arrow keys, which bring it back in every chat: none of an incognito question. */
+  const recallLater = (words: string, of: number, asked: Thread | null = null) => {
+    if (keeping.whose(of) === "here" && !asked?.ephemeral) promptHistoryRef.current.push(words);
+  };
   const fileInput = useRef<HTMLInputElement>(null);
   // Dictation (specs/DREAMFERENCE_RAGON_ASK.md §7): only where the page may record at all.
   const recorder = useRef<MediaRecorder | null>(null);
@@ -1030,7 +1075,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (notification.method === "thread/started") loader.markLoaded(notification.params.thread.id);
       if (notification.method === "thread/queue/changed") refreshQueue(notification.params.threadId);
       if (notification.method === "project/changed") void loadProjectsRef.current();
-      if (notification.method === "account/updated") void readAccountRef.current();
+      if (notification.method === "account/updated") void accountChangedRef.current();
       if (notification.method === "account/login/completed") setCompanyEnded((last) => ({ seq: (last?.seq ?? 0) + 1, success: notification.params.success === true, loginId: typeof notification.params.loginId === "string" ? notification.params.loginId : null }));
       if (notification.method === "serverRequest/resolved") setApprovalRequested(false);
       // A turn that ends while its thread is not in front leaves the thread unread.
@@ -1087,7 +1132,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         loader.reset();
         dispatch({ type: "server", status: "exited" });
         // A replaced primary ends the server: the question then stands over the screen that says so.
-        void readAccountRef.current(true);
+        void readAccount(true);
       },
     }).then((unlisten) => {
       stop = unlisten;
@@ -1286,10 +1331,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const before = incognitoRef.current;
     incognitoRef.current = incognitoShown ? { id: incognitoShown.id, cwd: incognitoShown.cwd } : null;
     if (!before || before.id === incognitoShown?.id) return;
+    keeping.leave(before.id);
+    dropGone();
     const active = stateRef.current.threads[before.id]?.activeTurnId;
     void (async () => {
       if (active) await client.interruptTurn(before.id, active).catch(() => {});
       await client.request("thread/unsubscribe", { threadId: before.id }).catch(() => {});
+      // Out of the window's state too: Back does not show it again.
+      dispatch({ type: "archived", threadId: before.id });
       await bridge.incognito.forget(before.id);
       setTabs((list) => list.filter((tab) => !(tab.kind === "file" && within(tab.path, before.cwd))));
     })().catch((error: unknown) => notice(`The incognito question could not be deleted: ${error instanceof Error ? error.message : String(error)}`));
@@ -1599,9 +1648,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }
       const choice = await settledChoice(cwd);
       if (message) message.choice = choice;
-      if (choice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd, choice, front, browserUse);
+      if (choice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd, choice, front, browserUse, message);
       const chatRepoFields = HOST === "web" && isChatRepoCwd(cwd) ? { prompt: CHAT_WORK_PROMPT } : {};
       const reviewFields = await commandReviewFields();
+      if (message) await stillTheirs(message.tenure);
       const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
       if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
       if (showOpened(started.thread, front)) setDrawer(false);
@@ -1626,8 +1676,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   /** A new thread in a new managed worktree (§2.6): created, bound to the thread, its setup run, the oldest cleaned up. */
-  const startInWorktree = async (cwd: string, choice: NewThreadChoice, front: Front, browserUse = false): Promise<Thread> => {
+  const startInWorktree = async (cwd: string, choice: NewThreadChoice, front: Front, browserUse = false, message: Composed | null = null): Promise<Thread> => {
     const reviewFields = await commandReviewFields();
+    if (message) await stillTheirs(message.tenure);
     const created = await bridge.worktrees.create(cwd, choice.base, choice.withChanges && !choice.base, wtSettingsRef.current.root);
     const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
     if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
@@ -1710,8 +1761,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const waits = sameSince(front);
     try {
       const thread = await startAsk(false, front, windowNext.project);
+      await stillTheirs(asked.tenure, thread);
       await sendMessage(client, { threadId: thread.id, activeTurnId: null, input: turnInput(prompt, []), followUp: prefs.followUp, effort, model: modelFor(thread), collaborationMode: planFor(thread.id) });
-      promptHistory.push(prompt);
+      recallLater(prompt, asked.tenure);
     } catch (error) {
       select(front, null);
       notSent(asked, waits);
@@ -1923,9 +1975,28 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const putBack = (files: PendingFile[], key: string) => {
     if (files.length) setFilesFor(key, (list) => [...files, ...list]);
   };
+  /** Asked before each request that carries a message, after whatever was waited for: it goes out for its own account and into a question that is still there, or not at all. */
+  const stillTheirs = async (of: number, to: Thread | null = null): Promise<void> => {
+    await keeping.settled();
+    const whose = keeping.whose(of, to?.id);
+    if (whose !== "here") throw new Error(whose === "away" ? ACCOUNT_LEFT : goneWith(of));
+  };
+  /** Why a message belongs to nobody any more. */
+  const goneWith = (of: number) => (keeping.whose(of) === "gone" ? ACCOUNT_CHANGED : INCOGNITO_LEFT);
+  /** A message that was not sent though its chat is there: it waits in that chat's composer, in front or not. One that is nobody's any more is thrown away, and said to be. */
+  const returned = (where: View, to: Thread, { tenure: of, words, files }: Composed, error: unknown) => {
+    const own = keyOf(where, to.id, of);
+    if (keeping.whoseKey(own) === "gone") {
+      forgetPreviews(files);
+      return notice(goneWith(of));
+    }
+    giveBack(own, words);
+    putBack(files, own);
+    notice(error);
+  };
   /** A message as it is at Send, with the place it is meant for. */
   const asComposed = (where: View, words: string, files: PendingFile[] = NO_FILES, incognito = false): Composed => ({
-    id: nextPendingId++, view: where, words, files, incognito, gone: null, again: openedMessage !== null,
+    id: nextPendingId++, tenure: keeping.now, view: where, words, files, incognito, gone: null, again: openedMessage !== null,
     place: openedMessage?.place ?? destination.current, projectName: startingProject?.name ?? null,
     choice: where === "work" ? openedMessage?.choice ?? (modeIsKnown() ? newChoice : null) : null,
   });
@@ -1938,14 +2009,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
   /** Lists a message with its own draft, and with nothing of it left anywhere else. */
   const listUnsent = ({ words, files, again: _again, ...message }: Composed) => {
-    const key = unsentKeyOf(message.id);
+    const key = unsentKeyOf(message.id, message.tenure);
     setDraftFor(key, words);
     setFilesFor(key, () => files);
     setUnsent((list) => [...list, message]);
   };
   /** The new chat's draft in `where`, when it holds anything: taken out of the composer. */
   const takeWaiting = (where: View): { words: string; files: PendingFile[] } | null => {
-    const key = draftKeyOf(where, null);
+    const key = keyOf(where, null);
     const words = draftsRef.current[key] ?? "";
     const files = takeFiles(key);
     setDraftFor(key, "");
@@ -1957,7 +2028,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
    * from that draft (`again`) leaves it alone, and is listed when there is any.
    */
   const notSent = (message: Composed, waits: () => boolean) => {
-    const key = draftKeyOf(message.view, null);
+    const whose = keeping.whose(message.tenure);
+    if (whose === "gone") {
+      forgetPreviews(message.files);
+      return notice(ACCOUNT_CHANGED);
+    }
+    if (whose === "away") return listUnsent(message);
+    const key = keyOf(message.view, null);
     const inUse = Boolean(draftsRef.current[key]?.trim() || attachedRef.current[key]?.length);
     if (message.gone || !waits() || (inUse && message.again)) return listUnsent(message);
     const since = takeWaiting(message.view);
@@ -1973,7 +2050,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const project = projectNamed(windowNext.project);
       const folder = (project ? primaryFolder(project) : null) ?? windowNext.folder;
       listUnsent({
-        id: nextPendingId++, view: message.view, ...waiting, place: destination.current, projectName: project?.name ?? null, gone: null, again: false,
+        id: nextPendingId++, tenure: keeping.now, view: message.view, ...waiting, place: destination.current, projectName: project?.name ?? null, gone: null, again: false,
         choice: message.view === "work" && modeIsKnown() ? modeAt(windowNext, folder, permanentWorktrees, windowChoice) : null,
         incognito: message.view === "ask" && incognitoNext,
       });
@@ -1985,12 +2062,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
   /** "Put back": into the composer, for the message's own place. One whose place is missing stays listed. */
   const takeUp = (message: Unsent) => {
+    if (!keeping.sure) return notice(ACCOUNT_UNKNOWN);
     const missing = missingFor(message) ?? (message.view === "work" && message.choice === null && modeKnown.current.picked ? "Whether this message was for Local or a worktree was not known yet." : null);
     if (missing) return notice(`${missing} ${USE_HERE}`);
     openUnsent({ ...message, gone: null });
   };
   /** "Use here": the only way to another place, the one the new chat's composer is for now. An incognito question stays one. */
   const useHere = (message: Unsent) => {
+    if (!keeping.sure) return notice(ACCOUNT_UNKNOWN);
     const held = heldBecause() ?? (view === "work" && !newCwd ? NAME_THE_FOLDER : null);
     if (held) return notice(held);
     openUnsent({
@@ -1999,13 +2078,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     });
   };
   const dropUnsent = (message: Unsent) => {
-    const key = unsentKeyOf(message.id);
+    const key = unsentKeyOf(message.id, message.tenure);
     forgetPreviews(takeFiles(key));
     setDraftFor(key, "");
     setUnsent((list) => list.filter((entry) => entry.id !== message.id));
   };
   /** What the list shows: not the one in the composer, and none whose words and files were sent or taken out. */
-  const listedUnsent = unsent.filter((message) => message.id !== openedMessage?.id && (drafts[unsentKeyOf(message.id)]?.trim() || attachedTo[unsentKeyOf(message.id)]?.length));
+  const listedUnsent = unsent.filter((message) => message.id !== openedMessage?.id && keeping.whose(message.tenure) === "here"
+    && (drafts[unsentKeyOf(message.id, message.tenure)]?.trim() || attachedTo[unsentKeyOf(message.id, message.tenure)]?.length));
 
   const sendWork = async (message: string, mode: "default" | "steer" | "queue") => {
     if (startingInCloud && newChoice.cloudEnvironment) {
@@ -2023,6 +2103,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       setDraftFor(from, "");
       setOpened(null);
       try {
+        await stillTheirs(composed.tenure);
         const created = await bridge.cloud.create({
           environmentId: env.id,
           environmentLabel: env.label,
@@ -2030,7 +2111,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           prompt: promptText,
         });
         showCloudTask(front, created);
-        promptHistory.push(message);
+        recallLater(message, composed.tenure);
       } catch (error) {
         notSent(composed, waits);
         notice(error);
@@ -2060,18 +2141,20 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!target) return notSent(composed, waits);
     const shown = selected?.thread.id === target.id ? selected : null;
     try {
+      await stillTheirs(composed.tenure, target);
       // A pasted image has no path of its own: the main process writes it under $CODEX_HOME first (B13).
       const images = await Promise.all(files.filter((item) => item.kind === "image").map(async (item) => item.path ?? (await bridge.workAttach(item.file, "image", item.name))));
       // Long pastes go into the message itself: Work writes nothing into a project for them.
       const sent = files.length ? messageForSend(message) : message;
       const typed = [...composeInput(sent, rootSkills, images), ...pluginMentions(sent, plugins)];
-      if (typed.length === 0) return putBack(files, draftKeyOf("work", target.id));
+      if (typed.length === 0) return putBack(files, keyOf("work", target.id, composed.tenure));
       const { input, stamp } = shown?.activeTurnId ? { input: typed, stamp: null } : await withProjectContext(target, typed, starting);
       const cwd = turnCwd(prefsRef.current.worktreeThreads[target.id]);
       if (starting && target.cwd && !cwd) {
         const folder = await client.request("fs/readDirectory", { path: target.cwd }).catch(() => null);
         if (folder) setDeskStart({ id: target.id, cwd: target.cwd, entries: folder.entries });
       }
+      await stillTheirs(composed.tenure, target);
       await sendMessage(client, {
         threadId: target.id,
         activeTurnId: shown?.activeTurnId ?? null,
@@ -2084,14 +2167,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         collaborationMode: planFor(target.id),
       });
       contextSent(target.id, stamp);
-      promptHistory.push(message);
+      recallLater(message, composed.tenure);
       forgetPreviews(files);
     } catch (error) {
-      // Its chat is there by now, in front or left for another place: the message waits in that chat's composer.
-      const own = draftKeyOf("work", target.id);
-      giveBack(own, message);
-      putBack(files, own);
-      notice(error);
+      returned("work", target, composed, error);
     }
   };
 
@@ -2110,6 +2189,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const starting = !selected;
       thread ??= await startAsk(incognito, front);
       const { id } = thread;
+      await stillTheirs(composed.tenure, thread);
       // Attachments go into the thread's own folder, which exists once the thread does.
       const attached: Attached[] = await Promise.all(
         files.map(async (item) => ({ kind: item.kind, name: item.name, path: (await bridge.upload(id, item.file, item.kind, item.name)).path })),
@@ -2117,17 +2197,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const active = selected?.thread.id === thread.id ? selected.activeTurnId : null;
       const typed = [...turnInput(message, attached), ...pluginMentions(message, plugins)];
       const { input, stamp } = active ? { input: typed, stamp: null } : await withProjectContext(thread, typed, starting);
+      await stillTheirs(composed.tenure, thread);
       await sendMessage(client, { threadId: thread.id, activeTurnId: active, input, followUp: mode === "default" ? prefs.followUp : mode, effort, model: modelFor(thread), collaborationMode: planFor(thread.id) });
       contextSent(thread.id, stamp);
-      promptHistory.push(message);
+      recallLater(message, composed.tenure, thread);
       forgetPreviews(files);
     } catch (error) {
-      // In the question's own composer, unless it did not open, or was an incognito one that is deleted by now.
-      if (thread && !(thread.ephemeral && !front.holds())) {
-        const own = draftKeyOf("ask", thread.id);
-        giveBack(own, message);
-        putBack(files, own);
-      } else notSent(composed, waits);
+      if (thread) return returned("ask", thread, composed, error);
+      notSent(composed, waits);
       notice(error);
     } finally {
       setSending(false);
@@ -2148,11 +2225,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const target = selected?.thread ?? (await started);
     if (!target) return notSent(composed, waits);
     try {
+      await stillTheirs(composed.tenure, target);
       await client.request("thread/shellCommand", { threadId: target.id, command });
-      promptHistory.push(`!${command}`);
+      recallLater(composed.words, composed.tenure);
     } catch (error) {
-      giveBack(draftKeyOf("work", target.id), `!${command}`);
-      notice(error);
+      returned("work", target, composed, error);
     }
   };
 
@@ -2172,6 +2249,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const cwd = turnCwd(prefsRef.current.worktreeThreads[target.id]);
     const present = await client.request("fs/readFile", { path: agentsPath(cwd ?? target.cwd) }).then(() => true, () => false);
     try {
+      await stillTheirs(composed.tenure, target);
       await sendMessage(client, {
         threadId: target.id,
         activeTurnId: selected?.thread.id === target.id ? selected.activeTurnId : null,
@@ -2183,16 +2261,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         cwd,
         collaborationMode: planFor(target.id),
       });
-      promptHistory.push(typed);
+      recallLater(typed, composed.tenure);
     } catch (error) {
-      giveBack(draftKeyOf("work", target.id), typed);
-      notice(error);
+      returned("work", target, composed, error);
     }
   };
 
   /** Why nothing may be sent from what is on screen yet, or null: the new chat's place is not known (#3795, #3874). It is asked of
    * the state itself and of what is on screen, so an answer that came a moment ago does not let a message go to the place before it. */
   const heldBecause = () => {
+    if (openedMessage && !keeping.sure) return ACCOUNT_UNKNOWN;
     // An opened message is only in the composer while its own place is there.
     if (selected || openedMessage) return null;
     const held = view === "work" ? destination.current.held ?? next.held : null;
@@ -2748,6 +2826,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     await client.request("thread/unsubscribe", { threadId: open.id }).catch(() => {});
     dispatch({ type: "archived", threadId: open.id });
   };
+  /** The account was read. When it is another one, or none, nothing of the one before is in front any more; for another account it is thrown away. */
+  accountIsRef.current = (key) => {
+    const before = keeping.now;
+    keeping.read(key);
+    if (keeping.now === before) return;
+    setTenure(keeping.now);
+    if (dropGone()) notice(ACCOUNT_CHANGED);
+    // What no chat keeps ends here: an incognito question is deleted as when it is left, and so is the side chat.
+    if (incognitoRef.current) select(destination.asks(), null);
+    void closeSide();
+  };
   useEffect(() => {
     if (sideRef.current && sideRef.current.parent.id !== state.selected) void closeSide();
   }, [state.selected]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -2795,12 +2884,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!messages.length) return notice("Nothing to keep yet: say something in the side chat first.");
     setSide({ ...open, keeping: true });
     const front = destination.asks();
+    const of = keeping.now;
     try {
       const params = isAskThread(open.parent, askRoot)
         ? { model: servedModel, prompt: ASK_PROMPT, ...askToolFields() }
         : { cwd: open.parent.cwd, model: servedModel, permissions: profile, ...(open.parent.projectId ? { projectId: open.parent.projectId } : {}), ...windowToolFields(), ...(await commandReviewFields()) };
+      await stillTheirs(of);
       const started = await client.request("thread/start", params as unknown as ParamsOf<"thread/start">);
       await client.request("thread/name/set", { threadId: started.thread.id, name: keptName(open.title) });
+      await stillTheirs(of);
       await client.request("turn/start", { threadId: started.thread.id, input: turnInput(keptMessage(open.title, messages), []) });
       await closeSide();
       showOpened({ ...started.thread, name: keptName(open.title) }, front);
@@ -2853,7 +2945,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       // The new question's own draft: `setDraft` would still write the one shown before `showView`.
       else if (target.prompt) {
         setOpened(null);
-        setDraftFor(draftKeyOf("ask", null), target.prompt);
+        setDraftFor(keyOf("ask", null), target.prompt);
       }
       return;
     }
@@ -2889,7 +2981,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     showView(front, "work");
     if (target.prompt) {
       setOpened(null);
-      setDraftFor(draftKeyOf("work", null), target.prompt);
+      setDraftFor(keyOf("work", null), target.prompt);
     }
     // A link's folder only when it is an absolute folder that exists; a remote names the open project it belongs to. Either one is
     // where the next chat starts, not a named project that was chosen. Until it is found nothing is sent from the new chat, and
@@ -2906,7 +2998,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!target.prompt) {
       // The prompt of an earlier link was for that link's folder; words the user wrote or changed stay.
       const earlier = linkPrompt.current;
-      setDraftFor(draftKeyOf("work", null), (current) => (current === earlier ? "" : current));
+      setDraftFor(keyOf("work", null), (current) => (current === earlier ? "" : current));
     }
     linkPrompt.current = target.prompt ?? null;
     const claim = destination.begin(front, `The folder the link names is still being looked up: ${asked ?? wanted}. Your message is kept: send it again in a moment.`, {}, true);
@@ -3313,6 +3405,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const forkFrom = async (turn: TurnView, where: "through" | "before") => {
     if (!selected || selected.thread.ephemeral) return;
     const front = destination.asks();
+    const of = keeping.now;
     try {
       const words = turn.items.flatMap((item) => (item.type === "userMessage" ? item.content.flatMap((input) => (input.type === "text" && !isContextText(input.text) ? [input.text] : [])) : [])).join("\n");
       const thread = await forkAt(client, selected.thread.id, turn.id, where, chosenModel ?? servedModel);
@@ -3321,7 +3414,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (where === "before" && index >= 0) updatePrefs({ messageVersions: recordVersion(prefsRef.current.messageVersions, selected.thread.id, index, thread.id) });
       showOpened(thread, front);
       refreshQueue(thread.id);
-      if (where === "before" && words.trim()) setDraftFor(draftKeyOf(view, thread.id), words);
+      if (where === "before" && words.trim()) setDraftFor(keyOf(view, thread.id, of), words);
     } catch (error) {
       notice(error);
     }
@@ -3334,11 +3427,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const lastTurn = selected.thread.ephemeral ? null : editedTurn(selected);
     if (lastTurn) return forkFrom(lastTurn, "before");
     const front = destination.watch();
+    const of = keeping.now;
     try {
       const text = await takeBack(client, selected);
       if (text === null) return;
       await openThread(selected.thread.id, front);
-      setDraftFor(draftKeyOf(view, selected.thread.id), text);
+      setDraftFor(keyOf(view, selected.thread.id, of), text);
     } catch (error) {
       notice(error);
     }
@@ -3924,7 +4018,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const replacedDialog = accountGate && accountFace.kind === "replaced" ? (
     <ReplacedDialog key={accountFace.certificate} state={accountGate} view={accountFace} trust={bridge.account.trustPrimary}
-      onTrusted={() => { void readAccount(); void connect(); }} onDismiss={() => setAccountPutAway(true)} />
+      onTrusted={() => { void accountChanged(); void connect(); }} onDismiss={() => setAccountPutAway(true)} />
   ) : null;
   if (state.server !== "ready" && !lost) {
     return <>
@@ -4110,8 +4204,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
   const signOutNow = () => {
     setSigningOut(true);
+    keeping.changing();
     void bridge.account.signOut().then((done) => { if (!done.ok && done.message) notice(new Error(done.message)); })
-      .catch(notice).finally(() => { setSigningOut(false); void readAccountRef.current(); });
+      .catch(notice).finally(() => { setSigningOut(false); void accountChanged(); });
   };
   const spaces: Space[] = [
     ...(!POPOUT ? [{ id: "activity", label: desktopText("activity"), icon: "activity" as const, open: () => openSpace("activity"), badge: attentionCount }] : []),
@@ -4708,7 +4803,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         {canCompose && fallbackLine ? <p className="turn-note model-fallback" role="status">{fallbackLine}</p> : null}
         {canCompose && listedUnsent.length > 0 ? (
           <div className="queue unsent" role="group" aria-label="Messages that were not sent">
-            {listedUnsent.map((message) => <UnsentRow key={message.id} message={message} words={drafts[unsentKeyOf(message.id)] ?? ""} files={attachedTo[unsentKeyOf(message.id)] ?? NO_FILES}
+            {listedUnsent.map((message) => <UnsentRow key={message.id} message={message} words={drafts[unsentKeyOf(message.id, message.tenure)] ?? ""} files={attachedTo[unsentKeyOf(message.id, message.tenure)] ?? NO_FILES}
               project={serverProjects.find((project) => project.id === message.place.project)?.name ?? message.projectName} missing={message.gone ?? missingFor(message)}
               onTakeUp={() => takeUp(message)} onDrop={() => dropUnsent(message)}
               onUseHere={!selected && view === message.view && !(view === "work" && activeCloudTask) ? () => useHere(message) : null} />)}
@@ -4723,7 +4818,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             <button className="primary" onClick={() => void bridge.windows.take(selected.thread.id).then(setWindowsState).catch(notice)}>Use the composer here</button>
           </div>
         ) : canCompose && !(view === "work" && !selected && activeCloudTask) ? (
-          <Composer
+          <Composer key={tenure}
             draft={draft} setDraft={setDraft} placeholder={placeholder}
             prediction={selected && !selected.activeTurnId ? suggestions[selected.thread.id]?.[0] ?? null : null}
             running={Boolean(selected?.activeTurnId)} sending={sending}
@@ -4860,7 +4955,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               onShortcut={(action) => commands[action === "closeTab" ? "closeTab" : action === "previewOpen" ? "previewOpen" : ""]?.()}
               notice={notice} />
           ) : tab.kind === "review" ? (
-            <ReviewPane
+            <ReviewPane key={tenure}
               cwd={composeRoot} threadId={selected?.thread.id ?? null}
               turnDiff={lastTurnDiff(selected)} findings={reviewFindings}
               airgapOn={airgap?.level === "on"}
@@ -4937,7 +5032,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <AccountGate key={accountFace.kind} state={accountGate} view={accountFace} submit={bridge.account.signIn}
           company={HOST === "electron" ? { start: bridge.account.companyStart, cancel: bridge.account.companyCancel } : undefined} companyEnded={companyEnded}
           replacePassword={HOST === "electron" ? bridge.account.replacePassword : undefined}
-          onSignedIn={() => void readAccountRef.current()} onRetry={() => void readAccountRef.current()} onDismiss={() => setAccountPutAway(true)} />
+          onSignedIn={() => void accountChanged()} onRetry={() => void readAccount()} onDismiss={() => setAccountPutAway(true)} />
       ) : null}
       {!accountGate && installAsk ? (
         <InstallQuestionPage question={installAsk} list={bridge.nodes.list}
