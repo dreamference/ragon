@@ -800,17 +800,63 @@ fn a_request_that_is_a_link_or_has_two_names_is_left_alone() {
     assert_eq!((night::text(&task, "status").as_str(), task["fetched"].is_null()), ("queued", true));
 }
 
-#[cfg(unix)]
+/// A folder that leads to `to`: a junction on Windows, which needs no right that a link needs.
+fn lead(to: &Path, from: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, from).unwrap();
+    #[cfg(windows)]
+    assert!(Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(from).arg(to).output().unwrap().status.success());
+}
+
 #[test]
 fn a_request_folder_that_is_a_link_is_not_read() {
     let (root, places, base) = node("folder");
     ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
     let elsewhere = root.path().join("elsewhere");
     std::fs::rename(&places.inbox, &elsewhere).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, &places.inbox).unwrap();
+    lead(&elsewhere, &places.inbox);
     let lines = import(&places);
     assert!(places.remote_task(ID).is_none(), "taken through a link: {lines:?}");
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 1);
+}
+
+/// The worker takes nothing from such a folder, so a sender must not be told that its task waits there.
+#[test]
+fn a_new_task_is_refused_where_the_request_folder_is_a_link() {
+    let (root, places, base) = node("folder-submit");
+    let elsewhere = root.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    lead(&elsewhere, &places.inbox);
+    let (code, answer) = ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
+    assert_eq!(code, 2, "{answer}");
+    assert!(night::text(&answer, "error").contains("could not queue it"), "{answer}");
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0, "it was written through the link");
+}
+
+/// Tracker #4254: the worker looks at any moment, also while a request is being written.
+#[test]
+fn a_request_has_its_name_only_once_it_is_whole() {
+    let (_root, places, base) = node("whole");
+    let path = places.drop_path(ID, "submit.json");
+    let request = encoded(&request(ID, &base, &"x".repeat(MAX_TASK_CHARS)));
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let looks = scope.spawn(|| {
+            let mut partial = 0;
+            while !stop.load(Ordering::SeqCst) {
+                if let Ok(text) = std::fs::read(&path) {
+                    partial += usize::from(serde_json::from_slice::<Value>(&text).is_err());
+                }
+            }
+            partial
+        });
+        for _ in 0..400 {
+            assert_eq!(ask(&places, "night-submit", &request).0, 0);
+            std::fs::remove_file(&path).unwrap();
+        }
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(looks.join().unwrap(), 0, "looks that saw a part of the request");
+    });
 }
 
 #[cfg(unix)]

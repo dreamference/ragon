@@ -287,6 +287,66 @@ def test_the_night_shift_task_is_registered_before_the_start_and_removed_before_
         assert owned in timer and owned in INSTALL
 
 
+def _function(name: str) -> str:
+    body = INSTALL[INSTALL.index(f"function {name}(") :]
+    return body[: body.index("\n}\n")]
+
+
+def test_waiting_night_requests_are_taken_before_their_owner_is_changed() -> None:
+    """#4139: who sent a request is told by its owner alone, which both steps give away."""
+    take = "Save-NodeNightRequests $Paths $Tools"
+    install = _function("Install-RagonNode")
+    # The new program takes them, so it is there first.
+    assert install.index("Copy-Item -Force -Path $File -Destination $Placed") < install.index(take)
+    assert install.index(take) < install.index("Set-NodeTree $Paths.State $Tools")
+    uninstall = _function("Uninstall-RagonNode")
+    # Nothing of the accounts that write there runs any more, and the program is still there.
+    assert uninstall.index("$Busy = @(& $Hooks.Busy)") < uninstall.index(take)
+    for later in ("Remove-NodeTree $Paths.Root", '"/setowner"', "& $Hooks.RemoveUser"):
+        assert uninstall.index(take) < uninstall.index(later), later
+
+
+@pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
+@pytest.mark.parametrize(
+    ("code", "taken", "kept"),
+    [(0, True, False), (1, False, True), (2, True, False), (None, True, False)],
+    ids=["taken", "not-now", "older-program", "no-program"],
+)
+def test_the_request_folder_goes_unless_its_requests_can_be_taken_later(
+    tmp_path: Path, code: int | None, taken: bool, kept: bool
+) -> None:
+    """#4139: what is left when the program has looked is nobody's; one that could not look stops."""
+    jobs = tmp_path / "jobs"
+    inbox = jobs / "night-inbox"
+    inbox.mkdir(parents=True)
+    (inbox / "left.submit.json").write_text("{}")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "file").write_text("kept")
+    (inbox / "link").symlink_to(elsewhere)
+    ragon = tmp_path / "ragon"
+    if code is not None:
+        ragon.write_text(f'#!/bin/sh\necho "$@" >> {tmp_path}/calls\nexit {code}\n')
+        ragon.chmod(0o755)
+    names = ("Invoke-NodeNative", "Remove-NodeTree", "Save-NodeNightRequests")
+    script = tmp_path / "run.ps1"
+    script.write_text(
+        '$ErrorActionPreference = "Stop"\n'
+        + "\n".join(f"{_function(name)}\n}}" for name in names)
+        + f"\nSave-NodeNightRequests @{{ Jobs = '{jobs}' }} @{{ Ragon = '{ragon}' }}\n"
+    )
+    pwsh = _find_pwsh()
+    assert pwsh is not None
+    done = subprocess.run(
+        [pwsh, "-NoProfile", "-File", str(script)], capture_output=True, text=True, timeout=60
+    )
+    assert (done.returncode == 0) is taken, done.stdout + done.stderr
+    assert inbox.exists() is kept
+    assert (elsewhere / "file").read_text() == "kept"
+    if code is not None:
+        assert (tmp_path / "calls").read_text() == f"night node --take-requests --jobs-dir {jobs}\n"
+
+
 def test_the_release_artifact_proof_harness_stays_ascii_and_powershell_5_1_compatible() -> None:
     text = PROOF_HARNESS.read_text(encoding="utf-8")
     assert text.isascii()
