@@ -300,6 +300,10 @@ class Runner:
             return set(opened.namelist())
 
 
+def no_archive(folder: Path) -> bool:
+    return not (folder / "dist").exists() and not list(folder.rglob("*.zip"))
+
+
 @needs_pwsh
 def test_the_zip_has_the_advisors_program_and_the_dlls_that_only_it_loads(tmp_path):
     """Tracker #3152: setup of a Windows pair starts this program from the installed node."""
@@ -355,14 +359,51 @@ def test_a_staged_file_that_is_not_the_pinned_one_stops_the_build(tmp_path, name
 
 
 @needs_pwsh
-@pytest.mark.parametrize("name", [ADVISOR, "link.dll"])
-def test_a_pinned_file_that_is_not_staged_stops_the_build(tmp_path, name):
+@pytest.mark.parametrize("version", ["0.9.12", "0.9.12-rc.1", "0.9.12-dev.7"])
+@pytest.mark.parametrize("missing", [[ADVISOR], ["link.dll"], [ADVISOR, "link.dll", "crypto.dll"]])
+def test_pinned_files_that_are_not_staged_are_named_and_stop_the_build(tmp_path, missing, version):
+    """Tracker #3152: a file count alone does not say that the Advisor's program is the one missing."""
     runner = Runner(tmp_path)
     files = runner.hashes()
-    (runner.staged / name).unlink()
+    for name in missing:
+        (runner.staged / name).unlink()
+    code, said = runner.run(version, "0.9.12", files)
+    error = next(line for line in said.splitlines() if line.startswith("::error::"))
+    assert code != 0 and "which the pin names" in error, said
+    assert {name for name in files if name in error} == set(missing), said
+    assert no_archive(tmp_path)
+
+
+@needs_pwsh
+def test_a_missing_program_is_named_also_when_another_staged_file_is_the_wrong_one(tmp_path):
+    runner = Runner(tmp_path)
+    files = runner.hashes()
+    (runner.staged / ADVISOR).unlink()
+    runner.stage("engine.dll", program("other.dll"))
     code, said = runner.run("0.9.12", "0.9.12", files)
-    assert code != 0 and "holds 4 files, the pin names 5" in said, said
-    assert not (tmp_path / "dist").exists()
+    assert code != 0 and ADVISOR in said, said
+    assert no_archive(tmp_path)
+
+
+@needs_pwsh
+@pytest.mark.parametrize("version", ["0.9.12", "0.9.12-rc.1"])
+def test_a_release_on_the_pin_of_an_engine_before_the_advisor_names_both_faults(tmp_path, version):
+    """Tracker #3152: the new version number alone would not make this pin a complete one."""
+    runner = Runner(tmp_path)
+    for name in (ADVISOR, "link.dll", "crypto.dll"):
+        (runner.staged / name).unlink()
+    code, said = runner.run(version, "0.9.11")
+    assert code != 0 and "pins the engine of 0.9.11, not 0.9.12" in said, said
+    assert f"does not name {ADVISOR}" in said, said
+    assert no_archive(tmp_path)
+
+
+@needs_pwsh
+def test_a_pin_of_another_release_that_names_the_program_is_refused_for_its_version(tmp_path):
+    code, said = Runner(tmp_path).run("0.9.13", "0.9.12")
+    assert code != 0 and "pins the engine of 0.9.12, not 0.9.13" in said, said
+    assert "does not name" not in said, said
+    assert no_archive(tmp_path)
 
 
 @needs_pwsh
