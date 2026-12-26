@@ -1,34 +1,35 @@
 #!/usr/bin/env python3
 """One box of the packed pair during a block of the quality run (RULE.md). run.py calls it over ssh.
 
-    stage.py lock STAGE LABEL      takes the box's lane lock
-    stage.py unlock STAGE LABEL    gives it back, only if LABEL took it
-    stage.py pack STAGE TAG LATE   hashes every file of the half against the manifest, then gives the lock back
-    stage.py run STAGE BLOCK LATE  runs the program as BLOCK.order.json says, writes the records and their list,
-                                   then gives the lock back
-    stage.py stop STAGE BLOCK      ends stage 1's block
-    stage.py mark STAGE BLOCK      says the hash of a block's list again; lists what a killed block left
+    stage.py lock STAGE LABEL OWNER EXPIRES    acquires the lane until this UTC epoch time
+    stage.py unlock STAGE LABEL OWNER          requests cancellation and waits for cleanup
+    stage.py pack STAGE TAG OWNER              checks each assigned file
+    stage.py run STAGE BLOCK OWNER             reads BLOCK.OWNER.order.json and runs the stage
+    stage.py stop STAGE BLOCK OWNER            asks the listening half to finish
+    stage.py mark STAGE BLOCK OWNER            verifies the worker's receipt or reports a broken block
 
-The time of a hold is the age of this box's own lock plus LATE, the seconds that the other box's lock is older. So
-a slow link or a driver that is gone never makes a hold longer: `pack` and `run` start nothing when it is over.
+The box owns its lane from acquisition until its worker group has ended. Its deadline is measured locally
+and includes time spent waiting for the order. The controller identifies the acquisition by its owner token.
 
-It stands alone (Python 3.11, no packages) beside boxes.json, kit.json and the job files.
+It runs with lease.py (Python 3.11, no packages) beside boxes.json, kit.json and the job files.
 """
 
 import hashlib
 import json
 import os
 import queue
-import shutil
 import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final
+
+import lease
 
 HERE: Final = Path(__file__).resolve().parent
 RECORDS: Final = HERE / "records"
@@ -100,21 +101,14 @@ def lane(stage: int, name: str) -> tuple[Path, str]:
     )
 
 
-def left(stage: int, name: str, late: float) -> float:
-    """Seconds of the hold that are left for this box, by its own clock; none without the lock of `name`."""
-    folder, label = lane(stage, name)
-    mine = folder / "label.txt"
-    if not mine.is_file() or mine.read_text(encoding="utf-8") != label:
-        return 0
-    return read(HERE / "kit.json")["hold_s"] - late - (time.time() - mine.stat().st_mtime)
-
-
 class Block:
     """One start of the program on this box, with everything it said and when."""
 
-    def __init__(self, stage: int, name: str, seconds: float) -> None:
+    def __init__(self, stage: int, name: str, seconds: float, token: str) -> None:
         """The order has block, run, hold, set and ask (names of questions); `seconds` of the hold are left."""
-        order = read(HERE / f"{name}.order.json")
+        order = read(HERE / f"{name}.{token}.order.json")
+        if order["block"] != name or order["hold"] != token:
+            raise ValueError("the order belongs to a different acquisition")
         self.kit, self.boxes = read(HERE / "kit.json"), read(HERE / "boxes.json")
         self.end_s = seconds - 3 * CLOSING_S - self.kit["sample_s"]
         self.ask_s = self.end_s - self.kit["last_question_s"]
@@ -123,6 +117,7 @@ class Block:
         self.stage, self.order, self.box = stage, order, self.boxes["boxes"][stage]
         self.folder = RECORDS / order["block"] / str(stage)
         self.folder.mkdir(parents=True)
+        (self.folder / "owner.txt").write_text(token)
         self.lines = (self.folder / "lines.jsonl").open("w", encoding="utf-8", newline="\n")
         self.began, self.said, self.writing = time.monotonic(), queue.Queue(), threading.Lock()
         self.loaded: float | None = None
@@ -171,22 +166,36 @@ class Block:
                 return line
         return None
 
-    def tell(self, job: bytes) -> None:
-        """Gives the program one question."""
-        self.program.stdin.write(job + b"\n")
-        self.program.stdin.flush()
+    def tell(self, job: bytes) -> bool:
+        """Bound a full input pipe by the question deadline, including flush."""
+        done = threading.Event()
+
+        def send() -> None:
+            try:
+                self.program.stdin.write(job + b"\n")
+                self.program.stdin.flush()
+            except OSError:
+                return
+            finally:
+                done.set()
+
+        threading.Thread(target=send, daemon=True).start()
+        return done.wait(max(0, self.end_s - self.now()))
 
     def ask(self) -> str:
         """Asks what the order lists until the time for questions is over; says how it ended."""
         text = (HERE / f"{self.order['set']}.jsonl").read_bytes().splitlines()
         jobs = {json.loads(line)["id"]: line for line in text}
-        if not self.wait(lambda line: line.get("state") == "up", min(self.kit["load_s"], self.end_s)):
+        if not self.wait(
+            lambda line: line.get("state") == "up", min(self.kit["load_s"], self.end_s)
+        ):
             return "no link"
         for name in self.order["ask"]:
             if self.now() >= self.ask_s:
                 return "time"
             self.keep(ask=name, job_sha256=hashlib.sha256(jobs[name]).hexdigest())
-            self.tell(jobs[name])
+            if not self.tell(jobs[name]):
+                return "cut"
             answer = self.wait(lambda line: "id" in line or "error" in line, self.end_s)
             if answer is None:
                 return "died" if self.silent else "cut"
@@ -196,8 +205,9 @@ class Block:
 
     def serve(self) -> str:
         """Holds stage 1 until run.py says stop."""
+        stop = Path(self.box["lock"]) / self.order["hold"] / "stop"
         while self.now() < self.end_s + CLOSING_S:
-            if (RECORDS / f"{self.order['block']}.stop").exists():
+            if stop.exists():
                 return "done"
             if self.program.poll() is not None:
                 return "died"
@@ -243,7 +253,7 @@ class Block:
         self.sampler = subprocess.Popen(
             self.box["sampler"], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, env=env
         )
-        sampling = threading.Thread(target=self._sample)
+        sampling = threading.Thread(target=self._sample, daemon=True)
         sampling.start()
         with (self.folder / "program.log").open("wb") as log:
             self.program = subprocess.Popen(
@@ -282,7 +292,7 @@ class Block:
 def write_list(stage: int, order: dict[str, Any], **facts: Any) -> str:
     """Writes the one list of a block's record files on this box and returns its hash."""
     folder = RECORDS / order["block"] / str(stage)
-    files = {p.name: told(p) for p in sorted(folder.iterdir())}
+    files = {p.name: told(p) for p in sorted(folder.iterdir()) if p.name != "list.json"}
     mark = {k: order[k] for k in ("block", "run", "hold", "set")} | {
         "stage": stage,
         **facts,
@@ -292,16 +302,33 @@ def write_list(stage: int, order: dict[str, Any], **facts: Any) -> str:
     return sha256(folder / "list.json")
 
 
-def mark(stage: int, name: str) -> str:
+def mark(stage: int, name: str, token: str) -> str:
     """The hash of the block's list. A block that was killed has none: what it left is listed as broken."""
     folder = RECORDS / name / str(stage)
-    if (folder / "list.json").exists():
-        return sha256(folder / "list.json")
-    folder.mkdir(parents=True, exist_ok=True)
-    if any(time.time() - p.stat().st_mtime < QUIET_S for p in folder.iterdir()):
+    lane_folder, label = lane(stage, name)
+    if lease.owner_folder(lane_folder, label, token):
+        return ""
+    marker = folder / "owner.txt"
+    order = read(HERE / f"{name}.{token}.order.json")
+    if order["block"] != name or order["hold"] != token:
+        return ""
+    if folder.exists() and (not marker.is_file() or marker.read_text() != token):
+        return ""
+    receipt = folder.parent / f".done-{token}"
+    report = folder / "list.json"
+    if report.exists():
+        digest = sha256(report)
+        if receipt.is_file() and receipt.read_text() == f"list {digest}\n":
+            return digest
+        if read(report).get("how") == "broken":
+            return digest
+    if not folder.exists():
+        folder.mkdir(parents=True)
+        marker.write_text(token)
+    if any(p != marker and time.time() - p.stat().st_mtime < QUIET_S for p in folder.iterdir()):
         print("the block is still writing")
         return ""
-    return write_list(stage, read(HERE / f"{name}.order.json"), how="broken")
+    return write_list(stage, order, how="broken")
 
 
 def check_pack(stage: int, tag: str, seconds: float) -> str:
@@ -327,60 +354,56 @@ def check_pack(stage: int, tag: str, seconds: float) -> str:
     return sha256(folder / "pack.json")
 
 
-def lock(stage: int, label: str) -> int:
-    """Takes the lane lock, a folder that only one can make."""
-    folder = Path(read(HERE / "boxes.json")["boxes"][stage]["lock"])
-    try:
-        folder.mkdir()
-    except FileExistsError:
-        print("the box is taken")
-        return REFUSED
-    try:
-        (folder / "label.txt").write_text(label, encoding="utf-8")
-    except OSError:
-        shutil.rmtree(folder, ignore_errors=True)  # a lock without a label would stay for ever
-        raise
-    return 0
-
-
-def unlock(stage: int, label: str) -> int:
-    """Gives the lane lock back; the lock of another label stays."""
-    folder = Path(read(HERE / "boxes.json")["boxes"][stage]["lock"])
-    mine = folder / "label.txt"
-    if not folder.exists():
-        return 0
-    if not mine.is_file() or mine.read_text(encoding="utf-8") != label:
-        print("not our lock; it stays")
-        return 0
-    mine.unlink()
-    folder.rmdir()
-    return 0
-
-
 def main(argv: list[str]) -> int:
-    """Runs one command. The last line of pack, run and mark is `list SHA256`."""
+    """Handle a request to the local lane owner or run its contained worker."""
     what, stage, name = argv[0], int(argv[1]), argv[2]
-    if what in ("lock", "unlock"):
-        return (lock if what == "lock" else unlock)(stage, name)
+    box = read(HERE / "boxes.json")["boxes"][stage]
+    folder, kit = Path(box["lock"]), read(HERE / "kit.json")
+    if what == "lock":
+        token = uuid.UUID(hex=argv[3]).hex
+        expires = float(argv[4]) if len(argv) > 4 else time.time() + kit["hold_s"]
+        return lease.lock(__file__, stage, name, token, expires)
+    if what == "own":
+        return lease.supervise(
+            __file__,
+            stage,
+            folder,
+            name,
+            argv[3],
+            float(argv[4]),
+            kit["hold_s"],
+            RECORDS,
+            kit["label"],
+        )
+    if what == "unlock":
+        return lease.request(folder, name, argv[3] if len(argv) > 3 else "", what, name, RECORDS)
     if what == "stop":
-        (RECORDS / f"{name}.stop").touch()
+        if here := lease.owner_folder(folder, lane(stage, name)[1], argv[3]):
+            with suppress(FileNotFoundError):
+                (here / "stop").touch()
         return 0
     if what == "mark":
-        made = mark(stage, name)
-    else:
-        held = f"pack-{name}" if what == "pack" else name
-        seconds = left(stage, held, float(argv[3]))
+        made = mark(stage, name, uuid.UUID(hex=argv[3]).hex)
+    elif what == "worker":
+        held = f"pack-{name}" if argv[3] == "pack" else name
+        if sys.stdin.buffer.read(1) != b"1" or not lease.owner_folder(
+            folder, lane(stage, held)[1], argv[5]
+        ):
+            return 1
+        seconds = float(argv[4]) - time.monotonic()
         try:
             made = (
                 check_pack(stage, name, seconds)
-                if what == "pack"
-                else Block(stage, name, seconds).run()
+                if argv[3] == "pack"
+                else Block(stage, name, seconds, argv[5]).run()
             )
         except TooLateError:
-            print("no time is left in the hold; nothing was started")
             made = ""
-        finally:
-            unlock(stage, lane(stage, held)[1])
+    elif what in ("run", "pack"):
+        held = f"pack-{name}" if what == "pack" else name
+        return lease.request(folder, lane(stage, held)[1], argv[-1], what, name, RECORDS)
+    else:
+        return 2
     print(f"list {made}", flush=True)
     return 0 if made else 1
 

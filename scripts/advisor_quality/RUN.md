@@ -39,7 +39,8 @@ Before the first block, on each box:
 1. 96 GiB of memory set aside for the GPU, and the fixed page file that the program asks for.
 2. The same program on both, its own half of the pack, the link key and the peers file. Port open for the other box only.
 3. The folder of `boxes.json` exists. Python 3.11 or later is on the box; no packages are needed.
-4. `typeperf` with the exact counters above prints three numbers a line. Its counter names follow the language of Windows, and `ADAPTER` is the AMD adapter's own instance (`typeperf -qx "GPU Adapter Memory"` lists them): a second adapter gives a fourth column, and `verdict.py` then says so.
+4. The SSH session permits its local lease owner to start outside the session job. Acquisition fails if Windows refuses this. The owner places the worker in a dedicated Windows Job Object before allowing it to start the engine or sampler. The controlling kit records each acquisition in its local `.leases` folder before contacting either box. Give `run.py unlock NAME` from that kit to request early release.
+5. `typeperf` with the exact counters above prints three numbers a line. Its counter names follow the language of Windows, and `ADAPTER` is the AMD adapter's own instance (`typeperf -qx "GPU Adapter Memory"` lists them): a second adapter gives a fourth column, and `verdict.py` then says so.
 
 **Not proven yet:** `stage.py` has run on Linux only, with a stand-in program that prints the real one's lines; only its `pack` command has read the real pack (both halves whole, 1,359 and 1,348 files, 6 minutes with both on one disk). The first block on Windows is therefore a trial of the kit too: use `run.py block gate-1 gate` and look at `verdict.py gate` before `run.py loop`.
 
