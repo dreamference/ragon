@@ -5,24 +5,54 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
+use std::fs::OpenOptions;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::path::PathBuf;
 
+use super::CodexErr;
 use super::Result;
 use super::WritableRoot;
 use super::path_to_string;
 
+/// Opens every root that is a plain file, once: what is checked here is what `bind` mounts. Such a
+/// root has nothing below it to protect. Any other root, and one that cannot be told, keeps its
+/// protections, with which bubblewrap refuses what is not a folder.
 pub(super) fn open_all(roots: &mut [WritableRoot]) -> BTreeMap<PathBuf, File> {
-    for writable_file in roots.iter_mut().filter(|w| !w.root.as_path().is_dir()) {
-        writable_file.read_only_subpaths.clear();
-        writable_file.protected_metadata_names.clear();
+    let mut files = BTreeMap::new();
+    for writable_root in roots {
+        let root = writable_root.root.as_path();
+        // O_PATH: a grant to write needs no right to read.
+        let opened = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH)
+            .open(root);
+        let Ok(file) = opened else { continue };
+        if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+            continue;
+        }
+        files.insert(root.to_path_buf(), file);
+        writable_root.read_only_subpaths.clear();
+        writable_root.protected_metadata_names.clear();
     }
-    BTreeMap::new()
+    files
 }
 
-pub(super) fn bind(args: &mut Vec<String>, _file: Option<&File>, mount_root: &Path) -> Result<()> {
+/// Mounts a writable root: the opened file itself, or a folder by its name.
+pub(super) fn bind(args: &mut Vec<String>, file: Option<&File>, mount_root: &Path) -> Result<()> {
     let destination = path_to_string(mount_root);
-    args.extend(["--bind".to_string(), destination.clone(), destination]);
+    let Some(file) = file else {
+        args.extend(["--bind".to_string(), destination.clone(), destination]);
+        return Ok(());
+    };
+    let descriptor = file.as_raw_fd();
+    if std::fs::read_link(format!("/proc/self/fd/{descriptor}"))? != mount_root {
+        return Err(CodexErr::Fatal(format!(
+            "the writable file {destination} was replaced while its sandbox was prepared"
+        )));
+    }
+    args.extend(["--bind-fd".to_string(), descriptor.to_string(), destination]);
     Ok(())
 }
 

@@ -31,3 +31,23 @@
 -fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<String>) -> Result<(), String> {
 +pub(crate) fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<String>) -> Result<(), String> {
      let command_separator = argv
+@@ -74,6 +74,10 @@
+     while argument_index < command_separator {
+-        if argv[argument_index] != "--ro-bind-fd" {
+-            argument_index += 1;
+-            continue;
+-        }
++        let bind = match argv[argument_index].as_str() {
++            "--ro-bind-fd" => "--ro-bind",
++            "--bind-fd" => "--bind",
++            _ => {
++                argument_index += 1;
++                continue;
++            }
++        };
+ 
+@@ -108,3 +112,3 @@
+         verified_fds.push(fd);
+-        argv[argument_index] = "--ro-bind".to_string();
++        argv[argument_index] = bind.to_string();
+         argv[argument_index + 1] = format!("/proc/self/fd/{fd}");
