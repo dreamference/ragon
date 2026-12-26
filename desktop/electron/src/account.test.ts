@@ -39,6 +39,19 @@ describe("the window's account state", () => {
     }
   });
 
+  it("refuses an incomplete status from the native launcher process", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "account-status-"));
+    try {
+      const launcher = nodeScript(dir, "status", `
+        if (JSON.stringify(process.argv.slice(2)) !== '["login","status","--json"]') process.exit(1);
+        console.log(JSON.stringify({ reachable: true, primaryId: "node-1", signedIn: false }));
+      `);
+      expect((await accountState(launcher, "en")).reachable).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reads the last JSON line and keeps only what it knows", () => {
     const state = parseState(`a notice\n${JSON.stringify({ ...STATE, text: { ...STATE.text, Odd: 3 }, extra: "x" })}\n`);
     expect(state).toEqual({ ...STATE, text: STATE.text });
