@@ -124,6 +124,26 @@ def test_main_needs_exactly_one_container():
     assert psi_watchdog.main([]) == 2
 
 
+@pytest.mark.parametrize("missing", [True, False], ids=["no-psi", "unreadable-now"])
+def test_only_a_kernel_without_psi_ends_the_units_restarts(monkeypatch, tmp_path, missing):
+    """Bug #1660: a kernel without PSI never gets it, so the unit must not restart for ever."""
+    # A folder stands for a file that is there and cannot be read this time.
+    pressure = tmp_path / "memory"
+    if not missing:
+        pressure.mkdir()
+    monkeypatch.setattr(psi_watchdog, "PSI_MEMORY_PATH", str(pressure))
+    monkeypatch.setattr(psi_watchdog.signal, "signal", lambda *_: None)
+    text = PsiGuardUnit.unit_text("c1")
+    final = [ln.partition("=")[2] for ln in text.splitlines()
+             if ln.startswith("RestartPreventExitStatus=")]
+
+    status = psi_watchdog.main(["c1"])
+
+    assert status != 0  # The unit shows as failed.
+    assert (str(status) in final) is missing
+    assert "Restart=on-failure" in text
+
+
 @pytest.mark.skipif(os.name != "posix", reason="a systemd unit")
 def test_the_units_command_starts_without_a_word_on_standard_error():
     # Whatever Python says there stands in the journal at every start of the guard.
