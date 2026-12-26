@@ -2616,12 +2616,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const selectedChatRepoThread = HOST === "web" && view === "work" ? checkoutThreadForCwd(workFolder) : null;
   const [remoteHandoff, setRemoteHandoff] = useState(false);
   const [handoffBusy, setHandoffBusy] = useState(false);
-  /** What the main process told, once, of the handoffs the last quit cut off: kept until each is dismissed (tracker #2178). */
-  const [cutOffHandoffs, setCutOffHandoffs] = useState<string[]>([]);
+  /** What the main process tells of the handoffs a quit cut off: here and there until each is dismissed (tracker #2178). */
+  const [cutOffHandoffs, setCutOffHandoffs] = useState<bridge.CutOffHandoff[]>([]);
   useEffect(() => {
     if (state.server !== "ready" || HOST !== "electron") return;
     void bridge.chatHandoff.enabled().then(setRemoteHandoff);
-    bridge.chatHandoff.interrupted().then((told) => { if (told?.length) setCutOffHandoffs((known) => [...known, ...told]); }).catch(notice);
+    bridge.chatHandoff.interrupted().then((told) => { if (told) setCutOffHandoffs(told); }).catch(notice);
   }, [state.server, notice]);
   const transferChat = async (direction: "send" | "receive") => {
     setHandoffBusy(true);
@@ -4036,7 +4036,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           </div>
         ) : null}
         <Toasts messages={state.notices} onDismiss={(index) => dispatch({ type: "dismissNotice", index })}
-          kept={cutOffHandoffs} onDismissKept={(index) => setCutOffHandoffs((known) => known.filter((_, at) => at !== index))} />
+          kept={cutOffHandoffs} onDismissKept={(id) => {
+            setCutOffHandoffs((known) => known.filter((each) => each.id !== id));
+            bridge.chatHandoff.dismiss(id).catch(notice);
+          }} />
         {state.protocolErrors.length > 0 ? <div className="notice">The agent's server wrote something that is not a protocol message: {state.protocolErrors[state.protocolErrors.length - 1]}</div> : null}
 
         {missingWorktree && missingWorktree === selected?.thread.id ? (
@@ -4657,7 +4660,7 @@ function CopyButton({ text: value }: { text: string }) {
  * Recoverable errors and short confirmations as toasts (spec R22): they leave on their own, or by a click.
  * A `kept` one holds a path or a name to copy: it stays, its text can be marked, and its button alone dismisses it.
  */
-function Toasts(props: { messages: string[]; onDismiss: (index: number) => void; kept: string[]; onDismissKept: (index: number) => void }) {
+function Toasts(props: { messages: string[]; onDismiss: (index: number) => void; kept: bridge.CutOffHandoff[]; onDismissKept: (id: string) => void }) {
   const latest = useRef(props);
   latest.current = props;
   const seen = useRef(new Set<string>());
@@ -4675,9 +4678,9 @@ function Toasts(props: { messages: string[]; onDismiss: (index: number) => void;
   if (props.messages.length === 0 && props.kept.length === 0) return null;
   return (
     <div className="toasts">
-      {props.kept.map((message, index) => (
-        <div key={`kept-${index}-${message}`} className="toast notice kept" role="status">
-          <span>{message}</span> <button type="button" className="link-button" onClick={() => props.onDismissKept(index)}>Dismiss</button>
+      {props.kept.map(({ id, text }) => (
+        <div key={id} className="toast notice kept" role="status">
+          <span>{text}</span> <button type="button" className="link-button" onClick={() => props.onDismissKept(id)}>Dismiss</button>
         </div>
       ))}
       {props.messages.map((message, index) => (

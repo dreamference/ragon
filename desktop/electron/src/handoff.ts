@@ -154,21 +154,28 @@ export function appCloses(): void {
   closing = true;
 }
 
+/** `mkdtemp`'s name of a handoff's own folder. */
+const OWN_FOLDER = /^handoff-[A-Za-z0-9]+$/;
+
 /**
- * What to say about the handoffs the closing app cut off, each told once. Every other end of a handoff
- * removes its folder. Not to be called while a handoff runs.
+ * What to say about the handoffs the closing app cut off, each until it is dismissed by its `id`. Every other
+ * end of a handoff removes its folder. Not to be called while a handoff runs.
  */
-export async function interrupted(home: string): Promise<string[]> {
-  const told: string[] = [];
+export async function interrupted(home: string): Promise<{ id: string; text: string }[]> {
+  const told: { id: string; text: string }[] = [];
   for (const name of await fs.readdir(home).catch(() => [] as string[])) {
-    if (!name.startsWith("handoff-")) continue;
-    const folder = path.join(home, name);
-    const message = await fs.readFile(path.join(folder, INTERRUPTED), "utf8").catch(() => "");
-    if (!message) continue;
-    told.push(message);
-    await fs.rm(folder, { recursive: true, force: true }).catch(() => undefined);
+    if (!OWN_FOLDER.test(name)) continue;
+    const text = await fs.readFile(path.join(home, name, INTERRUPTED), "utf8").catch(() => "");
+    if (text) told.push({ id: name, text });
   }
   return told;
+}
+
+/** The person has read that notice: it goes with its folder. Not to be called while a handoff runs. */
+export async function dismiss(home: string, id: unknown): Promise<void> {
+  if (typeof id !== "string" || !OWN_FOLDER.test(id)) throw new Error("This is not a handoff notice.");
+  const folder = path.join(home, id);
+  if (await present(path.join(folder, INTERRUPTED))) await fs.rm(folder, { recursive: true, force: true });
 }
 
 type Thread = {

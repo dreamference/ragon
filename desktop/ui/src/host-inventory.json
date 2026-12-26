@@ -193,6 +193,9 @@
   "mcp/signout": {
    "ide": "none"
   },
+  "handoff/dismiss": {
+   "ide": "none"
+  },
   "handoff/enabled": {
    "ide": "none"
   },
