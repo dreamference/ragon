@@ -1,7 +1,7 @@
 //! A write grant of the Linux sandbox that names one file (tracker #2588). Codex protects `.git`,
 //! `.agents` and `.codex` below every writable root; below a file no mount can be made, and the helper
 //! died before the command started. Compiled into Codex's `linux-sandbox` as `bwrap::granted_file` by
-//! patch 0080.
+//! patch 0078.
 
 use std::collections::BTreeMap;
 use std::fs::File;
