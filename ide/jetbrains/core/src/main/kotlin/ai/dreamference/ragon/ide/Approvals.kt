@@ -282,10 +282,11 @@ class ApprovalCoordinator(
     private var commandChars = 0L
     /** Set when an item could not be kept: from then on a request that names an unknown item is not shown whole. */
     private var commandsLost = false
-    /** The folder each thread works in, as the server said it last; [UNREADABLE_FOLDER] when that could not be read. */
+    /**
+     * The folder each thread works in, as the server said it last; [UNREADABLE_FOLDER] when that could not be read. The
+     * server says it when a thread starts: one that is not here has no folder a relative path could start from.
+     */
     private val threadCwd = HashMap<String, String>()
-    /** The folder of a thread the server never described. */
-    private var otherCwd: String? = null
     /** The thread the server spoke of last: the one "Review changes" and "Undo" act on when none is named. */
     @Volatile var lastThread: String? = null
         private set
@@ -302,7 +303,7 @@ class ApprovalCoordinator(
         if (threadId !in threadCwd && threadCwd.size >= 1024) overloaded = true
         else if (!overloaded) threadCwd[threadId] = cwd
     }
-    private fun cwdOf(threadId: String?): String? = threadId?.let { threadCwd[it] ?: otherCwd }
+    private fun cwdOf(threadId: String?): String? = threadId?.let { threadCwd[it] ?: UNREADABLE_FOLDER }
 
     fun resolve(raw: String, threadId: String?): ResolvedFile? =
         WorkspaceFiles.resolve(raw, roots(), synchronized(lock) { cwdOf(threadId) }, fs)
@@ -470,7 +471,6 @@ class ApprovalCoordinator(
             setThreadCwd(thread, folder)
             return ItemKey(thread, null, null)
         }
-        otherCwd = UNREADABLE_FOLDER
         threadCwd.replaceAll { _, _ -> UNREADABLE_FOLDER }
         return ItemKey(null, null, null)
     }
@@ -540,7 +540,7 @@ class ApprovalCoordinator(
         val revision = if (prev == null) 1 else if (prev.changes != changes) prev.revision + 1 else prev.revision
         val news = if (prev == null) 1 else if (prev.changes != changes || prev.status != now) prev.news + 1 else prev.news
         val (thread, turn, item) = key
-        items[key] = FileChangeRecord(item!!, thread!!, turn!!, prev?.cwd ?: cwdOf(thread), now, changes, revision, news)
+        items[key] = FileChangeRecord(item!!, thread!!, turn!!, prev?.cwd ?: threadCwd[thread], now, changes, revision, news)
     }
 
     private fun text(params: Map<String, Any?>, key: String): String? =
@@ -794,7 +794,7 @@ class ApprovalCoordinator(
     fun reset() {
         val gone = synchronized(lock) {
             val all = pendingFiles.values + pendingCommands.values
-            pendingFiles.clear(); pendingCommands.clear(); items.clear(); threadCwd.clear(); otherCwd = null
+            pendingFiles.clear(); pendingCommands.clear(); items.clear(); threadCwd.clear()
             commands.clear(); commandTexts.clear(); commandChars = 0L; commandsLost = false; lastThread = null; overloaded = false; storedChars = 0L
             all.map { ApprovalEvent.Resolved(it.requestId, null, "reset") }
         }
