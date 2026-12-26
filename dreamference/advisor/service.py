@@ -12,7 +12,11 @@ from dreamference.advisor.env import AdvisorEnv
 from dreamference.advisor.http_constants import DEFAULT_PORT, HOST
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link import LinkMeasure
-from dreamference.advisor.link_authorization import LEFT_OVER, LinkAuthorization
+from dreamference.advisor.link_authorization import (
+    ACCESS_STAYS,
+    LEFT_OVER,
+    LinkAuthorization,
+)
 from dreamference.advisor.link_binding import (
     KEY_NAME,
     LINK_FILES,
@@ -791,5 +795,7 @@ class AdvisorService:
         # The one command that needs no proof: a person asked for the stage of this box to go. Without
         # the lock of the box none was registered, so one that is by now is another setup's.
         setup_id = None if box_held else state.setup_id
-        manager.uninstall(RegisteredStage(setup_id, self.store.dir.resolve(), Path(state.program)))
+        own = RegisteredStage(setup_id, self.store.dir.resolve(), Path(state.program))
+        for folder in manager.uninstall(own):
+            self.say(f"⚠️  {ACCESS_STAYS.format(folder=folder)}")
         return self._forget(state, purge)

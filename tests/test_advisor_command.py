@@ -774,15 +774,6 @@ class Ace(NamedTuple):
     of: str = ""  # the property
     when: str = ""  # the condition
 
-    @classmethod
-    def granted(cls, word: str) -> "Ace":
-        """The entry that `icacls /grant` makes of `word`."""
-        who, _, rest = word.partition(":")
-        inherit = "(OI)(CI)" in rest
-        rights = ICACLS_RIGHTS[rest.replace("(OI)(CI)", "").strip("()")]
-        who = LOGIN if who == "RagonJob" else who.removeprefix("*")
-        return cls("A", "OICI" if inherit else "", rights, who)
-
     def __str__(self) -> str:
         when = f";{self.when}" if self.when else ""
         return f"({self.kind};{self.flags};{self.rights};{self.of};;{self.who}{when})"
@@ -876,17 +867,6 @@ class FakeWindowsSCM:
         """An access list goes with its file, so one made again later starts without it."""
         self.access = {path: each for path, each in self.access.items() if Path(path).exists()}
 
-    def _allow(self, path: str, *words: str) -> None:
-        """`/grant:r`: replaces what the account was allowed there, and leaves what it is denied."""
-        for ace in map(Ace.granted, words):
-            others = [
-                each
-                for each in self.access.get(path, [])
-                if (each.kind, each.who) != ("A", ace.who) or "ID" in each.flags
-            ]
-            at = next((i for i, each in enumerate(others) if "ID" in each.flags), len(others))
-            self.access[path] = [*others[:at], ace, *others[at:]]
-
     def run(self, args, *, check, capture_output, encoding, errors, timeout):
         assert check and capture_output and encoding == "utf-8" and errors == "replace"
         assert timeout == 30
@@ -895,8 +875,6 @@ class FakeWindowsSCM:
         tool = Path(args[0]).name
         if tool == "sc.exe":
             out = self._sc(args)
-        elif tool == "icacls.exe":
-            out = self._icacls(args)
         else:
             assert tool.endswith("powershell.exe")
             out = self._powershell(args)
@@ -925,25 +903,6 @@ class FakeWindowsSCM:
             assert command == "query"
         return ""
 
-    def _icacls(self, args):
-        path, operation, grant = args[1:]
-        assert operation == "/grant:r" and Path(path).exists()
-        self._knows(args)
-        if self.fail == Path(path).name:
-            raise subprocess.CalledProcessError(5, args)
-        if self.fail == "RagonJob" and "RagonJob" in grant:
-            raise subprocess.CalledProcessError(1332, args)
-        if Path(path).is_dir():
-            admins = ["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"]
-            assert self.opened[path] == admins, "it is closed to all others first"
-        self._allow(path, grant)
-        return ""
-
-    def _knows(self, args):
-        """No access list takes the service's account by icacls before the service is registered."""
-        if self.image is None and any(self.SID in word for word in args):
-            raise subprocess.CalledProcessError(1332, args)
-
     def tell(self, state: str, why: str = "") -> None:
         """What the service leaves for `status` and the other box."""
         path = WindowsServiceManager.machine_path() / "pair" / "state.json"
@@ -960,6 +919,8 @@ class FakeWindowsSCM:
             return ""
         if self.fail is not None and self.fail in script:
             raise subprocess.CalledProcessError(1, args)
+        if "NTAccount('RagonJob')" in script:
+            return f"{LOGIN}\r\n"
         if self.image is None:
             raise subprocess.CalledProcessError(1, args)
         if "Get-ItemProperty" in script:  # one line for each property that was asked for
@@ -1237,8 +1198,7 @@ def test_windows_setup_names_the_services_account_only_once_it_is_registered(
     named = [
         i
         for i, argv in enumerate(windows_scm.commands)
-        if argv[0].endswith(("icacls.exe", "SetNamedSecurityInfoW"))
-        and any(windows_scm.SID in word for word in argv)
+        if argv[0] == "SetNamedSecurityInfoW" and any(windows_scm.SID in word for word in argv)
     ]
     assert len(named) >= 4 and min(named) > created  # model, link, run and state.json
     assert windows_scm.running
