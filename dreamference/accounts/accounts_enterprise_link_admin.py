@@ -152,13 +152,14 @@ class AccountsEnterpriseLinkAdmin:
         links = AccountsEnterpriseLinks(state)
         admin = cls.second_step(state, args.admin)
         user = state.accounts.user_by_name(args.name)
-        link = links.link_for_user(user["user_id"])
-        if link is None or link["suspended"] is None:
-            raise EnterpriseError("not-suspended", f"{user['username']} is not suspended.")
-        links.resume(user["user_id"])
+        over = links.resume(user["user_id"], by_admin=True)
         state.accounts.audit("lift-suspension", user["username"], f"admin:{admin}", "ok")
         cls.say(f"✅ Lifted the suspension of {user['username']}; they sign in again.")
-        cls.say("💡 Keys and bindings suspended for more than 30 days were revoked: make new ones.")
+        cls.say(
+            "💡 The suspension was older than 30 days: their keys and bindings were revoked, make new ones."
+            if over
+            else "💡 Their keys and bindings work again."
+        )
         return 0
 
     @classmethod
