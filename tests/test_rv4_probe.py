@@ -118,3 +118,48 @@ def test_hold_with_uninstalled_memory_guard(pair):
     )
     assert pair.run()[0] == 0
     assert (pair.root / "spark0/quality/facts.before").read_text().endswith("psi-guard inactive\n")
+
+
+def test_stop_client_itself_dies(pair):
+    home = pair.root / "spark0"
+    admin = home / ".local/bin/ragon-admin"
+    # The daemon delivers the stop after the 30 short inspection intervals in the fixture.
+    orig = admin.read_text()
+    admin.write_text(
+        orig.replace(
+            "#!/bin/bash",
+            """#!/bin/bash
+if [ "$2" = stop ]; then
+    setsid sh -c '/bin/sleep 4; rm -f "$HOME/server"; touch "$HOME/stopped"' </dev/null >/dev/null 2>&1 &
+    touch ~/stopping
+    kill -KILL "$$"
+fi""",
+        )
+    )
+    driver = pair.start("run", sf.booked(60))
+    try:
+        sf.until(lambda: (home / "stopping").exists(), 30)
+        os.kill(driver.pid, signal.SIGSTOP)
+        _, worker = pair.holders(0)
+        os.kill(worker, signal.SIGKILL)
+        # Observe both the durable receipt and the lock throughout the pending daemon operation.
+        marker = home / "quality/hold.json"
+
+        def stopped():
+            if (home / "stopped").exists():
+                return True
+            assert marker.exists() and not pair.free(0), (
+                "released before the daemon completed the stop"
+            )
+            return False
+
+        sf.until(stopped, 30)
+        sf.until(lambda: not marker.exists(), 30)
+        assert (home / "server").exists()
+    finally:
+        os.kill(driver.pid, signal.SIGCONT)
+        driver.terminate()
+        driver.wait(60)
+        sf.until(lambda: (home / "stopped").exists(), 15)
+        (home / "server").touch()
+        pair.seen.clear()
