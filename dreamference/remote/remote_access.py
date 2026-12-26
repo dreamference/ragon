@@ -1034,8 +1034,12 @@ class RemoteAccess:
             int: The exit status.
         """
         failed = False
+        unreadable = "❌ remote.json cannot be read, so the renewal is not confirmed."
         with RemoteHooks.lock():
             record = RemoteSettings.read()
+            if record is None and RemoteSettings.path("remote.json").exists():
+                print(unreadable)
+                return 1
             if record is None or not (
                 record.get("public_certificate")
                 or record.get("relay_name")
@@ -1053,11 +1057,14 @@ class RemoteAccess:
                     print("✅ The relay's certificate is current on the box.")
                 else:
                     failed = True
-        # Takes the lock itself; a name that was closed in between is no failure.
+        # Takes the lock itself; a name that the newest record shows closed is no failure.
         if record.get("hooks_name"):
             if RemoteHooks.renew(record):
                 print("✅ The hooks certificate is current on the node.")
-            elif (RemoteSettings.read() or {}).get("hooks_name"):
+            elif (latest := RemoteSettings.read()) is None:
+                print(unreadable)
+                failed = True
+            elif latest.get("hooks_name"):
                 failed = True
         return 1 if failed else 0
 
