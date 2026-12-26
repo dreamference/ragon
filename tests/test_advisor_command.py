@@ -1112,8 +1112,6 @@ def test_windows_setup_grants_only_model_read_execute_before_start(env, windows_
         i for i, argv in enumerate(windows_scm.commands) if "Start-Service" in argv[-1]
     )
     assert run(env, "remove") == 0
-    revoke = [argv for argv in windows_scm.commands if argv[0].endswith("icacls.exe")][-1]
-    assert revoke[1:] == [grant[1], "/remove:g", f"*{windows_scm.SID}"]
     assert not windows_scm.grants
 
 
@@ -1128,7 +1126,7 @@ def test_windows_acl_failure_blocks_setup_and_allows_retry(env, windows_scm, win
     assert run(env, *windows_setup) == 0
     assert windows_scm.running
     assert sum(argv[1] == "create" for argv in windows_scm.commands) == 1
-    windows_scm.fail = "/remove:g"
+    windows_scm.fail = "PurgeAccessRules"
     assert run(env, "remove", "--purge") == 1
     assert "revoke model access" in capsys.readouterr().out
     assert windows_scm.image is not None
