@@ -170,6 +170,10 @@ Remove the model server's container.
 |---|---|
 | `--port` | Port of the server to remove. |
 
+#### `ragon-admin server guard`
+
+Say if the running model server lost its memory guard, and how to guard it again.
+
 #### `ragon-admin server logs`
 
 Tail the model server Docker container logs.
@@ -1288,7 +1292,6 @@ Settle what this machine is after an update, or take a node into the cluster.
 |---|---|
 | `name` | (On the primary) a node paired before 0.9.12: from now on it accepts only this one. |
 | `--notice` | Only say what the update changed and what is left. |
-| `--guard` | Only say whether the running model server lost its memory guard. |
 
 #### `ragon-admin node check`
 
