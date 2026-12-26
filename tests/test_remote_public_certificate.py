@@ -511,14 +511,21 @@ def test_records_already_right_are_left_alone(monkeypatch):
 
 
 def test_wrong_records_are_deleted_and_the_right_ones_posted(monkeypatch):
+    stale = [{"id": "old1", "data": {"flags": 0, "tag": "issue", "value": "evil-ca.example"}}]
+    calls = _cloudflare(monkeypatch, zone=True, existing=stale)
+    assert RemotePublicCertificate.ensure_caa(BOX, [ACCOUNT]) is True
+    methods = [(m, p.rsplit("/", 1)[-1]) for m, p, _ in calls[2:]]
+    assert [m for m, _ in methods[:2]] == ["POST", "POST"] and methods[2] == ("DELETE", "old1")
+
+
+def test_an_entry_that_cannot_be_read_leaves_the_wrong_records_where_they_are(monkeypatch):
     stale = [
         {"id": "old1", "data": {"flags": 0, "tag": "issue", "value": "evil-ca.example"}},
         "junk entry",
     ]
     calls = _cloudflare(monkeypatch, zone=True, existing=stale)
-    assert RemotePublicCertificate.ensure_caa(BOX, [ACCOUNT]) is True
-    methods = [(m, p.rsplit("/", 1)[-1]) for m, p, _ in calls[2:]]
-    assert [m for m, _ in methods[:2]] == ["POST", "POST"] and methods[2] == ("DELETE", "old1")
+    assert RemotePublicCertificate.ensure_caa(BOX, [ACCOUNT]) is False
+    assert {m for m, *_ in calls} == {"GET"}
 
 
 def test_a_refused_caa_record_leaves_the_old_ones_in_place(monkeypatch):

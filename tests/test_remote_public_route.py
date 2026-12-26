@@ -799,6 +799,9 @@ def test_setup_keeps_the_hooks_route_when_hooks_are_on(monkeypatch, _secret_file
 
     hooks = "hooks.example.org"
     monkeypatch.setattr(RemoteSettings, "read", classmethod(lambda cls: {"hooks_name": hooks}))
+    RemoteSettings.write_private(
+        "hooks.json", '{"enabled": true, "name": "hooks.example.org", "port": 3110}'
+    )
     monkeypatch.setattr(RemotePublicRoute, "_tunnel_forwards_hooks", classmethod(lambda cls: True))
     calls = _seam(monkeypatch)
     assert RemotePublicRoute.setup(BOX, PUBLIC, KEY)
@@ -840,6 +843,9 @@ def test_setup_stops_before_upload_when_the_installed_tunnel_lacks_the_hooks_for
 
     monkeypatch.setattr(
         RemoteSettings, "read", classmethod(lambda cls: {"hooks_name": "hooks.example.org"})
+    )
+    RemoteSettings.write_private(
+        "hooks.json", '{"enabled": true, "name": "hooks.example.org", "port": 3110}'
     )
     unit = tmp_path / "tunnel.service"
     monkeypatch.setattr(RemoteTunnel, "unit_path", classmethod(lambda cls: unit))

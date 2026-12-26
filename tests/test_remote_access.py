@@ -1535,6 +1535,8 @@ def test_setup_again_keeps_the_hooks_name_in_the_record(seams, monkeypatch):
     record = RemoteSettings.read()
     record["hooks_name"] = "hooks." + BOX
     RemoteSettings.write(record)
+    switch = {"enabled": True, "name": "hooks." + BOX, "port": 3110}
+    RemoteSettings.write_private("hooks.json", json.dumps(switch))
     seams.clear()
     monkeypatch.setattr(
         RemoteControlPlane, "wait_ready", classmethod(lambda cls, d, seconds=120: False)
