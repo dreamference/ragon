@@ -7,6 +7,7 @@ new name and renamed, so the name never holds part of a file.
 """
 
 import os
+import secrets
 import shutil
 from pathlib import Path
 from typing import Final
@@ -59,8 +60,10 @@ def hard_link_or_copy(name: Path, source: Path) -> None:
         return
     except OSError:
         pass
-    unfinished = name.with_name(f".{name.name}.{os.getpid()}.part")
+    # A name of this call's own: another copy to the same name, in this process or not, has another.
+    unfinished = name.with_name(f".{secrets.token_hex(8)}.part")
     try:
+        unfinished.touch(exist_ok=False)
         shutil.copyfile(source, unfinished)
         if unfinished.stat().st_size != source.stat().st_size:
             raise OSError(0, "the copy is shorter than the file")
