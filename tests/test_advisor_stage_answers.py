@@ -1,7 +1,9 @@
 """The reference answers of the advisor's gate: three stages on one machine, asked in blocks of time."""
 
+import hashlib
 import json
 import os
+import shutil
 import signal
 import stat
 import subprocess
@@ -11,6 +13,9 @@ from pathlib import Path
 
 import pytest
 
+RUN = {
+    "build": "b" * 64, "model": {"config": "c" * 64, "index": "d" * 64}, "stages": 3, "chunk": 512, "stop": [2],
+}  # fmt: skip
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 # The engine's program as far as this script sees it: the agreed options only, a port that is said once the next
 # stage is there, one answer a question, and exit code 5 for a file of another run.
@@ -38,7 +43,7 @@ if stage != "0":
     time.sleep(100)
 out = value("--out")
 kept = [json.loads(line) for line in open(out)] if os.path.exists(out) else []
-if any(row["run"] != "this" for row in kept):
+if any(row["run"] != {RUN!r} for row in kept):
     sys.exit(5)
 [asked] = map(json.loads, open(value("--prompts")))
 effort = value("--efforts")
@@ -47,7 +52,7 @@ if kept and os.path.exists(value("--ckpt") + "/slow"):
         print(os.getpid(), file=pids)
     time.sleep(100)
 if (asked["id"], effort) not in [(row["prompt_id"], row["effort"]) for row in kept]:
-    row = {{"prompt_id": asked["id"], "effort": effort, "run": "this", "ids": [1, 2, 3], "end": "stop"}}
+    row = {{"prompt_id": asked["id"], "effort": effort, "run": {RUN!r}, "ids": [1, 2, 3], "end": "stop"}}
     with open(out, "a") as file:
         print(json.dumps(row | {{"prefill_ms": 1000, "decode_ms": 100}}), file=file)
 """
@@ -62,6 +67,8 @@ def box(tmp_path: Path) -> Path:
     (tmp_path / "ckpt").mkdir()
     (tmp_path / "ckpt/generation_config.json").write_text('{"eos_token_id": [248046, 248044]}')
     (tmp_path / "ckpt/tokenizer.json").write_text("{}")
+    (tmp_path / "ckpt/model-1.safetensors").write_bytes(b"weights 1")
+    (tmp_path / "ckpt/model-2.safetensors").write_bytes(b"weights 2")
     lines = [json.dumps({"id": f"q-{n:02}", "messages": []}) + "\n" for n in range(60)]
     (tmp_path / "prompts.jsonl").write_text("".join(lines))
     return tmp_path
@@ -75,11 +82,23 @@ def _record(box: Path, *more: str) -> tuple[int, list[str]]:
         [sys.executable, str(SCRIPTS / "advisor_stage_answers.py"), *words, *more],
         capture_output=True, text=True, timeout=100, check=False,
     )  # fmt: skip
-    return done.returncode, (done.stdout + done.stderr).splitlines()
+    said = (done.stdout + done.stderr).splitlines()
+    return done.returncode, [line for line in said if " GB hashed in " not in line]
 
 
 def _rows(box: Path) -> list[dict]:
     return [json.loads(line) for line in (box / "answers.jsonl").read_text().splitlines()]
+
+
+def _record_file(box: Path) -> Path:
+    return box / "answers.jsonl.record.json"
+
+
+def _hashed(folder: Path) -> dict[str, str]:
+    """What the hashing script prints on the Mac that has this folder."""
+    script = [sys.executable, str(SCRIPTS / "advisor_answer_record.py"), str(folder)]
+    done = subprocess.run(script, capture_output=True, text=True, timeout=60, check=True)
+    return json.loads(done.stdout)
 
 
 def _none_runs(box: Path) -> bool:
@@ -150,7 +169,9 @@ def test_the_program_that_the_gate_asks_ends_with_it(box: Path) -> None:
     code = (
         f"import sys; sys.path.insert(0, {str(SCRIPTS)!r})\n"
         "from pathlib import Path; from advisor_stage_answers import ask\n"
-        f"ask({{('q', 'low'): '{{}}'}}, Path({str(box / 'none')!r}), lambda *_: ['sh', '-c', {asking!r}])"
+        "from advisor_answer_record import AnswerRecord\n"
+        f"record = AnswerRecord(Path({str(box / 'none')!r}), {{}}, [])\n"
+        f"ask({{('q', 'low'): '{{}}'}}, record, lambda *_: ['sh', '-c', {asking!r}])"
     )
     with subprocess.Popen(
         [sys.executable, "-c", code], stdout=subprocess.PIPE, text=True
@@ -160,8 +181,13 @@ def test_the_program_that_the_gate_asks_ends_with_it(box: Path) -> None:
 
 
 def test_answers_of_another_run_are_not_continued(box: Path) -> None:
-    other = {"prompt_id": "q-00", "effort": "low", "run": "another", "ids": [1], "end": "stop"}
+    """The questions and the weights are the same: only the program sees its own build."""
+    assert _record(box, "--minutes", "0")[0] == 2
+    other = _rows(box)[0] | {"run": RUN | {"build": "a" * 64}}
     (box / "answers.jsonl").write_text(json.dumps(other) + "\n")
+    record = json.loads(_record_file(box).read_text())
+    record["answers"]["sha256"] = hashlib.sha256((box / "answers.jsonl").read_bytes()).hexdigest()
+    _record_file(box).write_text(json.dumps(record))
     code, said = _record(box)
     assert code == 2
     assert said[0] == "The stage program ended with exit code 5."
@@ -169,9 +195,63 @@ def test_answers_of_another_run_are_not_continued(box: Path) -> None:
     assert _none_runs(box)
 
 
+@pytest.mark.parametrize("stage", [0, 1, 2])
+def test_a_weight_file_with_other_bytes_is_refused(box: Path, stage: int) -> None:
+    """The name, the length, the time, the config and the index stay as they were."""
+    folders = [box / f"stage{at}" for at in range(3)]
+    for folder in folders:
+        shutil.copytree(box / "ckpt", folder)
+    named = ["--ckpt", *map(str, folders)]
+    assert _record(box, *named, "--minutes", "0")[0] == 2
+    given = (box / "answers.jsonl").read_bytes()
+    shard = folders[stage] / "model-2.safetensors"
+    was = shard.stat()
+    shard.write_bytes(b"weights 3")
+    os.utime(shard, ns=(was.st_atime_ns, was.st_mtime_ns))
+    assert (shard.stat().st_size, shard.stat().st_mtime_ns) == (was.st_size, was.st_mtime_ns)
+    code, said = _record(box, *named)
+    assert (code, (box / "answers.jsonl").read_bytes() == given) == (2, True), said
+    assert said[-1].startswith(f"stage {stage} has other weights than the answers in ")
+    assert said[-1].endswith("model-2.safetensors")
+
+
+@pytest.mark.parametrize("fault", ["text", "one more", "no record", "one row"])
+def test_answers_to_other_questions_are_not_continued(box: Path, fault: str) -> None:
+    """Nothing is written and no stage starts."""
+    assert _record(box, "--minutes", "0")[0] == 2
+    questions = (box / "prompts.jsonl").read_text().splitlines()
+    if fault == "text":  # q-00 is answered at low effort already
+        questions[0] = json.dumps(
+            {"id": "q-00", "messages": [{"role": "user", "content": "other"}]}
+        )
+    elif fault == "one more":
+        questions[59] = json.dumps({"id": "q-60", "messages": []})
+    elif fault == "no record":
+        _record_file(box).unlink()
+    else:
+        (box / "answers.jsonl").write_text(json.dumps(_rows(box)[0] | {"ids": [1, 2, 4]}) + "\n")
+    (box / "prompts.jsonl").write_text("\n".join(questions) + "\n")
+    given = (box / "answers.jsonl").read_bytes()
+    (box / "ckpt/pids").unlink()
+    code, said = _record(box)
+    assert (code, (box / "answers.jsonl").read_bytes() == given) == (2, True)
+    assert said[-1].endswith(
+        {
+            "text": "question q-00 is not the one that " + str(box / "answers.jsonl") + " answers",
+            "one more": "question q-59 is not the one that "
+            + str(box / "answers.jsonl")
+            + " answers",
+            "no record": "what it was made with is unknown",
+            "one row": "was changed by something else than its own run",
+        }[fault]
+    )
+    assert not (box / "ckpt/pids").exists()
+
+
 def test_a_stage_that_does_not_load_is_said_and_nothing_stays(box: Path) -> None:
     (box / "other").mkdir()
     (box / "other/broken").touch()
+    (box / "other/model-1.safetensors").write_bytes(b"weights 1")
     ckpt = str(box / "ckpt")
     code, said = _record(box, "--ckpt", ckpt, str(box / "other"), ckpt)
     assert (code, said) == (2, ["stage 1 ended with 1: refused: 5996 MB short"])
@@ -183,6 +263,7 @@ def test_a_stage_that_does_not_load_is_said_and_nothing_stays(box: Path) -> None
     ("missing", "said"),
     [
         ("ckpt/generation_config.json", "answers would not end at the end of a turn"),
+        ("ckpt/model-*.safetensors", "has no *.safetensors file"),
         ("question", "there are 59 questions, not 60"),
     ],
 )
@@ -191,7 +272,8 @@ def test_what_would_waste_the_night_is_refused_first(box: Path, missing: str, sa
         lines = (box / "prompts.jsonl").read_text().splitlines(keepends=True)
         (box / "prompts.jsonl").write_text("".join(lines[1:]))
     else:
-        (box / missing).unlink()
+        for path in box.glob(missing):
+            path.unlink()
     code, lines = _record(box)
     assert code == 2
     assert lines[-1].endswith(said)
@@ -212,10 +294,18 @@ def test_stages_that_run_elsewhere_are_asked(box: Path) -> None:
             assert stage.stderr is not None
             peer = f"127.0.0.1:{stage.stderr.readline().split()[-1]}"
             link = ["--link-key", str(box / "key"), "--link-peers", str(box / "key.pub")]
-            code, said = _record(box, "--ckpt", ckpt, "--peer", peer, *link)
+            asked = ("--ckpt", ckpt, "--peer", peer, *link)
+            code, said = _record(box, *asked)
+            assert (code, "answers.jsonl.stage1.json is not there" in said[-1]) == (2, True)
+            lists = [box / f"answers.jsonl.stage{far}.json" for far in (1, 2)]
+            for path in lists:
+                path.write_text(json.dumps(_hashed(box / "ckpt")))
+            code, said = _record(box, *asked)
+            assert not any(path.exists() for path in lists)  # the next block needs new ones
         finally:
             stage.kill()
     assert (code, len(_rows(box))) == (0, 120), said
+    assert json.loads(_record_file(box).read_text())["weights"] == [_hashed(box / "ckpt")] * 3
     assert len((box / "ckpt/pids").read_text().split()) == 1
 
 
