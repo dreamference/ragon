@@ -61,9 +61,21 @@ fn serve_all(
     tampered: Option<&str>,
     more: impl IntoIterator<Item = (String, Vec<u8>)>,
 ) -> Served {
+    serve_listed(tag, prerelease, signer, tampered, more, "")
+}
+
+/// `first` stands before the lines of the list for this system, `ragon-<target>.sha256sums`.
+fn serve_listed(
+    tag: &str,
+    prerelease: bool,
+    signer: &SigningKey,
+    tampered: Option<&str>,
+    more: impl IntoIterator<Item = (String, Vec<u8>)>,
+    first: &str,
+) -> Served {
     let target = target().expect("a supported test machine");
     let mut assets: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut per_target = String::new();
+    let mut per_target = first.to_string();
     for (name, body) in [
         ("ragon", program(&format!("ragon {}", tag.trim_start_matches('v')))),
         (CODE_MODE_HOST, program("code mode host from the release")),
@@ -362,6 +374,24 @@ fn signed_sums_that_name_a_file_twice_are_no_measure_for_what_is_installed() {
     let fetched = installed_release(&release, &key, ragon_airgapped::Level::Off, &installed, CANDIDATE);
     let why = format!("{:#}", fetched.err().expect("no release"));
     assert!(why.contains(&format!("names {PLUGIN_MIRROR_ASSET} twice")), "{why}");
+}
+
+/// Tracker #1858: the same of the list for this system, which has the client's programs. Nothing is changed.
+#[test]
+fn a_list_for_this_system_that_names_a_program_twice_is_no_measure_either() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (_root, bin) = installed_old();
+    let installed = Installed { client: Some(bin.clone()), ..Installed::default() };
+    let asset = format!("ragon-{}.gz", target().unwrap());
+    let first = format!("{}  {asset}\n", hex_sha256(b"another"));
+    let release = serve_listed(&format!("v{CANDIDATE}"), true, &key, None, [], &first);
+    let fetched = installed_release(&release, &key, ragon_airgapped::Level::Off, &installed, CANDIDATE);
+    let why = format!("{:#}", fetched.err().expect("no release"));
+    assert!(why.contains(&format!("names {asset} twice")) && why.contains(".sha256sums"), "{why}");
+    assert_eq!(version_of(&bin), OLD);
+    // `ragon update` goes by the bytes that it installs, as before.
+    update(&release, &bin, &key, true).expect("the candidate installs");
+    assert_eq!(version_of(&bin), CANDIDATE);
 }
 
 #[test]

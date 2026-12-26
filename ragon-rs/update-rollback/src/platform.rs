@@ -203,3 +203,39 @@ impl Layout {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Release;
+
+    /// Tracker #1858: only a path that is not there is no part. One that cannot be looked at stays in the
+    /// layout, so the set-up names it before its question.
+    #[test]
+    fn a_part_that_cannot_be_looked_at_is_not_left_out() {
+        let root = tempfile::tempdir().unwrap();
+        let folders = Folders {
+            generations: root.path().join("generations"),
+            state: root.path().join("state"),
+        };
+        let has_app = |app: PathBuf| {
+            let installed = Installed {
+                app: Some(app),
+                ..Installed::default()
+            };
+            let layout = Layout::unix(&folders, &installed);
+            let answer = Release::new("0.9.12").check_old(&layout);
+            assert_eq!(answer.is_err(), !layout.old.is_empty(), "{answer:?}");
+            !layout.old.is_empty()
+        };
+        assert!(!has_app(root.path().join("Ragon.app")), "it is not there");
+        // No system can look at such a name.
+        assert!(has_app(root.path().join("Ragon\0.app")));
+        #[cfg(unix)]
+        {
+            let link = root.path().join("round");
+            std::os::unix::fs::symlink(&link, &link).unwrap();
+            assert!(has_app(link.join("Ragon.app")));
+        }
+    }
+}

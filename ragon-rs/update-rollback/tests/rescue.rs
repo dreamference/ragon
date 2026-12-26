@@ -366,7 +366,8 @@ fn a_kept_version_that_a_user_can_write_is_not_started() {
 
 /// Tracker #2692: on Windows every user may create the folders, so what one of them wrote stops no command
 /// that a person starts: the program at the old path goes on itself. Elsewhere only root makes the
-/// folders, and it is an error.
+/// folders, and it is an error. Tracker #1867: so it is everywhere if all but the file beside the record is
+/// an administrator's. Then the machine is set up, and nobody knows what to start.
 #[test]
 fn a_command_at_an_old_path_is_not_stopped_by_what_a_user_wrote() {
     fn refuse(path: &Path, name: &str) -> Result<()> {
@@ -393,7 +394,7 @@ fn a_command_at_an_old_path_is_not_stopped_by_what_a_user_wrote() {
     let mut wrong = Vec::new();
     for (name, trusted) in users {
         let (code, out) = ask(root, trusted, &["--which", "--", old]);
-        let expected = if cfg!(windows) {
+        let expected = if cfg!(windows) && name != "record-more.json" {
             (code, out.trim()) == (0, &serde_json::json!([old]).to_string())
         } else {
             // Only the services ask for the state folder itself.
