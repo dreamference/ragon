@@ -7,7 +7,6 @@ where Node is installed, from desktop/electron/mac/entitlements.mjs itself.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import os
 import plistlib
@@ -16,7 +15,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -628,7 +626,7 @@ _DOWNLOAD_STUBS = {
     'echo "$STATE/tmp/$n"\n',
     "hdiutil": '[[ "$1" == attach ]] || exit 0\nfor last; do :; done\n'
     'while [[ "$1" != -mountpoint ]]; do shift; done\ncp -R "$last"/. "$2"/\n',
-    "ditto": 'cp -R "$1" "$2"\n',
+    "ditto": 'cp -R "$1" "$2" && (cd "$2" && pwd -P) > "$STATE/copied_app"\n',
     "uuidgen": "echo 00000000-0000-0000-0000-000000000000\n",
     "xattr": 'for last; do :; done\ncase "$1" in\n'
     '  -dr) rm "$STATE/marked" ;;\n  -p) cat "$STATE/marked" ;;\n'
@@ -640,26 +638,27 @@ _DOWNLOAD_STUBS = {
     # A refused open leaves the app's process held and waits on the dialog; an allowed one also has
     # the app's helper. `$STATE/ready` synchronizes background `open` startup with `pgrep`.
     "open": 'if [[ -e "$STATE/marked" && "$BLOCKS" == 1 && "$NOTARISED" != 1 ]]; then\n'
-    '  (sleep 30 > /dev/null 2>&1 & echo $! > "$STATE/app"; echo $! >> "$STATE/pids")\n'
+    '  (sleep 30 > /dev/null 2>&1 & echo $! > "$STATE/app")\n'
     '  : > "$STATE/ready"\n'
-    '  echo $$ >> "$STATE/pids"\n'
     "  exec sleep 30 > /dev/null 2>&1\nfi\n"
     'if [[ "$OPEN_WORKS" != 1 ]]; then\n  : > "$STATE/ready"\n  exit 0\nfi\n'
-    '(sleep 30 > /dev/null 2>&1 & echo $! > "$STATE/app"; echo $! >> "$STATE/pids")\n'
+    '(sleep 30 > /dev/null 2>&1 & echo $! > "$STATE/app")\n'
     ': > "$STATE/helper"\n: > "$STATE/ready"\n',
     "killall": "exit 0\n",
     # Every look is answered from `$STATE`, never process-wide `/usr/bin/pgrep`, so concurrent
     # xdist workers neither see nor signal each other's `Ragon.app/Contents/` processes.
-    "pgrep": 'live() { [[ -e "$1" ]] && kill -0 "$(cat "$1")" 2>/dev/null; }\n'
+    "pgrep": 'live() { [[ -e "$1" ]] && [[ $(ps -o pgid= -p "$(cat "$1")") -eq $STUB_GROUP ]]; }\n'
     'wait_for() { local i=0; while [[ ! -e "$1" && "$i" -lt 200 ]]; do sleep 0.05; i=$((i + 1)); done; }\n'
+    'app=$(cat "$STATE/copied_app") || exit 1\n'
     'case "$2" in\n'
     '  "Ragon.app/Contents/Frameworks/Ragon Helper")\n'
     '    wait_for "$STATE/ready"\n'
     '    live "$STATE/app" && [[ -e "$STATE/helper" ]] ;;\n'
     "  Ragon.app/Contents/)\n"
     '    rm -f "$STATE/ready" "$STATE/helper"\n'
-    '    live "$STATE/app" && cat "$STATE/app" ;;\n'
-    "  */Contents/Resources/ragon)\n"
+    '    live "$STATE/app" || exit 1\n'
+    '    cat "$STATE/app"; rm -f "$STATE/app" ;;\n'
+    '  "${app#/private}/Contents/Resources/ragon")\n'
     "    i=0\n"
     '    while [[ ! -e "$STATE/bundled" && "$i" -lt 200 ]] && live "$STATE/session_app"; do\n'
     "      sleep 0.05; i=$((i + 1))\n"
@@ -667,42 +666,19 @@ _DOWNLOAD_STUBS = {
     '    if live "$STATE/bundled"; then cat "$STATE/bundled"; : > "$STATE/seen"; else exit 1; fi ;;\n'
     "  *) exit 1 ;;\nesac\n",
     "python3": 'if [[ "${1:-}" == */audit_model_server.py ]]; then\n'
-    '  echo 9 > "$2"\n  echo $$ >> "$STATE/pids"\n  exec sleep 30 > /dev/null 2>&1\nfi\n'
+    '  echo 9 > "$2"\n  exec sleep 30 > /dev/null 2>&1\nfi\n'
     "exit 1\n",
 }
 _DOWNLOADED_APP = (
     'echo $$ > "$STATE/session_app"\n'
-    'echo $$ >> "$STATE/pids"\n'
     'rm -f "$STATE/bundled" "$STATE/seen"\n'
     '[[ -e "$STATE/marked" && "${SPCTL:-}" == 1 && "$NOTARISED" != 1 ]] && kill -9 $$\n'
     '"${0%/MacOS/*}/Resources/ragon" &\n'
-    "child=$!\n"
-    'trap \'kill -9 "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true\' EXIT\n'
     'i=0; while [[ ! -e "$STATE/seen" && "$i" -lt 200 ]]; do sleep 0.05; i=$((i + 1)); done\n'
     "sleep 0.5\n"
     'exit "$PLAIN_STATUS"\n'
 )
-_DOWNLOADED_RAGON = (
-    'echo $$ > "$STATE/bundled"\necho $$ >> "$STATE/pids"\nexec sleep 30 > /dev/null 2>&1\n'
-)
-
-
-def _cleanup_stub_pids(state: Path) -> None:
-    pids_file = state / "pids"
-    if not pids_file.exists():
-        return
-    pids = [int(tok) for tok in pids_file.read_text(encoding="utf-8").split() if tok.isdigit()]
-    for pid in pids:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.kill(pid, signal.SIGKILL)
-    deadline = time.monotonic() + 0.5
-    for pid in pids:
-        while time.monotonic() < deadline:
-            try:
-                os.kill(pid, 0)
-            except (ProcessLookupError, PermissionError):
-                break
-            time.sleep(0.01)
+_DOWNLOADED_RAGON = 'echo $$ > "$STATE/bundled"\nexec sleep 30 > /dev/null 2>&1\n'
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="macOS signing scripts are POSIX bash")
@@ -749,16 +725,20 @@ def test_quarantined_browser_download_opens(
         "OPEN_WAIT_S": "1",
         **facts,
     }
-    try:
-        done = subprocess.run(
-            [str(MACOS / "open_quarantined.sh"), str(image), expected],
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-    finally:
-        _cleanup_stub_pids(state)
+    # Keep an unreaped child as group leader until every descendant has been signalled.
+    # A stub may exec another command or outlive its immediate shell.
+    with subprocess.Popen(["cat"], stdin=subprocess.PIPE, process_group=0) as leader:
+        try:
+            done = subprocess.run(
+                [str(MACOS / "open_quarantined.sh"), str(image), expected],
+                env={**env, "STUB_GROUP": str(leader.pid)},
+                process_group=leader.pid,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        finally:
+            os.killpg(leader.pid, signal.SIGKILL)
     assert (done.returncode == 0) is passes, done.stdout + done.stderr
     assert says in done.stdout, done.stdout + done.stderr
     assert (state / "dmg").read_text(encoding="utf-8").startswith("0081;")
@@ -786,6 +766,14 @@ def test_quarantined_browser_download_isolates_workers_and_cleans_up_stubs(
             tmp_path / "race", "refused", {"BLOCKS": "0"}, False, "not notarised opened"
         )
         assert sibling.poll() is None
+        worker_dir = tmp_path / "gw[0]"
+        test_quarantined_browser_download_opens(
+            worker_dir, "opens", {"NOTARISED": "1"}, True, "The downloaded app opens."
+        )
+        assert sibling.poll() is None
+        commands = subprocess.check_output(["ps", "-axww", "-o", "command="], text=True)
+        for directory in (worker_dir, worker_dir.resolve()):
+            assert str(directory) not in commands
     finally:
         sibling.kill()
         sibling.wait()
