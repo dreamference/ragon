@@ -7,8 +7,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { vetAdminInputs } from "../../../../../shared/policy";
 import { AdminPage } from "../../AdminShell";
 import { commandsFor } from "../../palette/commands";
+import { en } from "../../english";
 import { connectAdmin } from "../../production";
-import type { AdminTransport, NodeInfo, Session } from "../../transport";
+import type { AdminTransport, NodeInfo, Request, Session } from "../../transport";
 import { fakeNode, PRIMARY, type Risk } from "../fakeNode.testkit";
 import { fleetRunAction } from "./tagActions";
 
@@ -120,8 +121,8 @@ it.each([["no primary", null], ["a primary that is not in its list", "gone"]])(
     expect(host.textContent).toContain("This node does not say which node is the primary");
     expect(transport.catalogue(PRIMARY).map(action => action.id).filter(id => fleetIds.includes(id))).toEqual([]);
     expect(transport.pairing).toBeUndefined();
-    await expect(transport.run({ action: fleetRunAction, node: PRIMARY,
-      inputs: { action: "status", inputs: {}, nodes: [PRIMARY] } } as never)).rejects.toThrow();
+    const request: Request = { action: fleetRunAction.id, node: PRIMARY, inputs: { action: "status", inputs: {}, nodes: [PRIMARY] } };
+    await expect(transport.run(request)).rejects.toThrow(en.primaryUnknown);
     expect(sent).toEqual([]);
     // What concerns this node alone stays.
     expect(button("Stop server")).toBeTruthy();
