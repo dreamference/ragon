@@ -4197,6 +4197,24 @@ def test_the_window_end_leaves_an_old_stored_sent_failure_of_a_task_still_away(t
     assert {key: run[key] for key in old} == old
 
 
+@pytest.mark.parametrize("stored", ['{"run_id": "night-', "[]", None])
+def test_the_window_end_does_not_replace_a_stored_run_it_cannot_read(tmp_path, stored):
+    # Bug #2682: only an absent file means that there is no record yet; None is a folder in its place.
+    from dreamference.night_shift.night_shift_automations import NightShiftAutomations
+
+    home, night = tmp_path / "codex", tmp_path / "night"
+    task = _recorded_task("done", ("2026-12-05T01:00:00Z", "running"))
+    (run_id,) = NightShiftAutomations.record_worked_tasks(home, night, [task])
+    path = home / "ragon-automations" / "night-shift" / "runs" / f"{run_id}.json"
+    path.unlink()
+    if stored is None:
+        path.mkdir()
+    else:
+        path.write_text(stored, encoding="utf-8")
+    assert NightShiftAutomations.record_worked_tasks(home, night, [task]) == []
+    assert path.is_dir() if stored is None else path.read_text(encoding="utf-8") == stored
+
+
 def test_a_task_without_history_ends_when_its_file_was_written(tmp_path):
     # Bug #2807: with no time in the history the API takes the task file's mtime, not the clock.
     from dreamference.night_shift.night_shift_automations import NightShiftAutomations
