@@ -416,26 +416,32 @@ class AdvisorServeOnly:
             raise
         noted.stopping.remove(name)
 
-    def _settle(self, state: AdvisorState, names: list[str]) -> list[str]:
-        """Wait for unconfirmed stops before releasing the native hold or restarting a service."""
-        for name in [each for each in names if each in state.stopping]:
+    def _settle_native(self, state: AdvisorState, names: list[str]) -> None:
+        """Keep the hold until the completed native stop is recorded on disk."""
+        if NATIVE_SERVER in state.stopping:
+            if NATIVE_SERVER not in names:
+                return
             try:
-                if name == NATIVE_SERVER:
-                    NativeModelServer.wait_stopped()
-                    state.stopping.remove(name)
-                    state.write(self.root)  # persist the confirmed stop before releasing the hold
-                else:
-                    self._end(name, state)
+                NativeModelServer.wait_stopped()
             except ERRORS as error:
-                if name == NATIVE_SERVER:
-                    self.say(f"⚠️  Could not confirm the native model server stopped: {error}")
-                elif name in state.stopping:
+                self.say(f"⚠️  Could not confirm the native model server stopped: {error}")
+                return
+            state.stopping.remove(NATIVE_SERVER)
+            state.write(self.root)
+        NativeModelServer.release(self.root)
+
+    def _settle(self, state: AdvisorState, names: list[str]) -> list[str]:
+        """Wait for unconfirmed stops before restarting a service."""
+        self._settle_native(state, names)
+        for name in [each for each in names if each in state.stopping and each != NATIVE_SERVER]:
+            try:
+                self._end(name, state)
+            except ERRORS as error:
+                if name in state.stopping:
                     self.say(f"⚠️  Docker has not stopped {self._labels([name])[0]} yet: {error}")
         stuck = [name for name in names if name in state.stopping]
         if any(name.startswith(MODEL_SERVER) for name in stuck):
             self._guard_what_runs()
-        if NATIVE_SERVER not in state.stopping:
-            NativeModelServer.release(self.root)
         return stuck
 
     @staticmethod
