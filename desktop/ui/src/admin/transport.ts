@@ -170,6 +170,9 @@ export interface Request {
   node: string; action: string; inputs: Inputs; ask?: AskSubmission;
   /** The node's name as typed on the page's confirmation of a protection switched off (`typedNodeName`). */
   nodeName?: string;
+  /** The primary this was made for (`madeForPrimary`): what concerns the whole fleet is refused when another one, or
+   * none, is known by the time it is sent. Left out, it is made at the call. An empty string: none was known. */
+  primary?: string;
 }
 /** A protection switched off (owner Q76b): its confirmation also asks for the node's name, typed, with the
  * password when accounts are on. The server's list is `TYPED_NODE_NAME` in ragon-rs/web/src/admin/mod.rs. */
@@ -303,6 +306,8 @@ export interface AdminTransport {
   cancelJob?(id: string): Promise<void>;
   idleLock?(): IdleLockState;
   watchIdleLock?(listener: () => void): () => void;
+  /** Tells when another primary, or none, is known: the pages are drawn again for it. */
+  watchPrimary?(listener: () => void): () => void;
   unlock?(password: string): Promise<boolean>;
   dismissIdleLock?(): void;
   reopenIdleLock?(): void;
@@ -342,6 +347,33 @@ export interface AdminTransport {
    * conversation's review id. Returns the server's acknowledgement and state.
    */
   askCancel?(which: AskCancelTarget): Promise<AskCancelResult>;
+}
+
+/** The primary a page drawn now is made for; empty while none is known. */
+export const primaryNow = (transport: AdminTransport): string => transport.primaryUnknown ? "" : transport.primary;
+
+const madeFor = new WeakMap<AdminTransport, { primary: string; made: AdminTransport }>();
+const made = new WeakSet<AdminTransport>();
+/**
+ * The transport as a page drawn now uses it: every request it sends, however long it waited in a dialog, carries the
+ * primary the page was drawn for. The same object until the primary changes; one already made stays what it is.
+ */
+export function madeForPrimary(transport: AdminTransport): AdminTransport {
+  if (made.has(transport)) return transport;
+  const primary = primaryNow(transport);
+  const held = madeFor.get(transport);
+  if (held?.primary === primary) return held.made;
+  const stamped: Pick<AdminTransport, "run" | "stepUp"> = {
+    run: (request, ...token: [string?]) => transport.run({ primary, ...request }, ...token),
+    stepUp: (request, proof) => transport.stepUp({ primary, ...request }, proof),
+  };
+  // A view, not an object with two methods: a page that spreads it (`ServerPage`, `ForgePage`) gets everything.
+  const next = new Proxy(transport, {
+    get: (target, key) => Object.hasOwn(stamped, key) ? stamped[key as keyof typeof stamped] : Reflect.get(target, key) as unknown,
+  });
+  made.add(next);
+  madeFor.set(transport, { primary, made: next });
+  return next;
 }
 
 export const inputRisk = (action: Action, inputs: Inputs): Action["risk"] => action.when?.(inputs) ?? action.risk;

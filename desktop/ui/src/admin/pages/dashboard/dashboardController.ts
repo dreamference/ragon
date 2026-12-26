@@ -2,7 +2,7 @@ import type { CheckState } from "../../CheckStatus";
 import { submit } from "../../ActionForm";
 import { en } from "../../english";
 import { nextSort, type SortState } from "../../TableToolbar";
-import { inputRisk, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request } from "../../transport";
+import { inputRisk, madeForPrimary, needsStepUp, type Action, type AdminTransport, type Inputs, type NodeInfo, type Request } from "../../transport";
 
 export type DashboardSortColumn =
   | "name"
@@ -655,7 +655,9 @@ export class DashboardController {
 
 const controllers = new WeakMap<AdminTransport, DashboardController>();
 
-export function dashboardFor(transport: AdminTransport, timeoutMs = NODE_TIMEOUT_MS): DashboardController {
+/** One controller for each primary: what is ticked or staged for one is not there for the next. */
+export function dashboardFor(connection: AdminTransport, timeoutMs = NODE_TIMEOUT_MS): DashboardController {
+  const transport = madeForPrimary(connection);
   let controller = controllers.get(transport);
   if (!controller) {
     controller = new DashboardController(transport, timeoutMs);
