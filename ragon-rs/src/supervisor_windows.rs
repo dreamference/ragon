@@ -381,13 +381,6 @@ mod win {
 
 #[cfg(test)]
 mod neutral_tests {
-    /// The launcher's half of the test below, in a process with an environment of its own.
-    #[test]
-    fn level_probe() {
-        let Some(home) = std::env::var_os("RAGON_NODE_LEVEL_PROBE") else { return };
-        println!("the level is on: {}", super::node_airgapped(std::path::Path::new(&home)));
-    }
-
     /// Trackers #2985 and #3657: Admin writes the air gap to the web home, the service's account has
     /// another one, and the environment may say something else. `on` wins.
     #[test]
@@ -415,22 +408,18 @@ mod neutral_tests {
                     std::fs::write(folder.join("config.toml"), text).unwrap();
                 }
             }
-            let mut probe = std::process::Command::new(std::env::current_exe().unwrap());
-            probe
-                .args(["--exact", "supervisor_windows::neutral_tests::level_probe", "--nocapture"])
-                .current_dir(top.path())
-                .env("RAGON_NODE_LEVEL_PROBE", &web)
-                .env("HOME", &profile)
-                .env("USERPROFILE", &profile)
-                .env_remove("CODEX_HOME")
-                .env_remove("DREAMFERENCE_CONFIG_PATH")
-                .env_remove(ragon_airgapped::ENV_VAR);
-            if let Some(level) = environment {
-                probe.env(ragon_airgapped::ENV_VAR, level);
+            // This test has a process of its own (`test_home.rs`), and nothing else runs in it.
+            unsafe {
+                std::env::set_var("HOME", &profile);
+                std::env::set_var("USERPROFILE", &profile);
+                std::env::remove_var("CODEX_HOME");
+                std::env::remove_var("DREAMFERENCE_CONFIG_PATH");
+                match environment {
+                    Some(level) => std::env::set_var(ragon_airgapped::ENV_VAR, level),
+                    None => std::env::remove_var(ragon_airgapped::ENV_VAR),
+                }
             }
-            let out = probe.output().unwrap();
-            let said = String::from_utf8_lossy(&out.stdout);
-            assert!(said.contains(&format!("the level is on: {want}")), "{environment:?}, own {own:?}, admin {admin:?}: {said}");
+            assert_eq!(super::node_airgapped(&web), want, "{environment:?}, own {own:?}, admin {admin:?}");
         }
     }
 
