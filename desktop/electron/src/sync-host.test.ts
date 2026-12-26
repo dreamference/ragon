@@ -547,7 +547,8 @@ describe("the sync host", () => {
     r.emit({ id: 8, method: "item/tool/requestUserInput", params: { threadId: "t-1", turnId: "turn-9", itemId: "q" } });
     await until(() => r.hub.events.some((event) => event.message.id === 8));
 
-    r.hub.push({ id: 1, kind: "approve", thread: "t-1", request: 7, decision: "accept", shown: true, by: "the phone" });
+    const seen = { params: { threadId: "t-1", turnId: "turn-9", itemId: "c" }, item: null };
+    r.hub.push({ id: 1, kind: "approve", thread: "t-1", request: 7, decision: "accept", shown: true, seen, by: "the phone" });
     await until(() => r.hub.ack(1) !== undefined);
     expect(r.hub.ack(1)).toMatchObject({ id: 1, ok: true });
     await until(() => r.received().some((message) => message.id === 7) && r.told.some((told) => told.text === "Approved from the phone"), 30000);
@@ -555,7 +556,7 @@ describe("the sync host", () => {
     await until(() => r.told.some((note) => note.text === "Approved from the phone" && note.thread === "t-1"));
 
     // Answered already: the policy has no request 7 waiting.
-    r.hub.push({ id: 2, kind: "approve", thread: "t-1", request: 7, decision: "accept", shown: true, by: "the phone" });
+    r.hub.push({ id: 2, kind: "approve", thread: "t-1", request: 7, decision: "accept", shown: true, seen, by: "the phone" });
     await until(() => r.hub.ack(2) !== undefined);
     expect(r.hub.ack(2)).toMatchObject({ id: 2, ok: false, error: "that approval is not waiting any more" });
     // Never asked at all: refused here, before the policy is asked.
@@ -588,15 +589,68 @@ describe("the sync host", () => {
     const older = { ...remote.recorded.hub_accept.commands[0], thread: "t-1", request: 7 };
     const push = (id: number, command: Json) => r.hub.push({ ...command, id });
     push(1, older);
-    push(2, { ...older, shown: "yes" });
-    push(3, { ...older, shown: true, request: 8 });
-    push(4, { ...older, shown: true, request: 9 });
+    const seen = (params: Json = {}) => ({ params: { threadId: "t-1", turnId: "turn-9", itemId: "c", ...params }, item: null });
+    push(2, { ...older, shown: "yes", seen: seen() });
+    push(3, { ...older, shown: true, request: 8, seen: seen({ availableDecisions: ["decline", "cancel"] }) });
+    push(4, { ...older, shown: true, request: 9, seen: seen({ availableDecisions: ["accept", "cancel"] }) });
+    // A page that says it showed the request, not what it showed: one of release 0.9.11's branch.
+    push(6, { ...older, shown: true });
     push(5, { ...remote.recorded.hub_decline.commands[0], thread: "t-1", request: 7 });
     await until(() => r.hub.ack(5) !== undefined);
-    expect([1, 2, 3].map((id) => r.hub.ack(id))).toEqual([1, 2, 3].map((id) => expect.objectContaining({ id, ok: false, error: REMOTE })));
+    expect([1, 2, 3, 6].map((id) => r.hub.ack(id))).toEqual([1, 2, 3, 6].map((id) => expect.objectContaining({ id, ok: false, error: REMOTE })));
     expect([4, 5].map((id) => r.hub.ack(id)?.ok)).toEqual([true, true]);
     await until(() => r.received().filter((message) => "result" in message).length === 2);
     expect(r.received().filter((message) => "result" in message)).toEqual([{ id: 9, result: { decision: "accept" } }, { id: 7, result: { decision: "decline" } }]);
+  });
+
+  it("follows a change's lists, and gives an approval only for what the request and its item still say", async () => {
+    const r = await rig("approve-seen");
+    r.host.start();
+    await until(() => offered(r.hub));
+    const CHANGED = "this request has changed since it was shown";
+    for (const [index, { name, steps, request, seen, current }] of remote.seen.entries()) {
+      // Each case has a thread's messages of its own item; the server's answer to a window is the snapshot.
+      const own = <T,>(value: T): T => JSON.parse(JSON.stringify(value).replaceAll('"t1"', '"t-1"').replaceAll('"f1"', `"f-${index}"`).replaceAll('"c1"', `"c-${index}"`)) as T;
+      const id = 100 + index;
+      for (const step of own(steps) as Json[]) r.emit(step.snapshot ? { id: `read-${index}`, result: { thread: { id: "t-1", turns: [{ id: "u1", items: step.snapshot }] } } } : step);
+      r.emit({ ...own(request), id });
+      await until(() => r.hub.events.some((event) => event.message.id === id));
+      r.hub.push({ id, kind: "approve", thread: "t-1", request: id, decision: "accept", shown: true, seen: own(seen), by: "the phone" });
+      await until(() => r.hub.ack(id) !== undefined);
+      expect(r.hub.ack(id), name).toMatchObject(current ? { ok: true } : { ok: false, error: CHANGED });
+      if (current) continue;
+      // Declining needs nothing shown.
+      r.hub.push({ id: 200 + index, kind: "approve", thread: "t-1", request: id, decision: "decline", by: "the phone" });
+      await until(() => r.hub.ack(200 + index) !== undefined);
+      expect(r.hub.ack(200 + index), name).toMatchObject({ ok: true });
+    }
+    expect(r.hub.events.some((event) => event.message.method === "item/fileChange/patchUpdated")).toBe(true);
+    // The server asks again under the same id: the answer to the first is none to the second.
+    const params = { threadId: "t-1", turnId: "u1", itemId: "c", command: "make" };
+    r.emit({ id: 7, method: RUN, params });
+    r.emit({ id: 7, method: RUN, params: { ...params, command: "make install" } });
+    await until(() => r.hub.events.filter((event) => event.message.id === 7).length === 2);
+    r.hub.push({ id: 7, kind: "approve", thread: "t-1", request: 7, decision: "accept", shown: true, seen: { params, item: null }, by: "the phone" });
+    await until(() => r.hub.ack(7) !== undefined);
+    expect(r.hub.ack(7)).toMatchObject({ ok: false, error: CHANGED });
+    expect(r.received().filter((message) => message.id === 7)).toHaveLength(0);
+  });
+
+  it("names the request and the item of a message too large to pass on, and takes no approval of either", async () => {
+    const r = await rig("approve-huge");
+    r.host.start();
+    await until(() => offered(r.hub));
+    const huge = "x".repeat(EVENT_CAP + 10);
+    const change = { path: "a.ts", kind: { type: "add" }, diff: "" };
+    const about = { threadId: "t-1", turnId: "u1", itemId: "f" };
+    r.emit({ method: "item/started", params: { threadId: "t-1", turnId: "u1", item: { type: "fileChange", id: "f", status: "inProgress", changes: [change] } } });
+    r.emit({ method: "item/fileChange/patchUpdated", params: { ...about, changes: [{ ...change, diff: huge }] } });
+    r.emit({ id: 7, method: RUN, params: { ...about, command: huge } });
+    await until(() => r.hub.events.some((event) => event.message.id === 7));
+    const stub = { threadId: "t-1", itemId: "f", truncated: expect.any(Number) };
+    expect(r.hub.events.slice(-2).map((event) => event.message)).toEqual([{ method: "item/fileChange/patchUpdated", params: stub }, { id: 7, method: RUN, params: stub }]);
+    // The page got no more than the stub of the request: the agent does not say that it came whole.
+    expect(r.hub.events.at(-1)!.whole).not.toBe(true);
   });
 
   it.each([["no capabilities", null], ["none of them", {}], ["another answer", { experimentalApi: "yes" }]])("marks no request as whole when its window asked for %s, and approves none", async (_name, capabilities) => {
@@ -609,7 +663,7 @@ describe("the sync host", () => {
     await until(() => r.hub.events.some((event) => event.message.id === 7));
     // The post is as release 0.9.11.1 makes it.
     expect(Object.keys(r.hub.events.find((event) => event.message.id === 7)!).sort()).toEqual(Object.keys(remote.recorded.desktop_post.events[2]).sort());
-    r.hub.push({ id: 1, kind: "approve", thread: "t-1", request: 7, decision: "accept", shown: true, by: "the phone" });
+    r.hub.push({ id: 1, kind: "approve", thread: "t-1", request: 7, decision: "accept", shown: true, seen: { params: { threadId: "t-1", turnId: "turn-9", itemId: "c", command: "make" }, item: null }, by: "the phone" });
     r.hub.push({ id: 2, kind: "approve", thread: "t-1", request: 7, decision: "decline", by: "the phone" });
     await until(() => r.hub.ack(2) !== undefined);
     expect(r.hub.ack(1)).toMatchObject({ ok: false, error: REMOTE });

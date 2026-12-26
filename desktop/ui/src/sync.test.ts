@@ -217,7 +217,7 @@ describe("a thread from another device, live", () => {
     expect(sent[0].url).toBe("/api/sync/live/thread-1?after=3&wait=25");
     await api.command(sendAsk(T, "go on"));
     await api.command(sendAsk(T, "go on", "m1"));
-    await api.command(approveAsk(T, { id: 7, method: "item/commandExecution/requestApproval" }, "accept"));
+    await api.command(approveAsk(T, { id: 7, method: "item/commandExecution/requestApproval" }, "accept", { params: { command: "ls" }, item: null }));
     await api.command(approveAsk(T, { id: "req-7", method: "item/fileChange/requestApproval" }, "decline"));
     await api.command(stopAsk(T));
     await api.command(startAsk("lap", "/home/u/app", "write the tests"));
@@ -229,7 +229,7 @@ describe("a thread from another device, live", () => {
       { kind: "send", thread: T, text: "go on" },
       { kind: "send", thread: T, text: "go on", model: "m1" },
       // The request's id goes back exactly as the device sent it: a number stays a number.
-      { kind: "approve", thread: T, request: 7, decision: "accept", shown: true },
+      { kind: "approve", thread: T, request: 7, decision: "accept", shown: true, seen: { params: { command: "ls" }, item: null } },
       { kind: "approve", thread: T, request: "req-7", decision: "decline" },
       { kind: "stop", thread: T },
       { kind: "start", device: "lap", cwd: "/home/u/app", text: "write the tests" },

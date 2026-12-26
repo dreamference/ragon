@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import vectors from "../../../ragon-rs/web/vectors/approval-scope.json";
 import remote from "../../../ragon-rs/web/vectors/remote-approval.json";
 import { SyncedView } from "./SyncedView";
 import type { SyncStatus, SyncedThread } from "./sync";
@@ -192,7 +193,10 @@ describe("SyncedView", () => {
     for (const word of words) expect(host.querySelector(".approval")!.textContent).toContain(word);
     await act(async () => { buttons("Approve")[0].click(); });
     const body = calls.map((call) => String(call.init?.body ?? "")).find((text) => text.includes('"approve"'))!;
-    expect(JSON.parse(body)).toEqual({ kind: "approve", thread: "t1", request: 7, decision: "accept", shown: true });
+    expect(JSON.parse(body)).toEqual({ kind: "approve", thread: "t1", request: 7, decision: "accept", shown: true, seen: {
+      params: { threadId: "t1", turnId: "u", itemId: "i1", startedAtMs: 1, ...params },
+      item: method === CHANGE ? { changes: files.changes.map(({ path, kind }) => ({ path, kind })) } : null,
+    } });
   });
 
   it.each([
@@ -259,6 +263,60 @@ describe("SyncedView", () => {
     expect(card().textContent).toContain("rm -rf build");
     await onlyDeclines("may not have sent all of this request.");
     expect(sentAnswers()[0]).toEqual({ ...remote.recorded.page_decline, thread: "t1" });
+  });
+
+  /** Opens the thread with the hub's answers given one after another: `next` is the hub's next answer. */
+  async function following(request: Record<string, unknown>, first: unknown[]) {
+    let give: (events: unknown[], pending?: unknown[]) => void = () => {};
+    let seq = 1;
+    const answered = globalThis.fetch;
+    const live = (events: unknown[], pending: unknown[]) => ({
+      events: events.map((message) => ({ seq: seq++, message })), next: seq, reset: false, running: true, turn: "u1", pending, whole: ["now"], queued: [], owner: "laptop", owner_name: "Laptop", online: true, last_seen: 0, models: [],
+    });
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/sync/live/t1?after=0&wait=0") return reply(live([{ method: "turn/started", params: { threadId: "t1", turn: { id: "u1", items: [] } } }, ...first], [request]));
+      if (url.startsWith("/api/sync/live/")) return new Promise((resolve) => { give = (events, pending = [request]) => resolve(reply(live(events, pending))); });
+      if (url === "/api/sync/commands") {
+        calls.push({ url, init });
+        return reply({ command: { id: 1, state: "done" } });
+      }
+      return answered(input, init);
+    });
+    const drawn = () => new Promise((resolve) => setTimeout(resolve, 10));
+    await render("control");
+    await act(async () => { buttons("Fix the build")[0].click(); });
+    await act(drawn);
+    return {
+      next: (events: unknown[], pending?: unknown[]) => act(async () => { give(events, pending); await drawn(); }),
+      /** The same, with `then` run before the page draws the answer. */
+      during: (events: unknown[], pending: unknown[] | undefined, then: () => void) => act(async () => { give(events, pending); await drawn(); then(); }),
+    };
+  }
+
+  // The request waits while the messages come: the card drawn before them has to follow each.
+  it.each(vectors.newest.filter(({ steps }) => !steps.some((step) => "snapshot" in step)).map((entry) => [entry.name, entry] as const))("shows and answers the newest message of the item: %s", async (_name, { steps, request, files, command, approve }) => {
+    const [first, ...rest] = steps;
+    const hub = await following({ ...request, id: "now" }, [first]);
+    for (const message of rest) await hub.next([message]);
+    for (const words of [...files, command]) expect(card().textContent).toContain(words);
+    if (!approve) return onlyDeclines("cannot show");
+    for (const other of ["Create a.ts", "Delete b.ts"]) if (!(files as string[]).includes(other)) expect(card().textContent).not.toContain(other);
+    await act(async () => { buttons("Approve")[0].click(); });
+    expect(sentAnswers()).toEqual([expect.objectContaining({ request: "now", decision: "accept", shown: true, seen: expect.objectContaining({ params: request.params }) })]);
+  });
+
+  it("answers for nothing that came and is not drawn yet", async () => {
+    const [replaced, , , , , , , empty] = vectors.newest;
+    const request = { ...replaced.request, id: "now" };
+    const other = { ...request, params: { ...request.params, grantRoot: "/srv" } };
+    const hub = await following(request, [replaced.steps[0]]);
+    for (const [events, pending] of [[[replaced.steps[1]], [request]], [[empty.steps[1]], [request]], [[], [other]], [[], []]] as [unknown[], unknown[]][]) {
+      await hub.next([replaced.steps[0]], [request]);
+      const button = buttons("Approve")[0];
+      await hub.during(events, pending, () => button.click());
+      expect(sentAnswers(), JSON.stringify([events, pending])).toEqual([]);
+    }
   });
 
   it("shows a waiting request to a page that may only watch, with no answers", async () => {
