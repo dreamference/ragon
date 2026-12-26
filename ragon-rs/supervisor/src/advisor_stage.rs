@@ -43,6 +43,8 @@ pub const FRONT_PORT: u16 = 8730;
 /// The one limit of a stop: the engine frees the GPU's memory after its input closed, and is killed
 /// when it has not ended by then, whatever it or a writer to it is doing.
 const ENDS_WITHIN: Duration = Duration::from_secs(10);
+// Bound only delivery into the engine pipe. Generation starts after the write and can take longer.
+const INPUT_WITHIN: Duration = Duration::from_secs(10);
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 const FAILED: i32 = 1;
 const MAX_HEAD: u64 = 16 * 1024;
@@ -125,11 +127,22 @@ impl Stage {
     }
 }
 
+enum Delivery {
+    Idle,
+    Writing(Instant),
+    TimedOut,
+}
+
+fn input_timeout() -> String {
+    format!("the stage engine did not read its input within {} seconds", INPUT_WITHIN.as_secs())
+}
+
 /// What the engine last said, and the answer somebody waits for.
 struct Shared {
     said: Mutex<(String, String)>,
     asked: Mutex<Option<(u64, Sender<Value>)>>,
     engine: Mutex<Option<ChildStdin>>,
+    delivery: Mutex<Delivery>,
     /// Held while one conversation runs; there is one at a time.
     busy: Mutex<u64>,
     callers: AtomicUsize,
@@ -175,10 +188,27 @@ impl Shared {
         job.set("id", Value::num(id as f64));
         job.set("messages", messages);
         job.set("max_new", Value::num(max_new as f64));
+        let line = job.to_json();
         let (send, answer): (Sender<Value>, Receiver<Value>) = channel();
+        {
+            let mut delivery = lock(&self.delivery);
+            if matches!(*delivery, Delivery::TimedOut) {
+                return Err(input_timeout());
+            }
+            *delivery = Delivery::Writing(Instant::now());
+        }
         *lock(&self.asked) = Some((id, send));
-        let sent = lock(&self.engine).as_mut().is_some_and(|engine| writeln!(engine, "{}", job.to_json()).and_then(|()| engine.flush()).is_ok());
+        let sent = lock(&self.engine).as_mut().is_some_and(|engine| writeln!(engine, "{line}").and_then(|()| engine.flush()).is_ok());
+        {
+            let mut delivery = lock(&self.delivery);
+            if matches!(*delivery, Delivery::TimedOut) {
+                lock(&self.asked).take();
+                return Err(input_timeout());
+            }
+            *delivery = Delivery::Idle;
+        }
         if !sent {
+            lock(&self.asked).take();
             return Err("the stage has ended".into());
         }
         // The engine's end drops the sender, so this wait ends with it.
@@ -292,6 +322,7 @@ pub fn run(folder: &Path, words: &[String], ports: (u16, u16), find: &dyn Fn(&St
     let shared = Arc::new(Shared {
         said: Mutex::new(("starting".into(), String::new())),
         asked: Mutex::new(None),
+        delivery: Mutex::new(Delivery::Idle),
         engine: Mutex::new(None),
         busy: Mutex::new(0),
         callers: AtomicUsize::new(0),
@@ -360,6 +391,18 @@ fn serve(
         if stop.load(Ordering::SeqCst) {
             engine.end(&shared.engine);
             return Ok(0);
+        }
+        {
+            let mut delivery = lock(&shared.delivery);
+            if matches!(*delivery, Delivery::Writing(start) if start.elapsed() >= INPUT_WITHIN) {
+                *delivery = Delivery::TimedOut;
+                drop(delivery);
+                let why = input_timeout();
+                shared.say("down", &why);
+                engine.child.kill().map_err(|e| format!("{why}; could not end it: {e}"))?;
+                engine.child.wait().map_err(|e| format!("{why}; could not wait for it: {e}"))?;
+                return Err(why);
+            }
         }
         match engine.child.try_wait() {
             // Nobody asked it to end, so an end without an error is one too.
@@ -472,7 +515,7 @@ mod tests {
         File::create(&path).unwrap();
         let shared = Arc::new(Shared {
             said: Mutex::new(("starting".into(), String::new())), asked: Mutex::new(None),
-            engine: Mutex::new(None), busy: Mutex::new(0), callers: AtomicUsize::new(0),
+            delivery: Mutex::new(Delivery::Idle), engine: Mutex::new(None), busy: Mutex::new(0), callers: AtomicUsize::new(0),
         });
         let stop = AtomicBool::new(false);
         std::thread::scope(|scope| {
