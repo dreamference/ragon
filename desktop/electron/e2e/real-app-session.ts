@@ -97,6 +97,20 @@ export function holdTurn(modelUrl: string, chat: SeededChat): Promise<void> {
   }).finally(() => server.kill());
 }
 
+/** A second `ragon app-server` in the app's home, as the editor starts one beside the window; resolves, once it has answered, to what ends it. */
+export function startServerBeside(home: string, modelUrl: string): Promise<() => void> {
+  const ragon = path.join(path.dirname(packagedExe()), "resources", "ragon");
+  const env = { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), ...appEnv(modelUrl) };
+  const server = spawn(ragon, ["-c", "features.code_mode_host=true", "app-server"], { cwd: home, env, stdio: ["pipe", "pipe", "ignore"] });
+  return new Promise((resolve, reject) => {
+    server.once("exit", (code) => reject(new Error(`the server beside the app exited (${code})`)));
+    readline.createInterface({ input: server.stdout }).on("line", (line) => {
+      if (JSON.parse(line).id === 1) resolve(() => void server.kill());
+    });
+    server.stdin.write(`${JSON.stringify({ id: 1, method: "initialize", params: { clientInfo: { name: "e2e-beside", title: null, version: "0" } } })}\n`);
+  });
+}
+
 /** Switches the window to Work. */
 export async function workMode(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Mode", exact: true }).click({ timeout: 90_000 });
