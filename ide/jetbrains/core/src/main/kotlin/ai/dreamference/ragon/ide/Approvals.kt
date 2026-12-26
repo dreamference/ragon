@@ -699,6 +699,11 @@ class ApprovalCoordinator(
      */
     fun diffView(threadId: String, itemId: String): DiffView? = preview(threadId, itemId)?.view
 
+    /** The item of this turn. The turn is not looked at yet. */
+    @Suppress("UNUSED_PARAMETER")
+    fun preview(threadId: String, turnId: String, itemId: String): Preview? = preview(threadId, itemId)
+    fun diffView(threadId: String, turnId: String, itemId: String): DiffView? = preview(threadId, turnId, itemId)?.view
+
     fun preview(threadId: String, itemId: String): Preview? {
         val (record, pending) = synchronized(lock) {
             if (overloaded) return null

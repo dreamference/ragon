@@ -1,6 +1,5 @@
 package ai.dreamference.ragon.ide
 
-import javax.swing.JTextArea
 import javax.swing.SwingUtilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -53,13 +52,13 @@ class ApprovalAnswerTest {
             else c.answerCommand(card, decision)
     }
 
+    private val rigIds = mapOf<String, Any?>("threadId" to "t1", "turnId" to "u1", "itemId" to "i1")
+
     private fun onEdt(block: () -> Unit) {
         var failure: Throwable? = null
         SwingUtilities.invokeAndWait { try { block() } catch (t: Throwable) { failure = t } }
         failure?.let { throw it }
     }
-
-    private fun textOf(card: ApprovalCard) = (card.scroll.viewport.view as JTextArea).text
 
     /** Draws the pending request, checks that Accept is on and sends `accept`, or that it is off, sends nothing and only Decline goes. */
     private fun assertAccepts(expected: Boolean, rig: Rig, name: String): String {
@@ -115,10 +114,10 @@ class ApprovalAnswerTest {
         val rig = Rig()
         rig.changes(listOf(change("a.txt", mapOf("type" to "add")), change("b.txt", update("move_path" to "/work/p/c.txt"))))
         val first = rig.ask(fileChange, emptyMap())
-        assertEquals(listOf("Ragon wants to change files", "Create: a.txt", "Move from: b.txt\nMove to: c.txt"), ApprovalText.cardLines(first))
+        assertEquals(listOf("Ragon wants to change files", "Create: a.txt", "Move from: b.txt", "Move to: c.txt"), cardLines(first))
         // The same path, another operation: a new card, and the old one answers nothing.
         rig.patched(listOf(change("a.txt", mapOf("type" to "delete")), change("b.txt", update())))
-        assertEquals(listOf("Ragon wants to change files", "Delete: a.txt", "Change: b.txt"), ApprovalText.cardLines(rig.card()))
+        assertEquals(listOf("Ragon wants to change files", "Delete: a.txt", "Change: b.txt"), cardLines(rig.card()))
         assertEquals(rig.card(), (rig.events.last() as ApprovalEvent.Updated).approval)
         assertEquals("staleCard", (rig.answer(first, "accept") as AnswerResult.Lost).reason)
         assertAccepts(true, rig, "refreshed")
@@ -127,7 +126,7 @@ class ApprovalAnswerTest {
     @Test fun aFileNameCannotAddALineOrHideACharacter() {
         val rig = Rig()
         rig.changes(listOf(change("a\nCreate: b\u202e.txt", mapOf("type" to "delete"))))
-        assertEquals("Delete: a\\nCreate: b\\u{202e}.txt", ApprovalText.cardLines(rig.ask(fileChange, emptyMap())).last())
+        assertEquals("Delete: a\\nCreate: b\\u{202e}.txt", cardLines(rig.ask(fileChange, emptyMap())).last())
     }
 
     @Test fun aListWithAnythingUnreadableIsNotAcceptedFirstOrAsAReplacement() = onEdt {
@@ -237,10 +236,9 @@ class ApprovalAnswerTest {
             val rig = Rig()
             rig.changes(listOf(change("a.txt", update())))
             rig.ask(fileChange, params)
-            val preview = rig.c.preview("t1", "i1")!!
+            val preview = rig.c.preview("t1", "u1", "i1")!!
             assertFalse(preview.acceptOffered, "$params")
             assertTrue(rig.c.answerFromDiff(preview, "accept") is AnswerResult.Lost, "$params")
-            assertTrue(rig.c.answerFromDiff("t1", "i1", "accept", 7, rig.c.revisionOf("t1", "i1")!!) is AnswerResult.Lost, "$params")
             assertEquals(emptyList(), rig.sent, "$params")
             assertTrue(rig.c.answerFromDiff(preview, "decline") is AnswerResult.Won, "$params")
         }
@@ -252,7 +250,7 @@ class ApprovalAnswerTest {
         val rig = Rig()
         rig.ran("curl x")
         rig.ask(command, mapOf("networkApprovalContext" to host))
-        assertEquals("Ragon requests network access to files.example (https)\nCommand: curl x", assertAccepts(true, rig, "known command"))
+        assertEquals("Ragon requests network access to files.example (https)\nCommand:\ncurl x", assertAccepts(true, rig, "known command"))
     }
 
     @Test fun aHostWithNoCommandIsShownAsAHost() = onEdt {
@@ -271,7 +269,7 @@ class ApprovalAnswerTest {
         for (text in listOf("curl x", "curl y")) {
             val old = rig.card()
             rig.ran(text)
-            assertTrue("Command: $text" in ApprovalText.cardLines(rig.card()))
+            assertTrue("\u27e6$text\u27e7" in cardLines(rig.card()))
             assertEquals(rig.card(), (rig.events.last() as ApprovalEvent.Updated).approval)
             // The panel's own way back: it answers for the card it drew.
             assertEquals("staleCard", (rig.answer(old, "accept") as AnswerResult.Lost).reason)
@@ -334,11 +332,10 @@ class ApprovalAnswerTest {
     }
 
     private fun assertNoAcceptInTheDiff(rig: Rig, name: String) {
-        val preview = rig.c.preview("t1", "i1")
+        val preview = rig.c.preview("t1", "u1", "i1")
         if (preview != null) assertFalse(preview.acceptOffered, name)
         for (decision in listOf("accept", "acceptForSession")) {
             if (preview != null) assertTrue(rig.c.answerFromDiff(preview, decision) is AnswerResult.Lost, "$name: $decision")
-            assertTrue(rig.c.answerFromDiff("t1", "i1", decision, 7, rig.c.revisionOf("t1", "i1")!!) is AnswerResult.Lost, "$name: $decision by number")
         }
         assertEquals(emptyList(), rig.sent, name)
     }
@@ -365,19 +362,19 @@ class ApprovalAnswerTest {
             val later = Rig()
             later.changes(listOf(change("z.txt", update())))
             later.ask(fileChange, params)
-            val old = later.c.preview("t1", "i1")!!
+            val old = later.c.preview("t1", "u1", "i1")!!
             later.patched(list)
             assertFalse(old.acceptOffered, "$name, a window of the list before")
             assertTrue(later.c.answerFromDiff(old, "accept") is AnswerResult.Lost, name)
             assertNoAcceptInTheDiff(later, "$name, refreshed")
-            assertTrue(later.c.answerFromDiff(later.c.preview("t1", "i1")!!, "decline") is AnswerResult.Won, name)
+            assertTrue(later.c.answerFromDiff(later.c.preview("t1", "u1", "i1")!!, "decline") is AnswerResult.Won, name)
         }
         // From several files to one: a new window shows all of it.
         val rig = Rig()
         rig.changes(listOf(one, change("b.txt", update())))
         rig.ask(fileChange, emptyMap())
         rig.patched(listOf(one))
-        val preview = rig.c.preview("t1", "i1")!!
+        val preview = rig.c.preview("t1", "u1", "i1")!!
         assertTrue(preview.acceptOffered)
         assertTrue(rig.c.answerFromDiff(preview, "accept") is AnswerResult.Won)
     }
@@ -388,7 +385,7 @@ class ApprovalAnswerTest {
             val rig = Rig()
             rig.changes(listOf(change("a.txt", update("move_path" to "b.txt"))))
             rig.ask(fileChange, params)
-            val preview = rig.c.preview("t1", "i1")!!
+            val preview = rig.c.preview("t1", "u1", "i1")!!
             assertEquals("Move from: a.txt, Move to: b.txt$more", preview.title((preview.view as ApprovalCoordinator.DiffView.Files).files.single()))
             assertEquals("b.txt$more", preview.title("b.txt"))
             if (more.isNotEmpty()) assertEquals(pointer, ApprovalText.refusal(rig.c.answerFromDiff(preview, "accept") as AnswerResult.Lost))
@@ -396,7 +393,7 @@ class ApprovalAnswerTest {
         // Nothing waits: the window is a plain look at the change.
         val rig = Rig()
         rig.changes(listOf(change("a.txt", update()), change("b.txt", update())))
-        val preview = rig.c.preview("t1", "i1")!!
+        val preview = rig.c.preview("t1", "u1", "i1")!!
         assertEquals(listOf("a.txt", "b.txt"), (preview.view as ApprovalCoordinator.DiffView.Files).files.map { preview.title(it) })
     }
 
@@ -404,7 +401,7 @@ class ApprovalAnswerTest {
         val rig = Rig()
         rig.changes(listOf(change("a.txt", update())))
         rig.ask(fileChange, emptyMap())
-        val old = rig.c.preview("t1", "i1")!!
+        val old = rig.c.preview("t1", "u1", "i1")!!
         assertTrue(old.acceptOffered)
         rig.ask(fileChange, mapOf("reason" to "to save"))
         assertFalse(old.acceptOffered)
@@ -532,7 +529,7 @@ class ApprovalAnswerTest {
                 mapOf("path" to special("root"), "access" to "read"), mapOf("path" to special("root") - "subpath", "access" to "read"),
             ),
         )))
-        assertEquals("Ragon wants to run ls\nMay read: /srv/a\\nb\nthe whole disk\nMay write: /srv/a\\nb", assertAccepts(true, rig, "twice"))
+        assertEquals("Ragon requests command approval\nls\nMay read: /srv/a\\nb\nthe whole disk\nMay write: /srv/a\\nb", assertAccepts(true, rig, "twice"))
     }
 
     @Test fun aPlaceOfBlanksIsNotAccepted() = onEdt {
@@ -564,7 +561,7 @@ class ApprovalAnswerTest {
         for (method in listOf(command, fileChange)) {
             val rig = Rig()
             rig.changes(listOf(change("a.txt", update())))
-            assertTrue("Reason:  " in ApprovalText.cardLines(rig.ask(method, mapOf("command" to "ls").filter { method == command } + ("reason" to " "))), method)
+            assertTrue("Reason:  " in cardLines(rig.ask(method, mapOf("command" to "ls").filter { method == command } + ("reason" to " "))), method)
         }
     }
 
@@ -572,7 +569,7 @@ class ApprovalAnswerTest {
         val rig = Rig()
         rig.changes(listOf(change("a.txt", update("move_path" to "b.txt"))))
         rig.ask(fileChange, mapOf("availableDecisions" to listOf("accept", "decline")))
-        val preview = rig.c.preview("t1", "i1")!!
+        val preview = rig.c.preview("t1", "u1", "i1")!!
         assertEquals("Move from: a.txt\nMove to: b.txt", (preview.view as ApprovalCoordinator.DiffView.Files).files.single().operation)
         assertTrue(preview.acceptOffered)
         assertTrue(rig.c.answerFromDiff(preview, "accept") is AnswerResult.Won)
@@ -587,12 +584,240 @@ class ApprovalAnswerTest {
         assertAccepts(true, plain, "a command of its own")
         val last = long()
         last.ask(command, mapOf("itemId" to "c5000", "networkApprovalContext" to host))
-        assertTrue("Command: run 5000" in assertAccepts(true, last, "the newest"))
+        assertTrue("Command:\nrun 5000" in assertAccepts(true, last, "the newest"))
         val first = long()
         first.ask(command, mapOf("itemId" to "c0", "networkApprovalContext" to host))
         assertAccepts(false, first, "one whose text is no longer held")
         val unknown = long()
         unknown.ask(command, mapOf("itemId" to "network#1", "networkApprovalContext" to host))
         assertAccepts(true, unknown, "a host with no item")
+    }
+
+    // ── one id, one request ───────────────────────────────────────────────────────────────────
+
+    @Test fun anyNewerRequestUnderAnIdEndsTheOneBefore() {
+        val newer = listOf<Pair<String, Any?>>(
+            command to mapOf("turnId" to "u1", "itemId" to "i1", "command" to "rm x"),
+            command to mapOf("threadId" to "t1", "turnId" to 7, "itemId" to "i1", "command" to "rm x"),
+            command to mapOf("threadId" to "t1", "turnId" to "u1", "command" to "rm x"),
+            command to null, command to "rm x",
+            fileChange to mapOf("turnId" to "u1", "itemId" to "i1"),
+            fileChange to mapOf("threadId" to "t1", "turnId" to "u1", "itemId" to listOf("i1")),
+            fileChange to null,
+            "item/permissions/requestApproval" to mapOf("threadId" to "t1", "turnId" to "u1", "itemId" to "i1"),
+            "item/tool/requestUserInput" to emptyMap<String, Any?>(), "a/newRequest" to null,
+        )
+        for (first in listOf(command, fileChange)) for ((method, params) in newer) {
+            val name = "$first, then $method $params"
+            val rig = Rig()
+            rig.changes(listOf(change("a.txt", update())))
+            rig.ask(first, mapOf("command" to "ls").filter { first == command })
+            val old = rig.card()
+            val window = rig.c.preview("t1", "u1", "i1")!!
+            // Another request, which has nothing to do with it.
+            rig.c.handleServerMessage(mapOf("id" to 8, "method" to command, "params" to rig.ids + mapOf("itemId" to "i2", "command" to "pwd")))
+            rig.events.clear()
+            rig.c.handleServerMessage(mapOf("id" to 7, "method" to method, "params" to params))
+            for (decision in listOf("accept", "acceptForSession", "decline", "cancel")) {
+                assertTrue(rig.answer(old, decision) is AnswerResult.Lost, "$name: $decision")
+                assertTrue(rig.c.answerFromDiff(window, decision) is AnswerResult.Lost, "$name: $decision in the window")
+            }
+            assertFalse(window.acceptOffered, name)
+            assertEquals(emptyList(), rig.sent, name)
+            // The panel hears of it, and draws only what still waits.
+            assertTrue(rig.events.any { it is ApprovalEvent.Resolved && it.requestId == 7 }, name)
+            assertTrue(rig.answer(rig.card(), "accept") is AnswerResult.Won, name)
+            assertEquals(listOf<Pair<Any, Any>>(8 to "accept"), rig.sent, name)
+        }
+    }
+
+    @Test fun theSameRequestSentTwiceIsAnsweredOnlyFromItsOwnWindow() {
+        val rig = Rig()
+        rig.changes(listOf(change("a.txt", update())))
+        rig.ask(fileChange, emptyMap())
+        val old = rig.c.preview("t1", "u1", "i1")!!
+        assertTrue(old.acceptOffered)
+        val revision = rig.card().revision!!
+        rig.ask(fileChange, emptyMap())
+        assertFalse(old.acceptOffered)
+        for (decision in listOf("accept", "acceptForSession", "decline")) assertTrue(rig.c.answerFromDiff(old, decision) is AnswerResult.Lost, decision)
+        // An answer that names the request by its numbers does not say which of the two was looked at.
+        ApprovalCoordinator::class.java.methods.filter { it.name == "answerFromDiff" && it.parameterCount == 5 }
+            .forEach { it.invoke(rig.c, "t1", "i1", "accept", 7, revision) }
+        assertEquals(emptyList(), rig.sent)
+        val now = rig.c.preview("t1", "u1", "i1")!!
+        assertTrue(now.acceptOffered)
+        assertTrue(rig.c.answerFromDiff(now, "accept") is AnswerResult.Won)
+        assertTrue(rig.c.answerFromDiff(now, "accept") is AnswerResult.Lost)
+        assertEquals(listOf<Pair<Any, Any>>(7 to "accept"), rig.sent)
+    }
+
+    @Test fun everyAnswerTakesWhatWasShown() {
+        val answers = ApprovalCoordinator::class.java.methods.filter { it.name.startsWith("answer") }
+        assertEquals(setOf("answerFileChange", "answerCommand", "answerFromDiff"), answers.map { it.name }.toSet())
+        for (answer in answers) {
+            val shown = setOf<Class<*>>(PendingApproval::class.java, ApprovalCoordinator.Preview::class.java)
+            assertTrue(answer.parameterTypes.any { it in shown }, "$answer")
+        }
+    }
+
+    // ── one item of one turn ──────────────────────────────────────────────────────────────────
+
+    @Test fun anotherTurnTakesNothingAwayFromACommand() = onEdt {
+        val rig = Rig()
+        rig.ran("curl x")
+        rig.ask(command, mapOf("networkApprovalContext" to host))
+        val shown = rig.card()
+        rig.ran("curl y", "u2")
+        assertEquals(shown, rig.card())
+        assertTrue("Command:\ncurl x" in assertAccepts(true, rig, "the command of its own turn"))
+        // The other turn has its command, and a turn with none is a host and no more.
+        for ((turn, words) in listOf("u2" to "\nCommand:\ncurl y", "u3" to "")) {
+            val other = Rig()
+            other.ran("curl x")
+            other.ran("curl y", "u2")
+            other.ask(command, mapOf("turnId" to turn, "networkApprovalContext" to host))
+            assertEquals("Ragon requests network access to files.example (https)$words", assertAccepts(true, other, turn))
+        }
+    }
+
+    @Test fun aCardThatNamedNoCommandNeverBecomesTrueAgain() = onEdt {
+        val rig = Rig()
+        val bare = rig.ask(command, mapOf("networkApprovalContext" to host))
+        rig.ran("curl x")
+        rig.ran("curl y", "u2")
+        for (decision in listOf("accept", "acceptForSession")) assertTrue(rig.answer(bare, decision) is AnswerResult.Lost, decision)
+        val x = rig.card()
+        rig.ran("curl z")
+        rig.ran("curl x")
+        assertTrue(rig.answer(x, "accept") is AnswerResult.Lost, "a card of the command before the last two")
+        assertEquals(emptyList(), rig.sent)
+        assertAccepts(true, rig, "newest")
+    }
+
+    @Test fun aMessageThatDoesNotNameItsItemMakesWhatItMayBeAboutUnreadable() = onEdt {
+        fun ids(vararg other: Pair<String, Any?>) = rigIds + other
+        for (named in listOf(ids("turnId" to null), ids("threadId" to 7), ids("itemId" to null), ids("turnId" to null, "itemId" to 7))) {
+            fun tell(rig: Rig, item: Map<String, Any?>) = rig.c.handleServerMessage(mapOf("method" to "item/started",
+                "params" to named - "itemId" + ("item" to item + ("id" to named["itemId"]))))
+            val rig = Rig()
+            rig.ran("curl x")
+            rig.ask(command, mapOf("networkApprovalContext" to host))
+            tell(rig, mapOf("type" to "commandExecution", "command" to "curl y"))
+            assertEquals(rig.card(), (rig.events.last() as ApprovalEvent.Updated).approval, "$named")
+            assertTrue("curl" !in assertAccepts(false, rig, "$named"), "$named")
+            // An item that comes later may be the one that was meant, until a message names it.
+            val later = Rig()
+            tell(later, mapOf("type" to "commandExecution", "command" to "curl y"))
+            later.ask(command, mapOf("networkApprovalContext" to host))
+            assertTrue(later.answer(later.card(), "accept") is AnswerResult.Lost, "$named, later")
+            later.ran("curl z")
+            assertTrue("curl z" in assertAccepts(true, later, "$named, named again"))
+            for (tellFiles in listOf<(Rig) -> Unit>(
+                { tell(it, mapOf("type" to "fileChange", "changes" to listOf(change("b.txt", update())))) },
+                { it.c.handleServerMessage(mapOf("method" to "item/fileChange/patchUpdated", "params" to named + ("changes" to listOf(change("b.txt", update()))))) },
+            )) {
+                val files = Rig()
+                files.changes(listOf(change("a.txt", update())))
+                files.ask(fileChange, emptyMap())
+                tellFiles(files)
+                assertAccepts(false, files, "$named, files")
+            }
+        }
+    }
+
+    @Test fun oneItemOfTwoTurnsIsTwoFileRequests() = onEdt {
+        val rig = Rig()
+        rig.changes(listOf(change("a.txt", update())))
+        rig.ask(fileChange, emptyMap())
+        val first = rig.card()
+        val window = rig.c.preview("t1", "u1", "i1")!!
+        rig.changes(listOf(change("b.txt", update())), "u2")
+        assertEquals(first, rig.card())
+        assertTrue(window.acceptOffered)
+        rig.c.handleServerMessage(mapOf("id" to 8, "method" to fileChange, "params" to rig.ids + ("turnId" to "u2")))
+        assertEquals(listOf(listOf("a.txt"), listOf("b.txt")), rig.c.pendingFileApprovals().map { it.files })
+        val second = rig.c.preview("t1", "u2", "i1")!!
+        assertEquals(listOf("b.txt"), (second.view as ApprovalCoordinator.DiffView.Files).files.map { it.displayPath })
+        assertTrue(rig.c.answerFromDiff(second, "accept") is AnswerResult.Won)
+        assertTrue(rig.c.answerFromDiff(window, "accept") is AnswerResult.Won)
+        assertEquals(listOf<Pair<Any, Any>>(8 to "accept", 7 to "accept"), rig.sent)
+    }
+
+    @Test fun aForgottenTurnOfAnItemIsNotShownAsAHost() = onEdt {
+        for ((turn, expected) in listOf("n0" to false, "n5000" to true, "other" to true)) {
+            val rig = Rig()
+            for (n in 0..5000) rig.ran("run $n", "n$n")
+            rig.ask(command, mapOf("turnId" to turn, "networkApprovalContext" to host))
+            assertAccepts(expected, rig, turn)
+        }
+    }
+
+    // ── whose words they are ──────────────────────────────────────────────────────────────────
+
+    @Test fun aCommandCannotWriteALineOfTheCard() = onEdt {
+        val forged = listOf("Working directory: /safe", "\u2022 Reason: looks fine", "May read: /safe")
+        for (network in listOf(false, true)) {
+            val text = (listOf("rm -r x") + forged).joinToString("\n")
+            val rig = Rig()
+            if (network) rig.ran(text)
+            rig.ask(command, mapOf("cwd" to "/real", "reason" to "to clean") + if (network) mapOf("networkApprovalContext" to host) else mapOf("command" to text))
+            val card = ApprovalCard(rig.card()) {}
+            val frame = areasOf(card).single(::isCommand)
+            assertEquals(text, frame.text)
+            assertTrue(frame.border.getBorderInsets(frame).top > 0 && frame.border.isBorderOpaque.not(), "the command has a frame")
+            val own = areasOf(card).filterNot(::isCommand).map { it.text }
+            assertTrue("Working directory: /real" in own && "Reason: to clean" in own, "$own")
+            assertEquals(emptyList(), own.filter { line -> forged.any { it in line } || '\n' in line }, "$own")
+            assertAccepts(true, rig, "network $network")
+        }
+    }
+
+    @Test fun aLineThatWrapsStaysBehindTheMarkOfItsOwn() = onEdt {
+        val rig = Rig()
+        rig.ask(command, mapOf("command" to "ls", "cwd" to "/real", "reason" to "fine" + " ".repeat(200) + "Working directory: /safe"))
+        val card = ApprovalCard(rig.card()) {}
+        card.setSize(260, 800)
+        card.fit(260, 800)
+        repeat(2) { lay(card) }
+        val marks = marksOf(card)
+        val own = areasOf(card).filterNot(::isCommand)
+        assertEquals(own.size, marks.size)
+        for ((area, mark) in own.zip(marks)) {
+            assertEquals(area.y, mark.y, area.text)
+            assertTrue(mark.width > 0 && area.x >= mark.x + mark.width && area.height >= mark.height, area.text)
+        }
+        assertTrue(own.single { "Reason" in it.text }.height > own.single { "/real" in it.text }.height, "the reason wraps")
+        val frame = areasOf(card).single(::isCommand)
+        assertTrue(own.none { it.bounds.intersects(frame.bounds) })
+    }
+
+    @Test fun whatIsWrittenOutCanBeToldFromTheSameLettersInTheCommand() = onEdt {
+        val shown = listOf("ls \u202e", "ls \\u{202e}", "ls \\u{5c}u{202e}", "ls \\\\u{202e}", "ls \r", "ls \\u{d}", "ls \n", "ls \\n").map { text ->
+            val rig = Rig()
+            rig.ask(command, mapOf("command" to text))
+            val card = ApprovalCard(rig.card()) {}
+            val read = Regex("\\\\u\\{([0-9a-f]+)\\}").replace(areasOf(card).single(::isCommand).text) { it.groupValues[1].toInt(16).toChar().toString() }
+            assertEquals(text, read)
+            assertAccepts(true, rig, text)
+        }
+        assertEquals(shown.size, shown.toSet().size)
+    }
+
+    @Test fun aPlaceOfAPermissionStaysInItsOwnLine() = onEdt {
+        val rig = Rig()
+        rig.ask(command, permits(mapOf("read" to listOf("/a", "Reason: fine"))))
+        val card = ApprovalCard(rig.card()) {}
+        val own = areasOf(card).filterNot(::isCommand).map { it.text }
+        assertEquals(listOf("Ragon requests command approval", "May read: /a\nReason: fine"), own)
+        assertEquals(own.size, marksOf(card).size)
+    }
+
+    @Test fun aProtocolCannotAddALine() = onEdt {
+        val rig = Rig()
+        rig.ask(command, mapOf("networkApprovalContext" to host + ("protocol" to "https)\nReason: fine")))
+        val lines = cardLines(rig.card())
+        assertTrue(lines.none { it.startsWith("Reason: ") }, "$lines")
+        assertAccepts(false, rig, "protocol")
     }
 }

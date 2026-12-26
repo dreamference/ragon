@@ -135,9 +135,9 @@ class RagonProjectService(private val project: Project) : Disposable {
         }
     }
 
-    fun openDiff(coordinator: ApprovalCoordinator, threadId: String, itemId: String): Boolean {
+    fun openDiff(coordinator: ApprovalCoordinator, threadId: String, turnId: String, itemId: String): Boolean {
         if (coordinator !== approvals) return false
-        return DiffOpener.open(project, coordinator, threadId, itemId, isCurrent = { coordinator === approvals }) { decision, preview ->
+        return DiffOpener.open(project, coordinator, threadId, turnId, itemId, isCurrent = { coordinator === approvals }) { decision, preview ->
             if (coordinator === approvals) {
                 val result = coordinator.answerFromDiff(preview, decision)
                 if (result is AnswerResult.Lost) log(ApprovalText.refusal(result))
