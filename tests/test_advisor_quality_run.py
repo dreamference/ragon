@@ -35,7 +35,7 @@ os.execv(words[1], words[1:])
 SCP = """#!{python}
 import shutil, sys
 from pathlib import Path
-words = [w for w in sys.argv[1:] if w not in ("-q", "-r")]
+words = [w for w in sys.argv[1:] if w not in ("-q", "-r", "-o", "BatchMode=yes")]
 local = [w.split(":", 1)[1] if ":" in w else w for w in words]
 for one in map(Path, local[:-1]):
     if not one.exists():
@@ -139,6 +139,7 @@ def spark(name: str, ids: list[int]) -> dict[str, Any]:
     return {
         "prompt_id": item, "effort": effort, "run": {"build": "b"}, "max_new": 2048, "ids": ids, "end": "stop",
         "prompt_sha256": records.ids_sha256(job(name)["tokens"]), "gaps": [1.0] * len(ids), "digests": ["0"] * len(ids),
+        "n_prompt": len(job(name)["tokens"]), "prefill_ms": 1.0, "decode_ms": 2.0,
     }  # fmt: skip
 
 
@@ -413,7 +414,7 @@ def _said(name: str, **more: Any) -> Callable[[list], list]:
 def _other_prompt(lines: list[dict]) -> list[dict]:
     for line in lines:
         if line.get("ask") == GATE[3]:
-            line["prompt_sha256"] = "0" * 64
+            line["job_sha256"] = "0" * 64
     return lines
 
 
@@ -514,7 +515,7 @@ CASES: dict[str, tuple[Callable[[Kit], None], str, str]] = {
     "a prompt of another text": (
         lambda k: k.edit("gate-1", 0, "lines.jsonl", _other_prompt),
         "FAIL",
-        "not a prompt of this set",
+        "not the sealed question",
     ),
     "an answer nobody asked": (
         lambda k: k.edit("gate-1", 0, "lines.jsonl", _said(GATE[0], id="q-zz low")),
@@ -803,7 +804,7 @@ def test_a_damaged_pack_is_named(tmp_path: Path) -> None:
     kit = Kit(tmp_path).make()
     (kit.root / "box1/pack/stage-1.bin").write_text("stage-1.bix")
     kit.good("ship")
-    kit.good("pack", "before")
+    assert kit("pack", "before")[0] == 1
     assert "stage 1 is not the pack: ['stage-1.bin']" in kit("verdict", "gate")[1]
 
 
