@@ -555,20 +555,35 @@ impl Scheduler {
                     continue;
                 }
             };
+            // A record that cannot be written keeps this automation's window open for the next tick,
+            // and loses nothing of the others (their due runs are in `fresh`).
             match due_between(&file.rrule, &self.settings.timezone, anchor_ms, after, now_ms, floor) {
                 Ok(due) => {
-                    self.armed.insert(automation.id.clone(), after.max(now_ms));
-                    if let Some(problem) = automation.validation_error.as_deref().filter(|_| !automation.is_valid()) {
-                        if let Some(latest) = due.iter().copied().filter(|time| !self.seen.contains(&(automation.id.clone(), *time))).max() {
-                            self.record_skip(machine, automation, latest, now_ms, &format!("invalid file: {problem}"), None, &mut report)?;
+                    let invalid = automation.validation_error.as_deref().filter(|_| !automation.is_valid());
+                    let written = match invalid {
+                        Some(problem) => match due.iter().copied().filter(|time| !self.seen.contains(&(automation.id.clone(), *time))).max() {
+                            Some(latest) => self.record_skip(machine, automation, latest, now_ms, &format!("invalid file: {problem}"), None, &mut report),
+                            None => Ok(()),
+                        },
+                        None => self.plan(machine, automation, file, anchor_ms, due, now_ms, &mut fresh, &mut report),
+                    };
+                    let armed = match written {
+                        Ok(()) => after.max(now_ms),
+                        Err(err) => {
+                            report.errors.push(format!("{}: {err}", automation.id));
+                            after
                         }
+                    };
+                    self.armed.insert(automation.id.clone(), armed);
+                    if invalid.is_some() {
                         continue;
                     }
-                    self.plan(machine, automation, file, anchor_ms, due, now_ms, &mut fresh, &mut report)?;
                 }
                 Err(err) => report.errors.push(format!("{}: {err}", automation.id)),
             }
-            self.catch_up_after_benchmark(machine, automation, file, anchor_ms, now_ms, &mut fresh, &mut report)?;
+            if let Err(err) = self.catch_up_after_benchmark(machine, automation, file, anchor_ms, now_ms, &mut fresh, &mut report) {
+                report.errors.push(format!("{}: {err}", automation.id));
+            }
             let horizon = now_ms.max(after);
             let next = next_due_time(&file.rrule, &self.settings.timezone, anchor_ms, horizon, floor).ok().flatten();
             next_due.insert(automation.id.clone(), next);
@@ -580,7 +595,7 @@ impl Scheduler {
                 .is_none_or(|a| !(a.sidecar.is_night() && a.sidecar.role == Some(NightRole::Template)))
         });
         self.queue.extend(fresh);
-        self.admit_queue(machine, &by_id, now_ms, chat_heartbeats, &mut report)?;
+        self.admit_queue(machine, &by_id, now_ms, chat_heartbeats, &mut report);
         self.save_queue();
 
         let tick = prev_tick.max(now_ms);
@@ -621,18 +636,18 @@ impl Scheduler {
         if file.kind == AutomationKind::Heartbeat {
             // A heartbeat is never caught up: a late one is recorded and the next fires normally.
             if late {
+                let reason = format!("{REASON_MISSED_WHILE_OFF} ({} due)", due.len());
+                self.record_skip(machine, automation, latest, now_ms, &reason, None, report)?;
                 for &time in &due {
                     self.seen.insert((automation.id.clone(), time));
                 }
-                let reason = format!("{REASON_MISSED_WHILE_OFF} ({} due)", due.len());
-                self.record_skip(machine, automation, latest, now_ms, &reason, None, report)?;
             } else {
                 if let Some(&last_missed) = older.last() {
+                    let reason = format!("{REASON_MISSED_WHILE_OFF} ({} due)", older.len());
+                    self.record_skip(machine, automation, last_missed, now_ms, &reason, None, report)?;
                     for &time in older {
                         self.seen.insert((automation.id.clone(), time));
                     }
-                    let reason = format!("{REASON_MISSED_WHILE_OFF} ({} due)", older.len());
-                    self.record_skip(machine, automation, last_missed, now_ms, &reason, None, report)?;
                 }
                 self.seen.insert((automation.id.clone(), latest));
                 fresh.push(new_pending(&automation.id, latest, now_ms));
@@ -896,8 +911,9 @@ impl Scheduler {
         self.no_room(file, pending, now_ms, pending.unanswered.as_deref())
     }
 
-    /// Runs the queue in FIFO order: each entry starts, keeps waiting or is skipped.
-    fn admit_queue(&mut self, machine: &mut dyn Machine, by_id: &HashMap<&str, &LoadedAutomation>, now_ms: i64, chat_heartbeats: bool, report: &mut TickReport) -> Result<()> {
+    /// Runs the queue in FIFO order: each entry starts, keeps waiting or is skipped. An entry whose
+    /// record cannot be written stays in the queue for the next tick.
+    fn admit_queue(&mut self, machine: &mut dyn Machine, by_id: &HashMap<&str, &LoadedAutomation>, now_ms: i64, chat_heartbeats: bool, report: &mut TickReport) {
         let queue = std::mem::take(&mut self.queue);
         let mut in_line: BTreeSet<String> = queue.iter().filter(|pending| pending.in_line).filter_map(|pending| pending.run_id.clone()).collect();
         let mut keep: Vec<Pending> = Vec::new();
@@ -919,9 +935,12 @@ impl Scheduler {
                 continue;
             }
             if file.kind == AutomationKind::Heartbeat && !chat_heartbeats {
-                if pending.manual {
-                    self.record_skip(machine, automation, pending.scheduled_ms, now_ms,
-                        "chat heartbeats are disabled", pending.run_id, report)?;
+                if pending.manual
+                    && let Err(err) = self.record_skip(machine, automation, pending.scheduled_ms, now_ms,
+                        "chat heartbeats are disabled", pending.run_id.clone(), report)
+                {
+                    report.errors.push(format!("{}: {err}", automation.id));
+                    keep.push(pending);
                 }
                 continue;
             }
@@ -936,13 +955,19 @@ impl Scheduler {
                 in_line.extend(pending.run_id.clone().filter(|_| pending.in_line));
             }
             match decision {
-                Decision::Start => {
-                    if self.start(machine, automation, file, &pending, now_ms, report)?
-                        && let Some(run_id) = &pending.run_id
-                    {
-                        in_line.remove(run_id);
+                Decision::Start => match self.start(machine, automation, file, &pending, now_ms, report) {
+                    Ok(runs) => {
+                        if runs && let Some(run_id) = &pending.run_id {
+                            in_line.remove(run_id);
+                        }
                     }
-                }
+                    Err(err) => {
+                        report.errors.push(format!("{}: {err}", automation.id));
+                        // Its place was given: ask again on the next tick, not after the retry wait.
+                        pending.next_check_ms = now_ms;
+                        keep.push(pending);
+                    }
+                },
                 Decision::Wait(wait) => {
                     if wait == Wait::Gate {
                         pending.in_line = false;
@@ -952,26 +977,36 @@ impl Scheduler {
                     }
                     pending.wait = wait;
                     if wait == Wait::Gate && !pending.gate_noted {
-                        pending.gate_noted = true;
-                        self.note_wait(machine, automation, pending.scheduled_ms, now_ms, NOTE_GATE_WAIT)?;
+                        match self.note_wait(machine, automation, pending.scheduled_ms, now_ms, NOTE_GATE_WAIT) {
+                            Ok(()) => pending.gate_noted = true,
+                            Err(err) => report.errors.push(format!("{}: {err}", automation.id)),
+                        }
                     }
                     keep.push(pending);
                 }
                 Decision::NoSession(note) => {
                     pending.wait = Wait::Slot;
                     if !pending.pool_noted && now_ms - pending.first_ms >= POOL_NOTE_MS {
-                        pending.pool_noted = true;
                         // The next due times wait for the same reason: one note until it is archived.
-                        let told = self.store.list_runs(Some(&automation.id), None)?;
-                        if !told.iter().any(|run| !run.archived && run.skip_reason.as_deref() == Some(note)) {
-                            self.note_wait(machine, automation, pending.scheduled_ms, now_ms, note)?;
+                        let noted = self.store.list_runs(Some(&automation.id), None).and_then(|told| {
+                            if told.iter().any(|run| !run.archived && run.skip_reason.as_deref() == Some(note)) {
+                                return Ok(());
+                            }
+                            self.note_wait(machine, automation, pending.scheduled_ms, now_ms, note)
+                        });
+                        match noted {
+                            Ok(()) => pending.pool_noted = true,
+                            Err(err) => report.errors.push(format!("{}: {err}", automation.id)),
                         }
                     }
                     keep.push(pending);
                 }
                 Decision::Skip(reason) => {
                     self.seen.remove(&(pending.automation_id.clone(), pending.scheduled_ms));
-                    self.record_skip(machine, automation, pending.scheduled_ms, now_ms, &reason, pending.run_id.clone(), report)?;
+                    if let Err(err) = self.record_skip(machine, automation, pending.scheduled_ms, now_ms, &reason, pending.run_id.clone(), report) {
+                        report.errors.push(format!("{}: {err}", automation.id));
+                        keep.push(pending);
+                    }
                 }
             }
         }
@@ -982,10 +1017,9 @@ impl Scheduler {
             }
         }
         self.queue = keep;
-        Ok(())
     }
 
-    /// Whether the run started; a failed start is on its record.
+    /// Whether the run started; a failed start is on its record. An error means nothing was started.
     fn start(&mut self, machine: &mut dyn Machine, automation: &LoadedAutomation, file: &AutomationFile, pending: &Pending, now_ms: i64, report: &mut TickReport) -> Result<bool> {
         let run_id = pending.run_id.clone().unwrap_or_else(|| make_run_id(now_ms));
         let mut record = RunRecord::starting(run_id.clone(), automation.id.clone(), pending.scheduled_ms, now_ms, Some(self.settings.machine.clone()));
@@ -999,7 +1033,10 @@ impl Scheduler {
             record.archived = false;
             record.error = Some(reason);
             record.ended_at_ms = Some(now_ms);
-            self.save_result(machine, Some(file), &mut record)?;
+            // Nothing runs and the attempt is made: it is not queued again.
+            if let Err(err) = self.save_result(machine, Some(file), &mut record) {
+                report.errors.push(format!("{}: {err}", automation.id));
+            }
         }
         report.started.push(run_id);
         Ok(runs)
