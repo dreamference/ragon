@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Final
 
+from dreamference.advisor.native_model_server import NATIVE_SERVER, NativeModelServer
 from dreamference.advisor.state import AdvisorState
 
 FORGE: Final[str] = "forge"
@@ -212,7 +213,9 @@ class AdvisorServeOnly:
         Raises:
             RuntimeError: A model server still runs, or nobody can tell.
         """
-        if sys.platform == WINDOWS:
+        if NativeModelServer.here():
+            if NativeModelServer.running():
+                raise RuntimeError("The native model server still runs; stop it with `ragon server stop`.")
             return
         try:
             left = self._model_servers()
@@ -270,7 +273,7 @@ class AdvisorServeOnly:
         return found
 
     def _labels(self, names: list[str]) -> list[str]:
-        known = {**self._services(), FORGE: FORGE_LABEL}
+        known = {**self._services(), FORGE: FORGE_LABEL, NATIVE_SERVER: MODEL_SERVER_LABEL}
         for name in names:
             if name.startswith(MODEL_SERVER):
                 known[name] = MODEL_SERVER_LABEL
@@ -281,7 +284,7 @@ class AdvisorServeOnly:
     def turn_off(self, state: AdvisorState | None = None) -> bool:
         """Stops what runs beside the advisor model and says so in one line.
 
-        A Windows half says nothing: its services are Windows programs, which are not stopped here.
+        A native half stops its model supervisor before loading the stage.
 
         Args:
             state: The record of a setup that holds the lock and writes it again later.
@@ -292,7 +295,15 @@ class AdvisorServeOnly:
         """
         from dreamference.advisor.link_authorization import LinkAuthorization
 
-        if sys.platform == WINDOWS:
+        if NativeModelServer.here():
+            if state is None:
+                return True
+            NativeModelServer.hold(self.root)
+            if NativeModelServer.running():
+                if NATIVE_SERVER not in state.services_off:
+                    state.services_off.append(NATIVE_SERVER)
+                state.write(self.root)
+                NativeModelServer.stop()
             return True
         running = self.running()
         if FORGE in running and self.holds_record():
@@ -421,7 +432,10 @@ class AdvisorServeOnly:
         """
         from dreamference.advisor.link_authorization import LinkAuthorization
 
-        if self.on(self.root) or not AdvisorState.read(self.root).services_off:
+        if self.on(self.root):
+            return
+        NativeModelServer.release(self.root)
+        if not AdvisorState.read(self.root).services_off:
             return
         started: list[str] = []
         waiting: list[str] = []
@@ -436,13 +450,16 @@ class AdvisorServeOnly:
                 left = [*stuck, *self._start_all(names, started, waiting)]
                 state.services_off = [*left, *waiting]
                 state.write(self.root)
-            self._advertise()
+            if not NativeModelServer.here():
+                self._advertise()
         except (RuntimeError, *ERRORS) as error:
             self.say(f"⚠️  The services that were off were not all started again: {error}")
             return
         if started:
             self.say(f"💡 Started again: {', '.join(self._labels(started))}.")
-        if any(not name.startswith(MODEL_SERVER) for name in left):
+        if NATIVE_SERVER in left:
+            self.say("Run `ragon-admin advisor remove` to retry the native model server.")
+        elif any(not name.startswith(MODEL_SERVER) for name in left):
             self.say("The next `ragon-admin server start` tries the rest again.")
         self._say_servers(left)
 
@@ -538,6 +555,9 @@ class AdvisorServeOnly:
         Raises:
             OSError: It did not start.
         """
+        if name == NATIVE_SERVER:
+            NativeModelServer.start()
+            return True
         if name == FORGE:
             from dreamference.forge.forge_service import ForgeService
             from dreamference.forge.forge_settings import ForgeSettings
