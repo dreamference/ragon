@@ -2411,14 +2411,17 @@ describe("worktrees", { timeout: 120_000 }, () => {
       expect((await sendAgain(words)).text).toContain(long);
     });
 
-    it("waits in the empty composer when the place is the same again", async () => {
+    it("is listed over the chat that was opened meanwhile, and not hidden in the new chat's empty composer", async () => {
       await prepared();
       const start = await sendAll();
       await openChat();
       await failed(start);
-      expect(rows()).toEqual([]);
+      expect(rows()).toHaveLength(1);
       expect(composer().value).toBe("");
       await click(host.querySelector(".new-thread-button"));
+      expect(composer().value).toBe("");
+      expect(attached()).toEqual([]);
+      await putBack(words);
       expect(composer().value).toBe(words);
       expect(attached()).toHaveLength(2);
       inFolder((await sendAgain(words)).cwd, "Local");
@@ -2549,6 +2552,408 @@ describe("worktrees", { timeout: 120_000 }, () => {
       expect(host.querySelector(".incognito-banner")).not.toBeNull();
       await sendAgain("between us");
       expect(requests.filter((request) => request.method === "thread/start").at(-1)!.params.ephemeral).toBe(true);
+    });
+
+    // One test for each thing that can happen while such a message waits. The place is the message's own: the window's next chat never gets it.
+    describe.each(["Local", "Worktree"] as const)("keeps its one place in %s", (mode) => {
+      const other = () => folderNamed("other");
+      const otherHeader = () => click(titled(".project h2", other()), "the other folder");
+      const named = (id: string, name: string, ...roots: string[]) => ({ id, name, roots: roots.map((root) => ({ path: root })), metadata: {} as Record<string, unknown>, position: 0 });
+      const projectHeader = (name: string) => click([...host.querySelectorAll(".server-project h2")].find((header) => header.textContent?.includes(name)), `the project ${name}`);
+      /** The window on the repository, with a chat in another folder and two named projects, whose changes the server keeps. */
+      async function ready() {
+        run(repo, "worktree", "add", "-q", folderNamed("listed"));
+        projects = [named("p1", "Named", repo, folderNamed("second")), named("p2", "Second one", other())];
+        storedPrefs = { permanentWorktrees: [folderNamed("listed")], welcomed: true };
+        appServer["thread/list"] = () => ({ data: [thread("thread-0", repo), thread("thread-8", other())], nextCursor: null });
+        appServer["project/update"] = (params) => {
+          projects = projects.map((project) => ((project as { id: string }).id === params.projectId ? { ...(project as object), ...(params.metadata ? { metadata: params.metadata } : {}), ...(params.name ? { name: params.name } : {}) } : project));
+          return { project: projects.find((project) => (project as { id: string }).id === params.projectId) };
+        };
+        await open(9);
+        await modeInRepo(mode);
+      }
+      /** The same for the named project: the message is written for it. */
+      const readyInProject = async () => { await ready(); await projectHeader("Named"); await placeIs(mode); };
+      /** The server's list of projects changed somewhere else. */
+      const changedElsewhere = async (change: (project: Record<string, unknown>) => object) => {
+        projects = projects.map((project) => ((project as { id: string }).id === "p1" ? change(project as Record<string, unknown>) : project));
+        await act(async () => say({ method: "project/changed", params: {} }));
+        await settle();
+      };
+      /** Not sent, and listed: a chat was opened before the answer came. */
+      const listedNow = async () => { const start = await sendAll(); await openChat(); await failed(start); };
+      /** Not sent, and in the composer: nothing was chosen before the answer came. */
+      const openedNow = async () => { const start = await sendAll(); await failed(start); expect(composer().value).toBe(words); };
+      const waiting = { "that is listed": listedNow, "that is in the composer again": openedNow };
+      const phases = Object.keys(waiting) as (keyof typeof waiting)[];
+      const whole = (sentOne: { text: string; files: unknown[] }) => { expect(sentOne.text).toContain(long); expect(sentOne.files).toEqual(["/pictures/secret.png"]); };
+      /** It is listed, and nothing of it is in the composer. */
+      const onlyListed = () => {
+        expect(rows().filter((row) => row.textContent?.includes(words))).toHaveLength(1);
+        expect(composer().value).toBe("");
+        expect(attached()).toEqual([]);
+      };
+      /** Presses Send, and nothing is started or sent. */
+      async function sendsNothing() {
+        const before = [startedWith().length, told().length];
+        await click(host.querySelector('.composer button[aria-label="Send"]'));
+        await settle();
+        expect([startedWith().length, told().length]).toEqual(before);
+      }
+      const lastStart = () => requests.filter((request) => request.method === "thread/start").at(-1)!.params;
+      const home = (folder: string) => (mode === "Local" ? expect(lastStart().cwd).toBe(folder) : expect(path.dirname(path.dirname(String(lastStart().cwd)))).toBe(checkouts));
+
+      // The two orders the last review found, told by what the server is asked alone.
+      it("and none of it goes to a folder whose header is clicked with a chat still open", async () => {
+        await ready();
+        await listedNow();
+        await otherHeader();
+        await placeIs("Local");
+        await sendNow("for the other folder");
+        await until(() => told().length === 1, "the other message is sent");
+        expect(told()[0]).toMatchObject({ text: "for the other folder", cwd: other(), files: [] });
+        expect(JSON.stringify(requests.filter((request) => request.method === "turn/start"))).not.toContain("pasted line");
+      });
+
+      it("and starts no chat without the project it was written for", async () => {
+        await readyInProject();
+        const start = await sendAll();
+        await otherHeader();
+        await act(async () => type(composer(), "for the other folder"));
+        await failed(start);
+        const before = startedWith().length;
+        const checkoutsAsked = () => sent.filter((message) => (message as { type?: string }).type === "worktree/create" && (message as { dir?: string }).dir === repo).length;
+        const made = checkoutsAsked();
+        await changedElsewhere((project) => ({ ...project, metadata: { "ragon.removed": "1" } }));
+        await putBack(words);
+        await act(async () => type(composer(), ""));
+        await sendNow(words);
+        await settle();
+        const since = startedWith().slice(before);
+        expect(checkoutsAsked()).toBe(made);
+        expect(since.filter((asked) => asked.cwd === repo || path.dirname(path.dirname(String(asked.cwd))) === checkouts)).toEqual([]);
+      });
+
+      it.each(phases)("when another folder is chosen: one %s", async (phase) => {
+        await ready();
+        await waiting[phase]();
+        await otherHeader();
+        onlyListed();
+        const there = await (async () => { await placeIs("Local"); return goesTo("for the other folder"); })();
+        expect(there).toMatchObject({ cwd: other(), files: [] });
+        await putBack(words);
+        const again = await sendAgain(words);
+        whole(again);
+        inFolder(again.cwd, mode);
+      });
+
+      it.each(phases)("when a project is chosen: one %s", async (phase) => {
+        await ready();
+        await waiting[phase]();
+        await projectHeader("Second one");
+        onlyListed();
+        await placeIs("Local");
+        await goesTo("for the project");
+        expect(lastStart()).toMatchObject({ cwd: other(), projectId: "p2" });
+        await putBack(words);
+        whole(await sendAgain(words));
+        home(repo);
+        expect(lastStart().projectId).toBeUndefined();
+      });
+
+      it.each(phases)("when its project is removed from the sidebar: one %s", async (phase) => {
+        await readyInProject();
+        await waiting[phase]();
+        await click(host.querySelector('button[aria-label="Project Named"]'));
+        await click(button("Remove from the sidebar"));
+        await until(() => ![...host.querySelectorAll(".server-project h2")].some((header) => header.textContent?.includes("Named")), "the project is gone");
+        await click(host.querySelector(".new-thread-button"));
+        await putBack(words);
+        onlyListed();
+        await sendsNothing();
+        // Another project is chosen for it by the user.
+        await projectHeader("Second one");
+        await placeIs("Local");
+        onlyListed();
+        await click(button("Use here"));
+        expect(composer().value).toBe(words);
+        whole(await sendAgain(words));
+        expect(lastStart()).toMatchObject({ cwd: other(), projectId: "p2" });
+      });
+
+      it.each(phases)("when its project is removed in another window, and is there again: one %s", async (phase) => {
+        await readyInProject();
+        await waiting[phase]();
+        await changedElsewhere((project) => ({ ...project, metadata: { "ragon.removed": "1" } }));
+        await click(host.querySelector(".new-thread-button"));
+        onlyListed();
+        await sendsNothing();
+        await sendNow("typed since");
+        await settle();
+        expect(told()).toEqual([]);
+        expect(composer().value).toBe("typed since");
+        await changedElsewhere((project) => ({ ...project, metadata: {} }));
+        // What was typed is still there: the message does not come back over it by itself.
+        expect(composer().value).toBe("typed since");
+        await putBack(words);
+        whole(await sendAgain(words));
+        home(repo);
+        expect(lastStart()).toMatchObject({ projectId: "p1", runtimeWorkspaceRoots: [folderNamed("second")] });
+      });
+
+      it.each(phases)("when its project is renamed: one %s", async (phase) => {
+        await readyInProject();
+        await waiting[phase]();
+        await changedElsewhere((project) => ({ ...project, name: "Another name" }));
+        if (phase === "that is listed") {
+          expect(rows()[0].textContent).toContain("Another name");
+          await putBack(words);
+        }
+        whole(await sendAgain(words));
+        home(repo);
+        expect(lastStart().projectId).toBe("p1");
+      });
+
+      it.each(phases)("when its project gets another folder: one %s", async (phase) => {
+        await readyInProject();
+        await waiting[phase]();
+        await changedElsewhere((project) => ({ ...project, roots: [{ path: folderNamed("listed") }] }));
+        if (phase === "that is listed") await putBack(words);
+        whole(await sendAgain(words));
+        expect(lastStart().projectId).toBe("p1");
+        if (mode === "Local") expect(lastStart().cwd).toBe(folderNamed("listed"));
+      });
+
+      it.each(phases)("when its folder is gone: one %s", async (phase) => {
+        await ready();
+        await waiting[phase]();
+        fs.renameSync(repo, path.join(dir, "moved"));
+        if (phase === "that is listed") await putBack(words);
+        await sendsNothing();
+        onlyListed();
+        expect(rows()[0].textContent).toContain("not there");
+        await sendsNothing();
+        fs.renameSync(path.join(dir, "moved"), repo);
+        await putBack(words);
+        whole(await sendAgain(words));
+        home(repo);
+      });
+
+      it.each(phases)("when its worktree is gone: one %s", async (phase) => {
+        await ready();
+        await listed();
+        await waiting[phase]();
+        run(repo, "worktree", "remove", "--force", folderNamed("listed"));
+        if (phase === "that is listed") await putBack(words);
+        await sendsNothing();
+        onlyListed();
+        await otherHeader();
+        await placeIs("Local");
+        onlyListed();
+        await click(button("Use here"));
+        whole(await sendAgain(words));
+        expect(lastStart().cwd).toBe(other());
+      });
+
+      it("when the mode of the next chat is switched", async () => {
+        await ready();
+        await listedNow();
+        await click(host.querySelector(".new-thread-button"));
+        const switched = mode === "Local" ? "Worktree" : "Local";
+        await placeIs(switched);
+        onlyListed();
+        inFolder((await goesTo("in the other mode")).cwd, switched);
+        await putBack(words);
+        await until(() => chip().includes(mode), "the message's own mode is shown");
+        const again = await sendAgain(words);
+        whole(again);
+        inFolder(again.cwd, mode);
+        // The next chat's own mode is as the user left it.
+        await click(host.querySelector(".new-thread-button"));
+        await until(() => chip().includes(switched), "the mode the user picked is shown");
+      });
+
+      it("when the mode is switched under it in the composer, which is the user's word on this message", async () => {
+        await ready();
+        await openedNow();
+        const switched = mode === "Local" ? "Worktree" : "Local";
+        await placeIs(switched);
+        expect(composer().value).toBe(words);
+        const again = await sendAgain(words);
+        whole(again);
+        inFolder(again.cwd, switched);
+      });
+
+      it("when a second one is not sent either", async () => {
+        await ready();
+        const start = await sendAll();
+        await otherHeader();
+        await placeIs("Local");
+        const second = heldAnswer("thread/start");
+        await sendNow("the second");
+        await second.asked();
+        await failed(start, "no first chat");
+        await failed(second, "no second chat");
+        await openChat();
+        expect(rows()).toHaveLength(2);
+        await putBack(words);
+        const first = await sendAgain(words);
+        whole(first);
+        inFolder(first.cwd, mode);
+        await putBack("the second");
+        expect(await sendAgain("the second")).toMatchObject({ cwd: other(), files: [] });
+        expect(rows()).toEqual([]);
+      });
+
+      it("when a second one is typed while it is sent again from the list, for the place the window shows then", async () => {
+        await ready();
+        await listedNow();
+        await otherHeader();
+        await placeIs("Local");
+        await putBack(words);
+        const start = heldAnswer("thread/start");
+        await click(host.querySelector('.composer button[aria-label="Send"]'));
+        await start.asked();
+        await act(async () => type(composer(), "for the other folder"));
+        await failed(start, "not this time either");
+        expect(composer().value).toBe("for the other folder");
+        expect(await sendAgain("for the other folder")).toMatchObject({ cwd: other(), files: [] });
+        await putBack(words);
+        const again = await sendAgain(words);
+        whole(again);
+        inFolder(again.cwd, mode);
+      });
+
+      it("when a link brings a prompt while it is in the composer", async () => {
+        await ready();
+        await openedNow();
+        await follow({ prompt: "from the link" });
+        expect(composer().value).toBe("from the link");
+        expect(rows()).toHaveLength(1);
+        expect((await goesTo("from the link")).files).toEqual([]);
+        await putBack(words);
+        whole(await sendAgain(words));
+      });
+
+      it.each(phases)("when the window is hidden and shown, and not when it is closed: one %s", async (phase) => {
+        await ready();
+        await waiting[phase]();
+        await act(async () => { document.dispatchEvent(new Event("visibilitychange")); window.dispatchEvent(new Event("focus")); });
+        await settle();
+        if (phase === "that is listed") expect(rows()).toHaveLength(1);
+        else expect(composer().value).toBe(words);
+        act(() => root.unmount());
+        root = createRoot(host);
+        await open(9);
+        await click(folderHeader());
+        expect(rows()).toEqual([]);
+        expect(composer().value).toBe("");
+        expect(told()).toEqual([]);
+        await placeIs("Local");
+        expect(await goesTo("in the new window")).toMatchObject({ cwd: repo, files: [] });
+      });
+    });
+
+    describe.each(["an ordinary", "an incognito"] as const)("keeps its one place as %s question", (kind) => {
+      const incognito = kind === "an incognito";
+      const banner = () => host.querySelector(".incognito-banner") !== null;
+      const toggle = async () => {
+        await click(host.querySelector('.composer button[aria-haspopup="menu"]'), "the add menu");
+        await click([...host.querySelectorAll('[role="menuitemcheckbox"]')].find((entry) => /temporary|incognito/i.test(entry.textContent ?? "")), "the incognito switch");
+      };
+      const lastStart = () => requests.filter((request) => request.method === "thread/start").at(-1)!.params;
+      const projectHeader = (name: string) => click([...host.querySelectorAll(".server-project h2")].find((header) => header.textContent?.includes(name)), `the project ${name}`);
+      /** The window in Ask, on the project Named, with a saved question to open. */
+      async function ready() {
+        mainAnswers["ask/upload"] = (message) => ({ path: `/written/${String(message.name)}` });
+        projects = [{ id: "p1", name: "Named", roots: [{ path: repo }], metadata: {}, position: 0 }, { id: "p2", name: "Second one", roots: [], metadata: {}, position: 1 }];
+        await openQuestion();
+        await press("n");
+        await projectHeader("Named");
+        if (incognito) await toggle();
+        expect(banner()).toBe(incognito);
+      }
+      /** Not sent, with a saved question in front by then. */
+      async function listedNow() {
+        await attach("secret.png");
+        const start = heldAnswer("thread/start");
+        await sendNow(words);
+        await start.asked();
+        await follow({ thread: "question-0" });
+        await failed(start);
+        expect(rows()).toHaveLength(1);
+      }
+      const asItWas = async () => {
+        expect(await sendAgain(words)).toMatchObject({ files: ["/written/secret.png"] });
+        if (incognito) expect(lastStart().ephemeral).toBe(true);
+        else expect(lastStart().ephemeral).toBeUndefined();
+        expect(lastStart().projectId).toBe(incognito ? undefined : "p1");
+      };
+
+      it("when incognito is switched after it was not sent", async () => {
+        await ready();
+        await listedNow();
+        await press("n");
+        await toggle();
+        expect(banner()).toBe(!incognito);
+        expect(composer().value).toBe("");
+        expect(attached()).toEqual([]);
+        await sendNow("the other kind");
+        await until(() => told().length === 1, "the other question is asked");
+        expect(lastStart().ephemeral ?? false).toBe(!incognito);
+        expect(told()[0]).toMatchObject({ text: "the other kind", files: [] });
+        await putBack(words);
+        expect(banner()).toBe(incognito);
+        await asItWas();
+      });
+
+      it("when another project is chosen after it was not sent", async () => {
+        await ready();
+        await listedNow();
+        await projectHeader("Second one");
+        expect(composer().value).toBe("");
+        if (banner()) await toggle();
+        await goesTo("for the second");
+        expect(lastStart().projectId).toBe("p2");
+        await putBack(words);
+        await asItWas();
+      });
+
+      it("when its project is removed in another window", async () => {
+        await ready();
+        await listedNow();
+        await press("n");
+        const before = startedWith().length;
+        projects = projects.slice(1);
+        await act(async () => say({ method: "project/changed", params: {} }));
+        await settle();
+        await putBack(words);
+        if (incognito) return void (await asItWas()); // It joins no project, so it misses none.
+        expect(composer().value).toBe("");
+        await sendNow("typed since");
+        await settle();
+        expect(startedWith()).toHaveLength(before);
+        await projectHeader("Second one");
+        await click(button("Use here"));
+        expect(rows().map((row) => row.textContent).join()).toContain("typed since");
+        await sendAgain(words);
+        expect(lastStart().projectId).toBe("p2");
+      });
+
+      it("and is not asked for Work's next chat, whose place stays", async () => {
+        await ready();
+        await listedNow();
+        await follow({ cwd: folderNamed("linked") });
+        await settle();
+        expect(composer().value).toBe("");
+        await putBack(words);
+        await asItWas();
+        await click(host.querySelector(".mode-button"), "the switch between Ask and Work");
+        await click(host.querySelectorAll('.mode-switch [role="menuitemradio"]')[1], "Work");
+        await click(host.querySelector(".new-thread-button"));
+        expect((await goesTo("in the link's folder")).cwd).toBe(folderNamed("linked"));
+      });
     });
 
     it("is listed when it comes from Quick Entry and a question is being written", async () => {
