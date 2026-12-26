@@ -2319,18 +2319,29 @@ def test_a_single_failed_read_keeps_the_gate_list(monkeypatch, server, engine, f
     before = path.read_bytes()
     read_text = pathlib.Path.read_text
     reads = 0
+    denial = None
 
     def read_once_denied(file, *args, **kwargs):
-        nonlocal reads
-        if file == path:
-            reads += 1
-            if reads == failed_read:
-                raise PermissionError(errno.EACCES, "read denied", str(file))
-        return read_text(file, *args, **kwargs)
+        nonlocal reads, denial
+        if file != path:
+            return read_text(file, *args, **kwargs)
+        reads += 1
+        if reads != failed_read:
+            return read_text(file, *args, **kwargs)
+        if sys.platform == "win32":
+            # The second handle cannot read the locked byte. Closing the first ends the denial.
+            with file.open("r+b") as handle:
+                file_lock.FileLock.lock(handle, wait=False)
+                with pytest.raises(OSError) as failure:
+                    read_text(file, *args, **kwargs)
+            denial = failure.value
+        else:
+            denial = PermissionError(errno.EACCES, "read denied", str(file))
+        raise denial
 
     monkeypatch.setattr(pathlib.Path, "read_text", read_once_denied)
     command = server.start(engine)
-    assert reads >= failed_read
+    assert denial is not None
     assert given(command) == {} and "--api-key" not in command
     assert "--base-only" in server.gates[-1]
     assert path.read_bytes() == before
