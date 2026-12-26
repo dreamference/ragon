@@ -138,8 +138,8 @@ class DiffToolbarTest {
         }
     }
 
-    /** The request 7 is over: one that comes later under the number is a new question. */
-    private val resolved = mapOf("method" to "serverRequest/resolved", "params" to mapOf("requestId" to 7))
+    /** The request is over. Its number is not given to another. */
+    private fun resolved(id: Int) = mapOf("method" to "serverRequest/resolved", "params" to mapOf("requestId" to id))
 
     private fun toolbar(window: DiffRequest): List<AnAction> = window.getUserData(DiffUserDataKeys.CONTEXT_ACTIONS).orEmpty()
     private fun label(action: AnAction) = action.templatePresentation.text
@@ -177,8 +177,8 @@ class DiffToolbarTest {
 
     @Test fun aWindowThatDoesNotShowTheWholeRequestHasNoAccept() = inTheIde {
         for ((name, messages) in listOf(
-            "two files" to arrayOf(changes("a.txt", "b.txt"), asks()),
-            "a reason" to arrayOf(changes("a.txt"), asks("reason" to "to save")),
+            "two files" to arrayOf(changes("a.txt", "b.txt"), asks() + ("id" to 5)),
+            "a reason" to arrayOf(changes("a.txt"), asks("reason" to "to save") + ("id" to 6)),
             "an answer that is not offered" to arrayOf(changes("a.txt"), asks("availableDecisions" to listOf("decline"))),
         )) {
             server(*messages)
@@ -194,13 +194,15 @@ class DiffToolbarTest {
     }
 
     @Test fun acceptGoesOffInAWindowWhoseRequestChanged() = inTheIde {
-        for ((name, news) in listOf(
-            "another change list" to changes("a.txt", "b.txt"),
-            "the same request again" to asks(),
-            "a request that cannot be read" to (asks() + ("params" to emptyMap<String, Any?>())),
-            "resolved by the server" to resolved,
-        )) {
-            server(resolved, changes("a.txt"), asks())
+        for ((id, case) in listOf<Pair<String, (Int) -> Map<String, Any?>>>(
+            "another change list" to { _ -> changes("a.txt", "b.txt") },
+            "the same request again" to { id -> asks() + ("id" to id) },
+            "a request that cannot be read" to { id -> asks() + ("id" to id) + ("params" to emptyMap<String, Any?>()) },
+            "resolved by the server" to { id -> resolved(id) },
+        ).withIndex()) {
+            val name = case.first
+            val news = case.second(id)
+            server(changes("a.txt"), asks() + ("id" to id))
             val window = open().single()
             val accept = action(window, "accept")
             assertTrue(enabled(accept), name)
@@ -219,8 +221,8 @@ class DiffToolbarTest {
         for (folder in listOf("one", "two")) File(project.basePath!!, "$folder/a.txt").apply { parentFile.mkdirs() }.writeText("a\nb\n")
         fun moves(from: String, to: String) = mapOf("method" to "item/started", "params" to ids + ("item" to mapOf("type" to "fileChange", "id" to "i1",
             "status" to "inProgress", "changes" to listOf(change(from) + ("kind" to mapOf("type" to "update", "move_path" to to))))))
-        for ((name, list) in listOf("the file" to changes("a.txt"), "only the new name" to moves("${project.basePath}/one/a.txt", "b.txt"))) {
-            server(resolved, worksIn("$base/one"), list, asks())
+        for ((id, name, list) in listOf(Triple(6, "the file", changes("a.txt")), Triple(7, "only the new name", moves("${project.basePath}/one/a.txt", "b.txt")))) {
+            server(worksIn("$base/one"), list, asks() + ("id" to id))
             val old = open().single()
             assertTrue(enabled(action(old, "accept")), name)
             server(worksIn("$base/two"))
@@ -245,7 +247,7 @@ class DiffToolbarTest {
                 return m + ("params" to params + (if ("itemId" in params) mapOf("itemId" to "i$n") else emptyMap()) +
                     (if (item != null) mapOf("item" to item + ("id" to "i$n")) else emptyMap()))
             }
-            server(worksIn(base), own(changes("a.txt")), own(asks()))
+            server(worksIn(base), own(changes("a.txt")), own(asks() + ("id" to 10 + n)))
             val old = open("i$n").single()
             assertTrue(enabled(action(old, "accept")), name)
             server(own(message))
@@ -272,8 +274,13 @@ class DiffToolbarTest {
             // It may be this thread's.
             "the folder of a thread that is not named" to mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to 7, "cwd" to base))),
         ))
-        // Good again with a folder that can be read.
-        server(worksIn("/elsewhere"), changes("a.txt"), asks() + ("id" to 8), settings(base))
+        // A folder that is told only after the question comes too late for it.
+        server(worksIn("/elsewhere"), changes("a.txt"), asks(), settings(base))
+        assertEquals(listOf(Messages.text("decline")), labels(open().single()))
+        // Good again when the folder it was asked in is back.
+        server(asks() + ("id" to 8), worksIn("/elsewhere"))
+        assertTrue(openable("i1").none { Messages.text("accept") in labels(it) })
+        server(settings(base))
         onlyTheLastIsAccepted()
     }
 
@@ -292,20 +299,40 @@ class DiffToolbarTest {
         // The same when the state was so before the question. A patch update alone states none.
         val before = listOf("applied", null, "failed", "declined", "completed").withIndex().map { (n, status) -> "state $status" to item("id" to "s$n", "status" to status) } +
             ("only a patch" to mapOf("method" to "item/fileChange/patchUpdated", "params" to ids + mapOf("itemId" to "p", "changes" to listOf(change("a.txt")))))
-        for ((name, message) in before) {
+        for ((n, case) in before.withIndex()) {
+            val (name, message) = case
             val params = Json.asObject(message["params"])!!
             val id = (Json.asObject(params["item"])?.get("id") ?: params["itemId"]) as String
-            server(message, asks("itemId" to id))
+            server(message, asks("itemId" to id) + ("id" to 20 + n))
             assertTrue(open(id).none { Messages.text("accept") in labels(it) }, "$name, before the question")
         }
         server(changes("a.txt"), asks() + ("id" to 8))
         onlyTheLastIsAccepted()
     }
 
-    @Test fun acceptWaitsForTheFolderOfTheThread() = inTheIde(folder = false) {
-        server(changes("a.txt"), asks() + ("id" to 8))
+    /** The folder has to be known when the request comes: one that is told later is for the requests after it. */
+    @Test fun acceptNeedsTheFolderOfTheThread() = inTheIde(folder = false) {
+        server(changes("a.txt"), asks())
         for (window in openable("i1")) assertFalse(Messages.text("accept") in labels(window))
         server(worksIn(base))
+        assertEquals(listOf(Messages.text("decline")), labels(open().single()))
+        server(asks() + ("id" to 8))
+        onlyTheLastIsAccepted()
+    }
+
+    /** What was not known when the request came is not known to it later, however often it is sent. */
+    @Test fun aRequestSentAgainAfterItsChangeWasToldHasNoAccept() = inTheIde {
+        server(asks())
+        server(changes("a.txt"))
+        val first = open().single()
+        server(asks())
+        val again = open().single()
+        for ((name, window) in listOf("opened before it was sent again" to first, "opened after" to again)) {
+            assertEquals(listOf(Messages.text("decline")), labels(window), name)
+        }
+        press(action(first, "decline"))
+        // The same question with a number of its own.
+        server(asks() + ("id" to 8))
         onlyTheLastIsAccepted()
     }
 
