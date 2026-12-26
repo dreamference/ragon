@@ -208,6 +208,11 @@ pub fn run(args: &[String]) -> i32 {
 
 /// Runs `ragon automations <args>` against an explicit [`Environment`].
 pub fn run_with_env(args: &[String], env: &Environment) -> Output {
+    run_with_env_on(std::env::consts::OS, args, env)
+}
+
+/// [`run_with_env`] on `system`, as [`std::env::consts::OS`] spells it.
+pub fn run_with_env_on(_system: &str, args: &[String], env: &Environment) -> Output {
     commands::dispatch(args, env)
 }
 

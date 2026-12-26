@@ -118,7 +118,8 @@ impl Harness {
 
     fn run(&self, args: &[&str]) -> Output {
         let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
-        run_with_env(&owned, &self.env)
+        // As on Linux on every system: Windows saves only while a scheduler ticks (#2661, below).
+        ragon_automations_cli::run_with_env_on("linux", &owned, &self.env)
     }
 }
 
@@ -1828,4 +1829,30 @@ fn a_node_of_a_primary_takes_no_new_automation() {
     assert!(refused.stderr.contains("run on the primary, primary-id,"), "stderr: {}", refused.stderr);
     let listed = h.run(&["list"]).stdout;
     assert!(listed.contains("Own computer") && !listed.contains("On a node"), "{listed}");
+}
+
+// Bug #2661: on Windows only the elevated sandbox admits a scheduler; while none ticks, nothing is saved.
+#[test]
+fn on_windows_add_and_resume_say_that_nothing_runs_until_a_scheduler_ticks() {
+    let h = Harness::new();
+    let run = |system: &str, args: &[&str]| {
+        let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
+        ragon_automations_cli::run_with_env_on(system, &owned, &h.env)
+    };
+    let add = ["add", "--id", "nightly", "--name", "n", "--rrule", "RRULE:FREQ=HOURLY;INTERVAL=1", "--cwd", ".", "--prompt", "Check."];
+    let refused = run("windows", &add);
+    assert_eq!(refused.exit_code, 1, "{}", refused.stdout);
+    assert!(refused.stderr.contains("Nothing on this PC runs scheduled automations now"), "{}", refused.stderr);
+    let store = ragon_automations::AutomationStore::new(&h.env.codex_home);
+    assert!(store.load("nightly").is_err(), "nothing was saved");
+    // Linux and macOS save as before.
+    assert_eq!(run("linux", &add).exit_code, 0);
+    assert_eq!(run("linux", &["pause", "nightly"]).exit_code, 0);
+    assert_eq!(run("windows", &["resume", "nightly"]).exit_code, 1);
+    let tick = |at: i64| store.save_scheduler_state(&ragon_automations::SchedulerState { last_tick_ms: Some(at), next_due_ms: Default::default() }).unwrap();
+    tick(h.env.now_ms - 3_600_000);
+    assert_eq!(run("windows", &["resume", "nightly"]).exit_code, 1, "a scheduler that stopped an hour ago");
+    tick(h.env.now_ms - 1_000);
+    let resumed = run("windows", &["resume", "nightly"]);
+    assert_eq!(resumed.exit_code, 0, "{}", resumed.stderr);
 }
