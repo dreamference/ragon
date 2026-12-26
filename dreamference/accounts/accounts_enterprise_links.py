@@ -378,21 +378,23 @@ class AccountsEnterpriseLinks:
             if since is None and by_admin:
                 name = self.person(user_id)["username"]
                 raise EnterpriseError("not-suspended", f"{name} is not suspended.")
-            over = since is not None and self.accounts.suspension_over(since, self.state.clock())
-            if over and not by_admin:
-                raise EnterpriseError("suspended", "This account is suspended; ask your admin.")
-            self.lift_suspension(db, user_id)
+            over = self.lift_suspension(db, user_id, within_limit_only=not by_admin)
             db.execute("UPDATE enterprise_links SET suspended = NULL WHERE user_id = ?", (user_id,))
         return over
 
-    def revoke_overdue(self, db: sqlite3.Connection, user_id: str) -> tuple[int, int]:
+    def revoke_overdue(
+        self, db: sqlite3.Connection, user_id: str, *, within_limit_only: bool = False
+    ) -> tuple[int, int] | None:
         """Revokes the keys and bindings of a person suspended for more than 30 days (§4.2).
 
         In the caller's transaction, which reads the time of the suspension itself: whoever ends a
         suspension or acts on its age decides with the state it writes to.
 
         Returns:
-            tuple[int, int]: How many keys and bindings were revoked; none within the 30 days.
+            The counts of keys and bindings revoked, or None if the deadline has not passed.
+
+        Raises:
+            EnterpriseError: When the caller may lift only within the 30 days.
         """
         now = self.state.clock()
         # The link has its own copy: an older release suspended without the accounts' mark.
@@ -402,19 +404,23 @@ class AccountsEnterpriseLinks:
             (user_id,),
         ).fetchone()[0]
         if since is None or not self.accounts.suspension_over(since, now):
-            return 0, 0
+            return None
+        if within_limit_only:
+            raise EnterpriseError("suspended", "This account is suspended; ask your admin.")
         keys = db.execute(
             "UPDATE keys SET revoked = ? WHERE user_id = ? AND revoked IS NULL", (now, user_id)
         ).rowcount
         return keys, db.execute("DELETE FROM bindings WHERE user_id = ?", (user_id,)).rowcount
 
-    def lift_suspension(self, db: sqlite3.Connection, user_id: str) -> None:
+    def lift_suspension(
+        self, db: sqlite3.Connection, user_id: str, *, within_limit_only: bool = False
+    ) -> bool:
         """Drops the suspension in the caller's transaction and ends the sessions it refused.
 
         One opened beside the ending was refused, not revoked. A local admin's are kept. What the
         30 days ended does not come back, whichever way the suspension goes.
         """
-        self.revoke_overdue(db, user_id)
+        revoked = self.revoke_overdue(db, user_id, within_limit_only=within_limit_only)
         db.execute(
             "UPDATE tokens SET revoked = ? WHERE user_id = ? AND revoked IS NULL"
             " AND user_id IN (SELECT s.user_id FROM provider_suspensions s JOIN users u"
@@ -422,6 +428,7 @@ class AccountsEnterpriseLinks:
             (time.time(), user_id, ROLE_ADMIN),
         )
         db.execute("DELETE FROM provider_suspensions WHERE user_id = ?", (user_id,))
+        return revoked is not None
 
     # ----- first sign-in -----------------------------------------------------------------
 
