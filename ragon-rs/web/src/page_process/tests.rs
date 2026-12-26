@@ -104,7 +104,8 @@ impl Machine for Fake {
         if text.starts_with(r"C:\Alias") {
             return Err(io::Error::other("Access is denied."));
         }
-        if text.starts_with(r"C:\Gone") {
+        // A name without a folder ("Registry") is no file either.
+        if text.starts_with(r"C:\Gone") || !text.contains(['\\', '/']) {
             return Err(io::ErrorKind::NotFound.into());
         }
         Ok(text.strip_prefix(r"C:\Ragon\bin").map_or(path.to_path_buf(), |rest| format!(r"C:\Program Files\Ragon\current\bin{rest}").into()))
