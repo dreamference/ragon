@@ -758,3 +758,41 @@ def test_an_update_makes_a_machine_with_people_the_primary_it_was_to_become(
     monkeypatch.setattr(ClusterUpgrade, "_become_primary", staticmethod(lambda: became.append(1)))
     ClusterUpgrade.decide()
     assert became == [1]
+
+
+def test_remove_with_lost_pin_keeps_the_pairing_key(added, capsys):
+    NodeAdminHop.primary_key_path().unlink()
+    assert NodeLeave.serve(io.StringIO("{}"), added.tag) == 1
+    assert "did not leave" in capsys.readouterr().err
+    assert NodeServe.holds(added.key)
+    assert NodePrimaryOnly.on()
+
+
+@pytest.mark.parametrize("lost_pin", [False, True])
+@pytest.mark.parametrize("way", ["self", "become", "move"])
+def test_a_promoted_node_drops_its_old_pairing(machine, added, monkeypatch, way, lost_pin):
+    from dreamference.node.cluster_role import ClusterRole
+    from dreamference.node.move_primary import MovePrimary
+
+    pin = NodeAdminHop.primary_key_path()
+    if lost_pin:
+        pin.unlink()
+    NodeServe.issue_wipe_token(added.tag)
+    if way == "move":
+        assert MovePrimary.node_take({})["ok"]
+        assert MovePrimary.node_seal({"move": "a" * 16})["ok"]
+    elif way == "become":
+        monkeypatch.setattr(ClusterRole, "_name_is_free", classmethod(lambda cls, name: True))
+        monkeypatch.setattr(ClusterRole, "_open_door", classmethod(lambda cls, name, yes: 0))
+        assert ClusterRole.become_primary("test", yes=True) == 0
+    else:
+        AccountsMigrate.choose_primary(None)
+        AccountsMigrate.follow_role()
+    assert NodeSettings.auth_primary()
+    assert not NodeServe.holds(added.key)
+    tokens = NodeServe.wipe_tokens()
+    assert not tokens.exists() or added.tag not in tokens.read_text()
+    assert not pin.exists()
+    assert all(not path.exists() for path in NodeLeave.files(PRIMARY))
+    assert NodeSettings.read_value("ports_closed") is not True
+    assert not json.loads((machine.state / "node.json").read_text()).get("secondary")
