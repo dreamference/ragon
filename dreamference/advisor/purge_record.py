@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.advisor.known_folder import KnownFolder
+from dreamference.advisor.named_error import naming
 from dreamference.advisor.not_the_record_error import NotTheRecordError
 
 NAME: Final[str] = "model-purges"  # a file of the Advisor's folder that grows with each purge
@@ -25,6 +26,12 @@ class PurgeRecord:
     That is: an ordinary file with this one name, of this account or that of the folder, which begins
     with the header. It gets its name when it is whole and replaces nothing, so no record is ever
     there without its header. A file that is anything else is never written to.
+
+    It stays for good, also after the purge. A purge and a setup share no lock, so no purge knows
+    whether one still runs. Without the record that setup would find what it found as it began, and
+    would take it that no purge ran. The user is told that it stays (`WhatStays`).
+
+    Every error names the record.
     """
 
     def __init__(self, root: Path) -> None:
@@ -39,11 +46,12 @@ class PurgeRecord:
         Raises:
             OSError: It is not there, cannot be read, or is not the record.
         """
-        fd = self._open(os.O_RDONLY)
-        try:
-            return self._contents(fd)
-        finally:
-            os.close(fd)
+        with naming(self._path):
+            fd = self._open(os.O_RDONLY)
+            try:
+                return self._contents(fd)
+            finally:
+                os.close(fd)
 
     def add(self) -> None:
         """Tells every setup that a purge begins.
@@ -51,6 +59,10 @@ class PurgeRecord:
         Raises:
             OSError: That is impossible. A file that is not the record is as it was.
         """
+        with naming(self._path):
+            self._add()
+
+    def _add(self) -> None:
         try:
             fd = self._open(os.O_RDWR | os.O_APPEND)
         except FileNotFoundError:
