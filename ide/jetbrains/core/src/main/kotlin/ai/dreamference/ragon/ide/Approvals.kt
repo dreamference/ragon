@@ -79,7 +79,12 @@ data class PendingApproval(
     val dirtyMessage: String? = null,
     /** What else the request asks for, and what of it the card cannot show whole. */
     val scope: ApprovalScope = ApprovalScope(),
+    /** Where the paths of the change list led when the card was made. */
+    internal val places: Places = emptyMap(),
 )
+
+/** Each path of a change list, as the server wrote it, and the file it is; null for one that is not in the project. */
+internal typealias Places = Map<String, ResolvedFile?>
 
 /**
  * The item a request or a message is about. A turn of its own: another turn's item of the same name says nothing of it.
@@ -276,25 +281,32 @@ class ApprovalCoordinator(
     fun resolve(raw: String, threadId: String?): ResolvedFile? =
         WorkspaceFiles.resolve(raw, roots(), synchronized(lock) { threadId?.let { threadCwd[it] } }, fs)
 
+    /** All paths of a change list in one state of the thread: a message in between cannot give one card or window two folders. */
+    private fun placesOf(record: FileChangeRecord): Places {
+        val folders = roots()
+        val cwd = synchronized(lock) { threadCwd[record.threadId] }
+        return changePaths(record).associateWith { WorkspaceFiles.resolve(it, folders, cwd, fs) }
+    }
+
     private fun changePaths(record: FileChangeRecord): List<String> = record.changes.flatMap { change ->
         listOfNotNull(change.path, UnifiedDiff.moveTargetOf(change.kind))
     }.distinct()
 
-    private fun operation(change: FileUpdateChange, threadId: String): String =
-        ApprovalText.operation(change) { resolve(it, threadId)?.displayPath ?: it }
+    private fun operation(change: FileUpdateChange, places: Places): String =
+        ApprovalText.operation(change) { places[it]?.displayPath ?: it }
 
-    private fun operations(record: FileChangeRecord?, approval: PendingApproval): List<String> =
-        record?.changes.orEmpty().map { operation(it, approval.threadId) }
+    private fun operations(record: FileChangeRecord?, places: Places): List<String> =
+        record?.changes.orEmpty().map { operation(it, places) }
 
     /** Every path a record's changes touch (and move to) that resolves inside the project. */
     private fun touched(record: FileChangeRecord): List<ResolvedFile> =
-        changePaths(record).mapNotNull { resolve(it, record.threadId) }.distinctBy { it.fsPath }
+        placesOf(record).values.filterNotNull().distinctBy { it.fsPath }
 
     private fun recordFor(approval: PendingApproval): FileChangeRecord? = items[approval.key]
 
     /** The files of a change request; null when its change list is not known or one of them is not in the project. */
     private fun filesOf(approval: PendingApproval): List<ResolvedFile>? {
-        val files = recordFor(approval)?.let(::changePaths).orEmpty().map { resolve(it, approval.threadId) ?: return null }
+        val files = recordFor(approval)?.let(::placesOf).orEmpty().values.map { it ?: return null }
         return files.distinctBy { it.fsPath }.takeIf { it.isNotEmpty() }
     }
 
@@ -303,7 +315,7 @@ class ApprovalCoordinator(
         if (approval.kind == ApprovalKind.COMMAND) {
             return ApprovalScope.of("item/commandExecution/requestApproval", approval.params, commandOf(approval)?.command)
         }
-        val names = filesOf(approval).orEmpty().map { it.fsPath to ApprovalScope.plainLine(it.displayPath) }
+        val names = filesOf(approval).orEmpty().map { it.fsPath to ApprovalScope.atAGlance(it.displayPath) }
         return if (ApprovalScope.readsTheSame(names)) approval.scope.copy(unshown = approval.scope.unshown + "changes") else approval.scope
     }
 
@@ -321,8 +333,8 @@ class ApprovalCoordinator(
             else null
     }
 
-    /** The change list a diff was built from, and what it could show of it. */
-    private class DiffSource(val record: FileChangeRecord, val view: DiffView?) {
+    /** The change list a diff was built from, the files it was built with, and what it could show of it. */
+    private class DiffSource(val record: FileChangeRecord, val places: Places, val view: DiffView?) {
         /** Each file has a window of its own, which shows its two texts and nothing else of the request. */
         fun showsAllOf(approval: PendingApproval): Boolean =
             record.changes.size == 1 && record.status != "completed" &&
@@ -332,7 +344,8 @@ class ApprovalCoordinator(
 
     private fun fileCard(approval: PendingApproval): PendingApproval {
         val record = recordFor(approval)
-        val shown = record?.let(::changePaths).orEmpty().map { resolve(it, approval.threadId)?.displayPath ?: it }.distinct()
+        val places = record?.let(::placesOf).orEmpty()
+        val shown = places.map { (path, file) -> file?.displayPath ?: path }.distinct()
         val files = if (overloaded) null else filesOf(approval)
         val dirty = files.orEmpty().filter { buffers.isDirty(it.fsPath) }
         val message = when {
@@ -340,7 +353,7 @@ class ApprovalCoordinator(
             dirty.isNotEmpty() -> ApprovalText.saveOrRevertFirst(dirty.first().displayPath)
             else -> null
         }
-        return approval.copy(files = shown, operations = operations(record, approval), revision = record?.revision,
+        return approval.copy(files = shown, operations = operations(record, places), places = places, revision = record?.revision,
             dirtyFiles = dirty.map { it.displayPath }, scope = scopeOf(approval),
             acceptDisabled = refusal(approval, "accept") != null, dirtyMessage = message)
     }
@@ -475,7 +488,11 @@ class ApprovalCoordinator(
                         val t = Json.asObject(params["thread"])
                         val tid = t?.get("id") as? String
                         val cwd = t?.get("cwd") as? String
-                        if (tid != null && cwd != null) setThreadCwd(tid, cwd)
+                        if (tid != null && cwd != null && threadCwd[tid] != cwd) {
+                            setThreadCwd(tid, cwd)
+                            // The paths of a waiting request may be other files now.
+                            pendingFiles.values.filter { it.threadId == tid }.forEach { events.add(ApprovalEvent.Updated(fileCard(it))) }
+                        }
                     }
                     "item/started", "item/completed" -> ingestItem(params)
                     "item/fileChange/patchUpdated" -> {
@@ -540,7 +557,7 @@ class ApprovalCoordinator(
         if (pendingFiles.values.any { it.key == record.key }) return
         val dirty = touched(record).filter { buffers.isDirty(it.fsPath) }
         if (dirty.isNotEmpty()) {
-            events.add(ApprovalEvent.DirtyWarning(record.threadId, record.id, dirty.map { it.displayPath }, Messages.text("dirtyWarning", "files" to dirty.joinToString { it.displayPath })))
+            events.add(ApprovalEvent.DirtyWarning(record.threadId, record.id, dirty.map { it.displayPath }, Messages.text("dirtyWarning", "files" to dirty.joinToString { ApprovalScope.plainLine(it.displayPath) })))
         }
     }
 
@@ -577,17 +594,23 @@ class ApprovalCoordinator(
                 "noChangeDetails" -> AnswerResult.Lost(reason, message = ApprovalText.WAITING_FOR_DETAILS)
                 else -> AnswerResult.Lost(reason)
             }
+            /** The card names other files than an approval would now go to. `isNow` asks the same of a diff. */
+            fun moved(): AnswerResult.Lost? {
+                if (card == null || decision !in ApprovalScope.APPROVING) return null
+                val record = recordFor(entry)
+                val places = record?.let(::placesOf).orEmpty()
+                if (card.places == places && card.operations == operations(record, places)) return null
+                host.notify(ApprovalEvent.Updated(fileCard(entry)))
+                return AnswerResult.Lost("staleCard", message = ApprovalText.STALE_CARD)
+            }
             stale()?.let { return it }
             refused()?.let {
                 if (it.reason == "noChangeDetails") host.notify(ApprovalEvent.Updated(fileCard(entry)))
                 return it
             }
+            moved()?.let { return it }
             if (decision in ApprovalScope.APPROVING) {
-                val files = filesOf(entry).orEmpty()
-                if (card != null && (card.files != files.map { it.displayPath }.distinct() || card.operations != operations(recordFor(entry), entry))) {
-                    return AnswerResult.Lost("staleCard", message = ApprovalText.STALE_CARD)
-                }
-                val dirty = files.filter { buffers.isDirty(it.fsPath) }
+                val dirty = filesOf(entry).orEmpty().filter { buffers.isDirty(it.fsPath) }
                 if (dirty.isNotEmpty()) {
                     val message = ApprovalText.saveOrRevertFirst(dirty[0].displayPath)
                     host.notify(ApprovalEvent.Updated(fileCard(entry)))
@@ -595,7 +618,7 @@ class ApprovalCoordinator(
                 }
             }
             // A buffer lookup may reenter the coordinator. Ask again for what is there now, before sending.
-            (stale() ?: refused())?.let { return it }
+            (stale() ?: refused() ?: moved())?.let { return it }
             // Out of the pending set before the write: a second answer finds nothing and loses.
             pendingFiles.remove(k)
             if (!host.sendResponse(entry.requestId, decision)) {
@@ -611,13 +634,13 @@ class ApprovalCoordinator(
         return result
     }
 
-    /** Whether the request and the change list a diff was opened for are still the ones that wait. */
+    /** Whether the request and the change list a diff was opened for are still the ones that wait, and its files the ones it showed. */
     private fun isNow(diff: DiffSource, entry: PendingApproval, request: PendingApproval): Boolean =
-        entry === request && recordFor(entry) === diff.record
+        entry === request && recordFor(entry) === diff.record && placesOf(diff.record) == diff.places
 
     /** What a diff shows of an item, and the request that waits for it. */
-    inner class Preview internal constructor(val view: DiffView, private val record: FileChangeRecord, val pending: PendingApproval?) {
-        private val source = DiffSource(record, view)
+    inner class Preview internal constructor(val view: DiffView, record: FileChangeRecord, places: Places, val pending: PendingApproval?) {
+        private val source = DiffSource(record, places, view)
 
         /** Whether the diff's own Accept may be pressed now; what sends the answer asks the same again. */
         val acceptOffered: Boolean get() = synchronized(lock) {
@@ -626,9 +649,15 @@ class ApprovalCoordinator(
         }
 
         /** The title of a window: while the request waits, what happens to the file, and where to answer when it is not here. */
-        fun title(file: FileView): String = title(if (pending == null) file.displayPath else file.operation.replace("\n", ", "))
-        fun title(name: String): String =
-            if (pending == null || acceptOffered) name else "$name · ${Messages.text("diffNotWhole")}"
+        fun title(file: FileView): String = if (pending == null) title(file.displayPath) else pointed(oneLine(file.operation.split("\n")))
+        fun title(name: String): String = pointed(ApprovalScope.plainLine(name))
+
+        private fun pointed(shown: String): String =
+            if (pending == null || acceptOffered) shown else "$shown · ${Messages.text("diffNotWhole")}"
+
+        /** The two lines of a move with a comma between them: the only one with a space after it that is not written out. */
+        private fun oneLine(lines: List<String>): String =
+            lines.singleOrNull() ?: lines.joinToString(", ") { it.replace(", ", "\\u{2c} ") }
 
         internal fun answer(decision: String): AnswerResult {
             val p = pending ?: return AnswerResult.Lost("alreadyResolved")
@@ -714,18 +743,17 @@ class ApprovalCoordinator(
             val pending = pendingFiles.values.singleOrNull { it.key == record.key }
             record to pending
         }
-        return viewOf(record)?.let { Preview(it, record, pending) }
+        val places = placesOf(record)
+        return viewOf(record, places)?.let { Preview(it, record, places, pending) }
     }
 
-    private fun viewOf(record: FileChangeRecord): DiffView? {
-        val threadId = record.threadId
+    private fun viewOf(record: FileChangeRecord, places: Places): DiffView? {
+        if (places.values.any { it == null }) return null
         val applied = record.status == "completed"
         val views = ArrayList<FileView>()
         val fallback = ArrayList<Pair<String, String>>()
         for (c in record.changes) {
-            val file = resolve(c.path, threadId) ?: return null
-            val moveTarget = UnifiedDiff.moveTargetOf(c.kind)
-            if (moveTarget != null && resolve(moveTarget, threadId) == null) return null
+            val file = places[c.path] ?: return null
             val disk = try { fs.readText(file.fsPath) } catch (_: java.io.IOException) {
                 fallback.add(file.displayPath to c.diff)
                 continue
@@ -734,8 +762,8 @@ class ApprovalCoordinator(
             when (out) {
                 is PatchOutcome.Failed -> fallback.add(file.displayPath to c.diff)
                 is PatchOutcome.Ok -> views.add(
-                    if (applied) FileView(file.displayPath, file.fsPath, out.content, disk ?: "", operation(c, threadId))
-                    else FileView(file.displayPath, file.fsPath, disk ?: "", out.content, operation(c, threadId)),
+                    if (applied) FileView(file.displayPath, file.fsPath, out.content, disk ?: "", operation(c, places))
+                    else FileView(file.displayPath, file.fsPath, disk ?: "", out.content, operation(c, places)),
                 )
             }
         }

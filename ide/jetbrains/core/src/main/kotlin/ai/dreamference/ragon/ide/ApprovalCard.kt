@@ -6,6 +6,8 @@ import java.awt.Component
 import java.awt.Dimension
 import java.awt.FlowLayout
 import java.awt.Font
+import java.awt.Graphics
+import java.awt.Insets
 import java.awt.Rectangle
 import javax.swing.BorderFactory
 import javax.swing.BoxLayout
@@ -17,6 +19,7 @@ import javax.swing.JScrollPane
 import javax.swing.JTextArea
 import javax.swing.ScrollPaneConstants
 import javax.swing.Scrollable
+import javax.swing.border.AbstractBorder
 import javax.swing.text.DefaultCaret
 
 /**
@@ -83,6 +86,26 @@ class ApprovalCard(
     }
 }
 
+/** Marks where each line of the text begins, so that a line break is not taken for a long line that wraps. */
+private class LineStarts(private val around: Int = 0) : AbstractBorder() {
+    private fun markWidth(c: Component) = c.getFontMetrics(c.font).stringWidth(MARK)
+
+    override fun getBorderInsets(c: Component, insets: Insets): Insets =
+        insets.apply { set(around, around + markWidth(c) + around.coerceAtLeast(2), around, around) }
+
+    override fun paintBorder(c: Component, g: Graphics, x: Int, y: Int, width: Int, height: Int) {
+        val area = c as? JTextArea ?: return
+        g.font = area.font
+        g.color = area.disabledTextColor ?: Color.GRAY
+        for (line in 0 until area.lineCount) {
+            val top = area.modelToView2D(area.getLineStartOffset(line)) ?: continue
+            g.drawString(MARK, x + around, top.y.toInt() + g.fontMetrics.ascent)
+        }
+    }
+
+    private companion object { const val MARK = "\u203a" }
+}
+
 /** The parts of a card, one below the other; every line of the card's own is one text of its own. */
 internal class CardDetails(parts: List<ApprovalText.CardPart>, textArea: () -> JTextArea) : JPanel(null), Scrollable {
     /** The text, and the mark before it: only the card's own lines have one. */
@@ -97,13 +120,13 @@ internal class CardDetails(parts: List<ApprovalText.CardPart>, textArea: () -> J
             wrapStyleWord = true
         }
         when (part) {
-            is ApprovalText.CardPart.Line -> Row(area.apply { text = part.text; border = null }, JLabel("\u2022"))
+            is ApprovalText.CardPart.Line -> Row(area.apply { text = part.text; border = if ('\n' in part.text) LineStarts() else null }, JLabel("\u2022"))
             is ApprovalText.CardPart.Command -> Row(area.apply {
                 name = COMMAND
                 text = part.text
                 font = Font(Font.MONOSPACED, Font.PLAIN, font.size)
                 border = BorderFactory.createCompoundBorder(
-                    BorderFactory.createLineBorder(disabledTextColor ?: Color.GRAY), BorderFactory.createEmptyBorder(GAP, GAP, GAP, GAP),
+                    BorderFactory.createLineBorder(disabledTextColor ?: Color.GRAY), LineStarts(GAP),
                 )
             }, null)
         }

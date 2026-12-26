@@ -71,11 +71,11 @@ class ApprovalAnswerTest {
         val shown = rig.card()
         val card = ApprovalCard(shown) { rig.answer(shown, it) }
         assertEquals(expected, card.accept.isEnabled, "$name: ${textOf(card)}")
-        card.accept.doClick()
+        card.accept.doClick(0)
         if (!expected) {
             assertTrue(rig.answer(shown, "accept") is AnswerResult.Lost, name)
             assertEquals(emptyList(), rig.sent, name)
-            card.decline.doClick()
+            card.decline.doClick(0)
         }
         assertEquals(listOf<Pair<Any, Any>>(7 to if (expected) "accept" else "decline"), rig.sent, name)
         return textOf(card)
@@ -954,6 +954,11 @@ class ApprovalAnswerTest {
                 val rig = Rig()
                 field.ask(rig, value)
                 val name = "${field.name}: ${Json.stringify(value)}"
+                // No file can have half a character in its name: it is not in the project, and the request is refused.
+                if (field.label.endsWith("x") && value.last().isSurrogate()) {
+                    assertAccepts(false, rig, name)
+                    return@map name
+                }
                 val line = cardLines(rig.card()).singleOrNull { it.startsWith(field.label) } ?: error("$name: ${cardLines(rig.card())}")
                 assertEquals(value, valueOf(line.removePrefix(field.label)), name)
                 assertAccepts(true, rig, name)
