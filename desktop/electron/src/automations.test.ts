@@ -446,7 +446,9 @@ describe("desktop automations bridge", () => {
         cleanup();
       }
     }
-    const doctor = (issues: string[], exit = 1) => `cat <<'EOF'\n${JSON.stringify({ ok: exit === 0, issues }, null, 2)}\nEOF\nexit ${exit}`;
+    /** The doctor's report: a file it cannot read turns automations off, and is named before every other issue. */
+    const doctor = (issues: string[], exit = 1, enabled = !issues.includes(FAULT)) =>
+      `cat <<'EOF'\n${JSON.stringify({ ok: exit === 0, automations_enabled: enabled, issues }, null, 2)}\nEOF\nexit ${exit}`;
 
     it.each(["linux", "darwin", "win32"] as const)("names the file the doctor names, before anything else (%s)", async (platform) => {
       for (const own of [null, "[features]\n"]) {
@@ -454,9 +456,16 @@ describe("desktop automations bridge", () => {
       }
     });
 
+    it.each(["invalid automation policy.toml", "invalid automation `x`: no name.toml", "active automation.toml", "automations are disabled.toml"])("names it whatever its name is: %s", async (name) => {
+      const fault = `${name} could not be read, so what it can restrict is off: invalid table header`;
+      for (const platform of ["linux", "darwin", "win32"] as const) expect((await listed(doctor([fault], 1, false), platform)).said).toBe(fault);
+    });
+
     it("says nothing where the doctor finds no fault in it, whatever else it finds", async () => {
       expect((await listed(doctor([], 0))).said).toBeUndefined();
       expect((await listed(doctor(["invalid automation `x`: a could not be read, so what it can restrict is off: b"]))).said).toBeUndefined();
+      expect((await listed(doctor(["active automation `x` references missing directory `/a could not be read, so what it can restrict is off: b`"]))).said).toBeUndefined();
+      expect((await listed(doctor(["automations are disabled by requirements.toml ([features] in_app_local_automation = false)"], 1, false))).said).toBeUndefined();
       expect((await listed(doctor([], 0), "darwin")).said).toMatch(/^Nothing on this Mac runs/);
     });
 
@@ -470,6 +479,7 @@ describe("desktop automations bridge", () => {
       ["there is no ragon", null],
       ["the doctor fails", "echo 'ragon automations doctor: could not read scheduler.json' >&2; exit 1"],
       ["its answer is no report", "echo '{\"ok\": true}'"],
+      ["its answer does not say whether automations are on", "echo '{\"issues\": []}'"],
       ["its answer is cut short", "echo '{\"issues\": ['"],
     ])("says that it could not ask where %s, and names no file", async (_what, script) => {
       for (const platform of ["linux", "darwin"] as const) {
