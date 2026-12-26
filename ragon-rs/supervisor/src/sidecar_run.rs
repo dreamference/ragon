@@ -402,7 +402,7 @@ pub fn listener_on(rows: &[(u32, u32)], port: u16) -> Option<u32> {
 #[cfg(windows)]
 pub use win::account_sid;
 #[cfg(windows)]
-pub(crate) use win::{access, dacl, find_sid};
+pub(crate) use win::{access, dacl, find_sid, folder_acl};
 
 #[cfg(windows)]
 mod win {
@@ -562,15 +562,54 @@ mod win {
             let protected = GetSecurityDescriptorControl(sd, &mut control, &mut revision) != 0 && control & SE_DACL_PROTECTED != 0;
             let aces = aces_of(acl);
             LocalFree(sd.cast());
-            aces.map(|aces| (protected, aces.into_iter().map(|(kind, sid, _)| (kind, sid)).collect()))
+            aces.map(|aces| (protected, aces.into_iter().map(|(kind, sid, _, _)| (kind, sid)).collect()))
                 .map_err(|why| format!("{}: {why}", path.display()))
+        }
+    }
+
+    /// The owner, inheritance control and complete grants from the same security descriptor.
+    pub(crate) fn folder_acl(directory: &crate::night_inbox::Directory) -> Result<(String, bool, Vec<crate::night_inbox::Ace>), String> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{LocalFree, PSID};
+        use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+        use windows_sys::Win32::Security::{ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorControl, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED};
+        let mut owner: PSID = std::ptr::null_mut();
+        let mut acl: *mut ACL = std::ptr::null_mut();
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        // SAFETY: out-pointers filled by the call; the ACL lies in the descriptor, which is freed
+        // with LocalFree after the entries were read.
+        unsafe {
+            let code = GetSecurityInfo(
+                directory.handle.as_raw_handle() as _,
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner,
+                std::ptr::null_mut(),
+                &mut acl,
+                std::ptr::null_mut(),
+                &mut sd,
+            );
+            if code != 0 {
+                return Err(std::io::Error::from_raw_os_error(code as i32).to_string());
+            }
+            let mut control: u16 = 0;
+            let mut revision: u32 = 0;
+            let state = (|| {
+                if GetSecurityDescriptorControl(sd, &mut control, &mut revision) == 0 {
+                    return Err(std::io::Error::last_os_error().to_string());
+                }
+                let owner = (!owner.is_null()).then(|| sid_string(owner)).flatten().ok_or("its owner cannot be read")?;
+                Ok((owner, control & SE_DACL_PROTECTED != 0, aces_of(acl)?))
+            })();
+            LocalFree(sd.cast());
+            state
         }
     }
 
     /// Each entry of a DACL as `(ace_type, SID string, access mask)`. Fails closed: an entry that
     /// cannot be enumerated or whose SID cannot be read is an error, never skipped; one of another
     /// type than allowed (0) or denied (1) is told by its type, and the rules refuse it.
-    unsafe fn aces_of(acl: *const windows_sys::Win32::Security::ACL) -> Result<Vec<(u8, String, u32)>, String> {
+    unsafe fn aces_of(acl: *const windows_sys::Win32::Security::ACL) -> Result<Vec<crate::night_inbox::Ace>, String> {
         use windows_sys::Win32::Security::{ACCESS_ALLOWED_ACE, ACE_HEADER, ACL_SIZE_INFORMATION, AclSizeInformation, GetAce, GetAclInformation};
         if acl.is_null() {
             return Err("no DACL (everyone admitted)".into());
@@ -597,7 +636,7 @@ mod win {
                 } else {
                     (String::new(), 0)
                 };
-                aces.push((header.AceType, sid, mask));
+                aces.push((header.AceType, sid, mask, header.AceFlags));
             }
             Ok(aces)
         }
@@ -695,7 +734,7 @@ mod win {
             let folder = info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0;
             Ok(super::Access {
                 owner: owner.ok_or_else(|| told("no owner".into()))?,
-                aces: aces.map_err(told)?,
+                aces: aces.map_err(told)?.into_iter().map(|(kind, sid, mask, _)| (kind, sid, mask)).collect(),
                 file: (info.dwVolumeSerialNumber.into(), u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow)),
                 content: if folder { None } else { Some(super::content_of(&file).map_err(|e| told(e.to_string()))?) },
             })

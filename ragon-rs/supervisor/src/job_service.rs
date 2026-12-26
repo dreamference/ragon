@@ -355,11 +355,17 @@ mod windows {
         let inbox = jobs_dir.join("night-inbox");
         folder(jobs_dir)?;
         folder(&inbox)?;
-        let (protected, _) = crate::sidecar_run::dacl(&inbox).map_err(io::Error::other)?;
-        let now = crate::sidecar_run::access(&inbox).map_err(io::Error::other)?;
-        let calls = night_inbox::repair(&now.owner, protected, &now.aces, services, job);
+        let directory = night_inbox::Directory::open(&inbox)?;
+        let required = || {
+            let (owner, protected, aces) = crate::sidecar_run::folder_acl(&directory).map_err(io::Error::other)?;
+            Ok::<_, io::Error>(night_inbox::repair(&owner, protected, &aces, services, job))
+        };
+        let calls = required()?;
         for args in &calls {
             icacls(&inbox, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        }
+        if !calls.is_empty() && !required()?.is_empty() {
+            return Err(io::Error::other("the night inbox does not have the required access list"));
         }
         Ok(!calls.is_empty())
     }

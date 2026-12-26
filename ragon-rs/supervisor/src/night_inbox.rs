@@ -7,6 +7,9 @@
 //! - Each file is opened once ([`open`]), and what was opened is asked: a plain file with one name,
 //!   owned by the account that writes such files. Its name and its text say nothing about that.
 
+mod directory;
+pub use directory::Directory;
+
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
@@ -21,11 +24,31 @@ pub const JOB_ACCOUNT: &str = "RagonJob";
 /// `NotFound`: there is none. Anything else: it is another kind of file, or that cannot be told.
 pub fn open(path: &Path, owners: &[String]) -> io::Result<File> {
     let file = system::open(OpenOptions::new().read(true), path)?;
-    let (names, owner) = system::names_and_owner(&file)?;
-    if file.metadata()?.is_file() && names == 1 && owners.contains(&owner) {
-        return Ok(file);
+    verify(&file, owners)?;
+    Ok(file)
+}
+
+fn matches_writer(file: &File, owners: &[String]) -> io::Result<bool> {
+    let (names, owner) = system::names_and_owner(file)?;
+    let meta = file.metadata()?;
+    #[cfg(windows)]
+    if std::os::windows::fs::MetadataExt::file_attributes(&meta) & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Ok(false);
+    }
+    Ok(meta.is_file() && names == 1 && owners.contains(&owner))
+}
+
+fn verify(file: &File, owners: &[String]) -> io::Result<()> {
+    if matches_writer(file, owners)? {
+        return Ok(());
     }
     Err(io::Error::new(io::ErrorKind::PermissionDenied, "not a plain file of the account that writes it"))
+}
+
+/// Whether a remaining entry can be discarded after a drain. An unreadable owner is an error.
+pub fn foreign(path: &Path, owners: &[String]) -> io::Result<bool> {
+    let file = system::open(OpenOptions::new().read(true), path)?;
+    matches_writer(&file, owners).map(|matches| !matches)
 }
 
 /// The owners of the files that this process makes.
@@ -67,13 +90,25 @@ fn found(answer: io::Result<String>) -> io::Result<Option<String>> {
 const SYSTEM: &str = "S-1-5-18";
 const ADMINISTRATORS: &str = "S-1-5-32-544";
 
+/// Type, trustee SID, access mask and inheritance flags of one Windows ACE.
+pub type Ace = (u8, String, u32, u8);
+
+const FULL: u32 = 0x001F_01FF;
+const MODIFY: u32 = 0x0013_01BF;
+const OBJECT_AND_CONTAINER_INHERIT: u8 = 3;
+
+fn grants<'a>(services: &'a [&'a str], job: Option<&'a str>) -> impl Iterator<Item = (&'a str, u32)> {
+    [(SYSTEM, FULL), (ADMINISTRATORS, FULL)].into_iter().chain(services.iter().copied().chain(job).map(|sid| (sid, MODIFY)))
+}
+
 /// The icacls arguments, one call each, that give the folder of the requests to the administrators and
 /// close it to every account but SYSTEM, them, `services` and `job`: SIDs, `job` none where a node has
 /// no such account. `/L`: a link put in its place meanwhile is changed itself.
 pub fn access(services: &[&str], job: Option<&str>) -> Vec<Vec<String>> {
     let words = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
     let mut closed = words(&["/inheritance:r"]);
-    for (sid, rights) in [(SYSTEM, "F"), (ADMINISTRATORS, "F")].into_iter().chain(services.iter().copied().chain(job).map(|sid| (sid, "M"))) {
+    for (sid, mask) in grants(services, job) {
+        let rights = if mask == FULL { "F" } else { "M" };
         closed.extend(["/grant:r".to_string(), format!("*{sid}:(OI)(CI){rights}")]);
     }
     // First the owner, who could change the list again; then every entry somebody wrote in it.
@@ -81,14 +116,14 @@ pub fn access(services: &[&str], job: Option<&str>) -> Vec<Vec<String>> {
 }
 
 /// The calls of [`access`] that a folder still needs, none for one that is right: it belongs to `owner`
-/// and has these entries (`(ace_type, SID, mask)`). While it is closed to every other account it is not
+/// and has these entries (including their inheritance flags). While it is closed to every other account it is not
 /// opened again (`/reset`) for an entry that is missing.
-pub fn repair(owner: &str, protected: bool, aces: &[(u8, String, u32)], services: &[&str], job: Option<&str>) -> Vec<Vec<String>> {
-    /// What icacls writes for `M`.
-    const MODIFY: u32 = 0x0013_01BF;
-    let ours: Vec<&str> = [SYSTEM, ADMINISTRATORS].into_iter().chain(services.iter().copied()).chain(job).collect();
-    let closed = owner == ADMINISTRATORS && protected && aces.iter().all(|(kind, sid, _)| *kind == 0 && ours.contains(&sid.as_str()));
-    let whole = ours.iter().all(|who| aces.iter().any(|(_, sid, mask)| sid == who && mask & MODIFY == MODIFY));
+pub fn repair(owner: &str, protected: bool, aces: &[Ace], services: &[&str], job: Option<&str>) -> Vec<Vec<String>> {
+    let required = grants(services, job).collect::<std::collections::BTreeMap<_, _>>();
+    let closed = owner == ADMINISTRATORS && protected && aces.iter().all(|(kind, sid, _, _)| *kind == 0 && required.contains_key(sid.as_str()));
+    let whole = aces.len() == required.len() && required.iter().all(|(who, rights)| {
+        aces.iter().any(|(_, sid, mask, flags)| sid == who && mask == rights && *flags == OBJECT_AND_CONTAINER_INHERIT)
+    });
     let mut calls = access(services, job);
     if closed {
         calls.drain(..if whole { calls.len() } else { calls.len() - 1 });
@@ -314,11 +349,11 @@ mod tests {
         const FULL: u32 = 0x001F_01FF;
         const M: u32 = 0x0013_01BF;
         let services = ["S-night", "S-node"];
-        let entries = |list: &[(&str, u32)]| list.iter().map(|(sid, mask)| (0u8, sid.to_string(), *mask)).collect::<Vec<_>>();
+        let entries = |list: &[(&str, u32)]| list.iter().map(|(sid, mask)| (0u8, sid.to_string(), *mask, OBJECT_AND_CONTAINER_INHERIT)).collect::<Vec<_>>();
         let right = entries(&[(SYSTEM, FULL), (ADMINISTRATORS, FULL), ("S-night", M), ("S-node", M), ("S-job", M)]);
         let all = access(&services, Some("S-job"));
         let grants = all[2..].to_vec();
-        let calls = |owner: &str, protected: bool, aces: &[(u8, String, u32)]| repair(owner, protected, aces, &services, Some("S-job"));
+        let calls = |owner: &str, protected: bool, aces: &[Ace]| repair(owner, protected, aces, &services, Some("S-job"));
         assert!(calls(ADMINISTRATORS, true, &right).is_empty());
         // Made while the account was not there or could not be found: only the grants, never open meanwhile.
         assert_eq!(calls(ADMINISTRATORS, true, &right[..4]), grants);
@@ -330,13 +365,18 @@ mod tests {
             altered[index].2 = wrong;
             assert_eq!(calls(ADMINISTRATORS, true, &altered), grants, "grant {index}");
         }
+        for flags in [0, 1, 2, 7, 11, 19] {
+            let mut altered = right.clone();
+            altered[4].3 = flags;
+            assert_eq!(calls(ADMINISTRATORS, true, &altered), grants);
+        }
         // The list of an earlier version (inherited), another owner, another account, an entry that denies.
         assert_eq!(calls(ADMINISTRATORS, false, &right), all);
         assert_eq!(calls("S-job", true, &right), all);
         let mut more = right.clone();
-        more.push((0, "S-sandbox".into(), M));
+        more.push((0, "S-sandbox".into(), M, 3));
         assert_eq!(calls(ADMINISTRATORS, true, &more), all);
-        more[5] = (1, "S-job".into(), M);
+        more[5] = (1, "S-job".into(), M, 3);
         assert_eq!(calls(ADMINISTRATORS, true, &more), all);
         // The account was removed, or made anew under the same name: its old entry goes.
         assert_eq!(repair(ADMINISTRATORS, true, &right, &services, None), access(&services, None));

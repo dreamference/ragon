@@ -53,8 +53,14 @@ tar = "0.4"
 [dev-dependencies]
 ragon-node-package = { path = "../node-package" }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_System_WindowsProgramming",
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_Security",
