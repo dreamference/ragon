@@ -1,0 +1,23 @@
+{
+  "label": "advisor-quality",
+  "pack": "e88413572143f345d612ce0441c1a03aafc83aeb6cd7e67d8000ab7239eb17e7",
+  "stop": [
+    154820,
+    154827,
+    154829
+  ],
+  "window": [
+    "20:00",
+    "08:00"
+  ],
+  "hold_s": 3300,
+  "load_s": 900,
+  "last_question_s": 480,
+  "sample_s": 2,
+  "pause_s": 150,
+  "counters": [
+    "most dedicated GPU memory, bytes",
+    "most committed memory, bytes",
+    "least available memory, MiB"
+  ]
+}
