@@ -2,14 +2,24 @@ import { describe, expect, it } from "vitest";
 
 import vectors from "../../../ragon-rs/web/vectors/approval-scope.json";
 import remote from "../../../ragon-rs/web/vectors/remote-approval.json";
-import { approvalScope, askedItem, askedOf, isApproval, mayAnswer, mayAnswerFrom, noteItems, noteSnapshot, same, stillSeen, type Newest } from "./approval-scope";
+import { approvalScope, Asked, askedItem, isApproval, mayAnswer, mayAnswerFrom, same } from "./approval-scope";
+
+type Step = { method?: string; params?: unknown; snapshot?: unknown[] };
+type Request = { method: string; params: Record<string, unknown> };
+/** A connection on which these messages came, one after another. */
+function after(messages: readonly unknown[]): Asked {
+  const asked = new Asked();
+  for (const message of messages as Step[]) asked.take(message.snapshot ? { id: "read", result: { thread: { id: "t1", turns: [{ id: "u1", items: message.snapshot }] } } } : message);
+  return asked;
+}
 
 describe("the scope of an approval", () => {
   // The phone page's own list is held to the same cases (ragon-rs/web/tests/phone_page.mjs).
   for (const { name, method, params, approve, shown, ...item } of vectors.cases as { name: string; method: string; params: Record<string, unknown>; approve: boolean; ran?: string; changes?: unknown[]; shown: { files: string[] } & Record<string, unknown> }[]) {
     it(name, () => {
       const asked = item.changes ? { type: "fileChange", id: "i1", changes: item.changes } : { type: "commandExecution", id: "i1", command: item.ran ?? "" };
-      const known = askedItem([{ items: [{ type: "agentMessage", id: "i0" }, asked] }], params);
+      const { threadId, turnId } = params;
+      const known = askedItem(after([...[{ type: "agentMessage", id: "i0" }, asked].map((told) => ({ method: "item/started", params: { threadId, turnId, item: told } })), { id: 1, method, params }]).seen(1));
       const { lines, ...scope } = approvalScope(method, params, known);
       expect({ ...scope, files: known.files, lines: lines.map(({ label, value }) => [label, value]) }).toEqual(shown);
       expect(mayAnswer(method, params, known, { decision: "accept" })).toBe(approve);
@@ -73,34 +83,118 @@ describe("the one decision about an answer", () => {
   });
 });
 
-type Step = { method?: string; params?: unknown; snapshot?: unknown[] };
-const after = (steps: readonly unknown[]): Newest => (steps as Step[]).reduce<Newest>((known, step) => (step.snapshot ? noteSnapshot(known, step.snapshot) : noteItems(known, step.method!, step.params)), {});
+const ACCEPT = { decision: "accept" };
 
-describe("the newest message of an item", () => {
+describe("what an item said when its approval was asked", () => {
   // The phone page and every card of the app are held to the same cases.
-  it.each(vectors.newest.map((entry) => [entry.name, entry] as const))("%s", (_name, { steps, request, files, command, approve }) => {
-    const item = askedOf(after(steps), request.params);
+  it.each(vectors.newest.map((entry) => [entry.name, entry] as const))("%s", (_name, { steps, files, command, approve, waiting, ...rest }) => {
+    const request = rest.request as Request;
+    const item = askedItem(after([...steps, { ...request, id: 1 }]).seen(1));
     expect({ files: item.files, command: approvalScope(request.method, request.params, item).command }).toEqual({ files, command });
-    expect(mayAnswer(request.method, request.params, item, { decision: "accept" })).toBe(approve);
+    expect(mayAnswer(request.method, request.params, item, ACCEPT)).toBe(approve);
     expect(mayAnswer(request.method, request.params, item, { decision: "decline" })).toBe(true);
+    // The same messages, all but the first after the request.
+    const [first, ...later] = steps;
+    const late = askedItem(after([first, { ...request, id: 1 }, ...later]).seen(1));
+    expect(mayAnswer(request.method, request.params, late, ACCEPT), "waiting").toBe(waiting);
+    expect(mayAnswer(request.method, request.params, late, { decision: "decline" })).toBe(true);
   });
 
   it("is not that of another item, whatever its id", () => {
-    const known = after([{ method: "item/started", params: { item: { type: "fileChange", id: "__proto__", changes: [{ path: "a.ts", kind: { type: "add" }, diff: "" }] } } }]);
-    expect(askedOf(known, { itemId: "__proto__" }).files).toEqual(["Create a.ts"]);
-    for (const itemId of ["constructor", "", null, undefined, 7]) expect(askedOf(known, { itemId }).files).toEqual([]);
+    const told = { method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "fileChange", id: "__proto__", changes: [{ path: "a.ts", kind: { type: "add" }, diff: "" }] } } };
+    const files = (itemId: unknown) => askedItem(after([told, { id: 1, method: "item/fileChange/requestApproval", params: { threadId: "t1", turnId: "u1", itemId } }]).seen(1)).files;
+    expect(files("__proto__")).toEqual(["Create a.ts"]);
+    for (const itemId of ["constructor", "", null, undefined, 7]) expect(files(itemId)).toEqual([]);
   });
 
-  it("stays when a message is about no item", () => {
-    const known = after(vectors.newest[0].steps);
-    for (const method of ["turn/diff/updated", "item/agentMessage/delta", "serverRequest/resolved", "thread/closed"]) expect(noteItems(known, method, { itemId: "f1" })).toBe(known);
+  it("stays when a message is about no item, and changes nothing of what waits", () => {
+    const request = { ...vectors.newest[0].request, id: 1 };
+    const asked = after([...vectors.newest[0].steps, request]);
+    const before = asked.version;
+    for (const method of ["turn/diff/updated", "item/agentMessage/delta", "thread/closed"]) asked.take({ method, params: { threadId: "t1", turnId: "u1", itemId: "f1" } });
+    asked.take({ method: "serverRequest/resolved", params: { threadId: "t1", requestId: 2 } });
+    asked.take(request);
+    expect(asked.version).toBe(before);
+    expect(askedItem(asked.seen(1)).files).toEqual(vectors.newest[0].files);
+  });
+
+  it("is kept for a request however many items come after, and only so many without one", () => {
+    const told = (id: string) => ({ method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "commandExecution", id, command: "ls" } } });
+    const request = (id: string) => ({ id, method: "item/commandExecution/requestApproval", params: { threadId: "t1", turnId: "u1", itemId: id } });
+    const asked = after([told("a"), request("a"), told("b"), ...Array.from({ length: 300 }, (_, index) => told(`other-${index}`)), request("b")]);
+    expect([asked.seen("a")!.item, asked.seen("b")!.item]).toEqual([{ command: "ls" }, null]);
+  });
+
+  it("is not carried over to a copy that goes on", () => {
+    const asked = after([...vectors.newest[0].steps, { ...vectors.newest[0].request, id: 1 }]);
+    const copy = asked.clone();
+    asked.clear();
+    expect([asked.seen(1), askedItem(copy.seen(1)).files]).toEqual([null, vectors.newest[0].files]);
+    expect(askedItem(asked.seen(1)).ended).toBe(true);
+  });
+});
+
+describe("the last check before an answer is sent", () => {
+  // Every component that sends answers is held to the same cases.
+  it.each(vectors.orders.map((entry) => [entry.name, entry] as const))("%s", (_name, order) => {
+    const { before, files, approve, seen, after: later, passes, waits } = order as typeof order & { waits?: boolean };
+    const asked = after(before);
+    expect(asked.seen(7)).toEqual(seen);
+    const item = askedItem(asked.seen(7));
+    expect([item.files, mayAnswer(seen.method, seen.params, item, ACCEPT)]).toEqual([files, approve]);
+    const answer = (result: unknown) => ({ id: 7, result, seen });
+    if (approve) expect(asked.refusal(answer(ACCEPT))).toBeNull();
+    const ended = (later as unknown[]).flatMap((message) => asked.take(message));
+    expect(asked.refusal(answer(ACCEPT)) === null).toBe(passes);
+    // A refusal needs nothing shown.
+    for (const result of [{ decision: "decline" }, { decision: "cancel" }]) expect(asked.refusal({ id: 7, result })).toBeNull();
+    if (waits === false) expect(same(asked.seen(7), seen)).toBe(false);
+    // Whatever waits under the id by now, it is not told yes by a card that does not say what it showed.
+    expect(asked.refusal({ id: 7, result: ACCEPT })).not.toBeNull();
+    if (ended.length) expect(ended).toEqual([{ id: 7, thread: "t1" }]);
+  });
+
+  it("lets no approval through that does not say what was shown", () => {
+    const { before, seen } = vectors.orders.find((order) => order.passes && order.approve)!;
+    const asked = after(before);
+    for (const wrong of [undefined, null, {}, { ...seen, item: null }, { ...seen, method: "other" }, { ...seen, params: {} }, { params: seen.params, item: seen.item }]) {
+      expect(asked.refusal({ id: 7, result: ACCEPT, seen: wrong }), JSON.stringify(wrong)).not.toBeNull();
+    }
+    for (const result of [{ decision: "acceptForSession" }, {}, undefined, { permissions: { network: { enabled: true } } }]) expect(asked.refusal({ id: 7, result })).not.toBeNull();
+    // Questions that are no approvals, requests of ours and errors are not held to this.
+    for (const other of [{ id: 9, result: { answers: {} } }, { id: 7, method: "turn/start", params: {} }, { method: "initialized" }, { id: 7, error: { code: 1 } }]) expect(asked.refusal(other)).toBeNull();
+  });
+
+  it("holds an approval to the arrival its host marked, whatever else is the same", () => {
+    const { before, seen } = vectors.orders.find((order) => order.passes && order.approve)!;
+    const told = before.slice(0, -1), request = before.at(-1)!;
+    const asked = after([...told, { ...request, arrival: 1 }]);
+    const shown = asked.seen(7);
+    expect(shown).toEqual({ ...seen, arrival: 1 });
+    // Sent again as it was: the same question.
+    asked.take({ ...request, arrival: 1 });
+    expect(asked.refusal({ id: 7, result: ACCEPT, seen: shown })).toBeNull();
+    // Asked anew: the card before is not for this one.
+    expect(asked.take({ ...request, arrival: 2 })).toEqual([{ id: 7, thread: "t1" }]);
+    for (const old of [shown, seen]) expect(asked.refusal({ id: 7, result: ACCEPT, seen: old })).not.toBeNull();
+    expect(asked.refusal({ id: 7, result: ACCEPT, seen: { ...seen, arrival: 2 } })).toBeNull();
+  });
+
+  it("ends no permission request with another request about the same item", () => {
+    const request = (id: number, method: string) => ({ id, method, params: { threadId: "t1", turnId: "u1", itemId: "i1", command: "ls", permissions: {} } });
+    const asked = after([request(1, "item/permissions/requestApproval")]);
+    expect(asked.take(request(2, "item/commandExecution/requestApproval"))).toEqual([]);
+    expect(asked.take(request(3, "item/fileChange/requestApproval"))).toEqual([{ id: 2, thread: "t1" }]);
+    expect([1, 2, 3].map((id) => asked.seen(id) !== null)).toEqual([true, false, true]);
+    // A command of the same item asked under its own approval id is another question.
+    expect(asked.take({ id: 4, method: "item/commandExecution/requestApproval", params: { ...request(4, "").params, approvalId: "part-2" } })).toEqual([]);
   });
 });
 
 describe("what another device showed", () => {
-  // The hub and the agent are held to the same cases (sync_live.rs).
+  // The agent is held to the same cases (ragon-rs/web/src/approvals.rs).
   it.each(remote.seen.map((entry) => [entry.name, entry] as const))("%s", (_name, { steps, request, seen, current }) => {
-    expect(stillSeen(request.method, request.params, after(steps), seen)).toBe(current);
+    expect(after([...steps, { ...request, id: 1 }]).passes(1, seen)).toBe(current);
   });
 
   it("is compared by value, not by the order of its fields", () => {

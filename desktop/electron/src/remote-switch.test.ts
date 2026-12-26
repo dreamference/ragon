@@ -6,6 +6,7 @@ import path from "node:path";
 import { powerSaveBlocker } from "electron";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import vectors from "../../../ragon-rs/web/vectors/approval-scope.json";
 import { remoteSessionsEnabled } from "./bridge";
 import { RemoteAwake } from "./remote-awake";
 import { applyRemoteSwitch, followRemoteSwitch, type RemoteParts } from "./remote-switch";
@@ -203,13 +204,39 @@ it("passes an SSH project's approval on only when its request takes it", () => {
   asks(2, { availableDecisions: ["accept", "cancel"] });
   asks(3, { availableDecisions: ["decline", "cancel"] });
   asks(4, { availableDecisions: "accept" });
-  for (const id of [1, 2]) project.send({ id, result: { decision: "accept" } });
-  for (const id of [3, 4]) {
-    expect(() => project.send({ id, result: { decision: "accept" } })).toThrow("does not take that answer");
+  const seen = (params: object) => ({ method: "item/commandExecution/requestApproval", params: { threadId: "t1", command: "make", ...params }, item: null });
+  project.send({ id: 1, result: { decision: "accept" }, seen: seen({}) });
+  project.send({ id: 2, result: { decision: "accept" }, seen: seen({ availableDecisions: ["accept", "cancel"] }) });
+  for (const [id, list] of [[3, ["decline", "cancel"]], [4, "accept"]] as const) {
+    expect(() => project.send({ id, result: { decision: "accept" }, seen: seen({ availableDecisions: list }) })).toThrow("does not take that answer");
     // It still waits, and can be refused.
     project.send({ id, result: { decision: "decline" } });
   }
   expect(write.mock.calls.map(([message]: unknown[]) => message)).toEqual([
     { id: 1, result: { decision: "accept" } }, { id: 2, result: { decision: "accept" } }, { id: 3, result: { decision: "decline" } }, { id: 4, result: { decision: "decline" } },
   ]);
+});
+
+// The window may not have heard the last messages yet; the project has.
+it.each(vectors.orders.map((entry) => [entry.name, entry] as const))("sends an SSH project's approval only for what its request asks now: %s", (_name, order) => {
+  const { before, approve, seen, after, passes, waits } = order as typeof order & { waits?: boolean };
+  const said = vi.fn();
+  const project = new SshProject(dir, said, vi.fn());
+  const open = project as unknown as { child: unknown; cwd: string; thread: string; receive(line: string): void };
+  const write = vi.fn(() => true);
+  Object.assign(open, { child: { running: true, write, stop: vi.fn() }, cwd: "/work", thread: "t1" });
+  cleanups.push(() => project.close());
+  for (const message of before) open.receive(JSON.stringify(message));
+  const accept = { id: 7, result: { decision: "accept" }, seen };
+  if (!approve) expect(() => project.send(accept)).toThrow("has changed since it was shown");
+  expect(() => project.send({ id: 7, result: { decision: "accept" } })).toThrow();
+  for (const message of after) open.receive(JSON.stringify(message));
+  expect(() => project.send({ id: 7, result: { decision: "accept" } })).toThrow();
+  if (passes) project.send(accept);
+  else expect(() => project.send(accept)).toThrow();
+  const answers = () => write.mock.calls.map(([message]: unknown[]) => message as { id?: unknown; result?: unknown }).filter((message) => message.id === 7 && message.result);
+  expect(answers()).toEqual(passes ? [{ id: 7, result: { decision: "accept" } }] : []);
+  const over = { method: "serverRequest/resolved", params: { threadId: "t1", requestId: 7 } };
+  if (waits === false) expect(said).toHaveBeenCalledWith(over);
+  else if (passes) expect(said).not.toHaveBeenCalledWith(over);
 });

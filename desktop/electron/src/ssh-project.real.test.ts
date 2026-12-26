@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { Asked } from "../../ui/src/approval-scope";
 import { RpcClient } from "../../ui/src/rpc";
 import type { ServerNotification } from "../../ui/src/protocol/ServerNotification";
 import { requireReal } from "./real-ragon";
@@ -152,8 +153,10 @@ it.skipIf(!binary || !fixtureHome)("starts a real SSH-hosted turn, updates its f
         if (event.method === "turn/completed") resolve(event.params.turn);
       };
     });
+    const asked = new Asked();
+    first.client.onMessage = (message) => void asked.take(message);
     first.client.onServerRequest = (request) => {
-      if (request.method === "item/commandExecution/requestApproval") void first.client.respond(request.id, { decision: "accept" });
+      if (request.method === "item/commandExecution/requestApproval") void first.client.respond(request.id, { decision: "accept" }, asked.seen(request.id) ?? undefined);
     };
     // Another agent's request reaches the model before the turn's: it must not take the tool call.
     const stranger = await fetch(`${endpoint}/v1/responses`, {

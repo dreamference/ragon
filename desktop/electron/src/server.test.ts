@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import vectors from "../../../ragon-rs/web/vectors/approval-scope.json";
 import { ChildProcess } from "../../shared/server";
 import type { ForView } from "./api";
 import { command } from "./platform";
@@ -77,6 +78,57 @@ describe("the app-server's process", () => {
       expect(uncaught).toEqual([]);
     } finally {
       process.off("uncaughtException", record);
+      server.stop();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // A window may not have heard the last messages yet; the connection has.
+  it("sends a window's approval only for what its request asks now", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-orders-"));
+    process.env.CODEX_HOME = path.join(dir, "home");
+    // Says what it is told to say, and what it hears back.
+    process.env.RAGON_BIN = nodeScript(dir, "ragon", `
+require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialized") for (const said of message.params?.say ?? []) console.log(JSON.stringify(said));
+  if (message.method === "initialized") console.log(JSON.stringify({ method: "said", params: message.params?.tag }));
+  else if (!message.method) console.log(JSON.stringify({ method: "heard", params: message }));
+});
+setTimeout(() => {}, 60000);
+`);
+    const told: { method?: string; params?: unknown }[] = [];
+    const server = new AppServer(null, { deliver: (message) => { if (message.channel === "work://message") told.push(message.payload as object); }, busyChanged: () => {} });
+    const heard = () => told.filter((message) => message.method === "heard").map((message) => message.params);
+    const say = async (tag: string, messages: unknown[]) => {
+      await server.send({ method: "initialized", params: { say: messages, tag } });
+      for (let i = 0; i < 500 && !told.some((message) => message.method === "said" && message.params === tag); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+    };
+    try {
+      server.start();
+      const accepted: unknown[] = [];
+      for (const [index, order] of vectors.orders.entries()) {
+        const { name, before, approve, seen, after, passes } = order;
+        // Request ids are never used again.
+        const id = 100 + index * 2;
+        const own = <T,>(value: T): T => JSON.parse(JSON.stringify(value).replaceAll('"f1"', `"f-${index}"`).replaceAll('"c1"', `"c-${index}"`)
+          .replaceAll('"id":7,', `"id":${id},`).replaceAll('"id":8,', `"id":${id + 1},`).replaceAll('"requestId":7}', `"requestId":${id}}`)) as T;
+        await say(`before-${index}`, own(before));
+        const accept = { id, result: { decision: "accept" }, seen: own(seen) };
+        const answered = () => server.send(accept).then(() => true, () => false);
+        if (!approve) expect(await answered(), name).toBe(false);
+        expect(await server.send({ id, result: { decision: "accept" } }).then(() => true, () => false), `${name}: without what was shown`).toBe(false);
+        const from = told.length;
+        await say(`after-${index}`, own(after));
+        expect(await server.send({ id, result: { decision: "accept" } }).then(() => true, () => false), `${name}: afterwards, without what was shown`).toBe(false);
+        expect(await answered(), name).toBe(passes);
+        if (passes) accepted.push({ id, result: { decision: "accept" } });
+        if ((order as { waits?: boolean }).waits === false) expect(told.slice(from), name).toContainEqual({ method: "serverRequest/resolved", params: { threadId: "t1", requestId: id } });
+      }
+      await say("end", []);
+      expect(accepted.length).toBeGreaterThan(5);
+      expect(heard()).toEqual(accepted);
+    } finally {
       server.stop();
       fs.rmSync(dir, { recursive: true, force: true });
     }
