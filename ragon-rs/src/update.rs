@@ -1016,6 +1016,12 @@ impl ReleaseSource {
     }
 }
 
+/// What [`update_release`] finds out about this machine first, for the tests of update_rollback.rs.
+#[cfg(test)]
+pub(crate) fn look_up_for_update() -> anyhow::Result<()> {
+    ReleaseSource::github().map(|_| ())
+}
+
 async fn update_release() -> anyhow::Result<()> {
     update_release_from(ReleaseSource::github()?).await
 }
