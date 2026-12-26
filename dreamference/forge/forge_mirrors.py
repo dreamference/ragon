@@ -13,11 +13,14 @@ lacks. The record's own timer does the same for the nodes it is paired with, so 
 created on the record reaches the mirrors within the hour.
 """
 
+import contextlib
 import json
 import sys
+from collections.abc import Iterator
 from http import HTTPStatus
-from typing import Any
+from typing import Any, Final
 
+from dreamference.config.file_lock import FileLock
 from dreamference.forge.forge_accounts import ForgeAccounts
 from dreamference.forge.forge_app_ini import RECORD_ALIAS
 from dreamference.forge.forge_container import ForgeContainer
@@ -32,6 +35,14 @@ from dreamference.forge.forge_settings import (
     ForgeSettings,
 )
 from dreamference.forge.forge_state_error import ForgeStateError
+
+WORKING: Final[str] = "working"
+ABSENT: Final[str] = "absent"
+HALF_MADE: Final[str] = "half-made"
+OTHER: Final[str] = "other"
+DESCRIPTION: Final[str] = "Read-only mirror of "
+# What the forge says of a pull that never happened: no mirror row behind the repository.
+NEVER: Final[str] = "0001-01-01T00:00:00Z"
 
 
 class ForgeMirrors:
@@ -123,34 +134,122 @@ class ForgeMirrors:
             return [
                 "❌ this node's forge has no `forge-admin` token; run `ragon-admin forge on` on it"
             ]
-        lines = []
-        for full_name in plan.get("repositories", []):
-            owner, name = full_name.split("/", 1)
-            status, _ = ForgeContainer.api("GET", f"/repos/{full_name}", admin)
-            if status == HTTPStatus.OK:
-                lines.append(f"{full_name}: mirrored")
-                continue
-            if owner != OWNER:
-                ForgeRepositories.ensure_organisation(owner)
-            body = {
-                "clone_addr": f"http://{RECORD_ALIAS}:{HTTP_PORT}/{full_name}.git",
-                "repo_name": name,
-                "repo_owner": owner,
-                "mirror": True,
-                "mirror_interval": "10m",
-                "private": False,
-                "auth_username": MIRROR_ACCOUNT,
-                "auth_token": plan.get("token", ""),
-                "service": "git",
-                "description": f"Read-only mirror of {plan.get('record_name')}'s {full_name}",
-            }
-            status, answer = ForgeContainer.api("POST", "/repos/migrate", admin, body, timeout=1800)
-            if status == HTTPStatus.CREATED:
-                lines.append(f"{full_name}: mirror created")
-            else:
-                message = answer.get("message") if isinstance(answer, dict) else answer
-                lines.append(f"{full_name}: not mirrored (HTTP {status}: {message})")
-        return lines
+        with cls._one_apply():
+            return [cls._mirror(name, plan, admin) for name in plan.get("repositories", [])]
+
+    @staticmethod
+    def address(full_name: str) -> str:
+        """Give the address a pull mirror of `full_name` pulls from: the record's, by its alias."""
+        return f"http://{RECORD_ALIAS}:{HTTP_PORT}/{full_name}.git"
+
+    @classmethod
+    def kind(cls, status: int, repo: object, full_name: str) -> str:
+        """Say what this forge holds under `full_name`: the one rule of what counts as mirrored.
+
+        Mirrored is only what the forge shows as a pull mirror of the record's address with its
+        pull schedule; a mirror of an empty repository is one too. Absent is only a 404. A copy
+        this code began (the mirror flag, the record's address, its description) that is empty,
+        of size 0, has no schedule and was never pulled is half-made: a migration that failed
+        keeps it (#4604). Anything else, an unreadable answer included, is left and refused.
+
+        Args:
+            status: The forge's answer to `GET /repos/{full_name}`.
+            repo: Its body.
+            full_name: `owner/name`.
+
+        Returns:
+            str: WORKING, ABSENT, HALF_MADE or OTHER.
+        """
+        if status == HTTPStatus.NOT_FOUND:
+            return ABSENT
+        if status != HTTPStatus.OK or not isinstance(repo, dict):
+            return OTHER
+        if repo.get("mirror") is not True or repo.get("original_url") != cls.address(full_name):
+            return OTHER
+        if repo.get("mirror_interval"):
+            return WORKING
+        begun = str(repo.get("description") or "").startswith(DESCRIPTION)
+        empty = repo.get("empty") is True and repo.get("size") == 0
+        return HALF_MADE if begun and empty and repo.get("mirror_updated") == NEVER else OTHER
+
+    @classmethod
+    def working(cls, repo: dict[str, Any]) -> bool:
+        """Tell whether a repository the forge listed is a working pull mirror of the record."""
+        return cls.kind(HTTPStatus.OK, repo, str(repo.get("full_name"))) == WORKING
+
+    @classmethod
+    def _look(cls, full_name: str, admin: str) -> str:
+        status, repo = ForgeContainer.api("GET", f"/repos/{full_name}", admin)
+        return cls.kind(status, repo, full_name)
+
+    @classmethod
+    def _mirror(cls, full_name: str, plan: dict[str, Any], admin: str) -> str:
+        """Make one repository a working pull mirror, or say why it is not one.
+
+        Args:
+            full_name: `owner/name`.
+            plan: The record's plan.
+            admin: This forge's `forge-admin` token.
+
+        Returns:
+            str: Its line: mirrored, mirror created, not mirrored or refused.
+        """
+        found = cls._look(full_name, admin)
+        if found == WORKING:
+            return f"{full_name}: mirrored"
+        if found == HALF_MADE:
+            if left := cls._remove(full_name, admin):
+                return f"{full_name}: not mirrored: {left}"
+        elif found != ABSENT:
+            return (
+                f"{full_name}: refused: this forge holds a repository by that name that is not a "
+                "working mirror of the record; it is left as it is"
+            )
+        owner, name = full_name.split("/", 1)
+        if owner != OWNER:
+            ForgeRepositories.ensure_organisation(owner)
+        body = {
+            "clone_addr": cls.address(full_name),
+            "repo_name": name,
+            "repo_owner": owner,
+            "mirror": True,
+            "mirror_interval": "10m",
+            "private": False,
+            "auth_username": MIRROR_ACCOUNT,
+            "auth_token": plan.get("token", ""),
+            "service": "git",
+            "description": f"{DESCRIPTION}{plan.get('record_name')}'s {full_name}",
+        }
+        status, answer = ForgeContainer.api("POST", "/repos/migrate", admin, body, timeout=1800)
+        if status == HTTPStatus.CREATED:
+            return f"{full_name}: mirror created"
+        message = answer.get("message") if isinstance(answer, dict) else answer
+        line = f"{full_name}: not mirrored (HTTP {status}: {message})"
+        # A migration that answered keeps what it began; one that did not may still be running.
+        if status and cls._look(full_name, admin) == HALF_MADE:
+            line += f"; {cls._remove(full_name, admin) or 'its half-made copy was removed'}"
+        return line
+
+    @staticmethod
+    def _remove(full_name: str, admin: str) -> str:
+        """Remove a half-made copy; say why not when the forge refuses ("" when it is gone)."""
+        status, _ = ForgeContainer.api("DELETE", f"/repos/{full_name}", admin)
+        if status == HTTPStatus.NO_CONTENT:
+            return ""
+        return f"its half-made copy could not be removed (HTTP {status})"
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _one_apply() -> Iterator[None]:
+        """Apply one plan at a time on this node: a migration under way looks half-made."""
+        folder = ForgeSettings.secrets_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        with (folder / "mirrors.lock").open("a") as handle:
+            FileLock.lock(handle)
+            try:
+                yield
+            finally:
+                FileLock.unlock(handle)
 
     @classmethod
     def _record_here(cls, plan: dict[str, Any]) -> str:

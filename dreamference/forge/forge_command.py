@@ -562,6 +562,7 @@ class ForgeCommand:
         Returns:
             list[str]: The lines, led by an error line when the repositories cannot be read.
         """
+        from dreamference.forge.forge_mirrors import ForgeMirrors
         from dreamference.forge.forge_repositories import ForgeRepositories
 
         lines = []
@@ -573,7 +574,9 @@ class ForgeCommand:
         for repo in sorted(repositories, key=lambda r: r["full_name"]):
             kind = "private" if ForgeRepositories.never_mirrored(repo) else "shared"
             extra = ""
-            if repo.get("mirror"):
+            if repo.get("mirror") and not ForgeMirrors.working(repo):
+                extra = ", not a working mirror (`forge mirrors sync` on the record)"
+            elif repo.get("mirror"):
                 extra = f", pulled {cls.age(cls.parse_time(repo.get('mirror_updated')))}"
             settings = ForgeRepositories.settings(repo["full_name"])
             lines.append(
