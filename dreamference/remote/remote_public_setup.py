@@ -84,11 +84,11 @@ class RemotePublicSetup:
         if not NodeSettings.public_web():
             print(SWITCH_OFF)
             return 1
+        RemoteHooksRecord.sound(RemoteSettings.read())  # before the box is asked anything
         target = cls._target(box, ssh_to)
         if target is None:
             return 1
         control, destination = target
-        RemoteHooksRecord.sound(RemoteSettings.read())  # before the box is asked anything
         problem, host_key = cls._refusal(public_name, control, destination), None
         if problem is None and RemoteSettings.read() is None:
             # `remote setup` checked its own box and pinned its key; this box is new to the node.

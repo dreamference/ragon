@@ -859,12 +859,12 @@ class RemoteAccess:
             int: 0 when everything answers, 1 when something does not, 3 when not set up.
         """
         record = RemoteSettings.read()
+        healthy = not RemoteHooks.said_problem(record)
         if record is None:
             print("Remote access is not set up (ragon-admin remote setup <box's DNS name>).")
-            return 3
+            return 3 if healthy else 1
         dns_name = record["dns_name"]
         ssh_to = record.get("ssh")
-        healthy = not RemoteHooks.said_problem(record)
         print(f"Box:        {dns_name}" + (f" (ssh {ssh_to})" if ssh_to else ""))
         units = RemoteBox.unit_states(dns_name, ssh_to=ssh_to)
         if units is None:
@@ -998,10 +998,10 @@ class RemoteAccess:
     @classmethod
     def _certificate_issue(cls, staging: bool) -> int:
         record = RemoteSettings.read()
+        RemoteHooksRecord.sound(record)
         if record is None or record.get("box_only"):
             print("❌ Remote access is not set up on this node (ragon-admin remote setup).")
             return 3
-        RemoteHooksRecord.sound(record)
         dns_name = record["dns_name"]
         where = (
             "Let's Encrypt's staging CA (a test; nothing is served)" if staging else "Let's Encrypt"
@@ -1047,9 +1047,11 @@ class RemoteAccess:
         with RemoteHooks.lock():
             record = RemoteSettings.read()
             problem = RemoteHooks.problem(record)
-            if record is not None and problem:
+            if problem:
                 print(f"❌ No hooks certificate is renewed: {problem}.")
                 failed = True
+                if record is None:
+                    return 1
             elif record is None or not (
                 record.get("public_certificate")
                 or record.get("relay_name")
@@ -1116,10 +1118,10 @@ class RemoteAccess:
     @classmethod
     def _certificate_relay(cls, staging: bool, name: str | None) -> int:
         record = RemoteSettings.read()
+        RemoteHooksRecord.sound(record)
         if record is None or record.get("box_only"):
             print("❌ Remote access is not set up on this node (ragon-admin remote setup).")
             return 3
-        RemoteHooksRecord.sound(record)
         dns_name = record["dns_name"]
         relay_name = (
             (name or record.get("relay_name") or RemoteSettings.default_relay_name(dns_name))
@@ -1194,7 +1196,9 @@ class RemoteAccess:
     @classmethod
     def _certificate_relay_off(cls) -> int:
         record = RemoteSettings.read()
-        RemoteHooksRecord.sound(record)
+        # A name that the relay took from the hooks is given back here, before `hooks off`.
+        if not RemoteHooksRecord.of(record).relay_took:
+            RemoteHooksRecord.sound(record)
         if record is None or not record.get("relay_name"):
             print("The relay has no certificate of its own.")
             return 0
@@ -1218,10 +1222,10 @@ class RemoteAccess:
     @classmethod
     def _certificate_off(cls) -> int:
         record = RemoteSettings.read()
+        RemoteHooksRecord.sound(record)
         if record is None:
             print("Remote access is not set up.")
             return 3
-        RemoteHooksRecord.sound(record)
         certificate = RemoteSettings.path("certs", "control-plane.crt")
         key = RemoteSettings.path("certs", "control-plane.key")
         if not (certificate.is_file() and key.is_file()):
@@ -1340,10 +1344,10 @@ class RemoteAccess:
         """
         record = RemoteSettings.read()
         token = RemoteSettings.read_private("admin-token")
+        status = RemoteHooks.said_problem(record)
         if record is None or not token:
             print("Remote access is not set up.")
-            return 3
-        status = RemoteHooks.said_problem(record)
+            return status or 3
         peers = RemoteControlPlane.peers(record["dns_name"], token)
         if peers is None:
             print("❌ Management did not answer (ragon-admin remote status).")
@@ -1370,10 +1374,11 @@ class RemoteAccess:
         """
         record = RemoteSettings.read()
         token = RemoteSettings.read_private("admin-token")
+        status = RemoteHooks.said_problem(record)
         if record is None or not token:
             print("Remote access is not set up.")
-            return 3
-        status = RemoteHooks.said_problem(record)  # it must not keep a lost laptop enrolled
+            return status or 3
+        # A problem with the hooks name was said; it must not keep a lost laptop enrolled.
         peers = RemoteControlPlane.peers(record["dns_name"], token)
         if peers is None:
             print("❌ Management did not answer (ragon-admin remote status).")
@@ -1547,10 +1552,10 @@ class RemoteAccess:
         record = RemoteSettings.read()
         token = RemoteSettings.read_private("admin-token")
         node_id = cls._node_id()
+        RemoteHooksRecord.sound(record)
         if record is None or not token or not node_id:
             print("Remote access is not set up (ragon-admin remote setup <box's DNS name>).")
             return 3
-        RemoteHooksRecord.sound(record)
         minutes = cls.parse_ttl(ttl or "2h") if (ttl is not None or join) else None
         wrong = cls._bundle_file_problem(
             Path(path).expanduser(), minutes, ttl is not None or join, name
@@ -1603,10 +1608,10 @@ class RemoteAccess:
         record = RemoteSettings.read()
         token = RemoteSettings.read_private("admin-token")
         node_id = cls._node_id()
+        RemoteHooksRecord.sound(record)
         if record is None or not token or not node_id:
             print("Remote access is not set up (ragon-admin remote setup <box's DNS name>).")
             return 3
-        RemoteHooksRecord.sound(record)
         code = RemoteEnrolment.new_code()
         try:
             tls, pin = RemoteEnrolment.pairing_tls()

@@ -79,13 +79,11 @@ class HooksCertificate(RemotePublicCertificate):
     @classmethod
     def restore(cls, name: str, journal: dict[str, Any]) -> bool:
         """Remove only marked records and reinstate the original provider payloads."""
-        from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
-
         zone = cls.zone_id(name)
         if zone is None or journal.get("name") != name:
             return False
         for kind in RECORD_KINDS:
-            records = RemoteRelayCertificate._records(zone, name, kind, cls)
+            records = cls.listed(zone, name, kind)
             if records is None:
                 return False
             remaining = []

@@ -40,7 +40,7 @@ from typing import IO, Any, Final
 from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.node.service_key import WINDOWS_OS_NAME, is_private_path
 from dreamference.remote.remote_control_plane import RemoteControlPlane
-from dreamference.remote.remote_record_schema import RemoteRecordSchema
+from dreamference.remote.remote_record_schema import CAA, RemoteRecordSchema
 from dreamference.remote.remote_settings import (
     ACME_PRODUCTION,
     ACME_STAGING,
@@ -537,24 +537,70 @@ class RemotePublicCertificate:
             LOG.error(f"❌ Cloudflare holds no zone for {dns_name} that the token may read.")
             return False
         wanted = cls.caa_records(account_urls)
-        query = urllib.parse.urlencode({"type": "CAA", "name": dns_name})
-        status, body = cls._cloudflare("GET", f"/zones/{zone}/dns_records?{query}")
-        existing = body.get("result") if status == HTTP_OK else None
-        if not isinstance(existing, list):
-            LOG.error(f"❌ Cloudflare did not list the CAA records of {dns_name} ({status}).")
+        existing = cls.listing(zone, dns_name, CAA)
+        if existing is None:
             return False
-        existing = [record for record in existing if isinstance(record, dict)]
-        present = [cls._caa_key(r.get("data") or {}) for r in existing]
+        present = [cls._caa_key(r["data"]) for r in existing]
         if sorted(present) == sorted(map(cls._caa_key, wanted)):
             return True
         return cls._swap_caa(zone, dns_name, existing, wanted)
 
     @staticmethod
-    def _caa_key(data: object) -> tuple[int, str, str]:
-        """What tells CAA records apart; data that Cloudflare would not take is never a wanted one."""
-        if not isinstance(data, dict) or type(flags := data.get("flags", 0)) is not int:
-            return -1, "", ""
-        return flags, str(data.get("tag")), str(data.get("value"))
+    def _caa_key(data: dict[str, Any]) -> tuple[int, str, str]:
+        """What tells CAA records apart; `listing` has checked the fields."""
+        return data["flags"], data["tag"], data["value"]
+
+    @classmethod
+    def listing(cls, zone: str, name: str, kind: str) -> list[dict[str, Any]] | None:
+        """All DNS records of one name and type, for a command that is about to change them.
+
+        Args:
+            zone: The zone's id.
+            name: The DNS name.
+            kind: A, AAAA or CAA.
+
+        Returns:
+            list[dict[str, Any]] | None: The records, or None (said) when the answer is no list, is
+            not the whole list, or holds a record that cannot be read: what cannot be read is never
+            taken for one to delete.
+        """
+        found = cls.listed(zone, name, kind)
+        for record in found or []:
+            fault = RemoteRecordSchema.listed_fault(record, name, kind)
+            if fault is not None:
+                LOG.error(
+                    f"❌ Cloudflare lists a {kind} record of {name} that cannot be read ({fault}); "
+                    "nothing was changed. Correct or delete it in Cloudflare by hand."
+                )
+                return None
+        return found
+
+    @classmethod
+    def listed(cls, zone: str, name: str, kind: str) -> list[dict[str, Any]] | None:
+        """The same list for `hooks off`, which deletes by its own mark and leaves every other record.
+
+        Args:
+            zone: The zone's id.
+            name: The DNS name.
+            kind: A, AAAA or CAA.
+
+        Returns:
+            list[dict[str, Any]] | None: The records as they are, or None (said) when the answer is
+            not the whole list, or an entry of it has no id to name it by.
+        """
+        query = urllib.parse.urlencode({"type": kind, "name": name})
+        status, body = cls._cloudflare("GET", f"/zones/{zone}/dns_records?{query}")
+        found = body.get("result") if status == HTTP_OK else None
+        info = body.get("result_info") or {}
+        if (
+            not isinstance(found, list)
+            or not isinstance(info, dict)
+            or info.get("total_count", len(found)) != len(found)
+            or not all(isinstance(r, dict) and isinstance(r.get("id"), str) for r in found)
+        ):
+            LOG.error(f"❌ Cloudflare did not list the {kind} records of {name} ({status}).")
+            return None
+        return found
 
     @classmethod
     def _swap_caa(
@@ -567,7 +613,7 @@ class RemotePublicCertificate:
         Returns:
             bool: True when Cloudflare took every change.
         """
-        present = [cls._caa_key(r.get("data") or {}) for r in existing]
+        present = [cls._caa_key(r["data"]) for r in existing]
         for data in wanted:
             if cls._caa_key(data) in present:
                 continue
@@ -582,7 +628,7 @@ class RemotePublicCertificate:
                 return False
         allowed = set(map(cls._caa_key, wanted))
         for record in existing:
-            if cls._caa_key(record.get("data") or {}) in allowed:
+            if cls._caa_key(record["data"]) in allowed:
                 continue
             status = cls._delete_record(zone, record)
             if status != HTTP_OK:

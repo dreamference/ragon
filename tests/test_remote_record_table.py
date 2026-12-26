@@ -116,6 +116,12 @@ KINDS = {
         set(),
         {**NOT_NAMES, **SHORT, "two-labels": "example.org", "the-box": BOX, "the-relay": RELAY},
     ),
+    # An address too: `hooks on --staging` of earlier versions wrote its journal before it checked it.
+    "journal": (
+        set(),
+        {k: v for k, v in NOT_NAMES.items() if k != "an-address"}
+        | {**SHORT, "two-labels": "example.org", "the-box": BOX, "the-relay": RELAY},
+    ),
     "saved-name": (set(), {"another-name": "other.example.org"}),
     "ssh": (set(), {"an-option": "-oProxyCommand=x", "an-address": "root@192.0.2.7"}),
     "text": ({"text"}, {}),
@@ -167,7 +173,7 @@ FIELDS = {
         "relay_pushed": ("text", False),
         "hooks_name": ("hooks", False),
         "hooks_cleanup": ("object", False),
-        "hooks_cleanup.name": ("hooks", True),
+        "hooks_cleanup.name": ("journal", True),
         "hooks_cleanup.marker": ("text", True),
         "hooks_cleanup.active": ("flag", False),
         "hooks_cleanup.removed": ("removed", True),
@@ -416,12 +422,16 @@ def test_hooks_off_is_the_recovery_and_says_what_it_drops(node, capsys, case):
 
 
 @pytest.mark.parametrize("case", [c for c in MALFORMED if c.startswith(RECORD)])
-def test_hooks_off_leaves_a_file_it_cannot_use_and_a_purge_says_so(node, capsys, case):
+def test_hooks_off_closes_only_the_listener_over_a_file_it_cannot_use_and_a_purge_says_so(
+    node, capsys, case
+):
     _, path, text = MALFORMED[case]
     _place({RECORD: text})
     before = _bytes()
     if not (path or "").startswith("hooks_"):
-        assert RemoteHooks.off() == 1 and _bytes() == before and node.events == []
+        assert RemoteHooks.off() == 1 and node.events == ["restart-chat"] and node.boxes == {}
+        after = _bytes()
+        assert after[RECORD] == before[RECORD] and json.loads(after[SWITCH]) == {"enabled": False}
         assert (path or f"{RECORD} cannot be read") in capsys.readouterr().out
     assert RemoteAccess.remove(purge=True, yes=True) == 1
     out = capsys.readouterr().out

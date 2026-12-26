@@ -195,6 +195,19 @@ class RemoteSettings:
         Raises:
             RemoteRecordError: It is there and is unreadable, broken or malformed.
         """
+        value = cls.read_switch_record()
+        return None if value is None else value["enabled"]
+
+    @classmethod
+    def read_switch_record(cls) -> dict[str, Any] | None:
+        """All that `hooks.json` holds: the switch, and while it is on the name and the port.
+
+        Returns:
+            dict[str, Any] | None: The object, or None when it was never written.
+
+        Raises:
+            RemoteRecordError: It is there and is unreadable, broken or malformed.
+        """
         value = cls.read_object(SWITCH_FILE)
         if value is None:
             return None
@@ -203,7 +216,23 @@ class RemoteSettings:
             raise RemoteRecordError(
                 f"{SWITCH_FILE} cannot be read: {fault} is malformed or missing"
             )
-        return value["enabled"]
+        return value
+
+    @classmethod
+    def read_switch_seen(cls) -> tuple[dict[str, Any] | None, str | None]:
+        """`hooks.json` for `hooks off`, which goes on over a malformed one.
+
+        Returns:
+            tuple[dict[str, Any] | None, str | None]: What it holds, as far as it can be read, and
+            its fault; neither when it was never written.
+        """
+        try:
+            return cls.read_switch_record(), None
+        except RemoteRecordError as error:
+            try:
+                return cls.read_object(SWITCH_FILE), str(error)
+            except RemoteRecordError:
+                return None, str(error)
 
     @classmethod
     def read_if_usable(cls) -> dict[str, Any] | None:

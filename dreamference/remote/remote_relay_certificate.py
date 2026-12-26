@@ -22,7 +22,6 @@ Cloudflare's API, lego and the box go through the seams of `RemotePublicCertific
 """
 
 import logging
-import urllib.parse
 from pathlib import Path
 from typing import Any, Final
 
@@ -30,7 +29,7 @@ from dreamference.remote.remote_box import VERIFIED, RemoteBox
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
-from dreamference.remote.remote_record_schema import DNS_LABEL, MAX_DNS_NAME
+from dreamference.remote.remote_record_schema import CAA, DNS_LABEL, MAX_DNS_NAME
 from dreamference.remote.remote_settings import (
     RELAY_ACCOUNT_ID,
     RELAY_PORT,
@@ -69,6 +68,7 @@ class RemoteRelayCertificate:
             and len(relay_name) <= MAX_NAME
             and len(labels) >= 3  # noqa: PLR2004 - a label and a registrable domain
             and all(DNS_LABEL.fullmatch(label) for label in labels)
+            and not labels[-1].isdigit()  # no public name ends in a number
         )
 
     @classmethod
@@ -112,39 +112,59 @@ class RemoteRelayCertificate:
         if zone is None:
             LOG.error(f"❌ Cloudflare holds no zone for {relay_name} that the token may read.")
             return False
+        # Every list is read and judged before the first change, the CAA records' too: `obtain` swaps
+        # those next.
+        lists = {}
         for kind in ADDRESS_TYPES:
             source = cls._records(zone, dns_name, kind, api)
             current = cls._records(zone, relay_name, kind, api)
             if source is None or current is None:
                 return False
-            wanted = sorted(str(record.get("content")) for record in source)
-            if sorted(str(record.get("content")) for record in current) == wanted and not any(
-                record.get("proxied") for record in current
-            ):
-                continue
-            for record in current:
-                status = api._delete_record(zone, record)
-                if status != HTTP_OK:
-                    LOG.error(
-                        f"❌ Cloudflare kept an old {kind} record of {relay_name} ({status})."
-                    )
-                    return False
-            for content in wanted:
-                status, body = api._cloudflare(
-                    "POST",
-                    f"/zones/{zone}/dns_records",
-                    {
-                        "type": kind,
-                        "name": relay_name,
-                        "content": content,
-                        "ttl": DNS_TTL,
-                        "proxied": False,
-                    },
-                )
-                if status != HTTP_OK:
-                    errors = [e.get("message") for e in body.get("errors") or []]
-                    LOG.error(f"❌ Cloudflare refused a {kind} record for {relay_name}: {errors}")
-                    return False
+            lists[kind] = source, current
+        if cls._records(zone, relay_name, CAA, api) is None:
+            return False
+        return all(
+            cls._replace_addresses(zone, relay_name, kind, *found, api)
+            for kind, found in lists.items()
+        )
+
+    @classmethod
+    def _replace_addresses(
+        cls,
+        zone: str,
+        relay_name: str,
+        kind: str,
+        source: list[dict[str, Any]],
+        current: list[dict[str, Any]],
+        api: type[RemotePublicCertificate],
+    ) -> bool:
+        """Gives a name the source's records of one kind, when it has others."""
+        wanted = sorted(str(record.get("content")) for record in source)
+        if sorted(str(record.get("content")) for record in current) == wanted and not any(
+            record.get("proxied") for record in current
+        ):
+            return True
+        for record in current:
+            status = api._delete_record(zone, record)
+            if status != HTTP_OK:
+                LOG.error(f"❌ Cloudflare kept an old {kind} record of {relay_name} ({status}).")
+                return False
+        for content in wanted:
+            status, body = api._cloudflare(
+                "POST",
+                f"/zones/{zone}/dns_records",
+                {
+                    "type": kind,
+                    "name": relay_name,
+                    "content": content,
+                    "ttl": DNS_TTL,
+                    "proxied": False,
+                },
+            )
+            if status != HTTP_OK:
+                errors = [e.get("message") for e in body.get("errors") or []]
+                LOG.error(f"❌ Cloudflare refused a {kind} record for {relay_name}: {errors}")
+                return False
         return True
 
     @classmethod
@@ -155,13 +175,7 @@ class RemoteRelayCertificate:
         kind: str,
         api: type[RemotePublicCertificate] = RemotePublicCertificate,
     ) -> list[dict[str, Any]] | None:
-        query = urllib.parse.urlencode({"type": kind, "name": name})
-        status, body = api._cloudflare("GET", f"/zones/{zone}/dns_records?{query}")
-        result = body.get("result") if status == HTTP_OK else None
-        if not isinstance(result, list) or not all(isinstance(item, dict) for item in result):
-            LOG.error(f"❌ Cloudflare did not list the {kind} records of {name} ({status}).")
-            return None
-        return result
+        return api.listing(zone, name, kind)
 
     # -- the certificate --------------------------------------------------------------------------
 

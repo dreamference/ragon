@@ -76,8 +76,8 @@ class RemoteRecordSchema:
 
     # -- kinds of values ---------------------------------------------------------------------------
 
-    @staticmethod
-    def is_name(value: object, labels: int = 1) -> bool:
+    @classmethod
+    def is_name(cls, value: object, labels: int = 1) -> bool:
         """Whether this is a DNS name of at least so many labels; an address is none.
 
         Args:
@@ -87,14 +87,33 @@ class RemoteRecordSchema:
         Returns:
             bool: True for a name; one trailing dot is allowed.
         """
+        return (
+            cls.readable_name(value, labels)
+            and not str(value).removesuffix(".").rpartition(".")[2].isdigit()
+        )
+
+    @staticmethod
+    def readable_name(value: object, labels: int = 1) -> bool:
+        """Whether a record may hold this name; `is_name` says whether it can be a public one.
+
+        A private overlay domain may end in a number, and `hooks on` of an earlier version wrote its
+        journal before it asked the provider for the zone. Nothing is ever deleted by such a name.
+
+        Args:
+            value: What a field holds.
+            labels: The fewest labels.
+
+        Returns:
+            bool: True for dotted DNS labels; one trailing dot is allowed.
+        """
         if not isinstance(value, str) or len(value) > MAX_DNS_NAME:
             return False
         parts = value.removesuffix(".").split(".")
-        return (
-            len(parts) >= labels
-            and all(DNS_LABEL.fullmatch(part) for part in parts)
-            and not parts[-1].isdigit()
-        )
+        return len(parts) >= labels and all(DNS_LABEL.fullmatch(part) for part in parts)
+
+    @classmethod
+    def _overlay_name(cls, value: object) -> bool:
+        return cls.readable_name(value) and not cls._address(value, ipaddress.IPv4Address)
 
     @classmethod
     def _box_name(cls, value: object) -> bool:
@@ -103,6 +122,10 @@ class RemoteRecordSchema:
     @classmethod
     def _own_name(cls, value: object) -> bool:
         return cls.is_name(value, OWN_LABELS) and not str(value).endswith(".")
+
+    @classmethod
+    def _journal_name(cls, value: object) -> bool:
+        return cls.readable_name(value, OWN_LABELS) and not str(value).endswith(".")
 
     @staticmethod
     def _text(value: object) -> bool:
@@ -155,8 +178,8 @@ class RemoteRecordSchema:
     BOX: Final[Mapping[str, Rule]] = {
         "dns_name": Rule(lambda v: RemoteRecordSchema._box_name(v), needed=True),
         "ssh": Rule(lambda v: isinstance(v, str) and RemoteRecordSchema.ssh_problem(v) is None),
-        "overlay_name": Rule(lambda v: RemoteRecordSchema.is_name(v)),
-        "overlay_domain": Rule(lambda v: RemoteRecordSchema.is_name(v)),
+        "overlay_name": Rule(lambda v: RemoteRecordSchema._overlay_name(v)),
+        "overlay_domain": Rule(lambda v: RemoteRecordSchema._overlay_name(v)),
         "ca_scope": Rule(lambda v: RemoteRecordSchema.is_name(v)),
         "netbird_version": Rule(lambda v: RemoteRecordSchema._text(v)),
         "set_up": Rule(lambda v: RemoteRecordSchema._text(v)),
@@ -174,7 +197,7 @@ class RemoteRecordSchema:
         "hooks_cleanup": Rule(lambda v: isinstance(v, dict)),
     }
     JOURNAL: Final[Mapping[str, Rule]] = {
-        "name": Rule(lambda v: RemoteRecordSchema._own_name(v), needed=True),
+        "name": Rule(lambda v: RemoteRecordSchema._journal_name(v), needed=True),
         "marker": Rule(lambda v: RemoteRecordSchema._text(v), needed=True),
         "removed": Rule(lambda v: isinstance(v, dict) and "" not in v, needed=True),
         ACTIVE: Rule(lambda v: RemoteRecordSchema._flag(v)),  # `on --staging` leaves it out
@@ -305,6 +328,30 @@ class RemoteRecordSchema:
         if found is None and DATA in rules:
             found = cls._first(cls.CAA_DATA, saved[DATA], f"{at}.{DATA}.", closed=True)
         return found
+
+    @classmethod
+    def listed_fault(cls, record: object, name: str, kind: str) -> str | None:
+        """The field of a DNS record in the provider's answer that cannot be read.
+
+        Args:
+            record: One entry of the answer.
+            name: The name that was asked for.
+            kind: The type that was asked for: A, AAAA or CAA.
+
+        Returns:
+            str | None: The field, or None for a record that can be compared and named in a request.
+        """
+        if not isinstance(record, dict):
+            return "the entry"
+        if not isinstance(record.get("id"), str) or not record["id"]:
+            return "id"
+        for key, asked in (("name", name), ("type", kind)):
+            if str(record.get(key, asked)).lower() != asked.lower():
+                return key
+        if kind == CAA:
+            data = record.get(DATA)
+            return cls._first(cls.CAA_DATA, data, f"{DATA}.") if isinstance(data, dict) else DATA
+        return None if cls.SAVED[kind]["content"].accepts(record.get("content")) else "content"
 
     @classmethod
     def switch_fault(cls, settings: Mapping[str, Any]) -> str | None:

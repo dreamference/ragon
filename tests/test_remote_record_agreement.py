@@ -16,6 +16,8 @@ from dreamference.remote import (
     RemotePublicCertificate,
     RemoteSettings,
 )
+from dreamference.remote.remote_public_record import RemotePublicRecord
+from dreamference.remote.remote_public_route_record import PublicRouteRecord
 from tests.test_remote_hooks import (
     BOX,
     HOOKS,
@@ -27,6 +29,7 @@ from tests.test_remote_hooks import (
 from tests.test_remote_record_table import (
     COMMANDS,
     GO_ON,
+    PAGE,
     RECORD,
     SOUND,
     SWITCH,
@@ -94,6 +97,7 @@ DISAGREE = {
 @pytest.mark.parametrize("command", COMMANDS)
 def test_no_command_goes_on_when_the_two_files_disagree(node, calls, capsys, case, command):
     _files(*DISAGREE[case])
+    RemotePublicRecord.write(PublicRouteRecord(BOX, PAGE))
     before = _bytes()
     assert COMMANDS[command]() == 1
     out = capsys.readouterr().out
@@ -269,6 +273,9 @@ RELEASED = {
     "staging-journal-all-numbers": {
         "hooks_cleanup": {"name": "1.2.3", "marker": "m", "removed": {}}
     },
+    "staging-journal-address": {
+        "hooks_cleanup": {"name": "192.0.2.7", "marker": "m", "removed": {}}
+    },
 }
 MANAGE = {
     "status": RemoteAccess.status,
@@ -284,6 +291,8 @@ MANAGE = {
 @pytest.mark.parametrize("command", MANAGE)
 def test_an_update_locks_nobody_out(node, calls, capsys, form, command):
     record = {**PLAIN, **RELEASED[form]}
+    if command == "status":  # the relay's own certificate is not what this is about
+        record = {k: v for k, v in record.items() if not k.startswith("relay_")}
     _files(record, None)
     code = MANAGE[command]()
     out = capsys.readouterr().out
@@ -293,6 +302,27 @@ def test_an_update_locks_nobody_out(node, calls, capsys, form, command):
     assert {k: v for k, v in _now().items() if not k.startswith("hooks_")} == kept
     if command in ("hooks off", "remove"):
         assert "hooks_cleanup" not in _now()
+
+
+@pytest.mark.parametrize("command", MANAGE)
+def test_an_update_locks_nobody_out_of_an_open_name(node, capsys, command):
+    """The two files exactly as the `hooks on` of 0.9.11 and 0.9.11.1 left them."""
+    journal = {"name": HOOKS, "marker": "0" * 32, "removed": {}, "active": True}
+    record = {**PLAIN, "hooks_name": HOOKS, "hooks_cleanup": journal}
+    if command == "status":  # the relay's own certificate is not what this is about
+        record = {k: v for k, v in record.items() if not k.startswith("relay_")}
+    _files(record, {"enabled": True, "name": HOOKS, "port": 3110})
+    code = MANAGE[command]()
+    out = capsys.readouterr().out
+    assert "malformed" not in out and "may be open" not in out
+    if command == "hooks status":  # exit 1: these stand-ins serve no certificate for the name
+        assert f"hooks: on, {HOOKS}" in out
+    else:
+        assert code == 0, out
+    if command in ("hooks off", "remove"):
+        assert _switch() == OFF and "hooks_name" not in _now()
+    else:
+        assert _now() == record
 
 
 def test_a_setup_rerun_keeps_a_released_overlay_name(node, monkeypatch):

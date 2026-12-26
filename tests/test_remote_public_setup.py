@@ -1,6 +1,7 @@
 """`ragon-admin web public setup|remove`, and the public route kept by `remote setup` and `remote hooks`."""
 
 import io
+import json
 import os
 import subprocess
 import tarfile
@@ -167,6 +168,8 @@ def test_remove_gives_the_box_todays_remote_access_and_forgets_the_route(box):
     _remote()
     assert RemotePublicSetup.setup(NAME, yes=True) == 0
     _remote(hooks_name=HOOKS)
+    switch = {"enabled": True, "name": HOOKS, "port": 3110}
+    RemoteSettings.write_private("hooks.json", json.dumps(switch))
     assert RemotePublicSetup.remove(yes=True) == 0
     assert box.uploads[-1] == {
         "haproxy.cfg": RemoteBox.haproxy_config(BOX, HOOKS),
