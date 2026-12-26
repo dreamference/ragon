@@ -258,14 +258,15 @@ class Spark(Kit):
 
     def holders(self, stage: int) -> tuple[int, int]:
         """The guard and the worker of a box's hold."""
-        both = [
-            pid
-            for pid in self.processes("spark_box.py", "hold")
-            if f"spark{stage}/" in Path(f"/proc/{pid}/cmdline").read_text()
-        ]
-        parents = {pid: int(Path(f"/proc/{pid}/stat").read_text().split()[3]) for pid in both}
-        worker = next(pid for pid in both if parents[pid] in both)
-        return parents[worker], worker
+        folder = str(self.root / f"spark{stage}") + "/"
+        guard = next(p for p in self.processes("spark_box.py", "hold") if folder in command(p))
+        children = [p for p in self.processes("spark_box.py", "owner") if folder in command(p)]
+        owners = {pid: (Path(f"/proc/{pid}/stat").read_text().split()[3:5]) for pid in children}
+        owner = next(pid for pid, (parent, _) in owners.items() if int(parent) == guard)
+        worker = next(
+            pid for pid, (parent, group) in owners.items() if parent == group == str(owner)
+        )
+        return guard, worker
 
     def free(self, stage: int) -> bool:
         """Whether the box's GPU lock can be taken now."""
@@ -502,7 +503,7 @@ def test_a_holder_killed_while_the_server_stops_or_starts(pair: Spark, who: str,
 
 
 @pytest.mark.parametrize("stage", [0, 1])
-def test_a_holder_killed_whole_is_replaced_by_the_driver(pair: Spark, stage: int) -> None:
+def test_a_holder_killed_whole_is_recovered_by_the_box(pair: Spark, stage: int) -> None:
     driver = running(pair)
     assert len(pair.processes("ragon-glm53-pair")) == 2
     os.kill(driver.pid, signal.SIGSTOP)  # so that nobody but the box itself ends the program
@@ -510,13 +511,11 @@ def test_a_holder_killed_whole_is_replaced_by_the_driver(pair: Spark, stage: int
         os.kill(pid, signal.SIGKILL)
     folder = str(pair.root / f"spark{stage}")
     until(lambda: not [p for p in pair.processes("ragon-glm53-pair") if folder in command(p)], 2)
+    pair.back()
     pair.act()
     os.kill(driver.pid, signal.SIGCONT)
     assert driver.wait(150) == 0, (pair.root / "said").read_text()
     pair.back(1)
-    pair.seen.clear()  # nobody was left on the box to hold the lock
-    for path in pair.root.glob("spark*/violations"):
-        path.unlink()
     pair.complete()
 
 

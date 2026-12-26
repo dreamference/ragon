@@ -31,6 +31,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -184,7 +185,7 @@ class Line:
             while pending:
                 if not select.select([], [fd], [], max(0, end - time.monotonic()))[1]:
                     raise EndError("the box stopped reading its orders")
-                pending = pending[os.write(fd, pending):]
+                pending = pending[os.write(fd, pending) :]
 
     def close(self) -> None:
         """Ends the box's work. The box reads the end of its input also when the order is lost."""
@@ -194,18 +195,12 @@ class Line:
             self.call.stdin.close()
 
 
-class Pair:
-    """Both boxes and one hold after the other."""
+class Boxes:
+    """Connection details for recovery even if local measurement files are incomplete."""
 
     def __init__(self) -> None:
-        """Checks the kit's own files first."""
-        if name := records.broken_seal(HERE):
-            raise SystemExit(f"{name} is not the kit's file; nothing was started")
-        self.facts, self.boxes = (
-            read(HERE / "kit.json")["spark"],
-            read(HERE / "spark.json")["boxes"],
-        )
-        self.answers = Answers()
+        self.facts = read(HERE / "kit.json")["spark"]
+        self.boxes = read(HERE / "spark.json")["boxes"]
 
     def words(self, stage: int, *words: str) -> list[str]:
         """The ssh command for one call of spark_box.py."""
@@ -218,6 +213,40 @@ class Pair:
             f"{box['folder']}/spark_box.py",
             *words,
         ]
+
+    def restore(self, stages: Iterable[int], until: float, command: str = "restore") -> bool:
+        """Makes sure that the model servers answer; asks a box again that cannot be reached."""
+
+        def recover(stage: int) -> bool:
+            state: dict[str, Any] = {"state": "not reached"}
+            while state["state"] == "not reached":
+                try:
+                    words = self.words(stage, command, str(int(self.facts["hold_s"])))
+                    done = subprocess.run(words, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                          timeout=self.facts["hold_s"] + RESTORE_LIMIT_S, check=False)  # fmt: skip
+                    found = [json.loads(x) for x in done.stdout.splitlines() if x.startswith("{")]
+                    state = found[-1] if found else state
+                except (subprocess.TimeoutExpired, ValueError):
+                    state = {"state": "not reached"}
+                if time.time() > until:
+                    break
+                if state["state"] == "not reached":
+                    time.sleep(min(20, self.facts["silent_s"]))
+            say(f"stage {stage}: model server {state['state']} {state.get('text', '')}")
+            return state["state"] in ("restored", "untouched")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            return all(list(pool.map(recover, stages)))
+
+
+class Pair(Boxes):
+    """Both boxes and the answers collected across their holds."""
+
+    def __init__(self) -> None:
+        if name := records.broken_seal(HERE):
+            raise SystemExit(f"{name} is not the kit's file; nothing was started")
+        super().__init__()
+        self.answers = Answers()
 
     def call(self, stage: int, *words: str, limit: float = 60, given: bytes = b"") -> bytes | None:
         """One short call; None when it failed or did not end in time."""
@@ -283,7 +312,11 @@ class Pair:
                 faults.append(f"stage {stage} does not answer")
                 continue
             box = json.loads(said)
-            faults += [f"stage {stage}: {n} is not the kit's file" for n, digest in wanted.items() if box.get("files", {}).get(n) != digest]
+            faults += [
+                f"stage {stage}: {n} is not the kit's file"
+                for n, digest in wanted.items()
+                if box.get("files", {}).get(n) != digest
+            ]
             for good, text in (
                 (box["keys"], "no link keys"),
                 (box["ckpt"], "no checkpoint"),
@@ -311,28 +344,6 @@ class Pair:
         whole = said[: said.rfind(b"\n") + 1].decode(errors="replace")
         self.answers.take(whole.splitlines())
         return True
-
-    def restore(self, stages: Iterable[int], until: float) -> bool:
-        """Makes sure that the model servers answer; asks a box again that cannot be reached."""
-        good = True
-        for stage in stages:
-            state: dict[str, Any] = {"state": "not reached"}
-            while state["state"] == "not reached":
-                try:
-                    words = self.words(stage, "restore", str(int(self.facts["hold_s"])))
-                    done = subprocess.run(words, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                          timeout=self.facts["hold_s"] + RESTORE_LIMIT_S, check=False)  # fmt: skip
-                    found = [json.loads(x) for x in done.stdout.splitlines() if x.startswith("{")]
-                    state = found[-1] if found else state
-                except (subprocess.TimeoutExpired, ValueError):
-                    state = {"state": "not reached"}
-                if time.time() > until:
-                    break
-                if state["state"] == "not reached":
-                    time.sleep(min(20, self.facts["silent_s"]))
-            say(f"stage {stage}: model server {state['state']} {state.get('text', '')}")
-            good &= state["state"] in ("restored", "untouched")
-        return good
 
 
 class Hold:
@@ -417,7 +428,9 @@ class Hold:
             for line in both:
                 line.order(word)
             self.wait({0: answer, 1: answer}, limit)
-        say(f"both locks are held, both servers are stopped; {self.pair.answers.left()} answers are left")
+        say(
+            f"both locks are held, both servers are stopped; {self.pair.answers.left()} answers are left"
+        )
         self.lines[1].order("start")
         self.wait({1: "listening"}, facts["listen_s"])
         self.lines[0].order("start")
@@ -429,7 +442,9 @@ class Hold:
 
     def shortest(self) -> float:
         """The time below which a hold gives nothing: the way there and back and a few answers."""
-        return self.facts["restore_s"] + 2 * self.facts["load_s"] + 5 * self.facts["last_question_s"]
+        return (
+            self.facts["restore_s"] + 2 * self.facts["load_s"] + 5 * self.facts["last_question_s"]
+        )
 
     def run(self) -> tuple[bool, str]:
         """The whole hold; whether the servers answer, and whether it went well, went wrong or could not be."""
@@ -448,8 +463,11 @@ class Hold:
                 gone |= {found[0]} if found and found[1] is None else set()
             for line in self.lines.values():
                 line.call.kill()
-            unsure = [s for s in self.lines if self.back.get(s) not in ("restored", "untouched")]
-            back = self.pair.restore(unsure, time.time() + RESTORE_LIMIT_S)
+            unsure = self.lines.keys() - self.back.keys()
+            back = (
+                self.pair.restore(unsure, time.time() + RESTORE_LIMIT_S, "verify")
+                and "not restored" not in self.back.values()
+            )
         return back, how
 
 
@@ -498,7 +516,9 @@ def run(pair: Pair, until: float) -> int:
 def add(pair: Pair) -> int:
     """The file that verdict.py reads, and its line in MANIFEST."""
     if pair.answers.left() or pair.answers.wrong:
-        say(f"{pair.answers.left()} answers are left, {len(pair.answers.wrong)} are wrong; nothing was added")
+        say(
+            f"{pair.answers.left()} answers are left, {len(pair.answers.wrong)} are wrong; nothing was added"
+        )
         return 1
     path, manifest = HERE / MORE, HERE / "MANIFEST"
     path.parent.mkdir(exist_ok=True)
@@ -526,7 +546,7 @@ def main(argv: list[str]) -> int:
         case ["run", until]:
             return run(Pair(), booking_end(until))
         case ["restore"]:
-            return 0 if Pair().restore((0, 1), time.time() + RESTORE_LIMIT_S) else 1
+            return 0 if Boxes().restore((0, 1), time.time() + RESTORE_LIMIT_S) else 1
         case ["add"]:
             return add(Pair())
     print(__doc__)
