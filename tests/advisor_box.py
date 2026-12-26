@@ -106,7 +106,9 @@ class AdvisorBox:
         ssh = self.home / "bin" / "ssh"
         box = str(self.home / "box.json")
         ssh.write_text(SSH.format(python=python, config=box, box=__file__, tag=tag))
-        for path in (self.program, ssh):
+        docker = self.home / "bin" / "docker"  # setup asks it; no model server runs on this box
+        docker.write_text("#!/bin/sh\n")
+        for path in (self.program, ssh, docker):
             path.chmod(0o755)
 
     @staticmethod

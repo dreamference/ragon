@@ -19,6 +19,10 @@ SYSTEMD_TIMEOUT_S: Final[float] = 15.0
 UNIT_STOP_LIMIT_S: Final[float] = 20.0
 STOP_CALL_LIMIT_S: Final[float] = 25.0
 QUOTED: Final[str] = "\"'\\"
+DOCKER_TIMEOUT_S: Final[float] = 15.0
+RUNNING_SERVERS: Final = (
+    "docker", "ps", "--filter", "name=^dreamference-vllm-[0-9]+$", "--format", "{{.Names}}"
+)  # fmt: skip
 
 
 class PsiGuardUnit:
@@ -93,7 +97,10 @@ class PsiGuardUnit:
 
     @classmethod
     def start(cls, container_name: str) -> bool:
-        """Writes and enables the unit watching one container, replacing a stale one.
+        """Writes and enables the unit watching one container, in place of one for another container.
+
+        The old unit is replaced and never removed first: a start that is cut off, or that systemd
+        refuses, leaves a unit for the next boot.
 
         Args:
             container_name (str): The container the watchdog kills on sustained pressure.
@@ -101,7 +108,6 @@ class PsiGuardUnit:
         Returns:
             bool: True if systemd accepted the unit, False if it could not be started.
         """
-        cls.stop()
         path = cls.unit_file()
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -111,8 +117,51 @@ class PsiGuardUnit:
         return (
             cls._systemctl("daemon-reload")
             and cls._systemctl("enable", PSI_GUARD_UNIT)
-            and cls._systemctl("start", PSI_GUARD_UNIT)
+            and cls._systemctl("restart", PSI_GUARD_UNIT, limit_s=STOP_CALL_LIMIT_S)
         )
+
+    @classmethod
+    def guard_what_runs(cls) -> list[str] | None:
+        """After an attempt to stop a model server: keeps one that still runs guarded, on any port.
+
+        The one way the guard goes: docker says that no model server runs. Without an answer the unit
+        stays as it is, because one that watches nothing does no harm and a server without it can
+        freeze the machine. There is one unit for all servers. One that watches a running server goes
+        on; else it gets the server created last, as after its start.
+
+        Returns:
+            list[str] | None: The model servers that run; None when docker did not say.
+        """
+        # Not at the top: the unit runs that module with `python -m`.
+        from dreamference.vllm_server.psi_watchdog import PSI_MEMORY_PATH
+
+        try:
+            asked = subprocess.run(
+                RUNNING_SERVERS,
+                capture_output=True,
+                text=True,
+                timeout=DOCKER_TIMEOUT_S,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if asked.returncode != 0:
+            return None
+        names = asked.stdout.split()
+        if not names:
+            cls.stop()
+        elif Path(PSI_MEMORY_PATH).exists() and not cls._watches_one_of(names):
+            cls.start(names[0])
+        return names
+
+    @classmethod
+    def _watches_one_of(cls, names: list[str]) -> bool:
+        """Whether the unit is active and written for one of these containers."""
+        try:
+            text = cls.unit_file().read_text()
+        except OSError:
+            return False
+        return text in map(cls.unit_text, names) and cls._systemctl("is-active", PSI_GUARD_UNIT)
 
     @classmethod
     def stop(cls) -> None:

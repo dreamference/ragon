@@ -21,10 +21,12 @@ from dreamference.advisor.link_binding import (
     LinkBinding,
 )
 from dreamference.advisor.model_hash_error import ModelHashError
+from dreamference.advisor.optional_output import OptionalOutput
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.process_engine import LINK_PORT
 from dreamference.advisor.registered_stage import RegisteredStage
-from dreamference.advisor.serve_only import RECORD_HERE, AdvisorServeOnly
+from dreamference.advisor.serve_only import RECORD_HERE, UNREADABLE, AdvisorServeOnly
+from dreamference.advisor.setup_signals import SetupSignals
 from dreamference.advisor.setup_snapshot import SetupSnapshot
 from dreamference.advisor.stage_layout import PAIR
 from dreamference.advisor.stage_record import StageRecord
@@ -59,6 +61,26 @@ CHAIN_OFF: Final = (
     f"no session asks it. To free its memory: {REMOVE_HINT}"
 )
 KEYS_FAILED: Final = "❌ The pair link keys could not be set up: {error}. Nothing was switched."
+ENGINE_STAYS: Final = (
+    "❌ Not everything could be put back: {problem}. The setup stays on record, and what it stopped stays "
+    f"off, because the memory is not free. Run: {REMOVE_HINT}"
+)
+WAITING: Final = (
+    "An earlier setup stopped {services}, and nobody saw it run again since. "
+    f"`{REMOVE_HINT}` starts it again."
+)
+LOST: Final = (
+    "The record of the earlier setup cannot be read, so what it stopped is not known. Once this machine "
+    "has no half of the advisor model, `ragon-admin server start` starts the model server and "
+    "`ragon-admin forge on` the code forge, if it had one."
+)
+LOST_DESKTOP: Final = (
+    "A desktop that it turned off comes back with `sudo systemctl set-default graphical.target`."
+)
+CUT_OFF: Final = (
+    f"A setup was cut off here, or one still runs. If none runs, `{REMOVE_HINT}` starts again what it "
+    "stopped."
+)
 READINGS: Final = 2  # a service that was replaced during a reading is read once more
 STEP_ERRORS = (RuntimeError, OSError, subprocess.SubprocessError)
 
@@ -163,6 +185,7 @@ class AdvisorService:
         with LinkAuthorization.lock(self.env.root):
             if not self._unchanged():
                 return 1
+            self._say_lost()
             state = AdvisorState.read(self.env.root)
             chain = machines if layout.stages > PAIR.stages else None
             state.begin_setup(half, peer["name"], peer["node"], link, chain)
@@ -256,13 +279,18 @@ class AdvisorService:
         state.installed = False  # until this half listens
         state.files, state.manifest = self.store.inventory(), self.env.manifest_sha256 or ""
         state.build, state.split = self.env.engine.identity()
-        try:
-            self._bring_up(state, own, [each["key"] for each in machines], keep_desktop)
-        except BaseException as error:
-            self._undo(before, error, state.services_off)
-            if isinstance(error, STEP_ERRORS):
-                return 1
-            raise
+        with SetupSignals() as signals:
+            try:
+                try:
+                    self._bring_up(state, own, [each["key"] for each in machines], keep_desktop)
+                finally:
+                    signals.hold_off()
+            except BaseException as error:
+                with OptionalOutput.of_this_program():
+                    self._undo(before, error, state)
+                if isinstance(error, STEP_ERRORS):
+                    return 1
+                raise
         done = f"set up ({self.env.layout.called(state.half)}, link {state.link})"
         if state.machines:
             return self._chain_set_up(state, done)
@@ -318,27 +346,44 @@ class AdvisorService:
             self._text_only(state, on=True)
         state.write(root)  # the engine reads the peer from here
         AdvisorServeOnly(root, self.say).turn_off(state)  # the model needs their memory
-        self.say(
-            f"Starting {self.env.layout.called(half)}; loading the model can take some minutes."
-        )
-        engine.load(self.store.dir, half)
+        self._load(half)
         state.url, state.ca_file = engine.endpoint()
         LinkBinding.write(root, state.peer, state.url, state.ca_file)
         state.installed = True
         state.write(root)
 
-    def _undo(self, before: SetupSnapshot, error: BaseException, off: list[str]) -> None:
-        """Puts this box back as it was before a setup that failed, an earlier engine included."""
+    def _load(self, half: int) -> None:
+        """Loads this machine's part of the model, unless a model server holds the memory.
+
+        Raises:
+            RuntimeError: A model server still runs, or nobody can tell.
+        """
+        AdvisorServeOnly(self.env.root, self.say).refuse_beside_a_server()
+        self.say(
+            f"Starting {self.env.layout.called(half)}; loading the model can take some minutes."
+        )
+        self.env.engine.load(self.store.dir, half)
+
+    def _undo(self, before: SetupSnapshot, error: BaseException, failed: AdvisorState) -> None:
+        """Puts this box back as it was before a setup that failed, an earlier engine included.
+
+        An engine that does not stop still holds the memory, so then nothing else is put back: the
+        record stays for `advisor remove`, and keeps every model server off until that worked.
+        """
         self.say(f"❌ Advisor setup failed: {str(error) or type(error).__name__}.")
+        try:
+            self.env.engine.unload()
+        except STEP_ERRORS as problem:
+            self.say(ENGINE_STAYS.format(problem=problem))
+            return
         steps: list[Callable[[], None]] = [
-            self.env.engine.unload,
-            before.restore_files,
+            lambda: before.restore_files(failed),
             lambda: before.restore_target(self.env.system),
-            lambda: self._services_again(off),
+            AdvisorServeOnly(self.env.root, self.say).turn_on_again,
         ]
         half = before.state.half
         if before.state.installed and half is not None:
-            steps.append(lambda: self.env.engine.load(self.store.dir, half))
+            steps.append(lambda: self._load(half))
         clean = True
         for step in steps:
             try:
@@ -351,14 +396,6 @@ class AdvisorService:
                 "The boot target, the pairing files and any earlier setup are as they were before. "
                 "The downloaded model is kept."
             )
-
-    def _services_again(self, off: list[str]) -> None:
-        """Starts what a failed setup stopped; with an earlier setup put back it stays off, on record."""
-        state = AdvisorState.read(self.env.root)
-        if state.services_off != off:
-            state.services_off = off
-            state.write(self.env.root)
-        AdvisorServeOnly(self.env.root, self.say).turn_on_again()
 
     def _text_only(self, state: AdvisorState, on: bool) -> None:
         system = self.env.system
@@ -394,6 +431,9 @@ class AdvisorService:
             self.say("The Advisor text-only setting is available on systemd hosts.")
             return 1
         with LinkAuthorization.lock(self.env.root):  # a setup or remove writes the same record
+            if AdvisorState.damaged(self.env.root):
+                self.say(f"❌ {UNREADABLE}")
+                return 1
             state = AdvisorState.read(self.env.root)
             self._text_only(state, on=on)
             state.write(self.env.root)
@@ -476,9 +516,21 @@ class AdvisorService:
             self.say("With three Macs, on each of them: ragon-admin advisor setup --machines A B C")
         if self.store.present():
             self.say("model: present (kept from an earlier setup)")
+        if not self.env.windows:
+            self._say_unfinished()
         if OwnStage(self.env.root, self.env.windows_service).left_over():
             self.say(LEFT_OVER)
         return 3
+
+    def _say_unfinished(self) -> None:
+        """Says what a setup or a removal that was cut off left behind, and what ends it."""
+        others = AdvisorServeOnly(self.env.root)
+        if AdvisorState.damaged(self.env.root):
+            self.say(UNREADABLE)
+        elif others.on(self.env.root):
+            self.say(CUT_OFF)
+        elif services := others.waiting():
+            self.say(WAITING.format(services=services))
 
     def remove(self, purge: bool = False) -> int:
         """Unloads the engine, undoes the switch it made, keeps the model unless `purge`."""
@@ -489,10 +541,18 @@ class AdvisorService:
         state = AdvisorState.read(self.env.root)
         if self.env.windows:
             return self._windows_remove(state, purge, box_held=box_held)
+        self._say_lost()
         self.env.engine.unload()
         if state.previous_target:
             self._text_only(state, on=False)
         return self._forget(state, purge)
+
+    def _say_lost(self) -> None:
+        """Before a record that cannot be read is replaced: says what nobody can put back from it."""
+        if AdvisorState.damaged(self.env.root):
+            self.say(f"⚠️  {LOST}")
+            if self.env.layout.text_only:
+                self.say(LOST_DESKTOP)
 
     def _forget(self, state: AdvisorState, purge: bool) -> int:
         """Records that nothing is set up here; deletes the model with `purge`.

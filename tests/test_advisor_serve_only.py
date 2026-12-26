@@ -1,13 +1,20 @@
 """An advisor machine serves the advisor model only (tracker #2862).
 
-Setup turns search, image search, speech-to-text, mail and the code forge off, `server start` keeps them
-off, and the end of the setup starts again what ran. `docker` is a stand-in executable with state, and
-systemd a stand-in that remembers the forge's unit; the commands are the shipped ones.
+Setup turns the normal model server, search, image search, speech-to-text, mail and the code forge off,
+`server start` keeps them off, and the end of the setup starts again what ran. `docker` is a stand-in
+executable with state, `ragon-admin` one that notes what it was asked for, and systemd a stand-in that
+remembers the forge's unit; the commands are the shipped ones.
 """
 
+import contextlib
 import io
 import json
+import os
+import signal
 import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -20,9 +27,11 @@ from conftest import (
     REAL_SPEECH_START,
 )
 from test_advisor_command import FakeKeys, FakeProbe, FakeSource, FakeSystem, pinned, run
+from test_model_gate import _quiet_start
 
 from dreamference.advisor import AdvisorEnv, AdvisorState, StubAdvisorEngine
 from dreamference.advisor.link_authorization import STATE_REL, LinkAuthorization
+from dreamference.advisor.serve_only import AdvisorServeOnly
 from dreamference.advisor.systemd_host import SystemdHost
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
 from dreamference.chat.google_service import GoogleService
@@ -30,7 +39,9 @@ from dreamference.chat.image_search_sidecar import ImageSearchSidecar
 from dreamference.chat.searxng_sidecar import SearxngSidecar
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK
 from dreamference.chat.speech_sidecar import SpeechSidecar
+from dreamference.cli import dreamference_cli_controller as controller
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as Cli
+from dreamference.config import DreamferenceConfig
 from dreamference.forge.forge_backup import ForgeBackup
 from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_move import ForgeMove
@@ -42,14 +53,24 @@ from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_provisioner import NodeProvisioner
 from dreamference.node.node_role_provisioner import NodeRoleProvisioner
+from dreamference.node.node_serve import NodeServe
+from dreamference.node.node_service_file import NodeServiceFile
+from dreamference.vllm_server import psi_watchdog
+from dreamference.vllm_server.diffusion_server_manager import DiffusionServerManager
+from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.psi_guard_unit import RUNNING_SERVERS, PsiGuardUnit
+from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 from tests.fake_docker import FakeDocker
 
 SEARCH, IMAGES = "dreamference-searxng", "dreamference-image-search"
 STT, MAIL = "dreamference-stt", "dreamference-gmail"
 SIDECARS = (SEARCH, IMAGES, STT, MAIL)
-FORGE = "the code forge"
+FORGE, FORGE_NAME = "the code forge", "forge"
 SET = "forge-20261224-063000"
 ONE_LINE = "serves the advisor model only"
+SERVER, OTHER_PORT = "dreamference-vllm-8000", "dreamference-vllm-8011"
+GATE, DIFFUSION = "dreamference-gate-8000", "dreamference-diffusion-8001"
+SERVER_START = "server start --port 8000"
 CONFIG = Mock(vllm_host="http://127.0.0.1:1")
 
 
@@ -97,6 +118,53 @@ class Box:
             self.env.system.set_default_target
         )  # the end of a pairing asks the host
         monkeypatch.setattr(SystemdHost, "set_default_target", target)
+        self.launched = 0  # how often `server start` came as far as the model server
+        self.launch_fails = False
+        self.answers = True  # whether the model server it launched, or one that runs, answers
+        self.loading = SimpleNamespace(
+            start=Mock(), stop=Mock(), fatal=None, server_ready=False, get_status=Mock()
+        )
+        monkeypatch.setattr(VLLMServerManager, "check_health", lambda *a, **k: self.answers)
+        monkeypatch.setattr(Cli, "_launch_model_server", self.launch)
+        monkeypatch.setattr(Cli, "_wait_for_model_server", self.wait)
+        monkeypatch.setattr(Cli, "_after_server_ready", Mock(side_effect=SystemExit(0)))
+        monkeypatch.setattr(Cli, "_may_fall_back", lambda *a: False)
+        monkeypatch.setattr(Cli, "_refuse_during_night_run", lambda what: None)
+        monkeypatch.setattr(
+            controller, "create_model_loading_monitor", lambda *a, **k: self.loading
+        )
+        self.asked = tmp_path / "asked"
+        program = Path.home() / ".local/bin/ragon-admin"
+        program.parent.mkdir(parents=True, exist_ok=True)
+        self.then = tmp_path / "state-when-asked"
+        state = self.root / "state.json"
+        program.write_text(
+            f'#!/bin/sh\ncp "{state}" "{self.then}" 2> /dev/null\necho "$*" >> "{self.asked}"\n'
+        )
+        program.chmod(0o755)
+
+    def launch(self, *_) -> None:
+        self.launched += 1
+        if self.launch_fails:
+            raise SystemExit(1)
+
+    def wait(self, *_) -> None:
+        self.loading.server_ready = self.answers
+        self.loading.fatal = None if self.answers else "the weights do not fit"
+
+    def started_servers(self, wait_s: float = 10) -> list[str]:
+        """What `ragon-admin` was asked for in the background, once it was asked at all.
+
+        The real `server start` refuses while the record names a half, so there must be none by then.
+        """
+        end = time.monotonic() + wait_s
+        while not (self.asked.exists() and self.asked.read_text().endswith("\n")):
+            if time.monotonic() > end:
+                return []
+            time.sleep(0.02)
+        if self.then.exists():  # a wipe leaves no record
+            assert json.loads(self.then.read_text()).get("half") is None
+        return self.asked.read_text().splitlines()
 
     def set_containers(self, states: dict[str, str]) -> None:
         containers = {
@@ -112,9 +180,17 @@ class Box:
     def setup(self) -> int:
         return run(self.env, "setup", "--half", "0", "--peer", "peer-a")
 
-    def server_start(self) -> None:
-        """The step of `server start` that brings a node's services up."""
-        Cli._ensure_node_sidecars(CONFIG, "m")
+    def server_start(self) -> int:
+        """`ragon-admin server start` up to the model server's launch; its exit code."""
+        args = SimpleNamespace(
+            **dict.fromkeys(("model", "engine", "max_context", "diffusion_model")),
+            port=8000,
+            diffusion_port=8001,
+            no_diffusion=False,
+        )
+        with pytest.raises(SystemExit) as end:
+            Cli._handle_server_start(args, DreamferenceConfig(), [])
+        return int(end.value.code or 0)
 
 
 @pytest.fixture
@@ -124,6 +200,30 @@ def box(tmp_path, monkeypatch):
     monkeypatch.setattr(WindowsServiceManager, "here", staticmethod(lambda: False))
     monkeypatch.setattr(Cli, "_is_airgapped", classmethod(lambda cls: False))
     return Box(tmp_path, monkeypatch)
+
+
+class Guard:
+    """The unit of the memory-pressure guard: which container it watches, if it is on."""
+
+    def __init__(self) -> None:
+        self.watches: str | None = None
+
+    def start(self, container: str) -> bool:
+        self.watches = container
+        return True
+
+    def stop(self) -> None:
+        self.watches = None
+
+
+@pytest.fixture
+def guard(monkeypatch, tmp_path):
+    unit = Guard()
+    (pressure := tmp_path / "pressure").touch()  # as Linux has it
+    monkeypatch.setattr(psi_watchdog, "PSI_MEMORY_PATH", str(pressure))
+    monkeypatch.setattr(PsiGuardUnit, "start", unit.start)
+    monkeypatch.setattr(PsiGuardUnit, "stop", unit.stop)
+    return unit
 
 
 @pytest.fixture
@@ -254,7 +354,7 @@ def test_server_start_on_an_advisor_machine_creates_nothing(advisor, monkeypatch
     advisor.server_start()
     changed = {argv[0] for argv in advisor.docker.argv()[before:]}
     assert advisor.states() == {} and not changed & {"run", "create", "pull", "start"}
-    assert capsys.readouterr().out.count("\n") == 1
+    assert capsys.readouterr().out.count("\n") == 2  # what is off here, and the refusal
 
 
 def test_server_start_stops_even_the_forge_of_record_and_says_how_to_get_it_back(advisor, capsys):
@@ -295,12 +395,917 @@ def test_server_start_on_a_normal_node_does_what_it_did(box, monkeypatch, capsys
     for sidecar in (GoogleService, ImageSearchSidecar, SpeechSidecar):
         doubles.append(Mock(return_value=True))
         monkeypatch.setattr(sidecar, "ensure_on_node", doubles[-1])
-    box.server_start()
+    Cli._ensure_node_sidecars(CONFIG, "m")  # the step that brings a node's services up
     assert [double.call_count for double in doubles] == [1, 1, 1]
     assert set(box.states().values()) == {"running"} and box.units.on
     assert box.units.asked == []
     assert not {argv[0] for argv in box.docker.argv()} & {"stop", "start", "rm", "run"}
     assert capsys.readouterr().out == "" and not box.root.exists()
+
+
+# -- the normal model server -----------------------------------------------------------------------------
+
+
+def test_setup_stops_the_model_server_before_the_model_loads(box, monkeypatch, capsys):
+    """On whichever port it runs. The gate in front of it stays: a primary signs its clients in there."""
+    monkeypatch.setattr(NodeServiceFile, "update", told := Mock(return_value=None))
+    box.set_containers(dict.fromkeys((SERVER, OTHER_PORT, DIFFUSION, GATE), "running"))
+    seen = {}
+    monkeypatch.setattr(box.engine, "load", lambda *a: seen.update(box.states()))
+    assert box.setup() == 0
+    assert seen == {
+        **dict.fromkeys((SERVER, OTHER_PORT, DIFFUSION), "exited"),
+        GATE: "running",
+    }
+    assert any(call.kwargs.get("state") == "stopped" for call in told.call_args_list)
+    said = [line for line in capsys.readouterr().out.splitlines() if ONE_LINE in line]
+    assert len(said) == 1 and "the model server" in said[0]
+
+
+def test_a_setup_whose_model_server_does_not_stop_loads_nothing(box, monkeypatch, capsys):
+    box.set_containers({SERVER: "running"})
+    monkeypatch.setenv("FAKE_DOCKER_STOP_FAILS", SERVER)
+    monkeypatch.setattr(box.engine, "load", load := Mock())
+    assert box.setup() == 1
+    load.assert_not_called()
+    assert "`ragon-admin server stop --port 8000`" in capsys.readouterr().out
+    assert AdvisorState.read(box.root) == AdvisorState()
+    assert box.started_servers(wait_s=0.5) == []  # it never stopped
+
+
+def test_a_setup_that_cannot_see_whether_a_model_server_runs_loads_nothing(
+    box, monkeypatch, capsys
+):
+    (box.docker.root / "state.json").write_text("not json")
+    monkeypatch.setattr(box.engine, "load", load := Mock())
+    assert box.setup() == 1
+    load.assert_not_called()
+    assert "whether a model server runs" in capsys.readouterr().out
+
+
+@pytest.fixture
+def no_docker(tmp_path, monkeypatch):
+    """No `docker` on PATH, as in a session or a unit with a short one."""
+    (empty := tmp_path / "no-programs").mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+
+
+def test_a_setup_without_the_docker_client_loads_nothing(box, monkeypatch, no_docker, capsys):
+    """The client is missing, which says nothing about the servers that run (#4012)."""
+    box.set_containers({SERVER: "running"})
+    monkeypatch.setattr(box.engine, "load", load := Mock())
+    assert box.setup() == 1
+    load.assert_not_called()
+    assert "whether a model server runs" in capsys.readouterr().out
+    assert not AdvisorServeOnly.on()
+
+
+def test_a_mac_without_docker_loads_its_stage(box, monkeypatch, no_docker):
+    """No model server of a Mac is a container, so a missing Docker leaves nothing unknown."""
+    monkeypatch.setattr("sys.platform", "darwin")
+    monkeypatch.setattr(box.engine, "load", load := Mock())
+    assert box.setup() == 0
+    load.assert_called_once()
+
+
+def test_setup_stops_the_guard_of_the_model_server_after_the_server(box, monkeypatch):
+    """Its unit is enabled: left on, it would come back at every start of the machine."""
+    box.set_containers({SERVER: "running"})
+    seen = []
+    monkeypatch.setattr(PsiGuardUnit, "stop", lambda: seen.append(box.states()[SERVER]))
+    assert box.setup() == 0
+    assert seen == ["exited"]
+
+
+def test_a_model_server_that_does_not_stop_keeps_its_guard(box, monkeypatch):
+    box.set_containers({SERVER: "running"})
+    monkeypatch.setenv("FAKE_DOCKER_STOP_FAILS", SERVER)
+    monkeypatch.setattr(PsiGuardUnit, "stop", stopped := Mock())
+    assert box.setup() == 1
+    stopped.assert_not_called()
+
+
+def test_a_setup_that_fails_brings_the_model_server_back(box, monkeypatch, capsys):
+    box.set_containers({SERVER: "running"})
+    monkeypatch.setattr(box.engine, "load", Mock(side_effect=RuntimeError("the engine ended")))
+    assert box.setup() == 1
+    assert box.started_servers() == [SERVER_START]
+    assert "emergency-restart.log" in capsys.readouterr().out
+    assert AdvisorState.read(box.root).services_off == [SERVER]  # until that one answers
+    assert box.server_start() == 0
+    assert AdvisorState.read(box.root).services_off == []
+
+
+def test_a_setup_that_is_cut_off_brings_the_model_server_back(box, monkeypatch):
+    box.set_containers({SERVER: "running"})
+    monkeypatch.setattr(box.engine, "load", Mock(side_effect=KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        box.setup()
+    assert box.started_servers() == [SERVER_START]
+
+
+def test_a_failed_second_setup_leaves_the_model_server_off_for_the_half_it_puts_back(
+    box, monkeypatch
+):
+    box.set_containers({SERVER: "running"})
+    assert box.setup() == 0
+    outcomes = iter([RuntimeError("the engine ended"), None])
+    monkeypatch.setattr(box.engine, "load", Mock(side_effect=outcomes))
+    assert box.setup() == 1
+    assert box.started_servers(wait_s=0.5) == []
+    assert AdvisorState.read(box.root).services_off == [SERVER, FORGE_NAME]
+    assert run(box.env, "remove") == 0
+    assert box.started_servers() == [SERVER_START]
+
+
+def test_after_a_setup_that_was_killed_remove_brings_the_model_server_back(
+    box, monkeypatch, capsys
+):
+    """Nothing ran after the kill: the record on the disk is all there is."""
+    box.set_containers({SERVER: "running"})
+    monkeypatch.setattr(box.engine, "load", Mock(side_effect=KeyboardInterrupt))
+    monkeypatch.setattr("dreamference.advisor.service.AdvisorService._undo", lambda *a: None)
+    with pytest.raises(KeyboardInterrupt):
+        box.setup()
+    capsys.readouterr()
+    assert box.server_start() == 1 and box.launched == 0
+    assert "`ragon-admin advisor remove`" in capsys.readouterr().out.splitlines()[-1]
+    assert run(box.env, "remove") == 0
+    assert box.started_servers() == [SERVER_START]
+
+
+@pytest.mark.parametrize("wipe", [False, True])
+def test_the_end_of_the_pairing_brings_the_model_server_back_and_a_wipe_does_not(box, wipe):
+    box.set_containers({SERVER: "running"})
+    assert box.setup() == 0
+    with LinkAuthorization.interval(
+        box.root, "node-b", lambda stage: "node-b", end=True, wipe=wipe
+    ):
+        pass
+    assert box.started_servers(wait_s=0.5 if wipe else 10) == ([] if wipe else [SERVER_START])
+
+
+def test_remove_starts_no_model_server_that_did_not_run(box):
+    box.set_containers({SERVER: "exited"})
+    assert box.setup() == 0
+    assert run(box.env, "remove") == 0
+    assert box.started_servers(wait_s=0.5) == []
+
+
+def test_server_start_on_an_advisor_machine_starts_no_model_server(advisor, monkeypatch, capsys):
+    """It stops one that runs all the same, and never says that a model loads here."""
+    monkeypatch.setattr(NodeAdvertiser, "on_server_starting", loading := Mock())
+    advisor.set_containers({SERVER: "running"})
+    assert advisor.server_start() == 1
+    assert advisor.launched == 0 and advisor.states() == {SERVER: "exited"}
+    loading.assert_not_called()
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert last.startswith("❌") and "`ragon-admin advisor remove`" in last
+
+
+def test_a_server_start_that_retries_the_rest_starts_one_model_server(box, monkeypatch):
+    """The end of the setup could not start it: this command does, itself and once."""
+    box.set_containers({SERVER: "running"})
+    assert box.setup() == 0
+    program = Path.home() / ".local/bin/ragon-admin"
+    program.chmod(0o644)
+    assert run(box.env, "remove") == 0
+    assert AdvisorState.read(box.root).services_off == [SERVER]
+    program.chmod(0o755)
+    for sidecar in (GoogleService, ImageSearchSidecar, SpeechSidecar):
+        monkeypatch.setattr(sidecar, "ensure_on_node", Mock(return_value=None))
+    assert box.server_start() == 0 and box.launched == 1
+    assert box.started_servers(wait_s=0.5) == []
+    assert AdvisorState.read(box.root).services_off == []
+
+
+def test_a_model_set_from_the_primary_changes_nothing_on_an_advisor_machine(
+    advisor, monkeypatch, capsys
+):
+    monkeypatch.setattr(NodeServe, "run_admin", admin := Mock(return_value=0))
+    assert NodeServe.serve("set-model qwen3.8-27b-nvfp4-dflash2") == 1
+    admin.assert_not_called()
+    assert "`ragon-admin advisor remove`" in capsys.readouterr().err
+
+
+# -- the guard of a model server that still runs ----------------------------------------------------------
+
+
+def cut_the_first_stop(monkeypatch, name: str) -> None:
+    """Ctrl-C while `docker stop` waits: the command ends at once, the container does not."""
+    docker, cut = AdvisorServeOnly._docker, []
+
+    def command(*arguments: str) -> str:
+        if arguments == ("stop", name) and not cut:
+            cut.append(name)
+            raise KeyboardInterrupt
+        return docker(*arguments)
+
+    monkeypatch.setattr(AdvisorServeOnly, "_docker", staticmethod(command))
+
+
+@pytest.mark.parametrize("stuck", [SERVER, OTHER_PORT])
+def test_a_model_server_that_setup_could_not_stop_has_its_guard_again(
+    box, guard, monkeypatch, stuck
+):
+    """Also when another one is stopped after it, which turns the one guard of the machine off."""
+    guard.watches = stuck
+    box.set_containers(dict.fromkeys((SERVER, OTHER_PORT), "running"))
+    monkeypatch.setenv("FAKE_DOCKER_STOP_FAILS", stuck)
+    assert box.setup() == 1
+    assert box.states()[stuck] == "running" and guard.watches == stuck
+
+
+@pytest.mark.parametrize("stuck", [SERVER, OTHER_PORT])
+def test_a_model_server_that_server_start_could_not_stop_has_its_guard_again(
+    advisor, guard, monkeypatch, stuck
+):
+    guard.watches = stuck
+    advisor.set_containers(dict.fromkeys((SERVER, OTHER_PORT), "running"))
+    monkeypatch.setenv("FAKE_DOCKER_STOP_FAILS", stuck)
+    assert advisor.server_start() == 1
+    assert sorted(advisor.states().values()) == ["exited", "running"]
+    assert guard.watches == stuck
+
+
+def test_a_model_server_whose_stop_was_cut_off_has_its_guard_again(box, guard, monkeypatch):
+    guard.watches = SERVER
+    box.set_containers({SERVER: "running"})
+    monkeypatch.setenv("FAKE_DOCKER_STOP_FAILS", SERVER)
+    cut_the_first_stop(monkeypatch, SERVER)
+    with pytest.raises(KeyboardInterrupt):
+        box.setup()
+    assert box.states() == {SERVER: "running"} and guard.watches == SERVER
+
+
+def test_a_model_server_that_ends_after_its_stop_was_cut_off_comes_back(box, monkeypatch):
+    """Docker goes on with a stop whose command is gone, so `running` is not the last word."""
+    box.set_containers({SERVER: "running"})
+    cut_the_first_stop(monkeypatch, SERVER)
+    with pytest.raises(KeyboardInterrupt):
+        box.setup()
+    assert box.states() == {SERVER: "exited"}
+    assert box.started_servers() == [SERVER_START]
+
+
+def test_remove_guards_the_model_server_that_a_killed_setup_had_not_stopped_yet(box, guard):
+    """Whatever took its guard: an earlier Ragon stopped that before the server."""
+    AdvisorState(half=0, services_off=[SERVER]).write(box.root)
+    box.set_containers({SERVER: "running"})
+    assert run(box.env, "remove") == 0
+    assert guard.watches == SERVER and box.started_servers(wait_s=0.5) == []
+    assert AdvisorState.read(box.root).services_off == []
+
+
+@pytest.mark.parametrize("stuck", [SERVER, OTHER_PORT])
+def test_server_stop_leaves_a_server_that_still_runs_its_guard(box, guard, monkeypatch, stuck):
+    """The command that a refused setup names: its own server does not stop, or another one runs."""
+    guard.watches = stuck
+    box.set_containers({SERVER: "running", stuck: "running"})
+    monkeypatch.setenv("FAKE_DOCKER_STOP_FAILS", stuck)
+    VLLMServerManager(host="http://localhost:8000").stop_server(port=8000)
+    assert box.states()[stuck] == "running" and guard.watches == stuck
+
+
+@pytest.mark.parametrize("why", [KeyboardInterrupt, FileNotFoundError])
+def test_a_server_stop_that_does_not_finish_leaves_the_guard(box, guard, monkeypatch, why):
+    """Cut off, or without a docker to ask: the server may run on, so its guard stays (#4015)."""
+    box.set_containers({SERVER: "running"})
+    guard.watches = SERVER
+    docker = subprocess.run
+
+    def cut(argv, *args, **kwargs):
+        if argv[:2] == ["docker", "stop"]:
+            raise why
+        return docker(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", cut)
+    with pytest.raises(why):
+        VLLMServerManager(host="http://localhost:8000").stop_server(port=8000)
+    assert box.states()[SERVER] == "running" and guard.watches == SERVER
+
+
+def test_the_guard_stays_when_docker_does_not_say_what_runs(box, guard):
+    guard.watches = SERVER
+    (box.docker.root / "state.json").write_text("not json")
+    VLLMServerManager(host="http://localhost:8000").stop_server(port=8000)
+    assert guard.watches == SERVER
+
+
+def test_the_guard_stays_when_docker_does_not_answer_in_time(box, guard, monkeypatch):
+    guard.watches, real = SERVER, subprocess.run
+
+    def run_or_hang(argv, *args, **kwargs):
+        if argv == RUNNING_SERVERS:
+            raise subprocess.TimeoutExpired(argv, 1)
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_or_hang)
+    VLLMServerManager(host="http://localhost:8000").stop_server(port=8000)
+    assert guard.watches == SERVER
+
+
+def test_a_server_that_stopped_needs_no_guard(box, guard):
+    guard.watches = SERVER
+    box.set_containers({SERVER: "running"})
+    VLLMServerManager(host="http://localhost:8000").stop_server(port=8000)
+    assert box.states() == {SERVER: "exited"} and guard.watches is None
+
+
+def test_a_setup_guards_every_server_until_the_last_one_stopped(box, guard, monkeypatch):
+    """A kill between two stops must not leave the second one without a guard."""
+    guard.watches = OTHER_PORT
+    box.set_containers(dict.fromkeys((SERVER, OTHER_PORT), "running"))
+    docker, seen = AdvisorServeOnly._docker, []
+
+    def command(*arguments: str) -> str:
+        if arguments[0] == "stop":
+            seen.append(guard.watches)
+        return docker(*arguments)
+
+    monkeypatch.setattr(AdvisorServeOnly, "_docker", staticmethod(command))
+    assert box.setup() == 0
+    assert seen == [OTHER_PORT, OTHER_PORT] and guard.watches is None
+
+
+@pytest.mark.parametrize("runs", [SERVER, OTHER_PORT])
+def test_a_launch_that_was_cut_off_leaves_what_runs_its_guard(box, guard, runs):
+    """`docker run` may have started the container before it was cut off."""
+    guard.watches = runs
+    box.set_containers({runs: "running"})
+    VLLMServerManager(host="http://localhost:8000")._abandon_launch(8000)
+    assert guard.watches == runs
+
+
+# -- model servers that wait on record --------------------------------------------------------------------
+
+
+@pytest.fixture
+def waiting(box, monkeypatch):
+    """No advisor machine any more, whose two model servers could not be started again."""
+    box.set_containers(dict.fromkeys((SERVER, OTHER_PORT), "running"))
+    assert box.setup() == 0
+    program = Path.home() / ".local/bin/ragon-admin"
+    program.chmod(0o644)
+    assert run(box.env, "remove") == 0
+    program.chmod(0o755)
+    assert sorted(AdvisorState.read(box.root).services_off) == [SERVER, OTHER_PORT]
+    for sidecar in (GoogleService, ImageSearchSidecar, SpeechSidecar):
+        monkeypatch.setattr(sidecar, "ensure_on_node", Mock(return_value=None))
+    return box
+
+
+def test_a_server_start_keeps_the_server_of_another_port_on_record(waiting, capsys):
+    capsys.readouterr()
+    assert waiting.server_start() == 0
+    assert AdvisorState.read(waiting.root).services_off == [OTHER_PORT]
+    assert "`ragon-admin server start --port 8011`" in capsys.readouterr().out
+    assert run(waiting.env, "remove") == 0
+    assert waiting.started_servers() == ["server start --port 8011"]
+
+
+def test_a_server_start_that_launches_nothing_keeps_its_server_on_record(waiting):
+    waiting.launch_fails = True
+    assert waiting.server_start() == 1
+    assert sorted(AdvisorState.read(waiting.root).services_off) == [SERVER, OTHER_PORT]
+
+
+def test_a_server_start_in_the_background_that_launches_nothing_can_be_tried_again(box):
+    """The command ran, which says nothing about the model server that it was to launch."""
+    box.set_containers({SERVER: "running"})
+    assert box.setup() == 0
+    assert run(box.env, "remove") == 0
+    assert box.started_servers() == [SERVER_START]
+    box.asked.unlink()
+    assert run(box.env, "remove") == 0
+    assert box.started_servers() == [SERVER_START]
+
+
+def test_a_replacement_that_failed_after_the_old_container_was_gone_is_tried_again(box):
+    """`server start` removes the old container before it creates the new one (#4014)."""
+    box.set_containers({SERVER: "running"})
+    assert box.setup() == 0
+    assert run(box.env, "remove") == 0
+    assert box.started_servers() == [SERVER_START]
+    VLLMServerManager(host="http://localhost:8000")._remove_old_engine(SERVER, 8000)
+    assert SERVER not in box.states()
+    box.asked.unlink()
+    assert run(box.env, "remove") == 0
+    assert SERVER in AdvisorState.read(box.root).services_off
+    assert box.started_servers() == [SERVER_START]
+
+
+def test_a_server_that_never_answered_stays_on_record(waiting, capsys):
+    """Its launch worked and its load did not, which leaves the machine without a server."""
+    waiting.answers = False
+    assert waiting.server_start() == 1 and waiting.launched == 1
+    assert sorted(AdvisorState.read(waiting.root).services_off) == [SERVER, OTHER_PORT]
+
+
+def test_a_remove_while_the_server_loads_keeps_it_on_record(waiting):
+    waiting.set_containers({SERVER: "running", OTHER_PORT: "running"})
+    waiting.answers = False
+    assert run(waiting.env, "remove") == 0
+    assert sorted(AdvisorState.read(waiting.root).services_off) == [SERVER, OTHER_PORT]
+    assert waiting.started_servers(wait_s=0.5) == []  # it is loading: no second one
+    waiting.answers = True
+    assert run(waiting.env, "remove") == 0
+    assert AdvisorState.read(waiting.root).services_off == []
+
+
+def test_server_remove_takes_its_server_off_the_record(waiting, monkeypatch):
+    """The way to say that it is not to come back; a container that is gone does not say so."""
+    monkeypatch.setattr(Cli, "_end_node_sidecars", lambda *a, **k: None)
+    with contextlib.suppress(SystemExit):
+        Cli.run_cli(["server", "remove", "--port", "8011"])
+    assert AdvisorState.read(waiting.root).services_off == [SERVER]
+
+
+def test_the_model_server_comes_back_with_the_program_beside_the_interpreter(
+    box, tmp_path, monkeypatch
+):
+    """An install without `~/.local/bin/ragon-admin`, and a PATH that does not name it (#4016)."""
+    box.set_containers({SERVER: "running"})
+    assert box.setup() == 0
+    programs = tmp_path / "venv" / "bin"
+    programs.mkdir(parents=True)
+    (Path.home() / ".local/bin/ragon-admin").rename(programs / "ragon-admin")
+    monkeypatch.setattr(sys, "executable", str(programs / "python"))
+    monkeypatch.setenv("PATH", os.pathsep.join([str(box.docker.root / "bin"), "/usr/bin", "/bin"]))
+    assert run(box.env, "remove") == 0
+    assert box.started_servers() == [SERVER_START]
+
+
+def test_status_after_a_remove_that_was_cut_off_names_the_way_back(box, monkeypatch, capsys):
+    box.set_containers({SERVER: "running"})
+    assert box.setup() == 0
+    with monkeypatch.context() as patched:
+        patched.setattr(AdvisorServeOnly, "turn_on_again", Mock(side_effect=KeyboardInterrupt))
+        with pytest.raises(KeyboardInterrupt):
+            run(box.env, "remove")
+    capsys.readouterr()
+    assert run(box.env, "status") == 3
+    out = capsys.readouterr().out
+    assert "the model server" in out and "`ragon-admin advisor remove`" in out
+    assert run(box.env, "remove") == 0
+    assert box.started_servers() == [SERVER_START]
+
+
+# -- a server start and a setup at the same time ----------------------------------------------------------
+
+
+def test_a_server_start_that_a_setup_overtook_starts_no_model_server(box, monkeypatch):
+    """It had passed its first check for a half before the setup began (#3887)."""
+    box.set_containers({})
+    prepare = Cli._prepare_model_load
+
+    def overtaken(*args):
+        prepared = prepare(*args)
+        assert box.setup() == 0
+        return prepared
+
+    monkeypatch.setattr(Cli, "_prepare_model_load", staticmethod(overtaken))
+    assert box.server_start() == 1
+    assert box.launched == 0 and AdvisorState.read(box.root).installed
+
+
+def launch_for_real(monkeypatch, at_the_gate=lambda: None) -> None:
+    """`VLLMServerManager.start_server` with the host's checks stood in, on the stand-in docker.
+
+    Args:
+        monkeypatch: The pytest fixture.
+        at_the_gate: Runs after the old container was removed and before the new one is created.
+    """
+    real = subprocess.run
+    manager = VLLMServerManager(host="http://localhost:8000")
+    _quiet_start(monkeypatch, manager, gate_starts=True)
+
+    def docker_only(argv, *args, **kwargs):
+        if argv[0] == "docker":
+            return real(argv, *args, **kwargs)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", docker_only)
+    monkeypatch.setattr(ModelGate, "stop", lambda *a: None)
+    monkeypatch.setattr(
+        manager,
+        "build_launch_command",
+        lambda **_: ["docker", "run", "--name", SERVER, "image"],
+    )
+    monkeypatch.setattr(ModelGate, "start", lambda *a: at_the_gate() or True)
+    monkeypatch.setattr(manager.streamer, "start_streaming", lambda stream: None)
+    manager.start_server(port=8000)
+    manager.process.wait(timeout=30)
+
+
+@pytest.mark.usefixtures("airgap_off")
+def test_a_setup_waits_until_a_server_start_has_its_container_and_stops_it(box, monkeypatch):
+    """In between neither the half nor the container is there for the other one to see (#3887)."""
+    box.set_containers({SERVER: "exited"})
+    beside = []
+    monkeypatch.setattr(box.engine, "load", lambda *a: beside.append(box.states()[SERVER]))
+    setup = threading.Thread(target=box.setup)
+
+    def at_the_gate() -> None:
+        setup.start()
+        setup.join(timeout=1.5)
+
+    launch_for_real(monkeypatch, at_the_gate)
+    setup.join(timeout=60)
+    assert beside == ["exited"] and box.states()[SERVER] == "exited"
+    assert SERVER in AdvisorState.read(box.root).services_off
+
+
+@pytest.mark.usefixtures("airgap_off")
+def test_a_launch_on_a_machine_with_a_half_removes_and_creates_nothing(advisor, monkeypatch):
+    advisor.set_containers({SERVER: "exited"})
+    with pytest.raises(SystemExit):
+        launch_for_real(monkeypatch)
+    assert advisor.states() == {SERVER: "exited"}
+
+
+@pytest.fixture
+def held(box):
+    """Another command that holds the advisor's lock, until the event is set."""
+    ready, done = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with LinkAuthorization.lock(box.root):
+            ready.set()
+            done.wait(60)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert ready.wait(30)
+    yield done
+    done.set()
+    holder.join(timeout=30)
+
+
+def test_a_stop_leaves_the_guard_of_a_server_that_another_command_starts(box, held, guard):
+    """That server has its guard before its container, so docker lists none yet."""
+    guard.watches = SERVER
+    box.set_containers({OTHER_PORT: "running"})
+    VLLMServerManager(host="http://localhost:8011").stop_server(port=8011)
+    assert box.states() == {OTHER_PORT: "exited"} and guard.watches == SERVER
+
+
+@pytest.mark.usefixtures("airgap_off")
+def test_a_launch_waits_for_the_remove_that_asked_for_it(box, held, monkeypatch):
+    """`advisor remove` starts the server while it still holds the lock."""
+    box.set_containers({})
+    threading.Timer(1.5, held.set).start()
+    launch_for_real(monkeypatch)
+    assert box.states() == {SERVER: "running"}
+
+
+@pytest.mark.usefixtures("airgap_off")
+def test_a_launch_that_waits_too_long_refuses_and_creates_nothing(box, held, monkeypatch, capsys):
+    box.set_containers({SERVER: "exited"})
+    monkeypatch.setattr("dreamference.advisor.serve_only.ADMISSION_WAIT_S", 0.3)
+    began = time.monotonic()
+    with pytest.raises(SystemExit) as end:
+        launch_for_real(monkeypatch)
+    assert time.monotonic() - began < 6  # two tries of a second each, and not the holder's minute
+    assert end.value.code == 1 and "Another command" in capsys.readouterr().out
+    assert box.states() == {SERVER: "exited"}
+
+
+def launch_during_a_setup(box, then=lambda launch: None) -> bool:
+    """Whether a launch that found the lock busy was let in, when the lock's holder set a half up.
+
+    Args:
+        box: The machine.
+        then: Gets the launch's thread after the setup, before the lock is free.
+    """
+    let_in = []
+
+    def launches() -> None:
+        with contextlib.suppress(SystemExit), AdvisorServeOnly.admission():
+            let_in.append(True)
+
+    launch = threading.Thread(target=launches)
+    with LinkAuthorization.lock(box.root):
+        launch.start()
+        launch.join(0.5)
+        assert launch.is_alive() and box.setup() == 0
+        then(launch)
+    launch.join(30)
+    assert not launch.is_alive()
+    return bool(let_in)
+
+
+def test_a_launch_that_gets_the_lock_after_a_setup_refuses(box, monkeypatch):
+    monkeypatch.setattr("dreamference.advisor.serve_only.ADMISSION_TRY_S", 30)  # one try
+    assert not launch_during_a_setup(box)
+
+
+def test_a_launch_refuses_while_the_half_still_loads(box):
+    """The load takes minutes and keeps the lock."""
+
+    def refuses(launch) -> None:
+        launch.join(10)
+        assert not launch.is_alive()
+
+    assert not launch_during_a_setup(box, refuses)
+
+
+def test_a_server_goes_off_the_record_when_its_load_ends(waiting, monkeypatch):
+    """Before that it does not answer, and to ask it then would keep it on record for good."""
+    waiting.answers = False
+
+    def loads(*_) -> None:
+        waiting.answers = waiting.loading.server_ready = True
+
+    monkeypatch.setattr(Cli, "_wait_for_model_server", loads)
+    waiting.server_start()
+    assert SERVER not in AdvisorState.read(waiting.root).services_off
+
+
+def test_a_server_that_a_setup_stopped_while_it_loaded_stays_on_record(box, monkeypatch):
+    """Its start saw it answer just before the setup stopped it."""
+    box.set_containers({})
+
+    def answers_and_is_stopped(*_) -> None:
+        box.set_containers({SERVER: "running"})
+        assert box.setup() == 0
+        box.loading.server_ready = True
+
+    monkeypatch.setattr(Cli, "_wait_for_model_server", answers_and_is_stopped)
+    box.server_start()
+    assert SERVER in AdvisorState.read(box.root).services_off
+
+
+def test_an_answer_that_a_setup_overtook_takes_no_server_off_the_record(box):
+    """The setup held the lock while the `server start` waited to say that the server answers."""
+    AdvisorState(services_off=[SERVER]).write(box.root)
+    box.set_containers({SERVER: "running"})
+    says = threading.Thread(target=AdvisorServeOnly().server_answers, args=(8000,))
+    with LinkAuthorization.lock(box.root):
+        says.start()
+        says.join(0.5)  # it waits for the lock
+        assert says.is_alive() and box.setup() == 0
+    says.join(30)
+    assert not says.is_alive()
+    assert AdvisorState.read(box.root).services_off[0] == SERVER
+
+
+def test_a_server_that_answers_no_more_stays_on_record(box):
+    """A setup stopped it after its answer, failed and began to start it again."""
+    AdvisorState(services_off=[SERVER]).write(box.root)
+    box.answers = False
+    AdvisorServeOnly().server_answers(8000)
+    assert AdvisorState.read(box.root).services_off == [SERVER]
+    box.answers = True
+    AdvisorServeOnly().server_answers(8000)
+    assert AdvisorState.read(box.root).services_off == []
+
+
+def test_a_server_that_a_setup_stopped_hands_over_to_no_other_engine(box, monkeypatch):
+    """The hand-over would take the gate down, where a primary signs its clients in."""
+    box.set_containers({GATE: "running"})
+
+    def stopped(*_) -> None:
+        assert box.setup() == 0
+
+    monkeypatch.setattr(Cli, "_wait_for_model_server", stopped)
+    monkeypatch.setattr(Cli, "_may_fall_back", lambda *a: True)
+    monkeypatch.setattr(VLLMServerManager, "stop_server", stop := Mock())
+    monkeypatch.setattr(Cli, "run_cli", again := Mock())
+    assert box.server_start() == 1
+    stop.assert_not_called()
+    again.assert_not_called()
+
+
+# -- what cannot be told ----------------------------------------------------------------------------------
+
+
+def test_a_record_that_cannot_be_read_admits_no_model_server(advisor, capsys):
+    """It may name a half. Nothing is stopped or written, so that `advisor remove` finds all of it."""
+    record = advisor.root / "state.json"
+    record.write_text("{")
+    advisor.set_containers({SEARCH: "running"})
+    assert advisor.server_start() == 1 and advisor.launched == 0
+    assert "`ragon-admin advisor remove`" in capsys.readouterr().out
+    assert record.read_text() == "{" and advisor.states() == {SEARCH: "running"}
+    assert advisor.env.system.default_target() == "multi-user.target"
+    assert run(advisor.env, "text-only", "off") == 1 and record.read_text() == "{"
+    assert run(advisor.env, "status") == 3
+    assert "`ragon-admin advisor remove`" in capsys.readouterr().out
+    assert run(advisor.env, "remove") == 0
+    out = capsys.readouterr().out  # what the record named is lost, so the person is told
+    assert "`ragon-admin server start`" in out and "set-default graphical.target" in out
+    assert advisor.server_start() == 0
+
+
+def test_a_setup_over_a_record_that_cannot_be_read_says_what_is_lost(advisor, capsys):
+    (advisor.root / "state.json").write_text("{")
+    assert advisor.setup() == 0 and AdvisorServeOnly.on()
+    out = capsys.readouterr().out
+    assert "`ragon-admin server start`" in out and "set-default graphical.target" in out
+
+
+def test_a_failed_setup_over_a_record_that_cannot_be_read_starts_again_what_it_stopped(
+    box, monkeypatch, capsys
+):
+    box.root.mkdir(parents=True, exist_ok=True)
+    (box.root / "state.json").write_text("{")
+    box.set_containers({SEARCH: "running"})
+    monkeypatch.setattr(box.engine, "load", Mock(side_effect=RuntimeError("the engine ended")))
+    assert box.setup() == 1
+    assert box.states() == {SEARCH: "running"}
+    capsys.readouterr()
+    run(box.env, "status")
+    assert "cannot be read" not in capsys.readouterr().out and not AdvisorServeOnly.on()
+
+
+@pytest.mark.parametrize("overtaken", [False, True])
+def test_a_diffusion_service_does_not_start_beside_a_half(box, monkeypatch, overtaken):
+    """Also when the setup ran while the image was looked for."""
+    box.set_containers({} if overtaken else {DIFFUSION: "exited"})
+    manager = DiffusionServerManager(host="http://localhost:8001")
+    monkeypatch.setattr(manager, "resolve_docker_image", lambda *_: "image")
+    monkeypatch.setattr(manager, "require_everything_here", lambda *_: None)
+    monkeypatch.setattr(manager, "image_is_here", lambda _: not overtaken or box.setup() == 0)
+    command = ["docker", "run", "--name", DIFFUSION, "image"]
+    monkeypatch.setattr(manager, "build_launch_command", lambda *_, **__: command)
+    if not overtaken:
+        assert box.setup() == 0
+    before = box.states()
+    with pytest.raises(SystemExit):
+        manager.start_server("model", "main", port=8001)
+    assert AdvisorState.read(box.root).installed and box.states() == before
+
+
+def test_a_failed_second_setup_loads_no_half_beside_a_model_server(box, monkeypatch, capsys):
+    assert box.setup() == 0
+    box.set_containers({SERVER: "running"})
+    monkeypatch.setenv("FAKE_DOCKER_STOP_FAILS", SERVER)
+    monkeypatch.setattr(box.engine, "load", load := Mock())
+    assert box.setup() == 1
+    load.assert_not_called()
+    assert AdvisorServeOnly.on()
+    out = capsys.readouterr().out
+    assert "Not everything could be put back" in out and "as they were before" not in out
+
+
+# -- a setup that is cut off ------------------------------------------------------------------------------
+
+
+@pytest.fixture(params=["SIGTERM", "SIGHUP"])
+def cut(request):
+    """A signal that ends a program, with a handler of the caller's in place."""
+    number = getattr(signal, request.param)
+    kept = Mock()
+    before = signal.signal(number, kept)
+    yield SimpleNamespace(number=number, kept=kept, send=lambda *_: os.kill(os.getpid(), number))
+    signal.signal(number, before)
+
+
+def test_a_setup_that_a_signal_cuts_off_is_undone(box, monkeypatch, cut):
+    """A dropped session sends SIGHUP, `kill` and a shutdown SIGTERM."""
+    box.set_containers({SERVER: "running"})
+    ignored = box.asked.with_name("ignored")
+    program = Path.home() / ".local/bin/ragon-admin"
+    program.write_text(
+        f'#!/bin/sh\ngrep SigIgn /proc/$$/status > "{ignored}"\necho "$*" >> "{box.asked}"\n'
+    )
+    monkeypatch.setattr(box.engine, "load", cut.send)
+    monkeypatch.setattr(box.engine, "unload", unload := Mock())
+    with pytest.raises(SystemExit) as end:
+        box.setup()
+    assert end.value.code == 128 + cut.number
+    assert unload.call_count == 2  # before the model loads, and to undo it
+    assert box.started_servers() == [SERVER_START]
+    assert box.env.system.default_target() == "graphical.target"
+    assert not AdvisorServeOnly.on()
+    cut.kept.assert_not_called()
+    assert signal.getsignal(cut.number) is cut.kept
+    mask = int(ignored.read_text().split()[1], 16)
+    assert not mask & 1 << cut.number - 1  # the model server can still be ended
+
+
+def test_a_signal_does_not_cut_the_undo_off(box, monkeypatch, cut):
+    box.set_containers({SERVER: "running"})
+    monkeypatch.setattr(box.engine, "load", Mock(side_effect=RuntimeError("the engine ended")))
+    monkeypatch.setattr(box.engine, "unload", Mock(side_effect=[None, None]))
+    restore = box.env.system.set_default_target
+
+    def restoring(target: str) -> None:
+        if target != "multi-user.target":
+            cut.send()
+        restore(target)
+
+    monkeypatch.setattr(box.env.system, "set_default_target", restoring)
+    assert box.setup() == 1
+    cut.kept.assert_not_called()
+    assert box.started_servers() == [SERVER_START]
+    assert signal.getsignal(cut.number) is cut.kept
+
+
+def test_a_setup_puts_the_signal_handlers_back(box, cut):
+    assert box.setup() == 0
+    assert signal.getsignal(cut.number) is cut.kept
+
+
+def test_a_setup_under_nohup_goes_on(box, monkeypatch):
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        monkeypatch.setattr(box.engine, "load", lambda *_: os.kill(os.getpid(), signal.SIGHUP))
+        assert box.setup() == 0
+        assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, before)
+
+
+class GoneTerminal(io.StringIO):
+    """The output of a session that was dropped."""
+
+    def write(self, text: str) -> int:
+        raise BrokenPipeError(32, "Broken pipe")
+
+
+def test_a_setup_whose_session_is_gone_is_undone_without_its_output(box, monkeypatch):
+    box.set_containers({SERVER: "running", SEARCH: "running"})
+
+    def dropped(*_) -> None:
+        monkeypatch.setattr(sys, "stdout", GoneTerminal())
+        monkeypatch.setattr(sys, "stderr", GoneTerminal())
+        raise RuntimeError("the engine ended")
+
+    monkeypatch.setattr(box.engine, "load", dropped)
+    assert box.setup() == 1
+    assert box.started_servers() == [SERVER_START]
+    assert box.states()[SEARCH] == "running" and box.units.on
+    assert not AdvisorServeOnly.on()
+
+
+def test_an_undo_that_is_cut_off_has_the_model_server_on_record(box, monkeypatch):
+    """A second Ctrl-C, or a kill, after the files were put back and before the server was started."""
+    box.set_containers({SERVER: "running"})
+    monkeypatch.setattr(box.engine, "load", Mock(side_effect=KeyboardInterrupt))
+    switch = Mock(side_effect=[None, KeyboardInterrupt])
+    monkeypatch.setattr(box.env.system, "set_default_target", switch)
+    monkeypatch.setattr(
+        box.env.system,
+        "default_target",
+        lambda: "multi-user.target" if switch.called else "graphical.target",
+    )
+    with pytest.raises(KeyboardInterrupt):
+        box.setup()
+    assert switch.call_count == 2
+    assert SERVER in AdvisorState.read(box.root).services_off
+    assert run(box.env, "remove") == 0
+    assert box.started_servers() == [SERVER_START]
+
+
+def test_an_engine_that_does_not_stop_keeps_the_record_and_starts_no_server(
+    box, monkeypatch, capsys
+):
+    """It still holds the memory that the model server needs."""
+    box.set_containers({SERVER: "running", SEARCH: "running"})
+    stuck = RuntimeError("the engine (process 7) does not stop; it still holds memory")
+    monkeypatch.setattr(box.engine, "load", Mock(side_effect=RuntimeError("no answer")))
+    monkeypatch.setattr(box.engine, "unload", Mock(side_effect=[None, stuck, None]))
+    assert box.setup() == 1
+    out = capsys.readouterr().out
+    assert "does not stop" in out and "ragon-admin advisor remove" in out
+    assert "as they were before" not in out
+    state = AdvisorState.read(box.root)
+    assert (state.half, state.installed) == (0, False)
+    assert {SERVER, SEARCH, FORGE_NAME} <= set(state.services_off)
+    assert box.states() == {SERVER: "exited", SEARCH: "exited"}
+    assert box.server_start() == 1 and box.launched == 0
+    assert box.started_servers(wait_s=0.5) == []
+    assert run(box.env, "remove") == 0  # it ended meanwhile
+    assert box.started_servers() == [SERVER_START]
+    assert box.states()[SEARCH] == "running"
+    assert box.env.system.default_target() == "graphical.target"
+
+
+@pytest.fixture
+def killed(box, monkeypatch, capsys):
+    """A box whose setup was killed while the model loaded: only the record is left."""
+    box.set_containers({SERVER: "running"})
+    with monkeypatch.context() as patched:
+        patched.setattr(box.engine, "load", Mock(side_effect=KeyboardInterrupt))
+        patched.setattr("dreamference.advisor.service.AdvisorService._undo", lambda *a: None)
+        with pytest.raises(KeyboardInterrupt):
+            box.setup()
+    capsys.readouterr()
+    return box
+
+
+def test_status_after_a_setup_that_was_killed_names_the_way_back(killed, capsys):
+    assert run(killed.env, "status") == 3
+    assert "`ragon-admin advisor remove`" in capsys.readouterr().out
+
+
+def test_a_failed_setup_after_one_that_was_killed_brings_the_model_server_back(killed, monkeypatch):
+    monkeypatch.setattr(killed.engine, "load", Mock(side_effect=RuntimeError("the engine ended")))
+    assert killed.setup() == 1
+    assert killed.started_servers() == [SERVER_START]
+    assert not AdvisorServeOnly.on()
 
 
 # -- going back -----------------------------------------------------------------------------------------
@@ -413,6 +1418,16 @@ def test_no_command_starts_a_service_on_an_advisor_machine(
     assert ONE_LINE in getattr(sidecar, "problem", "") + "".join(capsys.readouterr())
 
 
+def test_no_service_starts_beside_a_record_that_cannot_be_read(advisor, monkeypatch):
+    """It may name a half."""
+    monkeypatch.setattr(SpeechSidecar, "start", REAL_SPEECH_START)
+    (advisor.root / "state.json").write_text("{")
+    before = len(advisor.docker.argv())
+    assert SpeechSidecar.start() is False
+    assert advisor.docker.argv()[before:] == []
+    assert ONE_LINE in SpeechSidecar.problem
+
+
 def test_node_enable_starts_no_forge_and_remove_does(advisor, monkeypatch, capsys):
     monkeypatch.setattr(ForgeService, "setup", REAL_FORGE_SETUP)
     monkeypatch.setattr(ForgeContainer, "ensure_image", classmethod(lambda cls: pytest.fail()))
@@ -500,8 +1515,6 @@ def test_a_move_sends_its_second_set_past_a_node_that_refuses_it(monkeypatch):
 
 def status_rows(monkeypatch) -> dict[str, str]:
     """The model server and agents panel of `ragon-admin status`, as text."""
-    from dreamference.config import DreamferenceConfig
-
     monkeypatch.setattr(Cli, "_running_engine_status", classmethod(lambda cls, *a: ""))
     table = Cli._agent_status_table(
         DreamferenceConfig(), {"healthy": False, "loading_status": "", "models": []}
@@ -522,10 +1535,10 @@ def test_status_shows_the_role_and_what_is_off(advisor, monkeypatch, capsys):
 
 
 def test_status_names_a_service_that_runs_all_the_same(advisor, monkeypatch):
-    advisor.set_containers({SEARCH: "running"})
+    advisor.set_containers({SEARCH: "running", SERVER: "running"})
     rows = status_rows(monkeypatch)
     assert rows["Off Here"].startswith("image search, speech-to-text, mail, the code forge (")
-    assert rows["Still Running"].startswith("search")
+    assert rows["Still Running"].startswith("the model server, search")
 
 
 def test_status_of_a_normal_node_has_no_new_row(box, monkeypatch):
@@ -562,3 +1575,188 @@ def test_status_says_that_too_few_other_nodes_hold_a_copy(box, monkeypatch):
 def test_a_record_of_the_wrong_type_is_a_damaged_file(tmp_path, value):
     (tmp_path / "state.json").write_text(json.dumps({"half": 0, "services_off": value}))
     assert AdvisorState.read(tmp_path) == AdvisorState()
+
+
+# -- what a review of the states found --------------------------------------------------------------------
+
+
+def test_an_installed_record_without_its_half_admits_no_model_server(box):
+    """The record says that something is set up and not what, so it counts as one that is damaged."""
+    box.set_containers({})
+    assert box.setup() == 0
+    path = box.root / "state.json"
+    record = json.loads(path.read_text())
+    del record["half"]
+    path.write_text(json.dumps(record))
+    with pytest.raises(SystemExit), AdvisorServeOnly.admission():
+        pytest.fail("a model server was let in")
+    assert run(box.env, "remove") == 0
+    with AdvisorServeOnly.admission():
+        pass
+
+
+def test_a_record_of_an_older_version_is_read(box):
+    """It has no list of the services that are still stopping."""
+    AdvisorState(services_off=[SERVER]).write(box.root)
+    path = box.root / "state.json"
+    record = json.loads(path.read_text())
+    del record["stopping"]
+    path.write_text(json.dumps(record))
+    assert AdvisorState.read(box.root).services_off == [SERVER]
+    assert not AdvisorState.damaged(box.root)
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("cut_at", ["gate", "guard"])
+def test_a_launch_that_is_cut_off_gives_the_guard_back_to_the_server_that_runs(
+    box, guard, monkeypatch, cut_at
+):
+    """One guard for all servers: it watched the replaced engine, or already the one to come.
+
+    The gate goes with what stands beside it: alone it would answer every request 502.
+    """
+    ended = []
+    monkeypatch.setattr(ModelGate, "stop_web", classmethod(lambda cls: ended.append("web")))
+    box.set_containers({OTHER_PORT: "running", SERVER: "exited"})
+    guard.watches = SERVER
+    monkeypatch.setattr(psi_watchdog.MemoryPressureWatchdog, "start", lambda self: True)
+
+    interrupts = [KeyboardInterrupt]
+
+    def cut(*_) -> None:
+        if interrupts:  # one Ctrl-C, and the cleanup after it runs to its end
+            raise interrupts.pop()
+
+    if cut_at == "guard":
+        monkeypatch.setattr(psi_watchdog.MemoryPressureWatchdog, "stop", cut)
+    with pytest.raises(KeyboardInterrupt):
+        launch_for_real(monkeypatch, cut if cut_at == "gate" else lambda: None)
+    assert box.states() == {OTHER_PORT: "running"} and guard.watches == OTHER_PORT
+    assert ended == ["web"]
+
+
+def test_a_late_refusal_leaves_the_server_that_a_removal_brought_back(box, monkeypatch):
+    """The start had seen the half; the removal ended before the start stopped anything."""
+    box.set_containers({SERVER: "running"})
+    assert box.setup() == 0
+    turn_off = AdvisorServeOnly.turn_off
+
+    def after_a_removal(self, *args):
+        monkeypatch.setattr(AdvisorServeOnly, "turn_off", turn_off)
+        assert run(box.env, "remove") == 0
+        assert box.started_servers() == [SERVER_START]
+        box.set_containers({SERVER: "running"})
+        AdvisorServeOnly().server_answers(8000)
+        return turn_off(self, *args)
+
+    monkeypatch.setattr(AdvisorServeOnly, "turn_off", after_a_removal)
+    AdvisorServeOnly().refuse_a_server()  # there is no half any more, so nothing to refuse
+    assert box.states()[SERVER] == "running"
+
+
+def test_a_late_refusal_leaves_the_forge_that_a_removal_brought_back(advisor):
+    assert run(advisor.env, "remove") == 0 and advisor.units.on
+    AdvisorServeOnly().note_forge()
+    assert advisor.units.on and AdvisorState.read(advisor.root).services_off == []
+
+
+@pytest.fixture
+def slow_stop(box, monkeypatch):
+    """Docker accepts each stop of a container and does not end it in time, until `end` is set."""
+    docker, slow = AdvisorServeOnly._docker, SimpleNamespace(end=False)
+
+    def command(*arguments: str) -> str:
+        if arguments[0] == "stop" and not slow.end:
+            raise subprocess.TimeoutExpired(("docker", *arguments), 60)
+        return docker(*arguments)
+
+    monkeypatch.setattr(AdvisorServeOnly, "_docker", staticmethod(command))
+    return slow
+
+
+def test_a_stop_that_docker_did_not_answer_is_not_over(box, monkeypatch):
+    """A refused stop is over. Without an answer it may go on, so the server is stopped for certain."""
+    box.set_containers({SERVER: "running"})
+    AdvisorState(services_off=[SERVER], stopping=[SERVER]).write(box.root)
+
+    def unreachable(*arguments: str) -> str:
+        raise OSError("Cannot connect to the Docker daemon")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AdvisorServeOnly, "_docker", staticmethod(unreachable))
+        AdvisorServeOnly().turn_on_again()
+    record = AdvisorState.read(box.root)
+    assert record.services_off == record.stopping == [SERVER]
+    monkeypatch.setenv("FAKE_DOCKER_STOP_FAILS", SERVER)
+    AdvisorServeOnly().turn_on_again()  # refused: it runs on and answers
+    record = AdvisorState.read(box.root)
+    assert record.services_off == record.stopping == []
+
+
+@pytest.mark.parametrize("name", [SERVER, SEARCH])
+def test_a_service_whose_stop_did_not_end_in_time_stays_on_record(box, slow_stop, name):
+    """It still answers when the setup is undone, and ends a moment later."""
+    box.set_containers({SERVER: "running", SEARCH: "running"})
+    assert box.setup() == 1
+    assert box.states()[name] == "running"
+    record = AdvisorState.read(box.root)
+    assert name in record.services_off and name in record.stopping
+
+
+def test_a_server_whose_stop_ends_later_is_started_by_the_next_remove(box, slow_stop):
+    box.set_containers({SERVER: "running"})
+    assert box.setup() == 1 and box.started_servers(0.5) == []
+    slow_stop.end = True
+    assert run(box.env, "remove") == 0
+    assert box.states()[SERVER] == "exited" and box.started_servers() == [SERVER_START]
+    assert AdvisorState.read(box.root).stopping == []
+    AdvisorServeOnly().server_answers(8000)
+    assert AdvisorState.read(box.root).services_off == []
+
+
+def test_a_server_that_docker_does_not_remove_stays_on_record(waiting, monkeypatch, capsys):
+    monkeypatch.setattr(Cli, "_end_node_sidecars", lambda *a, **k: None)
+    monkeypatch.setenv("FAKE_DOCKER_RM_FAILS", "daemon refuses removal")
+    with pytest.raises(SystemExit) as end:
+        Cli.run_cli(["server", "remove", "--port", "8011"])
+    assert "daemon refuses removal" in str(end.value.code)
+    assert "removed." not in capsys.readouterr().out
+    assert OTHER_PORT in waiting.states()
+    assert OTHER_PORT in AdvisorState.read(waiting.root).services_off
+
+
+def test_a_server_remove_guards_the_server_of_another_port(box, guard):
+    guard.watches = SERVER
+    box.set_containers({SERVER: "running", OTHER_PORT: "running"})
+    VLLMServerManager(host="http://localhost:8000").remove_server(port=8000)
+    assert box.states() == {OTHER_PORT: "running"} and guard.watches == OTHER_PORT
+
+
+@pytest.mark.parametrize("command", ["stop", "remove"])
+def test_the_gate_of_an_advisor_machine_outlives_its_model_server(advisor, command):
+    """The advisor is reached through it."""
+    advisor.set_containers({GATE: "running", SERVER: "exited"})
+    manager = VLLMServerManager(host="http://localhost:8000")
+    getattr(manager, f"{command}_server")(port=8000)
+    assert advisor.states()[GATE] == "running"
+    assert run(advisor.env, "remove") == 0
+    getattr(manager, f"{command}_server")(port=8000)
+    assert advisor.states().get(GATE) != "running"
+
+
+def test_the_gate_stays_while_a_setup_runs(box, held):
+    box.set_containers({GATE: "running", SERVER: "exited"})
+    VLLMServerManager(host="http://localhost:8000").stop_server(port=8000)
+    assert box.states()[GATE] == "running"
+
+
+def test_a_load_that_fails_after_a_setup_took_over_leaves_the_gate(box, monkeypatch):
+    box.set_containers({GATE: "running", SERVER: "running"})
+
+    def setup_before_fatal(*_) -> None:
+        assert box.setup() == 0
+        box.loading.fatal = "model load failed"
+
+    monkeypatch.setattr(Cli, "_wait_for_model_server", setup_before_fatal)
+    assert box.server_start() == 1
+    assert AdvisorState.read(box.root).installed and box.states()[GATE] == "running"

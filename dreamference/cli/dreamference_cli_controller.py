@@ -826,6 +826,8 @@ class DreamferenceCLIController:
             reason (str): Why the engine did not start; its first line is shown.
             raw_argv (list[str]): The command line `server start` was given.
         """
+        # A setup that stopped the engine is no failure of that engine, so nothing takes its place.
+        cls._refuse_on_an_advisor_machine()
         vllm_mgr.stop_server(port=args.port)
         vllm_mgr.remove_server(port=args.port)
         first_line = (reason.strip().splitlines() or ["no reason given"])[0][:200]
@@ -5179,8 +5181,6 @@ class DreamferenceCLIController:
     def _ensure_node_sidecars(cls, config: DreamferenceConfig, model: str) -> None:
         """Start the sidecars a node runs by default; a failure warns and never blocks the model.
 
-        An advisor machine runs none of them: what runs there is stopped.
-
         An air-gapped node gets none that goes online. What needs no download still starts.
 
         Args:
@@ -5192,10 +5192,8 @@ class DreamferenceCLIController:
         from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.node.node_identity import NodeIdentity
 
-        if AdvisorServeOnly.on():
-            AdvisorServeOnly().turn_off()
-            return
-        AdvisorServeOnly().turn_on_again()  # what the end of an advisor setup could not start
+        # What the end of an advisor setup could not start; this command starts the model server itself.
+        AdvisorServeOnly().turn_on_again(server=False)
         airgapped = bool(NodeIdentity.read()) and cls._is_airgapped()
         if airgapped:
             print(
@@ -5265,11 +5263,9 @@ class DreamferenceCLIController:
         # pre-flight reads current free memory, so a sidecar already resident is
         # accounted for — the reverse order lets a marginal KV check pass and then lose
         # the sidecar's memory mid-load. Its failure never blocks the main model.
-        from dreamference.advisor.serve_only import AdvisorServeOnly
-
         diffusion_mgr = None
-        if not ModelMatrixRegistry.diffusion_enabled() or AdvisorServeOnly.on():
-            # Switched off, or an advisor machine: a sidecar an older Ragon left running (it restarts at boot)
+        if not ModelMatrixRegistry.diffusion_enabled():
+            # Switched off: a sidecar an older Ragon left running (it restarts at boot)
             # goes before the pre-flight reads free memory, and nothing is said.
             DiffusionServerManager.remove_leftover(args.diffusion_port)
         elif not args.no_diffusion:
@@ -5540,6 +5536,17 @@ class DreamferenceCLIController:
             NodeAdvertiser.on_server_stopped()
             raise
 
+    @staticmethod
+    def _refuse_on_an_advisor_machine() -> None:
+        """Ends a start on a machine that holds a half of the advisor model.
+
+        Raises:
+            SystemExit: This machine holds a half, or nobody can tell.
+        """
+        from dreamference.advisor.serve_only import AdvisorServeOnly
+
+        AdvisorServeOnly().refuse_a_server()
+
     @classmethod
     def _refuse_scheduler_steps(cls, args: argparse.Namespace, config: DreamferenceConfig) -> None:
         """Refuse `--num-scheduler-steps`, and say the old config key is ignored.
@@ -5579,6 +5586,7 @@ class DreamferenceCLIController:
         VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
         cls._refuse_scheduler_steps(args, config)
         cls._refuse_during_night_run("server start")
+        cls._refuse_on_an_advisor_machine()
         cls.display_header()
         # An explicit --model wins; otherwise the configured main model serves, so
         # `main-model set` and `server start` can never disagree again.
@@ -5595,6 +5603,7 @@ class DreamferenceCLIController:
         )
         fallback_reason = None
         vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
+        from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.node import NodeAdvertiser
 
         diffusion_mgr, monitor = cls._prepare_model_load(vllm_mgr, args, config, engine)
@@ -5602,10 +5611,13 @@ class DreamferenceCLIController:
             print(
                 f"📊 Model Loading Monitor: Tracking initialization progress for '{args.model}'...\n"
             )
+            # Again: a setup may have begun since, and stops nothing that this start brings up later.
+            cls._refuse_on_an_advisor_machine()
             cls._launch_model_server(vllm_mgr, args, config, engine)
             cls._wait_for_model_server(monitor, vllm_mgr)
 
             if monitor.server_ready:
+                AdvisorServeOnly().server_answers(args.port)
                 cls._after_server_ready(vllm_mgr, monitor, args, engine, diffusion_mgr)
             elif monitor.fatal:
                 # The log showed a load that cannot succeed: stop it rather than wait.
@@ -6306,7 +6318,10 @@ class DreamferenceCLIController:
                 cls.display_header()
                 vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
                 vllm_mgr.remove_server(port=args.port)
+                from dreamference.advisor.serve_only import AdvisorServeOnly
                 from dreamference.node import NodeAdvertiser
+
+                AdvisorServeOnly().forget_server(args.port)
 
                 NodeAdvertiser.on_server_stopped()
                 cls._end_node_sidecars(remove=True)

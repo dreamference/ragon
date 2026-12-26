@@ -10,6 +10,7 @@ from dreamference.hardware.hardware_manager import HardwareManager
 from dreamference.hardware.hardware_telemetry import HardwareTelemetry
 from dreamference.vllm_server import VLLMServerManager, vllm_server_manager
 from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 from dreamference.vllm_server.vllm_server_manager import HOST_MEMORY_RESERVE_GB
 
 TOTAL_GB = 121.6
@@ -240,12 +241,17 @@ def test_a_gate_that_cannot_be_reached_does_not_hide_the_launchs_own_error(monke
     mgr._abandon_launch(18001)
 
 
-def test_a_stop_disarms_the_watchdog_before_the_container_goes(monkeypatch):
+@pytest.mark.parametrize("runs", [[], ["dreamference-vllm-18001"], None])
+def test_a_stop_disarms_the_watchdog_once_the_container_is_gone(monkeypatch, runs):
+    """Not while it still runs, nor when docker does not say so (None)."""
     events = []
     mgr = VLLMServerManager()
     mgr.watchdog = FakeWatchdog(events)
     monkeypatch.setattr(
         vllm_server_manager.subprocess, "run", lambda argv, **k: events.append(argv)
+    )
+    monkeypatch.setattr(
+        PsiGuardUnit, "guard_what_runs", lambda: events.append("guard what runs") or runs
     )
     monkeypatch.setattr(
         ModelGate, "stop", classmethod(lambda cls, port: events.append(("gate", port)))
@@ -254,11 +260,12 @@ def test_a_stop_disarms_the_watchdog_before_the_container_goes(monkeypatch):
     mgr.stop_server(18001)
 
     assert events == [
-        "watchdog stopped",
         ["docker", "stop", "dreamference-vllm-18001"],
+        "guard what runs",
+        *(["watchdog stopped"] if runs == [] else []),
         ("gate", 18001),
     ]
-    assert mgr.watchdog is None
+    assert (mgr.watchdog is None) is (runs == [])
 
 
 # -- what the memory gate is told the weights weigh --------------------------------------------------

@@ -2728,133 +2728,199 @@ class VLLMServerManager:
                 "take it, or the writer's folder cannot be made): its requests leave no span."
             )
 
-        # Step 3: Cleanup potential container name conflicts prior to launch
-        if cmd and cmd[0] == DOCKER_BINARY:
-            container_name = f"dreamference-vllm-{port}"
-            self._remove_old_engine(container_name, port)
-            # The model gate takes the public port once the old engine has let go of it; the engine
-            # then listens behind it on loopback. A gate that cannot start must not leave the model
-            # unreachable, so the engine then serves the port itself, as before the gate. Not with
-            # `auth_enforce` on: only the gate checks credentials.
-            from dreamference.vllm_server.model_gate import ModelGate
+        # From here to `docker run` this command and an advisor setup keep each other out: the setup
+        # sees the container and stops it, or this start sees the setup's half and refuses.
+        from dreamference.advisor.serve_only import AdvisorServeOnly
 
-            if gate:
-                from dreamference.hardware import resolve_model_hf_repo
+        with AdvisorServeOnly.admission():
+            return self._launch(cmd, launch, overrides.get("revision"), gate, background)
 
-                ModelGate.write_served(resolve_model_hf_repo(model), overrides.get("revision"))
-            if gate and ModelGate.start(port, docker_image):
-                _say(
-                    f"🚦 Model gate on port {port}; the engine listens behind it on "
-                    f"127.0.0.1:{ModelGate.engine_port(port)}."
-                )
+    def _launch(
+        self,
+        cmd: list[str],
+        launch: dict[str, Any],
+        revision: str | None,
+        gate: bool,
+        background: bool,
+    ) -> subprocess.Popen[str] | None:
+        """Replaces the old engine of the port with a new one; what `start_server` ends with.
+
+        Args:
+            cmd: The engine's command.
+            launch: What the command was built from.
+            revision: The model's pinned revision.
+            gate: Whether the model gate takes the public port.
+            background: Whether to return once the container exists. Without it no advisor setup
+                begins until the engine ends.
+
+        Returns:
+            subprocess.Popen[str] | None: The log stream in background mode.
+        """
+        port = launch["port"]
+        container_name = f"dreamference-vllm-{port}"
+        in_docker = bool(cmd) and cmd[0] == DOCKER_BINARY
+        env = self._engine_env(launch["hf_token"])
+        self.watchdog = None
+        self.psi_guard_running = False
+        replaced = not in_docker
+        try:
+            if in_docker:
+                self._remove_old_engine(container_name, port)
+                replaced = True
+                cmd = self._take_public_port(cmd, launch, revision, gate)
+            _say(f"🚀 Starting GB10 vLLM Server: {' '.join(cmd)}")
+            if in_docker:
+                self._guard_load(container_name)
+                if background:
+                    cmd.insert(2, "-d")
+            if in_docker or not background:
+                subprocess.run(cmd, check=True, env=env)
+        except BaseException:
+            # There is one guard for all servers. Cut off anywhere in here, it can watch the engine
+            # that is gone or the one that never came, while the server of another port runs.
+            if replaced:
+                self._abandon_launch(port)
             else:
-                if gate:
-                    self._refuse_without_gate(port)
-                    _say(
-                        f"⚠️  Without the model gate: the engine serves port {port} itself, and a "
-                        "benchmark run waits for other requests instead of refusing them."
-                    )
-                    cmd = self.build_launch_command(**launch, gate=False)
-                ModelGate.remove(port)
-                ModelGate.stop_web()  # One left from a launch with the gate.
+                self._disarm(container_name)
+            raise
+        if not background:
+            self._disarm(container_name)
+            return None
+        self.process = subprocess.Popen(
+            ["docker", "logs", "-f", container_name] if in_docker else cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            env=env,
+        )
+        self.streamer.start_streaming(self.process.stdout)
+        return self.process
 
-        _say(f"🚀 Starting GB10 vLLM Server: {' '.join(cmd)}")
+    def _take_public_port(
+        self, cmd: list[str], launch: dict[str, Any], revision: str | None, gate: bool
+    ) -> list[str]:
+        """Puts the model gate on the public port that the old engine has let go of.
+
+        The engine then listens behind it on loopback. A gate that cannot start must not leave the
+        model unreachable, so the engine then serves the port itself. Not with `auth_enforce` on:
+        only the gate checks credentials.
+
+        Returns:
+            list[str]: The engine's command, without the gate when that did not start.
+        """
+        from dreamference.hardware import resolve_model_hf_repo
+        from dreamference.vllm_server.model_gate import ModelGate
+
+        port = launch["port"]
+        if gate:
+            ModelGate.write_served(resolve_model_hf_repo(launch["model"]), revision)
+        if gate and ModelGate.start(port, launch["docker_image"]):
+            _say(
+                f"🚦 Model gate on port {port}; the engine listens behind it on "
+                f"127.0.0.1:{ModelGate.engine_port(port)}."
+            )
+            return cmd
+        if gate:
+            self._refuse_without_gate(port)
+            _say(
+                f"⚠️  Without the model gate: the engine serves port {port} itself, and a "
+                "benchmark run waits for other requests instead of refusing them."
+            )
+            cmd = self.build_launch_command(**launch, gate=False)
+        ModelGate.remove(port)
+        ModelGate.stop_web()  # One left from a launch with the gate.
+        return cmd
+
+    @staticmethod
+    def _engine_env(hf_token: str | None) -> dict[str, str]:
+        """The engine's environment: the local HuggingFace cache first, and the token if there is one."""
+        from dreamference.hardware.model_downloader import ModelDownloader
 
         env = os.environ.copy()
         token_val = hf_token or os.getenv("HF_TOKEN") or os.getenv("DREAMFERENCE_HF_TOKEN")
-
-        # Configure HuggingFace to use local cache exclusively when possible
-        from dreamference.hardware.model_downloader import ModelDownloader
-
         env["HF_HOME"] = str(ModelDownloader.get_hf_home())
-
-        # Set HF_HUB_OFFLINE to 0 (default) to allow cache-first behavior
-        # Models must be pre-downloaded or vLLM will download on first load
+        # 0, so that a model that was not downloaded before is fetched on its first load.
         env["HF_HUB_OFFLINE"] = "0"
-
-        # Disable auth token usage for anonymous downloads (use cache-only mode)
-        # Only set token if explicitly provided
+        # Without a token of the user's the downloads are anonymous.
         if token_val:
             env["HF_TOKEN"] = token_val
             env["HUGGING_FACE_HUB_TOKEN"] = token_val
             _say("   HuggingFace Token: Configured")
         else:
             _say("   HuggingFace Token: Not configured (cache-only mode)")
+        return env
 
-        # Guard the load itself. The preflight checks are static and the cgroup cap only bounds
-        # what the container can take; neither can see the host sliding into a reclaim livelock,
-        # which is the state that actually required the power button. This watches for it and
-        # ends the container first.
-        self.watchdog = None
-        self.psi_guard_running = False
-        if cmd and cmd[0] == DOCKER_BINARY:
-            # Not at the top: the unit runs that module with `python -m`, and Python warns on
-            # every start of it when the package has already imported it.
-            from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
+    def _guard_load(self, container_name: str) -> None:
+        """Guards the load itself.
 
-            def _report(reason: str, pressure: float, window_s: float) -> None:
-                _say(
-                    f"\n🛑 Aborted the load: memory stalled {pressure:.0f}% of the last "
-                    f"{window_s:.0f}s ({reason}).\n"
-                    f"   Every task on the host was blocked on memory — the state that precedes a\n"
-                    f"   freeze. '{container_name}' has been killed to give the memory back.\n"
-                    f"   Lower this model's gpu_memory_utilization before retrying.\n"
-                )
+        The preflight checks are static and the cgroup cap only bounds what the container can take;
+        neither can see the host sliding into a reclaim livelock, which is the state that actually
+        required the power button. This watches for it and ends the container first.
+        """
+        # Not at the top: the unit runs that module with `python -m`, and Python warns on
+        # every start of it when the package has already imported it.
+        from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
 
-            self.watchdog = MemoryPressureWatchdog(container_name, on_trip=_report)
-            if not self.watchdog.start():
-                self.watchdog = None
-                _say("⚠️  Kernel does not expose /proc/pressure/memory; load is unguarded.")
-            elif PsiGuardUnit.start(container_name):
-                # The unit outlives this process and guards the resident server; the thread
-                # was only the guard until it was up.
-                self.watchdog.stop()
-                self.watchdog = None
-                self.psi_guard_running = True
+        def _report(reason: str, pressure: float, window_s: float) -> None:
+            _say(
+                f"\n🛑 Aborted the load: memory stalled {pressure:.0f}% of the last "
+                f"{window_s:.0f}s ({reason}).\n"
+                f"   Every task on the host was blocked on memory — the state that precedes a\n"
+                f"   freeze. '{container_name}' has been killed to give the memory back.\n"
+                f"   Lower this model's gpu_memory_utilization before retrying.\n"
+            )
 
-        if background:
-            if cmd and cmd[0] == DOCKER_BINARY:
-                cmd.insert(2, "-d")
-                try:
-                    subprocess.run(cmd, check=True, env=env)
-                except BaseException:
-                    self._abandon_launch(port)
-                    raise
-                self.process = subprocess.Popen(
-                    ["docker", "logs", "-f", container_name],
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    bufsize=1,
-                    env=env,
-                )
-            else:
-                self.process = subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    bufsize=1,
-                    env=env,
-                )
-            self.streamer.start_streaming(self.process.stdout)
-            return self.process
+        self.watchdog = MemoryPressureWatchdog(container_name, on_trip=_report)
+        if not self.watchdog.start():
+            self.watchdog = None
+            _say("⚠️  Kernel does not expose /proc/pressure/memory; load is unguarded.")
+        elif PsiGuardUnit.start(container_name):
+            # The unit outlives this process and guards the resident server; the thread
+            # was only the guard until it was up.
+            self.watchdog.stop()
+            self.watchdog = None
+            self.psi_guard_running = True
+
+    def _disarm(self, container_name: str) -> None:
+        """Ends the watch over an engine that is gone, whichever process started it.
+
+        One that still runs, or of which docker says nothing, stays guarded, and so does the server
+        of another port. While another command starts one, its guard is there before its container:
+        the lock of that start tells, and a busy one leaves the guard alone.
+        """
+        from dreamference.advisor.link_authorization import LinkAuthorization
+        from dreamference.advisor.serve_only import ADMISSION_TRY_S, AdvisorServeOnly
+
         try:
-            subprocess.run(cmd, check=True, env=env)
-        except BaseException:
-            self._abandon_launch(port)
-            raise
-        finally:
-            if self.watchdog is not None:
-                self.watchdog.stop()
-            self._stop_psi_guard()
-        return None
-
-    def _stop_psi_guard(self) -> None:
-        """Stops the `ragon-psi-guard` unit, whichever process started it."""
-        # Unconditional: `server stop` runs in a new process, not the one that started the unit.
-        PsiGuardUnit.stop()
+            with LinkAuthorization.lock(AdvisorServeOnly.home(), wait_s=ADMISSION_TRY_S):
+                running = PsiGuardUnit.guard_what_runs()
+        except OSError:
+            return
+        if running is None or container_name in running:
+            return
+        if self.watchdog is not None:
+            self.watchdog.stop()
+            self.watchdog = None
         self.psi_guard_running = False
+
+    @staticmethod
+    def _remove_container(container_name: str) -> str:
+        """Removes a container; what docker said when it is not proven gone, empty otherwise."""
+        removed = subprocess.run(
+            ["docker", "rm", "-f", container_name], capture_output=True, text=True, check=False
+        )
+        if removed.returncode == 0:
+            return ""
+        listed = subprocess.run(
+            ["docker", "ps", "-a", "-q", "--filter", f"name=^/{container_name}$"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if listed.returncode == 0 and not listed.stdout.strip():
+            return ""
+        return removed.stderr.strip()[-200:] or str(removed.returncode)
 
     def _remove_old_engine(self, container_name: str, port: int) -> None:
         """Removes an earlier engine's container, and makes sure that it is gone.
@@ -2868,18 +2934,7 @@ class VLLMServerManager:
         Raises:
             SystemExit: The removal failed and docker does not say the container is gone.
         """
-        removed = subprocess.run(
-            ["docker", "rm", "-f", container_name], capture_output=True, text=True, check=False
-        )
-        if removed.returncode == 0:
-            return
-        listed = subprocess.run(
-            ["docker", "ps", "-a", "-q", "--filter", f"name=^/{container_name}$"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if listed.returncode == 0 and not listed.stdout.strip():
+        if not (problem := self._remove_container(container_name)):
             return
         from dreamference.node.node_settings import NodeSettings
 
@@ -2891,7 +2946,7 @@ class VLLMServerManager:
         raise SystemExit(
             f"❌ The engine was not started: the old engine container {container_name} could not "
             f"be removed, so it may still answer on port {port}{unchecked}. Docker said: "
-            f"{removed.stderr.strip()[-200:] or removed.returncode}. Remove it with "
+            f"{problem}. Remove it with "
             f"`docker rm -f {container_name}`, then run `ragon-admin server start` again."
         )
 
@@ -2920,22 +2975,18 @@ class VLLMServerManager:
         except SystemExit as unreadable:
             refusal = unreadable
         ModelGate.remove(port)
-        self._abandon_launch(port)
         raise refusal
 
     def _abandon_launch(self, port: int) -> None:
         """Takes down what start_server set up around an engine that did not start.
 
-        That is the watchdog, and the gate, which alone would hold the public port and answer
-        every request 502.
+        That is the watchdog, unless the engine runs all the same, and the gate, which alone would
+        hold the public port and answer every request 502.
 
         Args:
             port: The public port of the launch.
         """
-        if self.watchdog is not None:
-            self.watchdog.stop()
-            self.watchdog = None
-        self._stop_psi_guard()
+        self._disarm(f"dreamference-vllm-{port}")
         from dreamference.vllm_server.model_gate import ModelGate
 
         # No docker means no gate; the launch's own error is the one to report.
@@ -2944,6 +2995,36 @@ class VLLMServerManager:
         ModelGate.stop_accounts()
         ModelGate.stop_web()
 
+    @staticmethod
+    def _end_gate(port: int, end: Callable[[int], object]) -> None:
+        """Takes the gate down with its engine: alone it would answer every request 502.
+
+        Not on an advisor machine, where clients reach the half through it. The lock of the setup
+        tells which it is, and a busy one leaves the gate alone.
+
+        Args:
+            port: The public port.
+            end: What ends the gate, its stop or its removal.
+        """
+        from dreamference.advisor.link_authorization import LinkAuthorization
+        from dreamference.advisor.serve_only import ADMISSION_TRY_S, AdvisorServeOnly
+        from dreamference.vllm_server.model_gate import ModelGate
+
+        with contextlib.ExitStack() as held:
+            try:
+                held.enter_context(
+                    LinkAuthorization.lock(AdvisorServeOnly.home(), wait_s=ADMISSION_TRY_S)
+                )
+            except OSError as error:
+                _say(f"⚠️  The model gate on port {port} was left as it is: {error}")
+                return
+            if AdvisorServeOnly.on():
+                _say(f"🚦 The model gate on port {port} stays: the advisor is reached through it.")
+                return
+            end(port)
+            ModelGate.stop_accounts()
+            ModelGate.stop_web()
+
     def stop_server(self, port: int = DEFAULT_MODEL_PORT) -> None:
         """Stops the vLLM Docker container for the given port.
 
@@ -2951,39 +3032,36 @@ class VLLMServerManager:
         """
         container_name = f"dreamference-vllm-{port}"
         _say(f"🛑 Stopping vLLM container: {container_name}")
-        # Disarm first, so the watchdog cannot race the shutdown and report a kill of its own.
-        if self.watchdog is not None:
-            self.watchdog.stop()
-            self.watchdog = None
-        self._stop_psi_guard()
+        # Disarmed only once docker says that it is gone: a stop can be refused or cut off, and the
+        # server then runs on. Pressure that lasts through a stop still ends the container.
         subprocess.run(
             ["docker", "stop", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         )
-        # The gate in front of it goes too: alone it would answer every request 502.
+        self._disarm(container_name)
         from dreamference.vllm_server.model_gate import ModelGate
 
-        ModelGate.stop(port)
-        ModelGate.stop_accounts()
-        ModelGate.stop_web()
+        self._end_gate(port, ModelGate.stop)
         _say(f"✅ Container {container_name} stopped.")
 
     def remove_server(self, port: int = DEFAULT_MODEL_PORT) -> None:
         """Removes the vLLM Docker container for the given port.
 
         Safe no-op if container does not exist.
+
+        Raises:
+            SystemExit: Docker did not remove it. Its gate and its place on record stay.
         """
         container_name = f"dreamference-vllm-{port}"
         _say(f"🗑️ Removing vLLM container: {container_name}")
-        subprocess.run(
-            ["docker", "rm", "-f", container_name],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        if problem := self._remove_container(container_name):
+            raise SystemExit(
+                f"❌ The container {container_name} was not removed. Docker said: {problem}. "
+                f"Run `ragon-admin server remove --port {port}` again."
+            )
+        self._disarm(container_name)
         from dreamference.vllm_server.model_gate import ModelGate
 
-        ModelGate.remove(port)
-        ModelGate.stop_accounts()
-        ModelGate.stop_web()
+        self._end_gate(port, ModelGate.remove)
         _say(f"✅ Container {container_name} removed.")
 
     def show_request_logs(self, port: int = DEFAULT_MODEL_PORT) -> None:

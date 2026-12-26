@@ -452,18 +452,21 @@ def test_ad1_f5_a_bad_previous_target_is_dropped_and_never_reaches_the_host(tmp_
     env.root.mkdir(parents=True)
     (env.root / "state.json").write_text(json.dumps({"installed": True, "previous_target": bad}))
     assert AdvisorState.read(env.root).previous_target is None
-    assert run(env, "text-only", "off") == 0
+    # A value of another type is no record of ours: then nothing is written over it.
+    assert run(env, "text-only", "off") == (0 if isinstance(bad, str) else 1)
     assert env.system.sets == []
 
 
 def test_ad1_f5_a_bad_peer_is_dropped_and_the_real_host_refuses_a_bad_target(tmp_path):
     root = tmp_path / "a"
     root.mkdir()
-    (root / "state.json").write_text(json.dumps({"installed": True, "peer": "--peer=evil;rm"}))
+    (root / "state.json").write_text(
+        json.dumps({"installed": True, "half": 1, "peer": "--peer=evil;rm"})
+    )
     assert AdvisorState.read(root).peer == ""
     with pytest.raises(ValueError):
         SystemdHost().set_default_target("--root=/tmp/x")
-    AdvisorState(installed=True, previous_target=DESKTOP, peer="spark-1").write(root)
+    AdvisorState(installed=True, half=1, previous_target=DESKTOP, peer="spark-1").write(root)
     assert AdvisorState.read(root).previous_target == DESKTOP
     # POSIX permission bits only exist on POSIX; Windows reports 0o666 for every file.
     if os.name == "posix":
@@ -2315,6 +2318,8 @@ class Watch:
         return (0, b"ssh-ed25519 AAAApeer\n") if keep else (limit, b"")
 
     def _run(self, args, **options):
+        if args[0] == "docker":
+            return subprocess.CompletedProcess(args, 0, "", "")  # no model server runs
         if args[0] != "ssh":
             return self.scm.run(args, **options)
         self._ask(args[-1].split()[0])
