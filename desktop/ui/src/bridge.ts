@@ -447,11 +447,12 @@ export interface ManagedWorktree {
   included?: string[];
   owner?: string | null;
   modified?: number;
+  permanent?: boolean;
 }
 
 /** Managed worktrees and hand-off (desktop/electron/src/worktree.ts); `root` is the configured worktree root, null for the default. */
 export const worktrees = {
-  create: (sourceCwd: string, base: string | null, withChanges: boolean, root: string | null) => send<ManagedWorktree>({ type: "worktree/create", sourceCwd, base, withChanges, root }),
+  create: (sourceCwd: string, base: string | null, withChanges: boolean, root: string | null, permanent = false) => send<ManagedWorktree>({ type: "worktree/create", sourceCwd, base, withChanges, root, ...(permanent ? { permanent } : {}) }),
   bind: (checkout: string, thread: string) => send<void>({ type: "worktree/bind", checkout, thread }),
   list: (sourceCwd: string, root: string | null) => send<ManagedWorktree[]>({ type: "worktree/list", sourceCwd, root }),
   remove: (sourceCwd: string, checkout: string, root: string | null, snapshot: string | null) => send<string | null>({ type: "worktree/remove", sourceCwd, checkout, root, snapshot }),

@@ -1289,7 +1289,7 @@ export function createMessageHandler({
       }
       case "worktree/create": {
         const root = worktreeRoot(message.root);
-        return worktree.create({ sourceCwd: await folder(message.sourceCwd), base: message.base, withChanges: Boolean(message.withChanges), worktreeRoot: root });
+        return worktree.create({ sourceCwd: await folder(message.sourceCwd), base: message.base, withChanges: Boolean(message.withChanges), worktreeRoot: root, permanent: message.permanent === true });
       }
       case "worktree/bind":
         return worktree.bindThread(await git.checkRoot(message.checkout), message.thread);
