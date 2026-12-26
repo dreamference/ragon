@@ -192,8 +192,9 @@ fn log_line(dir: &Path, mut line: Value) {
 }
 
 /// One line per refusal of a tag in an allowed group (GR-14, GR-15): the kind, the group id, the
-/// sender's id and role (`answers-only` or `member`), never text.
-pub fn log_refusal(dir: &Path, kind: &str, group: &str, user: &str, role: &str) {
+/// sender's id and role (`answers-only` or `member`), never text. A request with no verified sender
+/// is written with a null id and the role `unverified`.
+pub fn log_refusal(dir: &Path, kind: &str, group: &str, user: Option<&str>, role: &str) {
     log_line(dir, json!({ "change": "refusal", "kind": kind, "group": group, "user": user, "role": role }));
 }
 

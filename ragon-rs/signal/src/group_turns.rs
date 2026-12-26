@@ -37,9 +37,10 @@ pub enum Do {
     Send { group: String, sender: String, parts: Vec<Styled> },
     /// Answer a server request with its method's refusal payload.
     Respond { id: serde_json::Value, result: serde_json::Value },
-    /// A refusal of a named member's request, for the group log (GR-15): the kind, the group and the
-    /// member's id, never text.
-    Refused { group: String, user: String, kind: &'static str },
+    /// A refusal of a request on a group's thread, for the group log (GR-15): the kind, the group
+    /// and the id of the member whose question was running, never text. `None` when no question
+    /// was running, so there is no verified sender to name.
+    Refused { group: String, user: Option<String>, kind: &'static str },
 }
 
 #[derive(Debug, Default)]
@@ -94,7 +95,7 @@ fn notice(group: &str, sender: &str, text: &str) -> Do {
 impl GroupTurns {
     /// The log line for a request the group's running turn made and was refused: whose turn it was.
     fn refused(&self, group: &str, kind: &'static str) -> Do {
-        let user = self.groups.get(group).and_then(|state| state.running.clone()).unwrap_or_default();
+        let user = self.groups.get(group).and_then(|state| state.running.clone());
         Do::Refused { group: group.to_owned(), user, kind }
     }
 
@@ -134,7 +135,7 @@ impl GroupTurns {
         let state = self.groups.entry(group.to_owned()).or_default();
         if state.waiting.len() >= WAITING {
             return vec![
-                Do::Refused { group: group.to_owned(), user: sender.to_owned(), kind: "refused-queue-full" },
+                Do::Refused { group: group.to_owned(), user: Some(sender.to_owned()), kind: "refused-queue-full" },
                 notice(group, sender, "I am still busy with earlier messages; ask again in a moment."),
             ];
         }
@@ -299,7 +300,7 @@ mod tests {
         assert_eq!(
             turns.event(&event),
             vec![
-                Do::Refused { group: "g1".into(), user: "member".into(), kind: "refused-approval" },
+                Do::Refused { group: "g1".into(), user: Some("member".into()), kind: "refused-approval" },
                 Do::Respond { id: json!(7), result: json!({ "decision": "decline" }) },
             ]
         );
