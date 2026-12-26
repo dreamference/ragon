@@ -439,6 +439,7 @@ pub(crate) mod tests {
         pub replace_at_control: Flag<bool>,
         /// The service manager names no process with the stop.
         pub unnamed: Flag<bool>,
+        pub pending_reply: Flag<Option<u32>>,
         pub no_start: Flag<bool>,
         /// Services that are still starting: their process is not known.
         pub starting: Flag<bool>,
@@ -487,7 +488,14 @@ pub(crate) mod tests {
             if !stand.no_stop.get() {
                 stand.running.borrow_mut().remove(service);
             }
-            Ok(Some(if stand.unnamed.get() { Query { state: "stopped", pid: 0 } } else { Query { state: "stop_pending", pid } }))
+            let answer = if stand.unnamed.get() {
+                Query { state: "stopped", pid: 0 }
+            } else if let Some(pid) = stand.pending_reply.get() {
+                Query { state: "stop_pending", pid }
+            } else {
+                Query { state: "running", pid }
+            };
+            Ok(Some(answer))
         }
         fn start(&self) -> io::Result<()> {
             self.0.start(&self.1)
@@ -950,6 +958,39 @@ pub(crate) mod tests {
         let said = worker.stop(&stand).unwrap_err().to_string();
         assert!(said.contains("it is not known which worker the stop reached"), "{said}");
         assert_eq!(stand.take(), [format!("stop {name}")]);
+    }
+
+    #[test]
+    fn recovery_refuses_a_stale_stop_pending_pid() {
+        let stand = machine(Plain);
+        set(&stand, Work::Night, Guarded);
+        let mut worker = held(Work::Night);
+        let intended = worker.start(&stand, || Ok(())).unwrap();
+        stand.take();
+        stand.replace_at_control.set(true);
+        stand.pending_reply.set(Some(intended));
+        let result = worker.stop(&stand);
+        assert_eq!(stand.take(), ["stop ragon-node-night"]);
+        assert!(result.unwrap_err().to_string().contains("not known which worker"));
+    }
+
+    #[test]
+    fn recovery_refuses_a_changed_registration_at_the_later_poll() {
+        let stand = machine(Plain);
+        set(&stand, Work::Jobs, Guarded);
+        let mut worker = held(Work::Jobs);
+        worker.start(&stand, || Ok(())).unwrap();
+        stand.take();
+        stand.replace_at_control.set(true);
+        stand.no_stop.set(true);
+        let stopped = worker.stop(&stand).unwrap_err();
+        assert_eq!(stand.take(), ["stop ragon-node-jobs"]);
+        set(&stand, Work::Jobs, Foreign);
+        stand.running.borrow_mut().clear();
+        let later = worker.runs(&stand, false).unwrap_err();
+        assert!(stand.take().is_empty(), "{later}");
+        assert!(later.to_string().contains("registration"), "{later}");
+        assert!(stopped.to_string().contains("has not been restarted"), "{stopped}");
     }
 
     #[test]

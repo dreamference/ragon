@@ -310,6 +310,24 @@ mod tests {
     }
 
     #[test]
+    fn recovery_refuses_a_failed_write_with_a_readable_off_handover() {
+        let queue = queue("failed-handover");
+        let gap = Arc::new(AtomicBool::new(false));
+        let mut night = night(&queue, &gap);
+        night.start().unwrap();
+        night.manager.take();
+        // Atomic replacement cannot create its temporary file. The old file remains readable.
+        std::fs::create_dir(queue.join(HANDED).with_extension("partial")).unwrap();
+        gap.store(true, Ordering::SeqCst);
+        night.manager.replace_at_control.set(true);
+        let error = night.try_wait().unwrap_err();
+        assert!(!Handed::read(&queue).unwrap().airgapped);
+        assert_eq!(night.manager.take(), ["stop ragon-node-night"], "{error}");
+        assert!(error.to_string().contains("hand-over"), "{error}");
+        std::fs::remove_dir_all(queue.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn a_missing_or_foreign_night_service_waits_and_says_what_to_do() {
         let queue = queue("foreign");
         let mut night = night(&queue, &Arc::new(AtomicBool::new(false)));
