@@ -579,14 +579,17 @@ class AdvisorService:
     def _windows_setup_allowed(
         self, manager: WindowsServiceManager, half: int, peer: str
     ) -> tuple[str, bool]:
-        """Checks the registration, the programs and the pairing; the caller holds the lock.
+        """Checks the registration, the programs, the pairing and who may read the model folder.
+
+        The caller holds the lock.
 
         Returns:
             tuple[str, bool]: The peer's node id, and whether this profile's own stage is registered.
 
         Raises:
             RuntimeError: The peer is not paired.
-            OSError: The service manager did not answer, or the node has no stage program.
+            OSError: The service manager did not answer, the node has no stage program, or the model
+                folder has an entry for the service that setup did not write like this.
             ValueError: The registered stage is not this setup's.
         """
         stage = OwnStage(self.env.root, manager)
@@ -599,6 +602,7 @@ class AdvisorService:
             state = stage.state
             if wanted != (state.half, state.peer, state.peer_node, stage.registered.model):
                 raise ValueError(REMOVE_FIRST)
+        manager.check_model_access(self.store.dir.resolve())
         return node, stage.registered is not None
 
     def _register_windows_stage(
