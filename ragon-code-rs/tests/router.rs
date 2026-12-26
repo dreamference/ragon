@@ -315,6 +315,57 @@ fn output_is_bounded_and_pages_are_stable() {
     assert!(out.len() / 4 < 1000, "{} chars", out.len());
 }
 
+/// `--exact-only` keeps the compiler-exact rows and nothing else: the text matches in the edited
+/// files are on the page without it and gone with it (tracker #3496).
+#[test]
+fn exact_only_drops_the_text_rows_and_keeps_the_exact_ones() {
+    let f = fixture();
+    f.append(
+        "shapes/report.py",
+        "\n\ndef extra():\n    return make_circle(2.0)\n",
+    );
+    f.write(
+        "shapes/extra.py",
+        "from shapes.geometry import make_circle\n\nCIRCLE = make_circle(5.0)\n",
+    );
+    let (code, all) = f.run(&["refs", "make_circle"]);
+    assert_eq!(code, 0, "{all}");
+    assert!(!rows(&all, "exact").is_empty(), "{all}");
+    assert!(
+        all.contains("heuristic (text) shapes/extra.py:3"),
+        "the fixture has no text row to drop: {all}"
+    );
+    let (code, only) = f.run(&["refs", "make_circle", "--exact-only"]);
+    assert_eq!(code, 0, "{only}");
+    assert!(rows(&only, "heuristic").is_empty(), "{only}");
+    assert_eq!(rows(&only, "exact"), rows(&all, "exact"), "{only}");
+}
+
+/// `code_index_row_limit` in the user's configuration is the page size of a query that names none,
+/// on the command line and over MCP (tracker #3499).
+#[test]
+fn row_limit_setting_is_the_default_page_size() {
+    let f = fixture();
+    let config = f.home.join(".config/dreamference");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "code_index_row_limit = 2\n").unwrap();
+
+    let (code, out) = f.run(&["refs", "make_circle"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(rows(&out, "exact").len(), 2, "{out}");
+    assert!(out.contains("showing 2 from 0; next: --offset 2 "), "{out}");
+    // A page size on the command line still wins.
+    let (_, out) = f.run(&["refs", "make_circle", "--limit", "3"]);
+    assert_eq!(rows(&out, "exact").len(), 3, "{out}");
+
+    let answers = mcp_session(
+        &f,
+        &[br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"code_refs","arguments":{"name":"make_circle"}}}"#],
+    );
+    let text = answers[0]["result"]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(rows(text, "exact").len(), 2, "{text}");
+}
+
 #[test]
 fn json_output() {
     let f = fixture();
