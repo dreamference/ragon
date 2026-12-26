@@ -1987,3 +1987,4 @@
 /tests/test_sglang_served_context.py @dreamference/quality
 /tests/fixtures/sglang/http_server_v0.5.21_models_excerpt.py.txt @dreamference/quality
 /runs/4935.sh @dreamference/quality
+/tests/test_host_setup_transaction.py @dreamference/quality
