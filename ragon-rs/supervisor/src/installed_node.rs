@@ -321,10 +321,18 @@ mod tests {
     #[test]
     fn a_node_that_cannot_be_read_makes_the_answer_unknown_and_a_foreign_service_does_not() {
         let found = |services: &[Service]| among(services).map(|node| node.map(|node| node.name));
-        let foreign = [closed("AntiVirus", Ok("Vendor guard")), closed("ragon-page", Ok("Ragon public web page")), closed("dragonfly", Ok("Dragonfly"))];
+        let foreign = ["AntiVirus", "ragon-page", "dragonfly"].map(|name| (name.into(), Ok("vendor.exe".into())));
         assert_eq!(found(&foreign), Ok(None), "other programs' services");
         assert_eq!(found(&[&foreign[..], &[node("ragon-node")]].concat()), Ok(Some("ragon-node".into())));
-        for hidden in [closed("models", Ok(DISPLAY_NAME)), closed("ragon-two", Ok(DISPLAY_NAME)), closed("models", Err("no answer"))] {
+        for hidden in [
+            closed("models", Ok(DISPLAY_NAME)),
+            closed("ragon-two", Ok(DISPLAY_NAME)),
+            closed("models", Err("no answer")),
+            closed("ragon-node", Ok("Local models")),
+            closed("AntiVirus", Ok("Vendor guard")),
+            closed("ragon-page", Ok("Ragon public web page")),
+            closed("dragonfly", Ok("Dragonfly")),
+        ] {
             for services in [vec![hidden.clone()], vec![node("ragon-node"), hidden.clone()], vec![hidden, node("custom")]] {
                 let Err(Unsure::Several { reason, nodes: None }) = among(&services) else { panic!("{services:?}: {:?}", among(&services)) };
                 assert!(reason.contains("cannot be read: access is denied"), "{reason}");
@@ -352,7 +360,8 @@ mod tests {
             std::fs::write(usual.join(FACT_FILE), said).unwrap();
             assert_eq!(follows(&hidden), not_known, "{said}");
         }
-        assert_eq!(follows(&[closed("AntiVirus", Ok("Vendor guard"))]), None, "no node");
+        assert_eq!(follows(&[closed("AntiVirus", Ok("Vendor guard"))]), not_known);
+        assert_eq!(follows(&[("AntiVirus".into(), Ok("vendor.exe".into()))]), None, "no node");
         std::fs::remove_dir_all(&usual).unwrap();
     }
 
@@ -379,7 +388,9 @@ mod tests {
         });
         reg(&["delete", &format!(r"HKCU\{path}"), "/f"]);
         let wanted = [("a-plain", Ok("plain.exe")), ("c-told", Ok("told.exe")), ("e-closed", Err(denied()))];
-        assert_eq!(found.unwrap(), wanted.map(|(name, line)| (name.to_string(), line.map(String::from))));
+        let found = found.unwrap();
+        assert!(matches!(among(&found), Err(Unsure::Several { nodes: None, .. })));
+        assert_eq!(found, wanted.map(|(name, line)| (name.to_string(), line.map(String::from))));
     }
 
     /// A real service whose access list tells this account nothing: what it is called is still told.
