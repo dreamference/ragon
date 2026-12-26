@@ -317,12 +317,17 @@ def _no_real_advisor_machine_folder(tmp_path_factory, monkeypatch):
     # administrator would make that folder, and would wait for a command that runs there.
     from dreamference.advisor.windows_service_manager import WindowsServiceManager
 
-    made = []
+    above = []
+
+    def path():
+        above[:] = above or [tmp_path_factory.mktemp("advisor-machine-folder")]
+        return above[0] / "RagonAdvisor"
 
     def folder():
-        made[:] = made or [tmp_path_factory.mktemp("advisor-machine-folder")]
-        return made[0]
+        path().mkdir(exist_ok=True)
+        return path()
 
+    monkeypatch.setattr(WindowsServiceManager, "machine_path", staticmethod(path))
     monkeypatch.setattr(WindowsServiceManager, "machine_folder", staticmethod(folder))
 
 
