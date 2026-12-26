@@ -1521,6 +1521,7 @@ mod mac_node_exporter {
                 offer_prerelease: false,
                 running: Some(running),
                 here: None,
+                generations: None,
                 app_running: || false,
                 target: Some(TARGET.into()),
                 // Looked up again in every run, as the product does.
