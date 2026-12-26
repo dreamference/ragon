@@ -36,7 +36,7 @@ os.execv({python!r}, [{python!r}, {box!r}, "serve", sys.argv[-1], {tag!r}])
 # program does, it skips what `--out` holds and refuses a file of another program with exit code 5. The text is the
 # same on all boxes: they must run one build. When the next stage is not there it gives its reason and ends `free_s`
 # seconds later, as the program does that frees its memory; with `silent` it does not end by itself and gives its
-# reason only when it is stopped.
+# reason only when it is stopped. `says` is a line it writes before its load; with `ends` it then ends.
 STAGE = """#!{python}
 import hashlib, json, os, signal, socket, sys, time
 sys.path[:0] = {path!r}
@@ -50,6 +50,10 @@ if a[0].endswith("ragon-mac-stage"):
     if os.environ.get(options.AGREED["switch"]) != "1":
         sys.exit(options.OFF_EXIT)
 box = json.load(open(os.path.expanduser("~/box.json")))
+if "says" in box:
+    print(box["says"], file=sys.stderr, flush=True)
+if box.get("ends"):
+    sys.exit(1)
 time.sleep(box.get("load_s", 0))
 if "--listen" in a:
     loaded = "stage {{}}: layers {{}} of 48 loaded in 1.5 s, a row is 2048 bytes"

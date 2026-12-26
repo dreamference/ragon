@@ -240,21 +240,24 @@ def test_engine_lifecycle_survives_a_new_object(root: Path) -> None:
 
 @needs_proc
 def test_engine_reports_a_dead_start(root: Path) -> None:
-    stage = _stage(root / "stage", "import sys\nsys.exit('refused: 12 GB of memory is free')")
+    stage = _stage(
+        root / "stage", "import sys\nsys.exit('ragon-glm53-pair: refused: 12 GB is free')"
+    )
     engine = ProcessAdvisorEngine(root, lambda: "h", binary=str(stage))
     (root / "engine.log").write_text("a line of an earlier start\n")
-    with pytest.raises(RuntimeError, match="stopped at start: refused: 12 GB of memory is free"):
+    with pytest.raises(RuntimeError, match="at start: ragon-glm53-pair: refused: 12 GB is free"):
         engine.load(Path("/m"), 1)
     assert not (root / "engine.pid").exists()
 
 
 @needs_proc
 def test_a_dead_start_reads_only_the_end_of_a_long_log(root: Path) -> None:
-    stage = _stage(root / "stage", "import sys\nprint('x' * (32 << 20))\nsys.exit('refused')")
+    code = "import sys\nprint('x' * (32 << 20))\nsys.exit('ragon-glm53-pair: refused')"
+    stage = _stage(root / "stage", code)
     engine = ProcessAdvisorEngine(root, lambda: "h", binary=str(stage))
     tracemalloc.start()
     try:
-        with pytest.raises(RuntimeError, match="stopped at start: refused"):
+        with pytest.raises(RuntimeError, match="stopped at start: ragon-glm53-pair: refused"):
             engine.load(Path("/m"), 1)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
