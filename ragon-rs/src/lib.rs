@@ -216,6 +216,20 @@ pub fn is_launcher_subcommand(word: &str) -> bool {
     LAUNCHER_SUBCOMMANDS.contains(&word) && (word != "claude" || claude::on())
 }
 
+/// Words of [`LAUNCHER_SUBCOMMANDS`] that Ragon runs on itself and a person never types.
+const INTERNAL_SUBCOMMANDS: &[&str] = &["content-debug", "ide-bridge", "relay-forward", "admin-exec"];
+
+/// `command`, Codex's command tree, with Ragon's own commands added, for `ragon completion`: a new
+/// word of [`LAUNCHER_SUBCOMMANDS`] is completed without an edit here.
+pub fn with_own_commands(mut command: Command) -> Command {
+    for &word in LAUNCHER_SUBCOMMANDS {
+        if is_launcher_subcommand(word) && !INTERNAL_SUBCOMMANDS.contains(&word) && command.find_subcommand(word).is_none() {
+            command = command.subcommand(Command::new(word));
+        }
+    }
+    command
+}
+
 /// Codex subcommands Ragon does not offer, each with the reason it gives. They are refused here,
 /// before Codex parses argv, so the code behind them stays compiled and untouched in the fork.
 ///
@@ -3150,6 +3164,17 @@ mod tests {
             assert_eq!(entry["model_messages"]["permissions"]["read_only"], json!(airgapped::READ_ONLY_SANDBOX_TEXT));
         }
         assert_eq!(with_read_only_network(catalog.clone(), false), catalog);
+    }
+
+    #[test]
+    fn completion_is_offered_ragons_own_commands() {
+        let tree = with_own_commands(codex_like());
+        let names: Vec<&str> = tree.get_subcommands().map(Command::get_name).collect();
+        for &word in LAUNCHER_SUBCOMMANDS {
+            let typed = is_launcher_subcommand(word) && !INTERNAL_SUBCOMMANDS.contains(&word);
+            assert_eq!(names.iter().filter(|&&name| name == word).count(), usize::from(typed), "{word}");
+        }
+        assert!(names.contains(&"night") && names.contains(&"web") && names.contains(&"refine"));
     }
 
     #[test]

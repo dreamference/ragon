@@ -13,3 +13,8 @@ diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
 -    } = MultitoolCli::parse();
 +    } = ragon_launcher::parse::<MultitoolCli>().await?;
      // Retain the launch target through TUI exit, even if a launcher changes selection.
+@@ -2693,3 +2693,3 @@
+ fn print_completion(cmd: CompletionCommand) {
+-    let mut app = MultitoolCli::command();
++    let mut app = ragon_launcher::with_own_commands(MultitoolCli::command());
+     let name = "ragon";

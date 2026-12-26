@@ -673,6 +673,16 @@ def test_help_lists_only_what_ragon_offers(tmp_path: Path):
 
 @needs_ragon
 @pytest.mark.usefixtures("binary_of_this_source")
+def test_completion_names_ragons_own_commands(tmp_path: Path):
+    """Bug #3813: the script offered Codex's commands only."""
+    result = _ragon(tmp_path, "completion", "bash")
+    assert result.returncode == 0, result.stderr
+    offered = {line.strip().rstrip(")") for line in result.stdout.splitlines()}
+    assert {"ragon,night", "ragon,web", "ragon,refine", "ragon,sidecars"} <= offered
+
+
+@needs_ragon
+@pytest.mark.usefixtures("binary_of_this_source")
 @pytest.mark.parametrize("name", ["cloud", "cloud-tasks"])
 def test_cloud_is_not_refused_by_the_launcher(tmp_path: Path, name: str):
     # Spec 7.5: `ragon cloud` passes through to Codex (backed by the primary), also behind options.
