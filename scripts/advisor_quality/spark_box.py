@@ -15,6 +15,7 @@ the kernel. The input's end, or no word from spark.py for `silent_s`, ends the w
 It stands alone (Python 3.11, no packages) beside prod.sh and the files of SHIPPED.
 """
 
+import base64
 import ctypes
 import fcntl
 import hashlib
@@ -25,6 +26,7 @@ import select
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable
 from contextlib import suppress
@@ -75,47 +77,29 @@ def tell(seconds: float = 20, **what: Any) -> None:
             raise GoneError from error
 
 
-def prod(what: str, limit: float = 300) -> tuple[bool, str]:
+def prod(what: str, limit: float = 300, group: int = 0) -> tuple[bool, str]:
     """One call of prod.sh: whether it went well, and what it said. After `limit` it is ended with all it started."""
     try:
         call = subprocess.Popen(["bash", str(PROD), what], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, start_new_session=True)  # fmt: skip
+                                stderr=subprocess.STDOUT, text=True, process_group=group)  # fmt: skip
         said = call.communicate(timeout=limit)[0]
-    except (subprocess.TimeoutExpired, OSError) as error:
-        end_prod()
-        return False, f"prod.sh {what}: {type(error).__name__}"
+    except subprocess.TimeoutExpired:
+        with suppress(ProcessLookupError):
+            os.killpg(group or call.pid, signal.SIGKILL)
+        call.wait()
+        return False, f"prod.sh {what}: timed out"
+    except OSError as error:
+        return False, f"prod.sh {what}: {error}"
     return call.returncode == 0, " / ".join(said.split("\n")).strip(" /")
 
 
-def processes(path: Path) -> list[int]:
-    """The processes that have this file in their command line, whoever started them."""
-    out, name = [], os.fsencode(path)
-    for folder in Path("/proc").glob("[0-9]*"):
-        with suppress(OSError):
-            if name in (folder / "cmdline").read_bytes():
-                out.append(int(folder.name))
-    return out
-
-
-def end_prod() -> None:
-    """Ends every call of prod.sh with all it started: one whose caller is dead must not stop the server later."""
-    while pids := processes(PROD):
-        for pid in pids:
-            with suppress(ProcessLookupError):
-                os.killpg(os.getpgid(pid), signal.SIGKILL)
-        time.sleep(0.1)
-
-
-def finish() -> bool:
-    """Ends the program and brings the model server back if this hold stopped it. The lock is still held."""
+def finish(group: int | None = None) -> bool:
+    """End this hold's private group before restoring its service under the GPU lock."""
     for sign in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sign, signal.SIG_IGN)
-    end_prod()
-    while pids := processes(PROGRAM):
-        for pid in pids:
-            with suppress(ProcessLookupError):
-                os.kill(pid, signal.SIGKILL)
-        time.sleep(0.2)
+    if group is not None:
+        with suppress(ProcessLookupError):
+            os.killpg(group, signal.SIGKILL)
     SPARE.unlink(missing_ok=True)  # so that prod.sh can write its facts on a full disk
     if not STOPPED.exists():
         state, text = "untouched", ""
@@ -149,11 +133,12 @@ def with_the_worker(seconds: float) -> Callable[[], None]:
 class Worker:
     """Does the orders of one hold until `stop_at`, a time of this box's steady clock."""
 
-    def __init__(self, stage: int, guard: int, stop_at: float) -> None:
+    def __init__(self, stage: int, guard: int, stop_at: float, group: int) -> None:
         """Nothing is touched yet."""
         self.facts = json.loads((HERE / "kit.json").read_text())["spark"]
         pair = json.loads((HERE / "spark.json").read_text())
         self.address, self.box = pair["address"], pair["boxes"][stage]
+        self.group = group
         self.stage, self.guard, self.stop_at = stage, guard, stop_at
         self.program: subprocess.Popen | None = None
         self.heard, self.input, self.errors = time.monotonic(), b"", b""
@@ -208,6 +193,23 @@ class Worker:
         """One order of spark.py."""
         if word in ("", "beat"):
             return ""
+        partial = ANSWERS.with_suffix(".tmp")
+        if self.stage == 0 and word == "resume-begin":
+            partial.write_bytes(b"")
+            return ""
+        if self.stage == 0 and word.startswith("resume-row "):
+            with partial.open("ab") as saved:
+                saved.write(base64.b64decode(word.split(" ", 1)[1], validate=True))
+            return ""
+        if self.stage == 0 and word.startswith("resume-end "):
+            with partial.open("rb") as saved:
+                if hashlib.file_digest(saved, "sha256").hexdigest() != word.split(" ", 1)[1]:
+                    return "the resume data did not arrive whole"
+                os.fsync(saved.fileno())
+            partial.replace(ANSWERS)
+            self.sent = ANSWERS.stat().st_size
+            tell(state="resumed")
+            return ""
         if word == "end":
             return "end"
         why = {"free": self.free, "stop": self.stop, "start": self.start}[word]()
@@ -217,13 +219,13 @@ class Worker:
     def free(self) -> str:
         """Whether the box may be taken: nobody uses its model server, and the server answers."""
         if not self.box.get("server", True):
-            good, text = prod("found")
+            good, text = prod("found", group=self.group)
             if not good:
                 return f"not as spark.json says: {text}"
         end = time.monotonic() + self.facts["idle_s"]
         while True:
             for what in ("idle", "check"):
-                good, text = prod(what)
+                good, text = prod(what, group=self.group)
                 if not good:
                     break
             if good:
@@ -238,7 +240,7 @@ class Worker:
         with SPARE.open("wb") as spare:
             os.posix_fallocate(spare.fileno(), 0, SPARE_BYTES)
         STOPPED.write_text(json.dumps({"stage": self.stage}))
-        good, text = prod("stop")
+        good, text = prod("stop", group=self.group)
         if not good:
             return f"the model server did not stop: {text}"
         tell(state="stopped")
@@ -260,6 +262,7 @@ class Worker:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
+            process_group=self.group,
             preexec_fn=with_the_worker(left + LATE_S),
         )
         tell(state="started")
@@ -345,11 +348,17 @@ def hold(stage: int, wait: float, until: float) -> int:
         return 75
     now = time.time()
     stop_at = time.monotonic() + min(facts["hold_s"], until - now) - facts["restore_s"]
+    group = os.fork()
+    if group == 0:
+        os.setpgid(0, 0)
+        while True:
+            signal.pause()
+    os.setpgid(group, group)
     mine, theirs = os.pipe()
     guard = os.getpid()
     if (worker := os.fork()) == 0:
         os.close(mine)
-        work(Worker(stage, guard, stop_at), theirs)
+        work(Worker(stage, guard, stop_at, group), theirs)
         os._exit(0)
     os.close(theirs)
     for sign in (signal.SIGTERM, signal.SIGINT):
@@ -358,7 +367,7 @@ def hold(stage: int, wait: float, until: float) -> int:
     heard = select.select([mine], [], [], max(0, stop_at + LATE_S - time.monotonic()))[0]
     if not (heard and os.read(mine, 1)):
         os.kill(worker, signal.SIGKILL)
-    good = finish()
+    good = finish(group)
     os.kill(worker, signal.SIGKILL)
     return 0 if good else 1
 
@@ -377,7 +386,7 @@ def work(worker: Worker, done: int) -> None:
             os.write(done, b".")
         while os.getppid() == worker.guard:
             time.sleep(0.3)
-        finish()
+        finish(worker.group)
 
 
 def loads() -> bool:
@@ -426,10 +435,14 @@ def key() -> None:
     own = HERE / "keys/own"
     own.parent.mkdir(mode=0o700, exist_ok=True)
     if not own.exists():
-        subprocess.run(
-            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "link", "-f", str(own)],
-            check=True,
-        )
+        with tempfile.TemporaryDirectory(dir=own.parent) as temp:
+            path = Path(temp) / "own"
+            subprocess.run(
+                ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "link", "-f", str(path)],
+                check=True,
+            )
+            path.with_suffix(".pub").replace(own.with_suffix(".pub"))
+            path.replace(own)
     print(own.with_suffix(".pub").read_text().strip())
 
 
@@ -438,10 +451,15 @@ def main(argv: list[str]) -> int:
     match argv:
         case ["ready", stage]:
             print(json.dumps(ready(int(stage))))
-        case ["key"]:
-            key()
-        case ["peer"]:
-            (HERE / "keys/peers").write_text(sys.stdin.read())
+        case ["key" | "peer" as action]:
+            if take_lock(1) is None or STOPPED.exists():
+                return 75
+            if action == "key":
+                key()
+            else:
+                peer = HERE / "keys/peers.tmp"
+                peer.write_text(sys.stdin.read())
+                peer.replace(peer.with_suffix(""))
         case ["rows"]:
             sys.stdout.buffer.write(ANSWERS.read_bytes() if ANSWERS.exists() else b"")
         case ["hold", stage, wait, until]:
