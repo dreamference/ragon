@@ -512,7 +512,10 @@ async fn a_machine_that_node_add_paired_refuses_strangers_and_keeps_its_own_pers
     let home = dir.join("home");
     pair(&home);
     std::fs::write(home.join(".config/dreamference/node-advertise.json"), r#"{"advertise": true, "web": true}"#).unwrap();
-    let server = Server::new(Config::for_test(&dir, home.join(".ragon"), 3100)).unwrap();
+    let interface = std::net::Ipv4Addr::new(192, 0, 2, 20);
+    let mut config = Config::for_test(&dir, home.join(".ragon"), 3100);
+    config.lan_names = vec![interface.to_string(), "node.local".into()];
+    let server = Server::new(config).unwrap();
     server.primary.follow(&home);
     let session = format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session());
     let call = async |method: &str, path: &str, peer: &str, more: &[(&str, &str)]| {
@@ -530,6 +533,15 @@ async fn a_machine_that_node_add_paired_refuses_strangers_and_keeps_its_own_pers
     assert_eq!(call("GET", "/api/airgapped", "192.0.2.9", &[]).await.0, StatusCode::OK, "the certificate alone closes nothing");
     let pin = primary_pin::path(&home);
     std::fs::write(&pin, format!("Primary-Node: {PRIMARY_ID}\nkey")).unwrap();
+    for host in [interface.to_string(), "node.local".into()] {
+        for (peer, expected) in [(interface, StatusCode::OK), (std::net::Ipv4Addr::new(192, 0, 2, 9), StatusCode::FORBIDDEN)] {
+            let mut request = Request::builder().uri("/api/airgapped").header(header::HOST, format!("{host}:3100"))
+                .header(header::COOKIE, &session).body(Body::empty()).unwrap();
+            request.extensions_mut().insert(ConnectInfo(std::net::SocketAddr::new(peer.into(), 40000)));
+            request.extensions_mut().insert(ragon_web_server::admin::Interface(interface.into()));
+            assert_eq!(server::router(server.clone()).oneshot(request).await.unwrap().status(), expected, "{host} from {peer}");
+        }
+    }
     for (method, path) in CALLS {
         let (status, body) = call(method, path, "192.0.2.9", &[]).await;
         assert!(status == StatusCode::FORBIDDEN && body.contains("primary_only") && body.contains("node-7c1e0c7a"), "{method} {path}: {status} {body}");
