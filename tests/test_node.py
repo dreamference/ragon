@@ -598,6 +598,73 @@ def test_enable_says_who_can_use_the_node_as_it_is(machine, monkeypatch, capsys,
         assert "accepts no client" in out
 
 
+REMOTE_ENCRYPTED = "Traffic over remote access is encrypted end to end"
+
+
+def _node_in(state, monkeypatch):
+    """Puts the machine in one state of a node: alone, waiting, member or earlier member."""
+    from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls
+
+    monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(lambda cls, *a, **k: True))
+    monkeypatch.setattr(NodeSettings, "primary_name", classmethod(lambda cls: "spark-1"))
+    if state == "waiting":
+        NodeSettings.set_unpaired()
+    elif state != "alone":
+        NodeSettings.set_pinned_primary("ab" * 16)
+    if state == "member":
+        ClusterTls.directory().mkdir(parents=True, exist_ok=True)
+        for name in (NODE_FILE, TRUST_FILE):
+            (ClusterTls.directory() / name).touch()
+
+
+@pytest.mark.parametrize("command", ["enable", "enable --no-web", "status"])
+def test_enable_and_status_say_remote_access_is_encrypted(
+    machine, monkeypatch, capsys, ragon_web, command
+):
+    """`http://` is not said to be unencrypted over remote access too (tracker #3918)."""
+    _node_in("alone", monkeypatch)
+    assert NodeAdvertiser.enable(no_web=command == "enable --no-web") is True
+    out = capsys.readouterr().out
+    if command == "status":
+        out = NodeAdvertiser.status()
+    out = " ".join(out.split())
+    assert "On the local network, `https://` addresses are encrypted" in out
+    assert "`http://` addresses and the web search are not" in out
+    assert REMOTE_ENCRYPTED in out
+
+
+@pytest.mark.parametrize("command", ["enable --no-web", "status --no-web", "status disabled"])
+def test_a_web_page_that_is_not_shared_still_has_port_443(
+    machine, monkeypatch, capsys, ragon_web, command
+):
+    """`--no-web` closes port 3100 only, and the command says so where it is run (tracker #4040)."""
+    _node_in("alone", monkeypatch)
+    assert NodeAdvertiser.enable(no_web=True) is True
+    out = capsys.readouterr().out
+    if command == "status disabled":
+        assert NodeAdvertiser.disable() is True
+    if command.startswith("status"):
+        out = NodeAdvertiser.status()
+    out = " ".join(out.split())
+    assert "Port 3100 is closed to the network" in out
+    assert "installed Linux node still serves the web UI on port 443, after a sign-in" in out
+    assert "is on the local network: a phone" not in out
+
+
+@pytest.mark.parametrize("state", ["alone", "waiting", "member", "earlier member"])
+def test_status_says_what_enable_said(machine, monkeypatch, capsys, ragon_web, state):
+    """Both commands print the same notices, from one place (tracker #3918, #4040)."""
+    _node_in(state, monkeypatch)
+    for no_web in (False, True):
+        assert NodeAdvertiser.enable(no_web=no_web) is True
+        said = capsys.readouterr().out.split("✅")[0]
+        notices = NodeAdvertiser.reach_notices(advertised=True, web=not no_web)
+        assert notices
+        for notice in notices:
+            assert notice in said
+            assert notice in NodeAdvertiser.status()
+
+
 def test_disable_names_the_ports_it_closes(machine, monkeypatch, capsys):
     """Port 443 serves the web page whatever `node disable` does (tracker #4040)."""
     monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(lambda cls, *a, **k: True))
