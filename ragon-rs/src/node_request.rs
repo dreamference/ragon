@@ -291,7 +291,7 @@ fn scanned_key(scan: &str) -> Option<String> {
 /// This node's own name on the overlay, when its management confirmed it (`held_overlay_name` in
 /// dreamference/remote/remote_settings.py).
 fn held_overlay_name(record: &str, node_id: &str) -> Option<String> {
-    let record: serde_json::Value = serde_json::from_str(record).ok()?;
+    let record = ragon_web_server::admin::wire_json::value(record.as_bytes())?;
     if record.get("node_peer") != Some(&serde_json::Value::Bool(true)) {
         return None;
     }
