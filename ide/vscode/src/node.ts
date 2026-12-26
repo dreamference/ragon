@@ -14,10 +14,10 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { askRoot, canonicalRoot, composePrompt } from "../../../desktop/electron/src/ask";
-import { codexHome, servedModel } from "../../../desktop/electron/src/bridge";
+import { codexHome, servedModel, withDrive } from "../../../desktop/electron/src/bridge";
 import { command } from "../../../desktop/electron/src/platform";
 import type { Requester } from "../../../desktop/shared/login";
-import { ChildProcess, parseLine, type ChildEvents, type RestartPolicy, execTimed } from "../../../desktop/shared/server";
+import { ChildProcess, parseLine, type ChildEvents, type RestartPolicy, execTimed, resultLost } from "../../../desktop/shared/server";
 import { EditorPrompts, FAILED, PolicyFilter, airgapThread, levelMatters, promptToCompose, STATE_LIMIT } from "./policy";
 import { INSTALL_COMMANDS, stringsFor } from "./strings";
 
@@ -83,8 +83,8 @@ export function findRagon(input: FinderInput = {}): Found | null {
   const isFile = input.isFile ?? ((candidate) => runnableFile(candidate, platform));
   const windows = platform === "win32";
   const absolute = windows ? path.win32.isAbsolute : path.posix.isAbsolute;
-  // `\tools` is absolute to Node, but it is on the drive of whoever reads it: the drive is settled here.
-  const settled = (place: string) => (process.platform === "win32" ? path.resolve(place) : place);
+  // `\tools` is absolute on Windows, but it is on the drive of whoever reads it: the drive is settled here.
+  const settled = (place: string) => (windows ? withDrive(place) : place);
   const setting = input.setting?.trim();
   if (setting) {
     if (!absolute(setting)) return null;
@@ -238,8 +238,8 @@ export function writeAirgappedDefault(
   if (level !== "off" && level !== "on") return Promise.reject(new Error("the level is off or on"));
   return new Promise((resolve, reject) => {
     const run = command(ragon, ["airgapped", "default", level]);
-    execTimed(run.file, run.args, { timeout: 10_000, env, shell: run.shell, windowsHide: true }, (error, stdout, stderr) => {
-      if (error) reject(new Error(String(stderr || stdout || error.message).trim()));
+    execTimed(run.file, run.args, { timeout: 10_000, env, shell: run.shell, windowsHide: true, look: "Look at the air-gap level before you rely on it." }, (error, stdout, stderr) => {
+      if (error) reject(new Error(resultLost(error, stderr) ?? String(stderr || stdout || error.message).trim()));
       else resolve(String(stdout).trim());
     });
   });

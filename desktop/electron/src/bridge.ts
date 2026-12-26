@@ -250,9 +250,20 @@ const isFile = (file: string) => {
   }
 };
 
+/**
+ * A Windows path without a drive (`\tools`) with the drive it is on here; any other as it is. Where there
+ * are no drives (Windows' rules asked for on another system) none is added.
+ */
+export function withDrive(place: string): string {
+  if (!/^[\\/](?![\\/])/.test(place)) return place;
+  return path.win32.parse(path.win32.resolve(place)).root.replace(/[\\/]$/, "") + place;
+}
+
 export interface FindRagonOptions {
   /** Require a bundled binary under `resourcesPath` unless `RAGON_BIN` is explicitly set. */
   bundledOnly?: boolean;
+  /** Whether a path is a file; tests replace it, to ask for another system's rules. */
+  isFile?: (file: string) => boolean;
 }
 
 /**
@@ -261,6 +272,7 @@ export interface FindRagonOptions {
  * Never a bare `codex`: the launcher is what brings Ragon's model server, prompt and home (§4.3).
  * The answer is an absolute path, also for a relative setting: it is run in other folders than this
  * process's. A relative PATH entry names no folder of its own and is passed over, as in `programOnPath`.
+ * Paths are read by the rules of `platform`, not of the computer this runs on.
  */
 export function findRagon(
   resourcesPath: string | null,
@@ -268,28 +280,30 @@ export function findRagon(
   platform: NodeJS.Platform = process.platform,
   options: FindRagonOptions = {},
 ): string | null {
+  const windows = platform === "win32";
+  const rules = windows ? path.win32 : path.posix;
+  const present = options.isFile ?? isFile;
   if (env.RAGON_BIN) {
-    const chosen = path.resolve(env.RAGON_BIN);
-    if (isFile(chosen)) return chosen;
+    const chosen = !rules.isAbsolute(env.RAGON_BIN) ? rules.resolve(env.RAGON_BIN) : windows ? withDrive(env.RAGON_BIN) : env.RAGON_BIN;
+    if (present(chosen)) return chosen;
     if (options.bundledOnly) return null;
   }
   // On Windows `ragon.exe`, and where install.ps1 puts it rather than ~/.local/bin (DESKTOP_PARITY Phase 3 item 12).
-  const windows = platform === "win32";
   const name = windows ? "ragon.exe" : "ragon";
   if (resourcesPath) {
-    for (const candidate of [path.resolve(resourcesPath, name), path.resolve(resourcesPath, "app.asar.unpacked", name)]) {
-      if (isFile(candidate)) return candidate;
+    for (const candidate of [rules.resolve(resourcesPath, name), rules.resolve(resourcesPath, "app.asar.unpacked", name)]) {
+      if (present(candidate)) return candidate;
     }
   }
   if (options.bundledOnly) return null;
-  for (const dir of (env.PATH ?? env.Path ?? "").split(windows ? ";" : path.delimiter).filter((folder) => path.isAbsolute(folder))) {
-    const candidate = path.resolve(dir, name);
-    if (isFile(candidate)) return candidate;
+  for (const dir of (env.PATH ?? env.Path ?? "").split(rules.delimiter).filter((folder) => rules.isAbsolute(folder))) {
+    const candidate = rules.resolve(dir, name);
+    if (present(candidate)) return candidate;
   }
   const local = windows
-    ? (env.RAGON_INSTALL_DIR || (env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, "Programs", "Ragon", "bin") : null))
-    : env.HOME ? path.join(env.HOME, ".local", "bin") : null;
-  return local && isFile(path.resolve(local, name)) ? path.resolve(local, name) : null;
+    ? (env.RAGON_INSTALL_DIR || (env.LOCALAPPDATA ? rules.join(env.LOCALAPPDATA, "Programs", "Ragon", "bin") : null))
+    : env.HOME ? rules.join(env.HOME, ".local", "bin") : null;
+  return local && present(rules.resolve(local, name)) ? rules.resolve(local, name) : null;
 }
 
 /**
