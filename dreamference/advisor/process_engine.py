@@ -20,7 +20,7 @@ from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link_binding import KEY_NAME, NEXT_NAME, PEERS_NAME
 from dreamference.advisor.mac_processes import MACOS, MacProcesses
 from dreamference.advisor.stage_hello import StageHello
-from dreamference.advisor.stage_log import IN_LOG, StageLog
+from dreamference.advisor.stage_log import StageLog
 from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.start_memory import StartMemory
 from dreamference.advisor.state import AdvisorState
@@ -296,8 +296,7 @@ class ProcessAdvisorEngine:
         log = self.root / LOG_NAME
         # Half 0 starts its stage for each question; its front does the same step there.
         held_back = self.memory.give_back(partial(self._note, log)) if half != 0 else ""
-        peer = argv[argv.index(PEER) + 1].rpartition(":")[0] if PEER in argv else ""
-        logged = StageLog(log, peer)
+        logged = StageLog(log)
         pid, late = self._spawn(self.command(argv, model_dir, half), log), ""
         try:
             self._register(pid)
@@ -308,9 +307,10 @@ class ProcessAdvisorEngine:
         except BaseException as error:
             self._abandon(pid)
             # Read after the stop: a late process may give its reason up to its end.
-            said = logged.said() if late else ""
-            shown = "The reason is in the log" if said == IN_LOG else f"Its last message: {said}"
-            more = [shown] if said else []
+            more = []
+            if late:
+                reason = logged.reason()
+                more.append(reason[:1].upper() + reason[1:])
             more += [held_back] if held_back else []
             if more and isinstance(error, RuntimeError):
                 raise RuntimeError(". ".join([str(error), *more])) from error
@@ -355,8 +355,7 @@ class ProcessAdvisorEngine:
                     f"{doing}{behind}; see {log.name}"
                 )
             time.sleep(POLL_S)
-        said = log.said() or "no message"
-        raise RuntimeError(f"the engine stopped at start: {said}; see {log.name}")
+        raise RuntimeError(f"the engine stopped at start: {log.reason()}; see {log.name}")
 
     def _behind(self, argv: list[str], half: int) -> str:
         """Says whether the stage behind `half` answers; by its number, as its address is private."""

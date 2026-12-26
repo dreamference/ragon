@@ -241,11 +241,11 @@ def test_engine_lifecycle_survives_a_new_object(root: Path) -> None:
 @needs_proc
 def test_engine_reports_a_dead_start(root: Path) -> None:
     stage = _stage(
-        root / "stage", "import sys\nsys.exit('ragon-glm53-pair: refused: 12 GB is free')"
+        root / "stage", "import sys\nsys.exit('ragon-glm53-pair: cannot open config.json')"
     )
     engine = ProcessAdvisorEngine(root, lambda: "h", binary=str(stage))
     (root / "engine.log").write_text("a line of an earlier start\n")
-    with pytest.raises(RuntimeError, match="at start: ragon-glm53-pair: refused: 12 GB is free"):
+    with pytest.raises(RuntimeError, match="at start: check that the model files are present"):
         engine.load(Path("/m"), 1)
     assert not (root / "engine.pid").exists()
 
@@ -257,12 +257,12 @@ def test_a_dead_start_reads_only_the_end_of_a_long_log(root: Path) -> None:
     engine = ProcessAdvisorEngine(root, lambda: "h", binary=str(stage))
     tracemalloc.start()
     try:
-        with pytest.raises(RuntimeError, match="stopped at start: ragon-glm53-pair: refused"):
+        with pytest.raises(RuntimeError, match="stopped at start: the reason is in the log"):
             engine.load(Path("/m"), 1)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert peak < 4 << 20, f"{peak >> 20} MB for a message of 200 characters"
+    assert peak < 4 << 20, f"{peak >> 20} MB to describe a stage refusal"
 
 
 def test_a_pack_listed_without_sizes_still_needs_its_space(tmp_path: Path) -> None:
@@ -1285,7 +1285,7 @@ def test_setup_fails_when_its_front_cannot_listen(box) -> None:
     with socket.create_server(("127.0.0.1", 0)) as taken:
         one.engine.port = taken.getsockname()[1]
         assert one.service.setup(0, "peer") == 1
-        assert any("Address already in use" in line for line in one.lines), one.lines
+        assert any("the listening port is already in use" in line for line in one.lines), one.lines
         assert not any("is set up" in line for line in one.lines)
         assert not AdvisorState.read(one.root).installed
         assert one.service.status() == 3
