@@ -410,7 +410,7 @@ fn server_file(state: &Path) -> PathBuf {
 }
 
 /// Removes `server.json` at exit, when this process (`pid`) wrote it.
-fn remove_server_file_if_ours(state: &Path, pid: u32) {
+pub(crate) fn remove_server_file_if_ours(state: &Path, pid: u32) {
     let writer = std::fs::read_to_string(server_file(state))
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
@@ -568,7 +568,7 @@ fn windows_log(state: &Path) -> PathBuf {
 
 /// The words after `ragon.exe` that serve what `ragon web start [--lan] [--port N]` asked for.
 #[cfg_attr(not(windows), allow(dead_code, reason = "Windows only; tested everywhere"))]
-fn windows_serve_args(lan: bool, port: u16, log: &Path) -> Vec<String> {
+pub(crate) fn windows_serve_args(lan: bool, port: u16, log: &Path) -> Vec<String> {
     let mut args = vec!["web".to_string(), "serve".to_string()];
     args.extend(lan.then(|| "--lan".to_string()));
     if port != DEFAULT_PORT {
@@ -581,7 +581,7 @@ fn windows_serve_args(lan: bool, port: u16, log: &Path) -> Vec<String> {
 /// The task that starts the server at `user`'s sign-in, as that user and never with an administrator's
 /// rights, and once more within five minutes after it ended. `conhost --headless`: no window.
 #[cfg_attr(not(windows), allow(dead_code, reason = "Windows only; tested everywhere"))]
-fn windows_task(ragon: &Path, serve: &[String], user: &str) -> String {
+pub(crate) fn windows_task(ragon: &Path, serve: &[String], user: &str) -> String {
     use ragon_automations_sched::service::windows_quote;
     let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let words: Vec<String> = std::iter::once(windows_quote(&ragon.display().to_string())).chain(serve.iter().map(|word| windows_quote(word))).collect();
@@ -642,58 +642,19 @@ fn windows_tool(name: &str, args: &[&str]) -> Result<String, String> {
 
 /// This user (`computer\name`; over SSH `USERDOMAIN` names no computer) and the name of the user's task.
 #[cfg(windows)]
-fn windows_user_task() -> Result<(String, String), String> {
+pub fn windows_user_task() -> Result<(String, String), String> {
     let user = windows_tool("whoami.exe", &[])?;
     let task = format!("Ragon web ({})", user.replace('\\', " "));
     Ok((user, task))
 }
 
-/// The user's task of [`windows_task`], when there is one.
+/// This home's server and the task that starts it, as page_process.rs proves them: nothing has changed
+/// yet, and nothing changes when one cannot be proven.
 #[cfg(windows)]
-fn windows_task_there() -> Result<Option<String>, String> {
-    let (_, task) = windows_user_task()?;
-    Ok(windows_tool("schtasks.exe", &["/Query", "/TN", &task]).is_ok().then_some(task))
-}
-
-/// Removes the task of [`windows_task`]; false when there is none.
-#[cfg(windows)]
-fn remove_windows_task() -> Result<bool, String> {
-    match windows_task_there()? {
-        Some(task) => windows_tool("schtasks.exe", &["/Delete", "/F", "/TN", &task]).map(|_| true),
-        None => Ok(false),
-    }
-}
-
-/// Ends the server `server.json` names, on Windows, with what it started; false when none runs.
-#[cfg(windows)]
-fn end_windows_server(state: &Path) -> Result<bool, String> {
-    end_server_with(state, windows_tool)
-}
-
-/// [`end_windows_server`] with the programs of System32 it asks, `tool`.
-#[cfg_attr(not(windows), allow(dead_code, reason = "Windows only; tested everywhere"))]
-fn end_server_with(state: &Path, tool: impl Fn(&str, &[&str]) -> Result<String, String>) -> Result<bool, String> {
-    let Some(pid) = server_pid(state) else {
-        return Ok(false);
-    };
-    // A server that died left its file, and its pid may be another program's by now.
-    let filter = format!("PID eq {pid}");
-    let query = ["/NH", "/FO", "CSV", "/FI", filter.as_str(), "/FI", "IMAGENAME eq ragon.exe"];
-    let listed = tool("tasklist.exe", &query)?;
-    let running = listed.contains(&format!("\"{pid}\""));
-    let ended = if running { tool("taskkill.exe", &["/PID", &pid.to_string(), "/T", "/F"]) } else { Ok(String::new()) };
-    // A process that could not be ended keeps its record, so a later stop finds it; one that went
-    // on its own in between is what was wanted.
-    if let Err(why) = ended
-        && tool("tasklist.exe", &query)?.contains(&format!("\"{pid}\""))
-    {
-        return Err(format!(
-            "The Ragon web server (process {pid}) still runs: {why}. Run `ragon web stop` again from a shell that may end it (an elevated one when the server runs elevated)."
-        ));
-    }
-    // A killed server cannot remove its own file.
-    remove_server_file_if_ours(state, u32::try_from(pid).unwrap_or(0));
-    Ok(running)
+fn windows_running(state: &Path, own: bool) -> Result<crate::page_process::Running, String> {
+    use crate::page_process::{Running, windows};
+    let task = own.then(|| windows_user_task().map(|(_, task)| task)).transpose()?;
+    Running::look(state, task.as_deref(), &windows::Windows, &windows::powershell)
 }
 
 /// What starts the server at the user's sign-in (the task on Windows, the agent on macOS) carries no
@@ -749,8 +710,12 @@ fn remove_for(
 
 #[cfg(windows)]
 fn stop_windows(environment: &Environment) -> Result<(), String> {
+    use crate::page_process::windows::{Windows, powershell};
     let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
-    stop_server("windows", own, remove_windows_task, || end_windows_server(&environment.state_dir()))
+    let state = environment.state_dir();
+    let running = windows_running(&state, own)?;
+    let removed = running.remove_task(&powershell);
+    stop_server("windows", own, || removed, || running.end(&state, &Windows))
 }
 
 /// Starts the server on Windows, after ending one running: through a task that also starts it at the
@@ -762,12 +727,24 @@ fn start_windows(environment: &Environment, lan: bool, port: u16) -> Result<(), 
     /// `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`.
     const FLAGS: u32 = 0x0000_0200 | 0x0800_0000;
     let state = environment.state_dir();
-    let _ = stop_windows(environment);
-    auth::private_dir(&state).map_err(|err| format!("Could not create {}: {err}", state.display()))?;
-    let serve = windows_serve_args(lan, port, &windows_log(&state));
     // A task has none of this console's environment: it would serve the user's own `.ragon`.
     let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
-    let user = if own { windows_user_task() } else { Err(format!("{FOREIGN_HOME}.")) };
+    // A task that is not the page's, or cannot be read, is left alone: the server runs without one.
+    let (running, foreign) = match windows_running(&state, own) {
+        Ok(running) => (running, None),
+        Err(why) => (windows_running(&state, false)?, Some(why)),
+    };
+    // One that stays is written over below, or the person reads why not.
+    let _ = running.remove_task(&crate::page_process::windows::powershell);
+    // Beside a server that still runs, another would take its record and its phones.
+    running.end(&state, &crate::page_process::windows::Windows)?;
+    auth::private_dir(&state).map_err(|err| format!("Could not create {}: {err}", state.display()))?;
+    let serve = windows_serve_args(lan, port, &windows_log(&state));
+    let user = match foreign {
+        Some(why) => Err(why),
+        None if own => windows_user_task(),
+        None => Err(format!("{FOREIGN_HOME}.")),
+    };
     let registered = user.and_then(|(user, task)| {
         let file = state.join("web-task.xml");
         let text = ragon_automations_sched::service::utf16le_with_bom(&windows_task(&environment.ragon, &serve, &user));
@@ -827,8 +804,16 @@ pub fn remove_service(home: &Path, codex_home: &Path) -> Result<bool, String> {
     let own = ragon_automations_sched::host::is_owner_home(codex_home, home);
     #[cfg(windows)]
     {
-        let there = || windows_task_there().ok().flatten().map(|task| format!("schtasks /Delete /F /TN \"{task}\""));
-        remove_for(own, there, remove_windows_task, || end_windows_server(&auth::state_dir(codex_home)))
+        use crate::page_process::Task;
+        use crate::page_process::windows::{Windows, powershell};
+        let state = auth::state_dir(codex_home);
+        let there = || {
+            let (_, task) = windows_user_task().ok()?;
+            Task::read(&task, &powershell).ok().flatten().map(|_| format!("schtasks /Delete /F /TN \"{task}\""))
+        };
+        let running = windows_running(&state, own)?;
+        let removed = running.remove_task(&powershell);
+        remove_for(own, there, || removed, || running.end(&state, &Windows))
     }
     #[cfg(not(windows))]
     {
@@ -1480,10 +1465,14 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             (tls, None)
         }
     };
+    #[cfg(windows)]
+    let started = crate::page_process::started().map(|time| time.to_string());
+    #[cfg(not(windows))]
+    let started: Option<String> = None;
     let _ = auth::write_private(
         &server_file(&state),
         &json!({
-            "pid": std::process::id(), "port": port, "lan": lan, "urls": urls, "https_urls": https_urls,
+            "pid": std::process::id(), "started": started, "port": port, "lan": lan, "urls": urls, "https_urls": https_urls,
             "desktop_certificate": desktop_certificate,
         }).to_string(),
     );
@@ -2084,34 +2073,6 @@ mod tests {
         // A sync client's Host for an IPv6 node is accepted once the server knows the address.
         let lan = vec!["fd00::5".to_string()];
         assert!(crate::auth::Addresses::new(3100, &lan).hosts.contains("[fd00::5]:3100"));
-    }
-
-    /// `taskkill.exe` refuses (an elevated server, a shell that is not) while the server runs: the
-    /// record stays, so a later stop still finds the process (#3737).
-    #[test]
-    fn a_stop_that_cannot_end_the_server_keeps_its_record() {
-        let dir = tempfile::tempdir().unwrap();
-        let record = server_file(dir.path());
-        std::fs::write(&record, r#"{"pid": 4242, "port": 3100}"#).unwrap();
-        let still_there = |name: &str, _: &[&str]| match name {
-            "tasklist.exe" => Ok("\"ragon.exe\",\"4242\",\"Console\"".to_string()),
-            _ => Err("taskkill.exe /PID failed: ERROR: Access is denied.".to_string()),
-        };
-        let why = end_server_with(dir.path(), still_there).unwrap_err();
-        assert!(why.contains("4242") && why.contains("Access is denied"), "{why}");
-        assert!(record.is_file(), "the record of a running server was removed");
-
-        // It went on its own between the two: nothing is left to keep a record of.
-        let asked = std::cell::Cell::new(0);
-        let gone = |name: &str, _: &[&str]| match name {
-            "tasklist.exe" => {
-                asked.set(asked.get() + 1);
-                Ok(if asked.get() == 1 { "\"ragon.exe\",\"4242\"".to_string() } else { "INFO: No tasks are running.".to_string() })
-            }
-            _ => Err("ERROR: The process was not found.".to_string()),
-        };
-        assert_eq!(end_server_with(dir.path(), gone), Ok(true));
-        assert!(!record.exists());
     }
 
     #[test]
