@@ -241,7 +241,7 @@ Host safety follows RAGON_WINDOWS_ARM §9.2–§9.4, unchanged except that the e
 2. Client steps as today (assets, checksum, `%LOCALAPPDATA%\Programs\Ragon\bin`, HKCU PATH).
 3. Assets of the node: `ragon-engine-<version>-windows-gfx1151.zip`, SHA-256 against `SHA256SUMS`, unpacked under `%ProgramFiles%\Ragon`, not user-writable. No TheRock (1.68 GB, not needed at run time).
 4. One elevation, for: the service and its account; `%ProgramData%\Ragon` and ACLs; firewall rules for TCP 8000 and 3100, the forge's ports and UDP 5353, program-scoped, Private and Domain only; `powercfg`; `sshd` `Match` block for the job user. Over SSH there is no UAC: `[Environment]::UserInteractive` is false, so the script needs an elevated session and says so.
-5. Carve-out: read by ADLX; if under the need, say so and how; **never reboot unasked**. Changing it needs one reboot.
+5. Carve-out: read through DXGI; if under the need, say so and how; **never reboot unasked**. Changing it needs one reboot. For the Advisor, `ragon server memory` also sets the page file, after one question and with one reboot (tracker #4440).
 6. Sidecars and forge per WN2: enabling WSL also needs one reboot; the script resumes with a second run.
 7. The model: `ragon model pull` from Hugging Face (about 2.2 MB/s in the trial **[M]**), or `sync-model` from another node.
 8. `ragon audit egress` once, elevated; print the verdict.
