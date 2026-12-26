@@ -43,7 +43,13 @@ from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     primary,
     pytestmark,
 )
-from tests.test_node_report import Rig, _free_port, _raw
+from tests.test_node_report import (  # noqa: F401 - `started` is a fixture
+    Rig,
+    _free_port,
+    _raw,
+    left_running,
+    started,
+)
 
 PRIMARY = "primary-node"
 RESPONSES = "/v1/responses"
@@ -201,7 +207,7 @@ class Machine(Rig):
             command += ["--cluster-tls", str(self.certificates)]
         with (self.folder / "log").open("ab") as log:
             self.process = subprocess.Popen(command, cwd=self.folder, stderr=log)
-        self.until(lambda: self.is_open(self.port))
+        self.opened()
 
     @property
     def log(self):
@@ -230,23 +236,46 @@ class Machine(Rig):
         return re.search(rb'"model": "([^"]+)"', answer)[1].decode()
 
 
-@pytest.fixture
-def machines(nodes, tmp_path):  # noqa: F811 - the fixture above
+def a_cluster_of_three(nodes, tmp_path):  # noqa: F811 - the fixture above
     """A primary with the model `m` and two nodes with the models `a` and `b`."""
     for node_id in (NODE, OTHER):
         assert nodes[node_id].certify() == ""
     NodeCertificate.ensure_primary()
-    made = [
-        Machine(tmp_path / "p", PRIMARY, Engine("m"), ClusterTls.directory()),
-        Machine(tmp_path / "a", NODE, Engine("a"), nodes[NODE].folder),
-        Machine(tmp_path / "b", OTHER, Engine("b"), nodes[OTHER].folder),
-    ]
-    for node in made[1:]:
-        node.until(lambda node=node: node.is_open(node.link))
-    listed(*made)
-    yield made
-    for machine in made:
-        machine.close()
+    with contextlib.ExitStack() as cleanup:  # every one is closed, also when another fails
+        made = []
+        for name, node_id, model, certificates in (
+            ("p", PRIMARY, "m", ClusterTls.directory()),
+            ("a", NODE, "a", nodes[NODE].folder),
+            ("b", OTHER, "b", nodes[OTHER].folder),
+        ):
+            made.append(Machine(tmp_path / name, node_id, Engine(model), certificates))
+            cleanup.callback(lambda each=made[-1]: each.close())
+        for node in made[1:]:
+            node.until(lambda node=node: node.is_open(node.link))
+        listed(*made)
+        yield made
+
+
+def closed_after_the_test():
+    """A maker of machines that closes every one it made, however the test ends (#2979)."""
+    with contextlib.ExitStack() as cleanup:
+
+        def make(*args):
+            machine = Machine(*args)
+            cleanup.callback(machine.close)
+            return machine
+
+        yield make
+
+
+@pytest.fixture
+def machine_of():
+    yield from closed_after_the_test()
+
+
+@pytest.fixture
+def machines(nodes, tmp_path):  # noqa: F811 - the fixture above
+    yield from a_cluster_of_three(nodes, tmp_path)
 
 
 def listed(front, *others):
@@ -720,8 +749,12 @@ def test_maintenance_of_a_primary_with_nodes_refuses_what_only_its_engine_answer
     assert front.post(OLD_FUNCTIONS, path=CHAT).startswith(b"HTTP/1.1 200 ")
 
 
-def test_maintenance_of_a_machine_without_nodes_stops_no_model_request(tmp_path, primary):  # noqa: F811
-    machine = Machine(tmp_path / "p", PRIMARY, Engine("m"), tmp_path / "no-certificates")
+def test_maintenance_of_a_machine_without_nodes_stops_no_model_request(
+    tmp_path,
+    primary,  # noqa: F811 - the fixture above
+    machine_of,
+):
+    machine = machine_of(tmp_path / "p", PRIMARY, Engine("m"), tmp_path / "no-certificates")
     maintain(machine)
     assert machine.post(OLD_FUNCTIONS, path=CHAT).startswith(b"HTTP/1.1 200 ")
     machine.close()
@@ -740,10 +773,10 @@ def test_the_own_model_is_held_by_a_run_and_by_maintenance_and_not_by_a_paused_r
     assert held() == "New disk."
 
 
-def test_a_held_machine_without_nodes_answers_as_before(tmp_path, primary):  # noqa: F811
+def test_a_held_machine_without_nodes_answers_as_before(tmp_path, primary, machine_of):  # noqa: F811 - the fixture above
     seen = []
     for name, certificates in (("before", None), ("now", tmp_path / "no-certificates")):
-        machine = Machine(tmp_path / name, PRIMARY, Engine("m"), certificates)
+        machine = machine_of(tmp_path / name, PRIMARY, Engine("m"), certificates)
         hold(machine)
         calls = [*CALLS, ("/backend-api/none", b"{}", [])]
         seen.append([machine.post(body, *more, path=path) for path, body, more in calls])
@@ -761,11 +794,11 @@ def test_a_held_machine_without_nodes_answers_as_before(tmp_path, primary):  # n
 CHANGING = re.compile(rb"(request-id: |reset-at: )[0-9a-f-]+")
 
 
-def test_a_machine_without_nodes_answers_as_before(tmp_path, primary):  # noqa: F811
+def test_a_machine_without_nodes_answers_as_before(tmp_path, primary, machine_of):  # noqa: F811 - the fixture above
     """The same bytes reach the engine and the client as from a gate that has no FrontDoor."""
     seen = []
     for name, certificates in (("before", None), ("now", tmp_path / "no-certificates")):
-        machine = Machine(tmp_path / name, PRIMARY, Engine("m"), certificates)
+        machine = machine_of(tmp_path / name, PRIMARY, Engine("m"), certificates)
         answers = [
             CHANGING.sub(rb"\1", machine.post(body, *more, path=path)) for path, body, more in CALLS
         ]
@@ -781,8 +814,8 @@ def test_a_machine_without_nodes_answers_as_before(tmp_path, primary):  # noqa: 
     assert sse("m")[1] in answers[0]
 
 
-def test_the_caps_that_admin_saves_count_on_a_primary_without_nodes(tmp_path, primary):  # noqa: F811
-    machine = Machine(tmp_path / "p", PRIMARY, Engine("m"), tmp_path / "no-certificates")
+def test_the_caps_that_admin_saves_count_on_a_primary_without_nodes(tmp_path, primary, machine_of):  # noqa: F811 - the fixture above
+    machine = machine_of(tmp_path / "p", PRIMARY, Engine("m"), tmp_path / "no-certificates")
     settings = GateSettings(machine.folder)
     engine = machine.engine
     body = {"model": "m", "input": "hi", "stream": True}
@@ -819,9 +852,15 @@ def test_the_caps_that_admin_saves_count_on_a_primary_without_nodes(tmp_path, pr
 
 @pytest.mark.parametrize("cap", ["own model", "user"])
 @pytest.mark.parametrize("path", [RESPONSES, "/v1/chat/completions"])
-def test_a_request_that_runs_when_the_first_cap_is_saved_counts(tmp_path, primary, cap, path):  # noqa: F811
+def test_a_request_that_runs_when_the_first_cap_is_saved_counts(
+    tmp_path,
+    primary,  # noqa: F811 - the fixture above
+    cap,
+    path,
+    machine_of,
+):
     """It went to the engine before anything was scheduled, and its seat is taken all the same."""
-    machine = Machine(tmp_path / "p", PRIMARY, Engine("m"), tmp_path / "no-certificates")
+    machine = machine_of(tmp_path / "p", PRIMARY, Engine("m"), tmp_path / "no-certificates")
     settings, engine = GateSettings(machine.folder), machine.engine
     talk = (
         {"input": "hi"} if path == RESPONSES else {"messages": [{"role": "user", "content": "hi"}]}
@@ -933,8 +972,8 @@ def test_a_running_request_counts_when_the_front_door_sees_the_first_cap_itself(
     assert seats == ["alice", 7]
 
 
-def test_a_primary_without_nodes_has_no_queue(tmp_path, primary):  # noqa: F811
-    front = Machine(tmp_path, PRIMARY, Engine("m"))
+def test_a_primary_without_nodes_has_no_queue(tmp_path, primary, machine_of):  # noqa: F811 - the fixture above
+    front = machine_of(tmp_path, PRIMARY, Engine("m"))
     try:
         answer = _raw(front.port, ASK.format("s1").encode())
         assert answer.startswith(b"HTTP/1.1 404 "), answer
@@ -1664,3 +1703,60 @@ def test_only_the_primary_hands_keys_over_and_only_to_a_node_with_the_api_on(mes
     held = re.search(rb'"thinking_keys": \["([0-9a-f]{8})"\]', report(node, line))
     assert held and group_file(node).is_file()
     assert held[1].decode() in (tmp_path / KEYS_FILE).read_text()
+
+
+def test_a_gate_of_a_machine_that_fails_while_it_starts_is_stopped(tmp_path, monkeypatch, started):  # noqa: F811 - the fixture above
+    """#2979: the machine never reaches the list its fixture closes."""
+
+    def never(port):
+        raise AssertionError("the port never opened")
+
+    monkeypatch.setattr(Machine, "is_open", staticmethod(never))
+    with pytest.raises(AssertionError, match="never opened"):
+        Machine(tmp_path / "p", PRIMARY, Engine("m"))
+    assert left_running(started) == [False]
+
+
+def test_a_cluster_of_three_that_fails_while_it_is_set_up_leaves_no_gate(
+    nodes,  # noqa: F811 - the fixture above
+    tmp_path,
+    monkeypatch,
+    started,  # noqa: F811 - the fixture above
+):
+    """#2979: the `machines` fixture stops what it started when its own setup fails."""
+
+    def broken(*_):
+        raise RuntimeError("no list of nodes")
+
+    monkeypatch.setitem(globals(), "listed", broken)
+    with pytest.raises(RuntimeError, match="no list of nodes"):
+        next(a_cluster_of_three(nodes, tmp_path))
+    assert left_running(started) == [False, False, False]
+
+
+def test_a_cluster_of_three_stops_every_gate_when_one_will_not_close(
+    nodes,  # noqa: F811 - the fixture above
+    tmp_path,
+    monkeypatch,
+    started,  # noqa: F811 - the fixture above
+):
+    made = a_cluster_of_three(nodes, tmp_path)
+    first = next(made)[0]  # closed last
+    close = first.close
+
+    def refuses():
+        close()
+        raise OSError("will not close")
+
+    monkeypatch.setattr(first, "close", refuses)
+    with pytest.raises(OSError, match="will not close"):
+        next(made)
+    assert left_running(started) == [False, False, False]
+
+
+def test_every_machine_a_test_makes_is_closed_after_it(tmp_path, primary, started):  # noqa: F811 - the fixture above
+    closing = closed_after_the_test()
+    next(closing)(tmp_path / "p", PRIMARY, Engine("m"))
+    assert left_running(started) == [True]
+    assert list(closing) == []
+    assert left_running(started) == [False]

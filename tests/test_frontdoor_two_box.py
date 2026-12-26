@@ -41,6 +41,7 @@ from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
 )
 from tests.test_cluster_door import DOOR, HOST
 from tests.test_front_door_gate import PRIMARY, USAGE, Engine, Machine, listed
+from tests.test_node_report import end_process, left_running, started  # noqa: F401 - a fixture
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "frontdoor_two_box.py"
@@ -209,67 +210,90 @@ class Rig:
         self.front.start()
 
 
+def two_boxes(nodes, tmp_path):  # noqa: F811 - the fixture
+    with contextlib.ExitStack() as cleanup:  # undone in reverse, each one (#2979)
+        for node_id in (NODE, OTHER):
+            assert nodes[node_id].certify() == ""
+        NodeCertificate.ensure_primary(ClusterName.names())
+        # Short: a Unix socket's path has room for about 100 characters.
+        folder = Path(
+            subprocess.check_output(["mktemp", "-d", "/tmp/fd2XXXXXX"], text=True).strip()
+        )
+        cleanup.callback(shutil.rmtree, folder)
+        store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=id)
+        for user in USERS:
+            store.create_user(user, "correct horse battery")
+            (tmp_path / f"{user}.key").write_text(store.mint_key(user, "work") + "\n")
+        accounts = AccountsService.server(AccountsService.build(store), port=0)
+        threading.Thread(target=accounts.serve_forever, daemon=True).start()
+        cleanup.callback(accounts.server_close)
+        cleanup.callback(accounts.shutdown)
+
+        (folder / "g/runtime").mkdir(parents=True)
+        front = Machine(folder / "g", PRIMARY, PacedEngine("m", SEATS_EACH), ClusterTls.directory())
+        cleanup.callback(front.close)
+        boxes = {}
+        for node_id, name in ((NODE, "a"), (OTHER, "b")):
+            boxes[node_id] = Machine(
+                tmp_path / name, node_id, PacedEngine(name, SEATS_EACH), nodes[node_id].folder
+            )
+            cleanup.callback(boxes[node_id].close)
+        for node_id, box in boxes.items():
+            paired = {"node_id": node_id, "secondary": True, "follows_name": "the primary"}
+            (box.folder / "node.json").write_text(json.dumps(paired))
+            box.until(lambda box=box: box.is_open(box.link))
+        front.stop()
+        front.accounts = accounts.server_address[1]
+        settings = {"version": 1, "user_cap": USER_CAP, "nodes": {}}
+        (front.folder / SETTINGS_FILE).write_text(json.dumps(settings))
+        listed(front, *boxes.values())
+        front.start()
+
+        listener = socket.create_server(("127.0.0.1", 0))
+        cleanup.callback(listener.close)
+        with (folder / "door.log").open("w") as log:
+            door = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    DOOR,
+                    str(listener.fileno()),
+                    str(front.port),
+                    str(folder / "g"),
+                ],
+                pass_fds=[listener.fileno()],
+                env={**os.environ, "PYTHONPATH": str(REPO)},
+                stderr=log,
+            )
+        cleanup.callback(end_process, door, 20)
+        made = Rig(front, boxes, listener.getsockname()[1], tmp_path)
+        for server in (made.control.server, *(client.server for client in made.elsewhere.values())):
+            cleanup.callback(server.server_close)
+            cleanup.callback(server.shutdown)
+        yield made
+
+
 @pytest.fixture
 def rig(nodes, tmp_path):  # noqa: F811 - the fixture above
-    for node_id in (NODE, OTHER):
-        assert nodes[node_id].certify() == ""
-    NodeCertificate.ensure_primary(ClusterName.names())
-    # Short: a Unix socket's path has room for about 100 characters.
-    folder = Path(subprocess.check_output(["mktemp", "-d", "/tmp/fd2XXXXXX"], text=True).strip())
-    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=id)
-    for user in USERS:
-        store.create_user(user, "correct horse battery")
-        (tmp_path / f"{user}.key").write_text(store.mint_key(user, "work") + "\n")
-    accounts = AccountsService.server(AccountsService.build(store), port=0)
-    threading.Thread(target=accounts.serve_forever, daemon=True).start()
+    yield from two_boxes(nodes, tmp_path)
 
-    (folder / "g/runtime").mkdir(parents=True)
-    front = Machine(folder / "g", PRIMARY, PacedEngine("m", SEATS_EACH), ClusterTls.directory())
-    boxes = {
-        node_id: Machine(
-            tmp_path / name, node_id, PacedEngine(name, SEATS_EACH), nodes[node_id].folder
-        )
-        for node_id, name in ((NODE, "a"), (OTHER, "b"))
-    }
-    for node_id, box in boxes.items():
-        paired = {"node_id": node_id, "secondary": True, "follows_name": "the primary"}
-        (box.folder / "node.json").write_text(json.dumps(paired))
-        box.until(lambda box=box: box.is_open(box.link))
-    front.stop()
-    front.accounts = accounts.server_address[1]
-    settings = {"version": 1, "user_cap": USER_CAP, "nodes": {}}
-    (front.folder / SETTINGS_FILE).write_text(json.dumps(settings))
-    listed(front, *boxes.values())
-    front.start()
 
-    listener = socket.create_server(("127.0.0.1", 0))
-    with (folder / "door.log").open("w") as log:
-        door = subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                DOOR,
-                str(listener.fileno()),
-                str(front.port),
-                str(folder / "g"),
-            ],
-            pass_fds=[listener.fileno()],
-            env={**os.environ, "PYTHONPATH": str(REPO)},
-            stderr=log,
-        )
-    made = Rig(front, boxes, listener.getsockname()[1], tmp_path)
-    yield made
-    for server in (made.control.server, *(client.server for client in made.elsewhere.values())):
-        server.shutdown()
-        server.server_close()
-    door.terminate()
-    door.wait(20)
-    listener.close()
-    for machine in (front, *boxes.values()):
-        machine.close()
-    accounts.shutdown()
-    accounts.server_close()
-    shutil.rmtree(folder)
+def test_a_rig_that_fails_while_it_is_set_up_leaves_no_process(
+    nodes,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    started,  # noqa: F811 - the fixture
+):
+    """#2979: three gates and a door run before the rig is whole."""
+
+    def broken(*_):
+        raise RuntimeError("no rig")
+
+    monkeypatch.setitem(globals(), "Rig", broken)
+    with pytest.raises(RuntimeError, match="no rig"):
+        next(two_boxes(nodes, tmp_path))
+    assert left_running(started) == [False] * 4  # the primary's gate starts twice
+    assert [p.poll() is None for p in started if DOOR in p.args] == [False]
 
 
 # Each part has a cluster of its own, so that they can run side by side.

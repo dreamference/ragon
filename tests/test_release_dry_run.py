@@ -353,6 +353,8 @@ def test_account_browser_check_uses_only_the_current_release_build_artifact() ->
     test = job["steps"][-1]
     assert test["env"]["RAGON_E2E_REQUIRE"] == "1"
     assert "tests/test_accounts_page_browser.py" in test["run"]
+    # The create-account form of the sign-in page is pressed by this one (tracker 3051).
+    assert "tests/test_accounts_signin_browser.py" in test["run"]
     assert "tests/test_web_ask_browser_gated.py" in test["run"]
     assert test["env"]["RAGON_BROWSER_E2E_MODULES"] == "${{ runner.temp }}/pw"
 

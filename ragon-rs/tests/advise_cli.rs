@@ -187,6 +187,31 @@ mod bound_record {
         assert_eq!(stub.completions(), 2, "a setup that does not verify is never called");
     }
 
+    /// `features.advisor_short_context` in the user's file reaches `ragon advise`: the advisor is
+    /// sent the short instructions, and without the switch the full ones.
+    #[test]
+    fn the_short_context_switch_of_the_config_file_reaches_a_question() {
+        use ragon_advise::packet;
+
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: this test runs in its own process, and sets the state directory before starting the stub.
+        unsafe { std::env::set_var("RAGON_ADVISOR_STATE_DIR", dir.path()) };
+        let stub = Stub::start(Mode::Normal, Vec::new());
+        install_loopback(dir.path(), &stub.url());
+        let config = ragon_airgapped::user_config_file().unwrap();
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let sent = |switch: &str| {
+            std::fs::write(&config, switch).unwrap();
+            assert_eq!(super::run_cli(&super::args(&["What changed?"])), 0);
+            let request = stub.requests().into_iter().rfind(|request| request.path == "/v1/chat/completions").unwrap();
+            let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+            body["messages"][0]["content"].as_str().unwrap().to_string()
+        };
+
+        assert_eq!(sent("[features]\nadvisor_short_context = true\n"), packet::SHORT_SYSTEM_PROMPT);
+        assert_eq!(sent("[features]\nadvisor_short_context = false\n"), packet::SYSTEM_PROMPT);
+    }
+
     #[test]
     fn status_names_the_advisor_set_up_on_this_box() {
         let local = installed("http://127.0.0.1:8730", "");

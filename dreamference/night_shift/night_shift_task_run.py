@@ -29,7 +29,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Final
 
 from dreamference import toml_reader
@@ -60,6 +60,9 @@ nobody will answer questions: where something is unclear, make the reasonable ch
 Task:
 {task}"""
 
+WINDOWS_OS: Final[str] = "nt"
+# Where Windows keeps a `bash.exe` that only starts WSL, the Store's execution alias included.
+WSL_FOLDERS: Final = frozenset({"system32", "sysnative", "syswow64", "windowsapps"})
 NUDGE: Final[str] = "Go ahead and make the change now."
 RESUME: Final[str] = (
     "This task was cut off by the end of last night's window. Continue it where you left off and finish it."
@@ -544,13 +547,18 @@ class NightShiftTaskRun:
     def _bash_executable() -> str:
         """Finds `bash` on PATH, or beside Git for Windows when only `git.exe` is on PATH."""
         found = shutil.which("bash")
-        if found:
-            return "bash"
+        # `System32\bash.exe` is the WSL launcher: with no Linux distribution it fails every
+        # command, and a bare `bash` finds it first on Windows (CreateProcess looks in System32
+        # before PATH). Git for Windows' own bash is used then, and by full path.
+        launcher = found is not None and PureWindowsPath(found).parent.name.lower() in WSL_FOLDERS
+        if found and not launcher:
+            return found if os.name == WINDOWS_OS else "bash"
         git_exe = shutil.which("git")
         if git_exe:
-            candidate = Path(git_exe).resolve().parents[1] / "bin" / "bash.exe"
-            if candidate.is_file():
-                return str(candidate)
+            root = Path(git_exe).resolve().parents[1]
+            for candidate in (root / "bin" / "bash.exe", root / "usr" / "bin" / "bash.exe"):
+                if candidate.is_file():
+                    return str(candidate)
         return "bash"
 
     @staticmethod
