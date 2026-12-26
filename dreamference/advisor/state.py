@@ -102,15 +102,25 @@ class AdvisorState:
     @classmethod
     def read(cls, root: Path) -> "AdvisorState":
         """Reads the file; a missing or damaged one gives the empty state."""
+        return cls._recorded(root) or cls()
+
+    @classmethod
+    def damaged(cls, root: Path) -> bool:
+        """Whether there is a record that cannot be read, so that nobody can tell what it says."""
+        return cls._path(root).exists() and cls._recorded(root) is None
+
+    @classmethod
+    def _recorded(cls, root: Path) -> "AdvisorState | None":
+        """What the file says; None when it is missing or damaged."""
         try:
             data: dict[str, Any] = json.loads(cls._path(root).read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return cls()
+            return None
         if not isinstance(data, dict):
-            return cls()
+            return None
         known = {k: v for k, v in data.items() if k in cls.__dataclass_fields__}
         if not cls._typed(known):
-            return cls()
+            return None
         # The file is user-writable; a value that reaches a privileged command is checked here.
         if known.get("previous_target") is not None and not valid_target(known["previous_target"]):
             known["previous_target"] = None
@@ -120,7 +130,7 @@ class AdvisorState:
         try:
             return cls(**known)
         except TypeError:
-            return cls()
+            return None
 
     @staticmethod
     def _typed(known: dict[str, Any]) -> bool:

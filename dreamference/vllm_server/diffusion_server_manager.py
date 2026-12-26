@@ -377,7 +377,10 @@ class DiffusionServerManager:
             return False
         cmd = self.build_launch_command(model, main_model, port=port, hf_token=hf_token)
         env = {**os.environ, "HF_TOKEN": hf_token} if hf_token else None
-        result = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        from dreamference.advisor.serve_only import AdvisorServeOnly
+
+        with AdvisorServeOnly.admission():  # never beside a half of the advisor model
+            result = subprocess.run(cmd, capture_output=True, text=True, env=env)
         if result.returncode != 0:
             _say(f"⚠️  Diffusion sidecar failed to start: {result.stderr.strip()}")
             return False

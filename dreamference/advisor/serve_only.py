@@ -11,7 +11,8 @@ server and the accounts service stay: they are small, and a primary signs its cl
 import contextlib
 import subprocess
 import sys
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Final
 
@@ -24,6 +25,7 @@ MODEL_SERVER_LABEL: Final[str] = "the model server"
 DIFFUSION: Final[str] = "dreamference-diffusion-"
 DIFFUSION_LABEL: Final[str] = "the diffusion service"
 RUNNING: Final[str] = "running"
+HEALTH_TIMEOUT_S: Final[float] = 10.0
 NO_CONTAINER: Final[str] = "no such"
 DOCKER_TIMEOUT_S: Final[int] = 60
 ERRORS: Final = (OSError, subprocess.SubprocessError)
@@ -33,6 +35,12 @@ NO_SERVER: Final[str] = (
     "This machine holds a half of the advisor model, which needs its memory, so no other model server "
     "starts here. Run `ragon-admin advisor remove` first."
 )
+UNREADABLE: Final[str] = (
+    "The record of the advisor on this machine cannot be read, so nobody can tell whether a half of the "
+    "model has its memory. Run `ragon-admin advisor remove` first."
+)
+ADMISSION_WAIT_S: Final[float] = 60.0
+ADMISSION_TRY_S: Final[float] = 1.0
 NO_FORGE: Final[str] = "an advisor machine never runs the code forge and holds no copy of it"
 RECORD_HERE: Final[str] = (
     "This machine holds the forge of record, and an advisor machine never runs the code forge. Move it "
@@ -45,6 +53,7 @@ RECORD_OFF: Final[str] = (
     "`ragon-admin forge move <node>` before the next setup."
 )
 WINDOWS: Final[str] = "win32"
+MACOS: Final[str] = "darwin"
 
 
 class AdvisorServeOnly:
@@ -64,8 +73,62 @@ class AdvisorServeOnly:
 
     @classmethod
     def on(cls, root: Path | None = None) -> bool:
-        """Whether this machine has a half of the advisor model, from the start of its setup on."""
-        return AdvisorState.read(root or cls.home()).half is not None
+        """Whether this machine has a half of the advisor model, from the start of its setup on.
+
+        A record that cannot be read counts as one: it may name a half.
+        """
+        root = root or cls.home()
+        return AdvisorState.read(root).half is not None or AdvisorState.damaged(root)
+
+    def refuse_a_server(self) -> None:
+        """Stops what runs beside a half of the advisor model, and refuses to load a second model.
+
+        Beside a record that cannot be read nothing is stopped: it could not be written down.
+
+        Raises:
+            SystemExit: This machine holds a half, or nobody can tell.
+        """
+        if AdvisorState.damaged(self.root):
+            raise SystemExit(self._refused(UNREADABLE))
+        if self.on(self.root):
+            self.turn_off()
+            raise SystemExit(self._refused(NO_SERVER))
+
+    def _refused(self, why: str) -> int:
+        self.say(f"❌ {why}")
+        return 1
+
+    @classmethod
+    @contextlib.contextmanager
+    def admission(cls) -> Iterator[None]:
+        """Keeps every advisor setup out while a model server's container is created.
+
+        A setup holds the same lock from before it writes its half down until the half has loaded. So
+        one of the two always sees the other: the setup the container, or the start the half. A busy
+        lock is waited for, because `advisor remove` holds it while it asks for this very start.
+
+        Raises:
+            SystemExit: This machine holds a half, or the lock was not free in ADMISSION_WAIT_S.
+        """
+        here, end = cls(), time.monotonic() + ADMISSION_WAIT_S
+        here.refuse_a_server()
+        with contextlib.ExitStack() as held:
+            while not here._locked(held, last=time.monotonic() > end):
+                here.refuse_a_server()  # at once, and not after the minutes that a half loads
+            here.refuse_a_server()
+            yield
+
+    def _locked(self, held: contextlib.ExitStack, *, last: bool) -> bool:
+        """Tries once for the lock of the setup; the `last` try ends the start when it is busy."""
+        from dreamference.advisor.link_authorization import BUSY, LinkAuthorization
+
+        try:
+            held.enter_context(LinkAuthorization.lock(self.root, wait_s=ADMISSION_TRY_S))
+        except OSError as error:
+            if last or str(error) != BUSY:
+                raise SystemExit(self._refused(str(error))) from error
+            return False
+        return True
 
     @classmethod
     def refusal(cls) -> str:
@@ -154,9 +217,10 @@ class AdvisorServeOnly:
             return
         try:
             left = self._model_servers()
-        except FileNotFoundError:
-            return  # no docker, so no server in it
         except ERRORS as error:
+            # Without the client nobody can tell what runs. Only on a Mac no model server is a container.
+            if isinstance(error, FileNotFoundError) and sys.platform == MACOS:
+                return
             raise RuntimeError(
                 f"docker did not say whether a model server runs ({error})"
             ) from error
@@ -256,7 +320,10 @@ class AdvisorServeOnly:
         return [label for label in self._labels(names) if label not in still]
 
     def _stop_all(self, names: list[str]) -> list[str]:
-        """Stops each service and returns those that did not stop; a server among them is guarded."""
+        """Stops each service and returns those that did not stop.
+
+        The guard of the model servers goes at the end, once none of them runs.
+        """
         try:
             return [name for name in names if not self._stopped(name)]
         finally:  # also when a stop is cut off
@@ -284,10 +351,6 @@ class AdvisorServeOnly:
                 with contextlib.suppress(*ERRORS):
                     self._docker("stop", name)
                 raise
-            if name.startswith(MODEL_SERVER):
-                from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
-
-                PsiGuardUnit.stop()  # last: a server that does not stop keeps its guard
             return
         from dreamference.forge.forge_service import ForgeService
 
@@ -304,17 +367,18 @@ class AdvisorServeOnly:
         from dreamference.advisor.link_authorization import LinkAuthorization
 
         with LinkAuthorization.lock(self.root):
-            state = AdvisorState.read(self.root)
-            state.services_off = list(dict.fromkeys([*state.services_off, FORGE]))
-            state.write(self.root)
+            if not AdvisorState.damaged(self.root):
+                state = AdvisorState.read(self.root)
+                state.services_off = list(dict.fromkeys([*state.services_off, FORGE]))
+                state.write(self.root)
             self._stop(FORGE)
 
     def turn_on_again(self, *, server: bool = True) -> None:
         """Starts what `turn_off` stopped, once this machine is no advisor machine any more.
 
         Never raises. What does not start stays on record, and the next `server start` tries again.
-        A model server stays on record until a `server start` of its port launched it: the one that
-        begins here can still refuse.
+        A model server stays on record until it answers: the `server start` that begins here can still
+        refuse, and its load can fail.
 
         Args:
             server: False when the caller is `server start`, which starts the model server of its own
@@ -345,8 +409,16 @@ class AdvisorServeOnly:
             self.say("The next `ragon-admin server start` tries the rest again.")
         self._say_servers(left)
 
-    def server_launched(self, port: int) -> None:
-        """Takes the model server of `port` off the record once `server start` launched it.
+    def server_answers(self, port: int) -> None:
+        """Takes the model server of `port` off the record, for the `server start` that saw it answer.
+
+        Not on an advisor machine: there a setup stopped it since.
+        """
+        if not self.on(self.root):
+            self.forget_server(port)
+
+    def forget_server(self, port: int) -> None:
+        """Takes the model server of `port` off the record: it answers, or a person removed it.
 
         Never raises. The servers of other ports stay on record, and their commands are named.
         """
@@ -368,7 +440,7 @@ class AdvisorServeOnly:
             if name.startswith(MODEL_SERVER):
                 port = name.removeprefix(MODEL_SERVER)
                 self.say(
-                    f"The model server on port {port} is still off. To start it, run "
+                    f"The model server on port {port} is not back yet. To start it, run "
                     f"`ragon-admin server start --port {port}`."
                 )
 
@@ -439,21 +511,26 @@ class AdvisorServeOnly:
         """Runs `server start` beside this command: a load takes minutes and has its own checks.
 
         One that still runs only gets its guard back, which a setup that was killed may have stopped.
+        One whose container is gone is started too: `server start` removes the old container before it
+        creates the new one, and may have failed in between.
 
         Returns:
-            bool: False when it runs, or when a person removed it meanwhile.
+            bool: False when it answers, so that it needs no start and no place on the record.
 
         Raises:
             OSError: The command did not start.
         """
         from dreamference.node.emergency import RESTART_LOG, start_server
+        from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
-        state = self._state(name)
-        if state == RUNNING:
+        port = name.removeprefix(MODEL_SERVER)
+        if self._state(name) == RUNNING:
             self._guard_what_runs()
-        if state in ("", RUNNING):
-            return False
-        start_server(int(name.removeprefix(MODEL_SERVER)))
+            if VLLMServerManager(host=f"http://localhost:{port}").check_health(HEALTH_TIMEOUT_S):
+                return False
+            self.say(f"💡 The model server on port {port} runs and does not answer yet.")
+            return True
+        start_server(int(port))
         self.say(f"💡 The model server is starting again; its output goes to {RESTART_LOG}.")
         return True
 
@@ -472,6 +549,10 @@ class AdvisorServeOnly:
 
         with contextlib.redirect_stdout(sys.stderr), contextlib.suppress(*ERRORS):
             NodeAdvertiser.on_searxng_started()
+
+    def waiting(self) -> str:
+        """What a setup that is over stopped and has not been seen to run again; empty for nothing."""
+        return ", ".join(self._labels(AdvisorState.read(self.root).services_off))
 
     def status(self) -> tuple[str, str]:
         """What is off here and what runs all the same, for the status commands."""

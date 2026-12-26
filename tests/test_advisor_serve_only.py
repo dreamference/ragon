@@ -56,6 +56,7 @@ from dreamference.node.node_role_provisioner import NodeRoleProvisioner
 from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.vllm_server import psi_watchdog
+from dreamference.vllm_server.diffusion_server_manager import DiffusionServerManager
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
@@ -986,8 +987,27 @@ def test_a_record_that_cannot_be_read_admits_no_model_server(advisor, capsys):
     assert record.read_text() == "{" and advisor.states() == {SEARCH: "running"}
     assert advisor.env.system.default_target() == "multi-user.target"
     assert run(advisor.env, "text-only", "off") == 1 and record.read_text() == "{"
+    assert advisor.setup() == 1 and record.read_text() == "{"
+    assert "`ragon-admin advisor remove`" in capsys.readouterr().out
+    assert run(advisor.env, "status") == 3
+    assert "`ragon-admin advisor remove`" in capsys.readouterr().out
     assert run(advisor.env, "remove") == 0
+    out = capsys.readouterr().out  # what the record named is lost, so the person is told
+    assert "`ragon-admin server start`" in out and "set-default graphical.target" in out
     assert advisor.server_start() == 0
+
+
+def test_a_diffusion_service_does_not_start_beside_a_half(advisor, monkeypatch):
+    advisor.set_containers({})
+    manager = DiffusionServerManager(host="http://localhost:8001")
+    monkeypatch.setattr(manager, "resolve_docker_image", lambda *_: "image")
+    monkeypatch.setattr(manager, "require_everything_here", lambda *_: None)
+    monkeypatch.setattr(manager, "image_is_here", lambda _: True)
+    command = ["docker", "run", "--name", DIFFUSION, "image"]
+    monkeypatch.setattr(manager, "build_launch_command", lambda *_, **__: command)
+    with pytest.raises(SystemExit):
+        manager.start_server("model", "main", port=8001)
+    assert advisor.states() == {}
 
 
 def test_a_failed_second_setup_loads_no_half_beside_a_model_server(box, monkeypatch, capsys):

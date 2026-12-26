@@ -73,7 +73,9 @@ class LinkAuthorization:
 
     @classmethod
     @contextmanager
-    def lock(cls, root: Path, *, installing: bool = False) -> Iterator[bool]:
+    def lock(
+        cls, root: Path, *, installing: bool = False, wait_s: float | None = None
+    ) -> Iterator[bool]:
         """Holds off every other change to the stage and to this profile's link credentials.
 
         A Windows box has one stage for all profiles, and one lock for the whole box, which is held
@@ -81,6 +83,11 @@ class LinkAuthorization:
         without it while no stage is registered or being registered. On Windows everybody takes the
         profile's gate, a lock outside the folders that a wipe deletes. A thread that holds a lock
         passes it again.
+
+        Args:
+            root: The advisor directory.
+            installing: Whether the caller registers a stage.
+            wait_s: How long to wait for the profile's lock; None: as long as the system lets it.
 
         Yields:
             Whether a stage was registered when this asked, or is being registered. The lock of the
@@ -90,7 +97,8 @@ class LinkAuthorization:
             StageStopError: The lock of the box cannot be taken, or the service manager did not
                 answer.
         """
-        with ExitStack() as profile, cls._locks(root, profile, installing=installing) as asked:
+        locks = ExitStack()
+        with locks as profile, cls._locks(root, profile, installing, wait_s) as asked:
             yield asked
 
     @classmethod
@@ -144,7 +152,13 @@ class LinkAuthorization:
 
     @classmethod
     @contextmanager
-    def _locks(cls, root: Path, profile: ExitStack, *, installing: bool = False) -> Iterator[bool]:
+    def _locks(
+        cls,
+        root: Path,
+        profile: ExitStack,
+        installing: bool = False,
+        wait_s: float | None = None,
+    ) -> Iterator[bool]:
         """Takes the lock of the box and then that of the profile, which `profile` releases.
 
         Who waits for the box or the gate has no file of the profile open: Windows could not delete
@@ -165,7 +179,7 @@ class LinkAuthorization:
                     locks.enter_context(cls._hold(cls._gate(), BOX_WAIT_S))
                 root.mkdir(parents=True, exist_ok=True, mode=0o700)
                 handle = path.open("a+b")
-                profile.enter_context(cls._hold(handle))
+                profile.enter_context(cls._hold(handle, wait_s))
                 # While this waited, a stage was registered here, or a wipe deleted the lock's file.
                 late = windows and box is None and cls._registered()
                 if not late and cls._still_at(path, handle):
