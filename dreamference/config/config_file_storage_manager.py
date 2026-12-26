@@ -19,6 +19,9 @@ from dreamference import toml_reader
 # A config file with this suffix is read and written as TOML.
 TOML_SUFFIX: Final[str] = ".toml"
 
+# A file that is its owner's alone.
+PRIVATE_MODE: Final[int] = 0o600
+
 
 @functools.cache
 def optional_module(name: str) -> ModuleType | None:
@@ -105,7 +108,9 @@ class ConfigFileStorageManager:
         return loaded
 
     @classmethod
-    def save_config_dict(cls, path: Path, data: dict[str, Any], owned: Iterable[str] = ()) -> Path:
+    def save_config_dict(
+        cls, path: Path, data: dict[str, Any], owned: Iterable[str] = (), private: bool = False
+    ) -> Path:
         """Saves configuration key-value dictionary to YAML, JSON, or TOML file on disk.
 
         Args:
@@ -113,6 +118,8 @@ class ConfigFileStorageManager:
             data (Dict[str, Any]): Dictionary of configuration options to serialize.
             owned (Iterable[str]): Keys the caller writes whenever they matter, so one missing
                 from `data` is removed; every other key already in the file is kept.
+            private (bool): Whether the file is to be its owner's alone, as one that holds a
+                credential is: the settings are never in a file that others can read.
 
         Returns:
             Path: Path object pointing to written file.
@@ -142,9 +149,15 @@ class ConfigFileStorageManager:
         target = path.resolve()
         staging = target.with_name(f".{target.name}.{os.getpid()}.tmp")
         mode = target.stat().st_mode & 0o7777 if target.is_file() else None
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        if private:
+            mode = PRIVATE_MODE
+            # A leftover of the same name would keep its own rights, so it is not reused.
+            staging.unlink(missing_ok=True)
+            flags |= os.O_EXCL
         try:
             with open(  # noqa: PTH123 (a descriptor, not a path)
-                os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666),
+                os.open(staging, flags, PRIVATE_MODE if private else 0o666),
                 "w",
                 encoding="utf-8",
             ) as f:
