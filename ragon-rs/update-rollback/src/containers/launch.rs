@@ -3,7 +3,7 @@
 //! [`want`] asks for them when it comes back. Then [`put_back`] makes each one again that was replaced,
 //! without a registry and without a model hub.
 
-use super::{ASK, Container, LABEL, LEFT, Notes, SECONDS, STOPPED, Tool, all, read};
+use super::{ASK, Container, LABEL, LEFT, Notes, SECONDS, STOPPED, Tool, Tries, all, limit, read};
 use crate::files::{self, Launch, Model, at};
 use crate::{Generation, Result};
 use serde::{Deserialize, Serialize};
@@ -44,8 +44,11 @@ struct Made {
     /// It ran, or Docker would have started it. The version that is left says so for both: afterwards an
     /// update stops the containers, which looks like the stop of a person.
     starts: bool,
-    /// Its last start.
+    /// It ran, so its next start is no new attempt after a crash.
+    ran: bool,
+    /// Its last start, and how often it had been started again after a crash.
     started: String,
+    tries: u32,
     /// The container that had its name when it was wanted back.
     replaces: Option<String>,
     /// This one itself, when it was wanted back. What differs later is the choice of a person.
@@ -100,10 +103,11 @@ pub(crate) fn keep(
         };
         let mut made = Made::of(data, &found, &restart, &notes)?;
         // In place, but its start is still to come.
-        if pending.is_some_and(|pending| {
+        if let Some(pending) = pending.filter(|pending| {
             pending.is(&found, &wanted.generation) && pending.is_due(&found, &notes)
         }) {
-            made.starts = true;
+            (made.starts, made.ran) = (true, pending.ran);
+            made.tries = made.tries.max(pending.tries);
         }
         kept.containers.insert(found.name, made);
     }
@@ -136,7 +140,7 @@ pub(crate) fn want(data: &Path, state: &Path, folder: &Path, left: &Path) -> Res
     }
     for (name, last) in left.into_iter().flat_map(|left| left.containers) {
         if let Some(made) = kept.containers.get_mut(&name) {
-            (made.starts, made.started) = (last.starts, last.started);
+            (made.starts, made.ran, made.started) = (last.starts, last.ran, last.started);
         }
     }
     let notes = Notes::read(state)?;
@@ -200,7 +204,7 @@ pub(super) fn put_back(
     let Some(mut wanted) = read::<Kept>(&path)? else {
         return Ok(left);
     };
-    let notes = Notes::read(state)?;
+    let mut notes = Notes::read(state)?;
     let names: Vec<String> = wanted.containers.keys().cloned().collect();
     for name in names {
         may()?;
@@ -222,7 +226,7 @@ pub(super) fn put_back(
                 .map_err(|why| format!("{name} was not put back: {why}")),
         };
         let done = done.and_then(|found| match found {
-            Some(found) => made.start(&found, docker, &notes),
+            Some(found) => made.start(&found, data, state, docker, &mut notes),
             None => Ok(()),
         });
         if let Err(why) = done {
@@ -314,7 +318,9 @@ impl Made {
         Ok(Self {
             id: found.id.clone(),
             starts: found.is_up(restart, notes),
+            ran: found.config.state.running && !found.is_stopped(notes),
             started: found.config.state.started_at.clone(),
+            tries: found.tries(notes),
             replaces: None,
             seen: None,
             models,
@@ -336,31 +342,49 @@ impl Made {
     /// It ran when it was written down, and neither a person nor the guard against a full memory has decided
     /// otherwise since. That Docker calls it stopped does not count: the update did that.
     fn is_due(&self, found: &Container, notes: &Notes) -> bool {
-        if found.restart(notes).is_none() {
+        let Some(restart) = found.restart(notes) else {
             return false;
-        }
+        };
         let killed = notes.killed.get(&found.name);
         let started = self.started.get(..SECONDS).unwrap_or_default();
-        let untouched = if found.id == self.id {
+        let (untouched, tries) = if found.id == self.id {
             let mut now = Seen::of(found);
             // The set-up takes a policy away as well, and writes it down.
             if now.policy.is_none() && notes.saved.contains_key(&found.id) {
                 now.policy = self.seen.as_ref().and_then(|seen| seen.policy.clone());
             }
-            self.seen.as_ref().is_some_and(|seen| *seen == now)
+            let same = self.seen.as_ref().is_some_and(|seen| *seen == now);
+            (same, found.tries(notes))
         } else {
-            !found.config.has_been_started_before
+            (!found.config.has_been_started_before, self.tries)
         };
-        self.starts && untouched && killed.is_none_or(|killed| killed.as_str() < started)
+        self.starts
+            && untouched
+            && killed.is_none_or(|killed| killed.as_str() < started)
+            && (self.ran || limit(&restart).is_none_or(|limit| tries < limit))
     }
 
-    fn start(&self, found: &Container, docker: Tool, notes: &Notes) -> Result<()> {
-        if !self.is_due(found, notes) {
+    /// Counted as every other start.
+    fn start(
+        &self,
+        found: &Container,
+        data: &Path,
+        state: &Path,
+        docker: Tool,
+        notes: &mut Notes,
+    ) -> Result<()> {
+        let restart = found.restart(notes);
+        let Some(restart) = restart.filter(|_| self.is_due(found, notes)) else {
             return Ok(());
+        };
+        if found.id != self.id {
+            let started = found.config.state.started_at.clone();
+            let count = self.tries;
+            notes
+                .tries
+                .insert(found.id.clone(), Tries { started, count });
         }
-        docker(&["start", &found.id])
-            .map(|_| ())
-            .map_err(|why| format!("{} was not started: {why}", found.name))
+        found.start(data, state, docker, &restart, notes)
     }
 
     /// Refuses, with its name, what Docker or the engine would otherwise make empty or look for elsewhere.
