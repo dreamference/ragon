@@ -833,6 +833,36 @@ fn a_new_task_is_refused_where_the_request_folder_is_a_link() {
     assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0, "it was written through the link");
 }
 
+/// A relative jobs path is resolved once, even when the caller moves to another working directory.
+#[test]
+fn publication_uses_the_open_directory() {
+    const CHILD: &str = "RAGON_TEST_RELATIVE_INBOX";
+    if std::env::var_os(CHILD).is_none() {
+        let root = scratch("relative");
+        std::fs::create_dir(root.path().join("elsewhere")).unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "night_node::tests::publication_uses_the_open_directory", "--nocapture"])
+            .env(CHILD, "1").current_dir(root.path()).status().unwrap();
+        assert!(status.success());
+        return;
+    }
+    let root = std::env::current_dir().unwrap();
+    let places = Places::for_jobs(Path::new("jobs"));
+    write_request(&places, ID, |file| {
+        std::env::set_current_dir(root.join("elsewhere"))?;
+        file.write_all(b"whole")
+    }).unwrap();
+    assert_eq!(std::fs::read(root.join(places.drop_path(ID, "submit.json"))).unwrap(), b"whole");
+}
+
+#[test]
+fn an_unverified_writer_leaves_no_visible_request() {
+    let (_root, mut places, base) = node("writer");
+    places.writers = Writers::These(Vec::new());
+    assert_eq!(ask(&places, "night-submit", &encoded(&request(ID, &base, "t"))).0, 2);
+    assert!(!places.drop_path(ID, "submit.json").exists());
+}
+
 /// Tracker #4254: the worker looks at any moment, also while a request is being written.
 #[test]
 fn a_request_has_its_name_only_once_it_is_whole() {

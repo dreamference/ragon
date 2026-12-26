@@ -332,6 +332,10 @@ fn submit(places: &Places, request: &Value, now: DateTime<Local>) -> Result<Valu
 /// Leaves a request for the worker: whole under its name, or not at all (tracker #4254), and in a
 /// folder that the worker reads. `AlreadyExists`: there is one of that name.
 fn put_request(places: &Places, id: &str, text: &str) -> std::io::Result<()> {
+    write_request(places, id, |file| file.write_all(text.as_bytes()))
+}
+
+fn write_request(places: &Places, id: &str, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
     std::fs::create_dir_all(&places.inbox).and_then(|()| refuse_link(&places.inbox)).map_err(std::io::Error::other)?;
     let partial = places.inbox.join(format!("{id}{PARTIAL}{}", std::process::id()));
     // An earlier process of this number may have left one.
@@ -339,7 +343,7 @@ fn put_request(places: &Places, id: &str, text: &str) -> std::io::Result<()> {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    let written = OpenOptions::new().write(true).create_new(true).open(&partial).and_then(|mut file| file.write_all(text.as_bytes()));
+    let written = OpenOptions::new().write(true).create_new(true).open(&partial).and_then(|mut file| write(&mut file));
     if let Err(error) = written {
         let _ = std::fs::remove_file(&partial);
         return Err(std::io::Error::other(error));
