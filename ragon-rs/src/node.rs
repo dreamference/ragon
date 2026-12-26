@@ -6185,10 +6185,13 @@ mod tests {
                     assert!(!pin.exists() && !at_door.exists(), "nothing is remembered of it before a yes");
                     write_node_file(&home.join(locator::NODE_FILE), &known).unwrap();
                 }
+                // `ragon login --reset-pin` is the yes.
                 let refused = look(&former).await.unwrap_err();
-                let replaced = refused.downcast_ref::<crate::auth::pin::Replaced>().unwrap();
-                replaced.trust(&home).unwrap();
-                follow_replaced(&home, "former-id", &replaced.node_id, &replaced.node_name).unwrap();
+                let mut said = Vec::new();
+                let mut io = crate::auth::commands::Io { input: &mut std::io::empty(), out: &mut said, tty: false };
+                let met = crate::auth::commands::met_replaced("login", &["--reset-pin".to_string()], refused, &home, &mut io).unwrap();
+                assert_eq!(met, crate::auth::commands::Met::Done(0));
+                assert!(String::from_utf8(said).unwrap().contains("is remembered"));
                 let now = locator::remembered_at(&home.join(locator::NODE_FILE)).unwrap();
                 assert!(look(&now).await.unwrap().starts_with(DOOR), "a yes is asked for once");
             }
