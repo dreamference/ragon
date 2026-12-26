@@ -1745,19 +1745,27 @@ async fn bug_3729_an_approval_that_wechat_does_not_take_is_reported_to_the_hub()
 
 #[tokio::test]
 async fn bug_3730_a_yes_written_under_a_question_that_is_gone_needs_the_code_of_the_next_one() {
-    let mut rig = rig("late-yes", false, false).await;
-    let first = open_approval(&mut rig, 1, 71).await;
-    rig.events.send(event("serverRequest/resolved", json!({ "threadId": "th1", "requestId": 71 }))).unwrap();
-    rig.events.send(json!({ "id": 72, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "rm x", "reason": "clean", "cwd": "/w" } })).unwrap();
-    let codes = |rig: &Rig| rig.stand.sent_texts().iter().filter_map(|t| t.split("Reply YES or NO (code ").nth(1).map(|rest| rest[..4].to_string())).collect::<Vec<_>>();
-    until("the next question", || codes(&rig).len() == 2).await;
-    let next = codes(&rig).remove(1);
-    assert_ne!(first, next);
-    rig.poll(batch("a1", vec![msg(2, USER, "YES", "ctx-2")])).await;
-    settle().await;
-    assert!(rig.responses.lock().unwrap().is_empty(), "a delayed yes answered the next question");
-    rig.poll(batch("a2", vec![msg(3, USER, &format!("YES {next}"), "ctx-3")])).await;
-    until("the answer", || !rig.responses.lock().unwrap().is_empty()).await;
-    let (id, result) = rig.responses.lock().unwrap()[0].clone();
-    assert_eq!((id, result["decision"].as_str()), (json!(72), Some("accept")));
+    // The question is named by the code under it, or by the one in the line that asks again.
+    for (tag, by_the_question) in [("late-yes-code", true), ("late-yes-name", false)] {
+        let mut rig = rig(tag, false, false).await;
+        let first = open_approval(&mut rig, 1, 71).await;
+        rig.events.send(event("serverRequest/resolved", json!({ "threadId": "th1", "requestId": 71 }))).unwrap();
+        rig.events.send(json!({ "id": 72, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "rm x", "reason": "clean", "cwd": "/w" } })).unwrap();
+        let codes = |rig: &Rig| rig.stand.sent_texts().iter().filter_map(|t| t.split("Reply YES or NO (code ").nth(1).map(|rest| rest[..4].to_string())).collect::<Vec<_>>();
+        until("the next question", || codes(&rig).len() == 2).await;
+        let next = codes(&rig).remove(1);
+        assert_ne!(first, next);
+        rig.poll(batch("a1", vec![msg(2, USER, "YES", "ctx-2")])).await;
+        settle().await;
+        assert!(rig.responses.lock().unwrap().is_empty(), "a delayed yes answered the next question");
+        let asked_again = |rig: &Rig| rig.stand.sent_texts().into_iter().find(|t| t.contains("nothing was answered") && t.contains("rm x"));
+        until("the question again", || asked_again(&rig).is_some()).await;
+        let again = asked_again(&rig).unwrap();
+        let name = again.split("Reply YES ").nth(1).unwrap()[..8].to_string();
+        assert!(again.contains(&format!("or NO {name}.\nYES: Approve once\nNO: Decline")), "{again}");
+        rig.poll(batch("a2", vec![msg(3, USER, &format!("YES {}", if by_the_question { &next } else { &name }), "ctx-3")])).await;
+        until("the answer", || !rig.responses.lock().unwrap().is_empty()).await;
+        let (id, result) = rig.responses.lock().unwrap()[0].clone();
+        assert_eq!((id, result["decision"].as_str()), (json!(72), Some("accept")));
+    }
 }
