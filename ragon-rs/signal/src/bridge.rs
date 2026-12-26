@@ -10,7 +10,7 @@
 use std::collections::HashSet;
 use std::collections::VecDeque;
 
-use ragon_log::shown::{field, literal, marked};
+use ragon_log::shown::{FileChange, field, literal, marked};
 use serde_json::Value;
 use serde_json::json;
 
@@ -358,7 +358,9 @@ pub enum AgentEvent {
     Activity { thread: String, text: String },
     Delta { thread: String, text: String },
     TurnCompleted { thread: String, error: Option<String> },
-    Approval { id: Value, thread: String, turn: String, kind: ApprovalKind, command: Option<String>, cwd: Option<String>, host: Option<String>, reason: Option<String> },
+    Approval { id: Value, thread: String, turn: String, kind: ApprovalKind, command: Option<String>, cwd: Option<String>, host: Option<String>, reason: Option<String>, item: String, files: Vec<FileChange> },
+    /// The files the change `item` is about are others than before; its approval carries them.
+    FilesProposed { thread: String, item: String },
     /// The server says a request it sent (an approval, an `automation_update` call) is answered:
     /// the bridge's question for it closes (`serverRequest/resolved`).
     RequestResolved { id: Value },
@@ -569,6 +571,8 @@ struct Approval {
     local: Option<Local>,
     /// A pending `automation_update` mutation (`create`, `update`, `delete`) waiting for YES/NO.
     automation: Option<PendingAutomation>,
+    /// The thread and the item of a change of files: its question holds for the list it shows.
+    files_of: Option<(String, String)>,
 }
 
 impl Approval {
@@ -864,7 +868,7 @@ impl Bridge {
                         Some(Local::Night { task, repos }) if input == Input::Yes => {
                             // Several repositories: YES names none, so the question stays.
                             actions.push(Action::Notice(format!("Reply with the repository's number (1–{}), or NO.", repos.len())));
-                            self.approvals.push_front(Approval { id: Value::Null, text: String::new(), deadline_ms: approval.deadline_ms, shown: true, local: Some(Local::Night { task, repos }), automation: None });
+                            self.approvals.push_front(Approval { id: Value::Null, text: String::new(), deadline_ms: approval.deadline_ms, shown: true, local: Some(Local::Night { task, repos }), automation: None, files_of: None });
                             return actions;
                         }
                         Some(Local::Night { .. }) => actions.push(Action::Notice("Not queued.".to_string())),
@@ -1374,7 +1378,7 @@ impl Bridge {
                     let list: Vec<String> = repos.iter().enumerate().map(|(n, (_, name))| format!("{}. {}", n + 1, field(name))).collect();
                     format!("Queue this for Night Shift tonight?\n\n{preview}\n\nReply with the repository's number, or NO:\n{}", list.join("\n"))
                 };
-                self.push_approval(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::Night { task, repos }), automation: None });
+                self.push_approval(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::Night { task, repos }), automation: None, files_of: None });
                 self.show_next_approval(&mut actions);
             }
             AgentEvent::Made { thread, files, answer } => {
@@ -1398,7 +1402,7 @@ impl Bridge {
                         actions.push(Action::Notice(TOO_LONG_TO_APPROVE.to_string()));
                         continue;
                     }
-                    self.push_approval(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::File { thread: thread.clone(), name }), automation: None });
+                    self.push_approval(Approval { id: Value::Null, text, deadline_ms: now + APPROVAL_MS, shown: false, local: Some(Local::File { thread: thread.clone(), name }), automation: None, files_of: None });
                 }
                 self.show_next_approval(&mut actions);
             }
@@ -1471,7 +1475,7 @@ impl Bridge {
                     }
                 }
             }
-            AgentEvent::Approval { id, thread, turn, kind, command, cwd, host, reason } => {
+            AgentEvent::Approval { id, thread, turn, kind, command, cwd, host, reason, item, files } => {
                 if !matches!(
                     &self.phase,
                     Phase::Running { thread: running, turn: Some(active), stopping: false, .. }
@@ -1485,6 +1489,10 @@ impl Bridge {
                     if !self.airgapped() {
                         actions.push(Action::Notice("Ragon asked for wider permissions; that is answered at a keyboard, not from a phone, so I declined.".to_string()));
                     }
+                } else if kind == ApprovalKind::FileChange && files.is_empty() {
+                    // Nobody approves what they were not shown.
+                    actions.push(Action::AnswerApproval { id, result: json!({ "decision": "decline" }) });
+                    actions.push(Action::Notice("Ragon wants to change files, but it did not say which files, so it was declined. Answer such a request in the app.".to_string()));
                 } else {
                     let what = match (kind, command) {
                         // A mark on every line says what belongs to the command.
@@ -1492,7 +1500,10 @@ impl Bridge {
                             format!("⚠️ Ragon wants to run:\n{}", marked(&command))
                         }
                         (ApprovalKind::Command, None) => "⚠️ Ragon wants to run a command.".to_string(),
-                        _ => "⚠️ Ragon wants to change files.".to_string(),
+                        _ => {
+                            let files: Vec<String> = files.iter().map(|file| file.lines(str::to_string)).collect();
+                            format!("⚠️ Ragon wants to change files.\n{}", marked(&files.join("\n")))
+                        }
                     };
                     let mut text = what;
                     if let Some(cwd) = cwd {
@@ -1512,7 +1523,19 @@ impl Bridge {
                         actions.push(Action::Notice(TOO_LONG_TO_APPROVE.to_string()));
                         return actions;
                     }
-                    self.push_approval(Approval { id, text, deadline_ms: now + APPROVAL_MS, shown: false, local: None, automation: None });
+                    self.push_approval(Approval { id, text, deadline_ms: now + APPROVAL_MS, shown: false, local: None, automation: None, files_of: (kind == ApprovalKind::FileChange).then_some((thread, item)) });
+                    self.show_next_approval(&mut actions);
+                }
+            }
+            // A yes to the question about the older list would allow what it does not show.
+            AgentEvent::FilesProposed { thread, item } => {
+                let older = (thread, item);
+                let front = self.approvals.front().is_some_and(|a| a.files_of.as_ref() == Some(&older));
+                let (closed, open): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut self.approvals).into_iter().partition(|a| a.files_of.as_ref() == Some(&older));
+                self.approvals = open;
+                actions.extend(closed.into_iter().map(|a| Action::AnswerApproval { id: a.id, result: json!({ "decision": "decline" }) }));
+                if front {
+                    actions.push(Action::Notice("Ragon changed the list of files it asked about, so the older question was declined.".to_string()));
                     self.show_next_approval(&mut actions);
                 }
             }
@@ -1559,6 +1582,7 @@ impl Bridge {
                                     shown: false,
                                     local: None,
                                     automation: Some(PendingAutomation { method, path, body, code, ambiguous: false }),
+                                    files_of: None,
                                 });
                                 self.show_next_approval(&mut actions);
                             }
@@ -1870,16 +1894,16 @@ mod tests {
         let image = Attachment { id: "x.jpg".to_string(), content_type: "image/jpeg".to_string(), filename: None, size: None };
         let queued = b.on_message(OwnerMessage { text: "this one".to_string(), attachments: vec![image], timestamp: 2 }, 0);
         assert_eq!(notices(&queued), vec!["Queued; I'll take it next. /stop to interrupt."]);
-        let approval = AgentEvent::Approval { id: json!(1), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Command, command: Some("ls".to_string()), cwd: None, host: None, reason: None };
+        let approval = AgentEvent::Approval { id: json!(1), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Command, command: Some("ls".to_string()), cwd: None, host: None, reason: None, item: "i".to_string(), files: vec![] };
         b.on_agent(approval, 0);
         assert_eq!(notices(&b.on_message(msg("second", 3), 0)), vec!["Queued; I'll take it next. /stop to interrupt."]);
         b.on_message(msg("yes", 4), 0);
         for i in 0..QUEUE_LIMIT - 2 {
-            b.on_agent(AgentEvent::Approval { id: json!(10 + i), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Command, command: None, cwd: None, host: None, reason: None }, 0);
+            b.on_agent(AgentEvent::Approval { id: json!(10 + i), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Command, command: None, cwd: None, host: None, reason: None, item: "i".to_string(), files: vec![] }, 0);
             b.on_message(msg("more", 10 + i as u64), 0);
             b.on_message(msg("no", 20 + i as u64), 0);
         }
-        b.on_agent(AgentEvent::Approval { id: json!(99), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Command, command: None, cwd: None, host: None, reason: None }, 0);
+        b.on_agent(AgentEvent::Approval { id: json!(99), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Command, command: None, cwd: None, host: None, reason: None, item: "i".to_string(), files: vec![] }, 0);
         let full = b.on_message(msg("too many", 99), 0);
         assert!(notices(&full)[0].contains("already waiting"), "{full:?}");
         // The answer ends: everything that waited is one question.
@@ -2087,6 +2111,8 @@ mod tests {
             cwd: Some("/home/u/.ragon/ask/q-1".to_string()),
             host: None,
             reason: None,
+            item: "i".to_string(),
+            files: vec![],
         };
         let shown = b.on_agent(ask(5), 0);
         assert_eq!(notices(&shown).len(), 1);
@@ -2118,6 +2144,8 @@ mod tests {
             cwd: Some(cwd.to_string()),
             host: None,
             reason: Some(reason.to_string()),
+            item: "i".to_string(),
+            files: vec![],
         };
         let shown = b.on_agent(ask, 0);
         (b, shown)
@@ -2297,7 +2325,7 @@ mod tests {
         b.on_agent(AgentEvent::ThreadReady { thread: "t1".into() }, 0);
         let ask = |thread: &str, turn: &str| AgentEvent::Approval {
             id: json!(3), thread: thread.into(), turn: turn.into(),
-            kind: ApprovalKind::FileChange, command: None, cwd: None, host: None, reason: None,
+            kind: ApprovalKind::FileChange, command: None, cwd: None, host: None, reason: None, item: "i".to_string(), files: FileChange::list(&json!([{ "path": "/w/a", "kind": { "type": "add" } }])).unwrap(),
         };
         let declined = vec![Action::AnswerApproval { id: json!(3), result: json!({ "decision": "decline" }) }];
         assert_eq!(b.on_agent(ask("t1", "u1"), 0), declined);
@@ -2320,7 +2348,7 @@ mod tests {
         b.on_message(msg("question", 1), 0);
         b.on_agent(AgentEvent::ThreadReady { thread: "t1".into() }, 0);
         b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
-        let event = AgentEvent::Approval { id: json!("p1"), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Permissions, command: None, cwd: None, host: None, reason: None };
+        let event = AgentEvent::Approval { id: json!("p1"), thread: "t1".to_string(), turn: "u1".into(), kind: ApprovalKind::Permissions, command: None, cwd: None, host: None, reason: None, item: "i".to_string(), files: vec![] };
         let actions = b.on_agent(event, 0);
         assert!(actions.contains(&Action::AnswerApproval { id: json!("p1"), result: json!({"decision": "decline"}) }));
     }
@@ -3162,7 +3190,7 @@ mod tests {
                 command: Some("cargo check".to_string()),
                 cwd: None,
                 host: None,
-                reason: None,
+                reason: None, item: "i".to_string(), files: vec![],
             },
             15,
         );

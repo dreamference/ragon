@@ -992,7 +992,7 @@ async fn what_reaches_outside_the_groups_folder_is_declined_and_never_shown() {
     rig.item("item/started", change(format!("{folder}/src/a.rs"))).await;
     rig.ask(20, "fileChange", json!({ "itemId": "f", "grantRoot": folder })).await;
     let approvals = rig.approvals();
-    assert!(approvals.len() == 1 && approvals[0].1.contains("Files: ") && !approvals[0].1.contains(&folder), "{approvals:?}");
+    assert!(approvals.len() == 1 && files_on("telegram", &approvals[0].1).join("\n").ends_with(": src/a.rs") && !approvals[0].1.contains(&folder), "{approvals:?}");
 }
 
 #[tokio::test]
