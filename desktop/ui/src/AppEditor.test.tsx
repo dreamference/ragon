@@ -7,8 +7,6 @@ import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-// The extension host's own two calls, for the case that runs them against a stand-in `ragon`.
-import { airgapped, setDefault } from "../../electron/src/airgapped";
 // Imported at the top, not inside a hook: Vitest reads a test file's imports before its hooks start, with
 // no time limit on that, while a hook has 10 s. `./App` brings its whole static graph with it (about 300
 // modules, 4.4 MB of source, among them highlight.js, marked and xterm), and the first read of it on a cold
@@ -26,6 +24,16 @@ vi.hoisted(() => {
 type Message = { type: string; level?: string; message?: { id?: number; method?: string } };
 
 const messages: Message[] = [];
+// The extension host's own two calls, for the case that runs them against a stand-in `ragon`. They are taken
+// with `import.meta.glob`, whose path TypeScript does not follow: an `import` would have it check
+// `desktop/electron` with the UI, which is built before that folder's packages are installed.
+type HostCalls = {
+  airgapped: (ragon: string, thread: string | null) => Promise<{ level: string; source: string }>;
+  setDefault: (ragon: string, level: "off" | "on") => Promise<string>;
+};
+const hostModule = import.meta.glob<HostCalls>("../../electron/src/airgapped.ts");
+let hostCalls: HostCalls;
+
 /** A stand-in `ragon` program the air-gap messages are answered with, in place of the fixed answers. */
 let program: string | null = null;
 let host: HTMLDivElement;
@@ -39,8 +47,8 @@ beforeEach(async () => {
   window.electronBridge = {
     sendMessageFromView: async (message: Message) => {
       messages.push(message);
-      if (program && message.type === "work/airgapped") return airgapped(program, null);
-      if (program && message.type === "work/airgapped-default") return setDefault(program, message.level as "off" | "on");
+      if (program && message.type === "work/airgapped") return hostCalls.airgapped(program, null);
+      if (program && message.type === "work/airgapped-default") return hostCalls.setDefault(program, message.level as "off" | "on");
       if (message.type === "work/start") return { served_model: "test-model", started: true };
       if (message.type === "work/target") return { cwd: "/work/project", thread: null };
       if (message.type === "work/airgapped") return { level, source: "the test" };
@@ -126,6 +134,7 @@ it("turns the default back off, and a word it does not know changes nothing and 
 it.skipIf(process.platform === "win32")("saves the default in the ragon program's file when the command is entered with Enter", async () => {
   const folder = mkdtempSync(join(tmpdir(), "ragon-airgapped-enter-"));
   try {
+    hostCalls = await hostModule["../../electron/src/airgapped.ts"]!();
     const saved = join(folder, "level");
     writeFileSync(saved, "off\n");
     program = join(folder, "ragon");
