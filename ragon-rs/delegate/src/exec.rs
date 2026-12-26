@@ -399,21 +399,27 @@ mod tree {
 
     #[cfg(test)]
     std::thread_local! {
-        static BAD_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        static FAIL_READ_AFTER: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+    }
+
+    #[cfg(test)]
+    fn read_fault_active() -> bool {
+        FAIL_READ_AFTER.with_borrow(|marker| marker.as_ref().is_some_and(|path| path.exists()))
     }
 
     #[test]
     fn unreadable_process_information_is_a_cleanup_error() {
-        let mut cmd = std::process::Command::new("sleep");
-        cmd.arg("30");
-        prepare(&mut cmd).unwrap();
-        let mut child = cmd.spawn().unwrap();
-        let mut tree = Tree::of(&child).unwrap();
-        BAD_READ.set(true);
-        let result = tree.end();
-        BAD_READ.set(false);
-        child.wait().unwrap();
-        assert!(format!("{result:?}").contains("cannot verify timeout cleanup"), "{result:?}");
+        use super::{RunSpec, Runner, SystemRunner};
+        let dir = std::env::temp_dir().join(format!("ragon-cleanup-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("started");
+        let _ = std::fs::remove_file(&marker);
+        FAIL_READ_AFTER.replace(Some(marker.clone()));
+        let result = SystemRunner.run(&RunSpec::new(&["sh", "-c", ": > started; exec sleep 30"], &dir, 1));
+        FAIL_READ_AFTER.replace(None);
+        assert!(marker.exists(), "the command must have passed its startup checks");
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(result.unwrap_err().contains("cannot verify timeout cleanup"));
     }
 
     /// Every process but those that have ended and wait for their parent.
@@ -421,7 +427,7 @@ mod tree {
     fn table() -> Vec<Process> {
         let root = "/proc";
         #[cfg(test)]
-        let root = if BAD_READ.get() { "/dev/null" } else { root };
+        let root = if read_fault_active() { "/dev/null" } else { root };
         let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
         entries
             .flatten()
@@ -577,7 +583,7 @@ mod tree {
             let size = size_of::<T>() as i32;
             // SAFETY: the buffer is as large as stated, and `T` is made of plain numbers.
             #[cfg(test)]
-            let flavor = if super::BAD_READ.get() { -1 } else { flavor };
+            let flavor = if super::read_fault_active() { -1 } else { flavor };
             let filled = unsafe { proc_pidinfo(pid, flavor, 0, (&raw mut info).cast(), size) };
             (filled == size).then_some(info)
         }
