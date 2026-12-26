@@ -705,6 +705,54 @@ mod registered {
             let (record, _) = job(&["whoami"]);
             assert_eq!(jobs::status_of(&record), status, "at {level}: {}", record.to_json());
         }
+        // The process of a job asks the node's service itself. Its keeper does not know this second
+        // folder, so what is refused here is refused by that question, also for a record that
+        // already says `running`.
+        let own = path("own");
+        std::fs::create_dir_all(Path::new(&own).join("repos")).unwrap();
+        ok("git", &["clone", "-q", "--bare", &work, &path(r"own\repos\demo.git")]);
+        let by_hand = Store::new(&own);
+        let service = job_service::name(&setup.name);
+        let cases = [("on", "queued", "refused"), ("on", "running", "refused"), ("off", "queued", "done"), ("off", "running", "done")];
+        for (n, (level, from, status)) in cases.into_iter().enumerate() {
+            std::fs::write(&policy, format!("ragon_airgapped = \"{level}\"\n")).unwrap();
+            let id = format!("20261226-0600-{n:03x}");
+            let request = Value::Object(vec![
+                ("id".into(), Value::str(id.as_str())),
+                ("repo".into(), Value::str("demo")),
+                ("commit".into(), Value::str(commit.as_str())),
+                ("command".into(), Value::Array(vec![Value::str("whoami")])),
+                ("memory".into(), Value::str("1G")),
+            ]);
+            by_hand.submit(&request, &Default::default(), &ragon_supervisor::job_exec::now()).unwrap();
+            by_hand.update(&id, |record| record.set("status", Value::str(from))).unwrap();
+            let from_now = std::time::Instant::now();
+            let out = tool(&setup.supervisor().display().to_string(), &["server", "job", "exec", "--jobs-dir", &own, "--service", &service, &id]);
+            println!("{from} at {level}: {:?}", from_now.elapsed());
+            let record = by_hand.read(&id).unwrap();
+            assert_eq!(jobs::status_of(&record), status, "{from} at {level}: {out:?} {}", record.to_json());
+            let note = record.get("note").and_then(Value::as_str).unwrap_or_default();
+            assert_eq!(note == job_service::not_started(), level == "on", "{note}");
+        }
+        // The keeper starts the job service again, and a job that runs ends when the level changes.
+        let (record, _) = job(&["whoami"]);
+        assert_eq!(jobs::status_of(&record), "done", "{}", record.to_json());
+        let set_on = policy.clone();
+        let running = jobs_dir.clone();
+        let switch = std::thread::spawn(move || {
+            let begun = || {
+                let folders = std::fs::read_dir(&running).unwrap().flatten();
+                folders.filter_map(|folder| std::fs::read_to_string(folder.path().join(jobs::OUTPUT_LOG)).ok()).any(|said| said.contains("child "))
+            };
+            wait_until(60, "the long job", begun);
+            std::fs::write(&set_on, "ragon_airgapped = \"on\"\n").unwrap();
+        });
+        let from_now = std::time::Instant::now();
+        let (record, _) = job(&[&standin, "spawn", "300000"]);
+        println!("a running job ended {:?} after it was sent", from_now.elapsed());
+        switch.join().unwrap();
+        assert_eq!(jobs::status_of(&record), "failed", "{}", record.to_json());
+        std::fs::write(&policy, "ragon_airgapped = \"off\"\n").unwrap();
 
         // A node from before the job service, started by the service manager: no job runs.
         let job_service = job_service::name(&setup.name);

@@ -194,6 +194,73 @@ pub fn airgapped() -> String {
     "this node runs no jobs: it is air-gapped, and it cannot cut a job's network yet".to_string()
 }
 
+/// Why one job does not start at `/airgapped on`: said by what would have started it.
+pub fn not_started() -> String {
+    "the job did not start: the node is air-gapped, and it cannot cut a job's network yet".to_string()
+}
+
+/// Why a job with the network was ended.
+pub fn stopped_airgapped() -> String {
+    "the job was stopped: the node was set air-gapped while it ran with the network".to_string()
+}
+
+/// Why a job with the network was ended when nobody said the level any more.
+pub fn stopped_unknown(why: &str) -> String {
+    format!("the job was stopped: nobody says any more whether the node is air-gapped ({why})")
+}
+
+/// Whether the node is at `/airgapped on`, asked of what may read it. The error says why nothing answers.
+pub type NodeLevel = Box<dyn Fn() -> Result<bool, String> + Send>;
+
+/// How long a job goes without an answer to [`NodeLevel`] before it is refused or stopped: the
+/// service that gives it may be starting.
+pub const LEVEL_WAIT: Duration = Duration::from_secs(30);
+
+/// One job's permission to run with the network. Whoever starts something for the job asks it first,
+/// and asks again for as long as that runs.
+pub struct Permit {
+    level: Option<NodeLevel>,
+    pub wait: Duration,
+    /// Whether this system can run a job without the network: at `on` the job then starts so.
+    pub can_cut: bool,
+    /// Since when nobody answers.
+    silent: Option<Instant>,
+}
+
+/// What a [`Permit`] says now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Now {
+    Off,
+    On,
+    /// Nobody answers, and the job still has time.
+    Silent,
+}
+
+impl Permit {
+    /// Without a `level` it is never given.
+    pub fn new(level: Option<NodeLevel>) -> Self {
+        Permit { level, wait: LEVEL_WAIT, can_cut: !cfg!(windows), silent: None }
+    }
+
+    /// Asks.
+    ///
+    /// # Errors
+    /// Nobody can say it, or nobody did for [`Permit::wait`]; and why.
+    pub fn ask(&mut self) -> Result<Now, String> {
+        let Some(level) = &self.level else { return Err("nobody here reads it".to_string()) };
+        match level() {
+            Ok(on) => {
+                self.silent = None;
+                Ok(if on { Now::On } else { Now::Off })
+            }
+            Err(why) => {
+                let since = *self.silent.get_or_insert_with(Instant::now);
+                if since.elapsed() < self.wait { Ok(Now::Silent) } else { Err(why) }
+            }
+        }
+    }
+}
+
 /// Why a job is refused when nobody said which level the node is at.
 pub fn level_unknown(why: &str) -> String {
     format!("this node ran no job: its service did not say whether it is air-gapped ({why})")
@@ -229,7 +296,7 @@ pub fn read_level_answer(answer: &str) -> Result<bool, String> {
 /// Stops the job service, and what runs in it, and refuses every queued job. The account that takes a
 /// job may not read the level that Admin set, so a job is queued before the node's service, which may,
 /// sees it (tracker #3657). What is queued after this look is refused when it would start.
-fn refuse_airgapped(control: &dyn Control, own: &str, store: &Store) -> String {
+fn refuse_airgapped(control: &dyn Control, own: &str, store: &Store, why: String) -> String {
     let stopped = match control.state() {
         Ok(Some(state)) if state != "stopped" => control.stop(),
         // Not installed, or another program's: nothing of ours runs.
@@ -237,7 +304,6 @@ fn refuse_airgapped(control: &dyn Control, own: &str, store: &Store) -> String {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(e),
     };
-    let why = airgapped();
     refuse_queued(store, &why);
     match stopped {
         Ok(()) => why,
@@ -246,7 +312,7 @@ fn refuse_airgapped(control: &dyn Control, own: &str, store: &Store) -> String {
 }
 
 /// Keeps the job service of `service` running until `stop` is set, then stops it; while `airgapped`
-/// says that the node is at `on`, it is kept stopped. A change is told to `log`.
+/// says that the node is at `on`, or nobody can say it, it is kept stopped. A change is told to `log`.
 pub fn hold_with(
     control: &dyn Control,
     service: &str,
@@ -258,11 +324,10 @@ pub fn hold_with(
     let own = name(service);
     let mut said = String::new();
     while !stop.load(Ordering::SeqCst) {
-        let on = airgapped.is_some_and(|on| on());
-        let line = if on {
-            refuse_airgapped(control, &own, store)
-        } else {
-            keep_running(control, service, &own, store)
+        let line = match airgapped.map(|on| on()) {
+            Some(false) => keep_running(control, service, &own, store),
+            Some(true) => refuse_airgapped(control, &own, store, self::airgapped()),
+            None => refuse_airgapped(control, &own, store, level_unknown("nobody here reads it")),
         };
         if !line.is_empty() && line != said {
             log(&line);
@@ -424,17 +489,18 @@ mod windows {
     const ANSWER: Duration = Duration::from_secs(1);
 
     /// The level of the node whose job service is `own`, asked of the process that the service manager
-    /// runs as the node's service.
+    /// runs as the node's service, before the question and after the answer.
     ///
     /// # Errors
     /// There is no answer, and why.
     pub fn node_level(own: &str) -> Result<bool, String> {
         let service = own.strip_suffix("-jobs").ok_or_else(|| format!("{own} is no job service"))?;
-        let asked = || {
-            let process = services::query(service)?.map(|found| found.pid).filter(|pid| *pid != 0);
-            named_pipe::call(&pipe(service), process.ok_or(io::ErrorKind::NotConnected)?, "level\n", ANSWER)
+        let node = service.to_string();
+        let runs_it = move || {
+            let running = services::query(&node)?.filter(|found| found.state == "running" && found.pid != 0);
+            Ok(running.ok_or(io::ErrorKind::NotConnected)?.pid)
         };
-        read_level_answer(&asked().map_err(|e| e.to_string())?)
+        read_level_answer(&named_pipe::call(&pipe(service), runs_it, "level\n", ANSWER).map_err(|e| e.to_string())?)
     }
 
     /// Answers [`node_level`] in a thread of its own, for as long as the process runs.
@@ -604,10 +670,13 @@ mod tests {
     #[test]
     fn an_air_gapped_node_runs_no_job_and_refuses_the_queued_ones() {
         for (at, on, wanted, did) in [
-            ("stopped", true, "refused", &[][..]),
-            ("running", true, "refused", &["stop"]),
-            ("stopped", false, "queued", &["start", "stop"]),
-            ("running", false, "queued", &["stop"]),
+            ("stopped", Some(true), "refused", &[][..]),
+            ("running", Some(true), "refused", &["stop"]),
+            ("stopped", Some(false), "queued", &["start", "stop"]),
+            ("running", Some(false), "queued", &["stop"]),
+            // Nobody reads it: as at `on`.
+            ("stopped", None, "refused", &[]),
+            ("running", None, "refused", &["stop"]),
         ] {
             let root = std::env::temp_dir()
                 .join(format!("ragon-job-service-airgap-{}", std::process::id()));
@@ -627,27 +696,27 @@ mod tests {
                 did: Default::default(),
                 stop: &stop,
             };
-            let reader: AirgapReader = std::sync::Arc::new(move || on);
+            let reader = on.map(|on| -> AirgapReader { std::sync::Arc::new(move || on) });
             hold_with(
                 &control,
                 "ragon-node",
                 &store,
-                Some(&reader),
+                reader.as_ref(),
                 &stop,
                 &|_| {},
             );
             let record = store.read(id).unwrap();
-            assert_eq!(jobs::status_of(&record), wanted, "{at}, air-gapped {on}");
+            assert_eq!(jobs::status_of(&record), wanted, "{at}, air-gapped {on:?}");
             assert_eq!(
                 control.did.borrow().as_slice(),
                 did,
-                "{at}, air-gapped {on}"
+                "{at}, air-gapped {on:?}"
             );
             let note = record
                 .get("note")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            assert_eq!(note.contains("air-gapped"), on, "{note}");
+            assert_eq!(note.contains("air-gapped"), on != Some(false), "{note}");
             let _ = std::fs::remove_dir_all(&root);
         }
     }

@@ -28,21 +28,12 @@ fn main() {
     std::process::exit(ragon_supervisor::cli::run_with_owned(&args, Box::new(Plain(state_dir))));
 }
 
-/// The node's air-gap level for its jobs: this account's own and the one Admin set in the web home beside
-/// the state folder, the strictest of both.
-fn airgapped(state_dir: &std::path::Path) -> bool {
-    use ragon_airgapped::{Level, read_file, resolve, resolve_read};
-    let admins = ragon_supervisor::node_home::web_home(state_dir).join(".config/dreamference/config.toml");
-    let set = |text| resolve_read(None, None, &[(admins.clone(), text)]).level == Level::On;
-    resolve(&[]).level == Level::On || read_file(&admins).is_some_and(set)
-}
-
 struct Plain(std::path::PathBuf);
 
 impl ragon_supervisor::cli::NodeHooks for Plain {
     fn airgap_reader(&self) -> Option<ragon_supervisor::cli::AirgapReader> {
         let state_dir = self.0.clone();
-        Some(std::sync::Arc::new(move || airgapped(&state_dir)))
+        Some(std::sync::Arc::new(move || ragon_airgapped::node_airgapped(Some(&ragon_supervisor::node_home::web_home(&state_dir)))))
     }
 }
 

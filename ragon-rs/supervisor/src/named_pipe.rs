@@ -6,7 +6,10 @@
 //! already holds the name, the service does not open it.
 //!
 //! The caller checks the other end too: any account can make a pipe while the service is not
-//! running, so [`call`] sends nothing before it knows that the service's process answers.
+//! running, so [`call`] sends nothing before it knows that the service's process answers, and takes
+//! no answer unless that is still so while the same connection is open ([`ask_live`]).
+
+use std::io;
 
 const SYSTEM: &str = "S-1-5-18";
 const ADMINISTRATORS: &str = "S-1-5-32-544";
@@ -37,6 +40,31 @@ pub fn access_list(accounts: &[String]) -> Result<String, String> {
     Ok(list)
 }
 
+/// The other end of an open connection.
+pub trait Peer {
+    /// The process that holds the other end. An error once the connection is gone.
+    fn process(&self) -> io::Result<u32>;
+    /// Sends one line; the line that comes back.
+    fn ask(&mut self, line: &str) -> io::Result<String>;
+}
+
+/// Asks `peer`, which has to be the process that `server` names, before the question and after the
+/// answer. The connection is open all the while: a service that was started again in between is
+/// another process behind another connection, and this one is gone.
+///
+/// # Errors
+/// There is no answer, or it is not the one of the process that `server` names.
+pub fn ask_live(peer: &mut dyn Peer, server: &dyn Fn() -> io::Result<u32>, line: &str) -> io::Result<String> {
+    let check = |peer: &dyn Peer| {
+        let named = server()?;
+        if peer.process()? == named { Ok(()) } else { Err(io::Error::other("another program holds its pipe")) }
+    };
+    check(peer)?;
+    let answer = peer.ask(line)?;
+    check(peer)?;
+    Ok(answer)
+}
+
 #[cfg(windows)]
 pub use windows::{Caller, Listener, call};
 
@@ -58,7 +86,7 @@ mod windows {
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, WriteFile,
     };
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId, PIPE_NOWAIT, PIPE_READMODE_BYTE,
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId, PIPE_NOWAIT, PeekNamedPipe, PIPE_READMODE_BYTE,
         PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, SetNamedPipeHandleState,
     };
 
@@ -209,46 +237,56 @@ mod windows {
         }
     }
 
-    /// Sends one line to the process `server` that serves the pipe `name`; the line it answers.
+    /// Sends one line to the process that serves the pipe `name`, which has to be the one that
+    /// `server` names while the pipe is open ([`super::ask_live`]); the line it answers.
     ///
     /// # Errors
     /// `PermissionDenied`: this account may not ask. Any other: there is no answer.
-    pub fn call(name: &str, server: u32, line: &str, limit: Duration) -> io::Result<String> {
+    pub fn call(name: &str, server: impl Fn() -> io::Result<u32> + Send + 'static, line: &str, limit: Duration) -> io::Result<String> {
         let (name, line) = (name.to_string(), line.to_string());
         let (answer, answered) = std::sync::mpsc::channel();
         // A read of a pipe has no time limit of its own, so it is given a thread to wait in.
         std::thread::Builder::new().name("node-pipe".into()).spawn(move || {
-            let _ = answer.send(open(&name, server, Instant::now() + limit).and_then(|pipe| ask(pipe, &line)));
+            let asked = open(&name, Instant::now() + limit).and_then(|pipe| super::ask_live(&mut Server(pipe), &server, &line));
+            let _ = answer.send(asked);
         })?;
         answered.recv_timeout(limit).unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
     }
 
-    fn open(name: &str, server: u32, until: Instant) -> io::Result<File> {
-        let pipe = loop {
+    fn open(name: &str, until: Instant) -> io::Result<File> {
+        loop {
             // Whatever answers learns who asks, and cannot act as it.
             let opened = OpenOptions::new().read(true).write(true).access_mode(super::RIGHTS).security_qos_flags(SECURITY_IDENTIFICATION).open(name);
             match opened {
                 // Another caller is being served.
                 Err(error) if code(&error) == ERROR_PIPE_BUSY && Instant::now() < until => std::thread::sleep(PAUSE),
-                opened => break opened?,
+                opened => return opened,
             }
-        };
-        let mut process = 0;
-        // SAFETY: an open pipe and a number that outlives the call.
-        if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle() as HANDLE, &mut process) } == 0 {
-            return Err(io::Error::last_os_error());
         }
-        if process != server {
-            return Err(io::Error::other("another program holds its pipe"));
-        }
-        Ok(pipe)
     }
 
-    fn ask(mut pipe: File, line: &str) -> io::Result<String> {
-        pipe.write_all(line.as_bytes())?;
-        let mut answer = String::new();
-        BufReader::new(pipe).read_line(&mut answer)?;
-        if answer.is_empty() { Err(io::ErrorKind::UnexpectedEof.into()) } else { Ok(answer) }
+    /// The caller's end.
+    struct Server(File);
+
+    impl super::Peer for Server {
+        fn process(&self) -> io::Result<u32> {
+            let pipe = self.0.as_raw_handle() as HANDLE;
+            let mut process = 0;
+            // SAFETY: an open pipe; no buffer is given to the first call, and the number outlives the
+            // second. The first one fails when the other end is gone.
+            let known = unsafe {
+                PeekNamedPipe(pipe, null_mut(), 0, null_mut(), null_mut(), null_mut()) != 0
+                    && GetNamedPipeServerProcessId(pipe, &mut process) != 0
+            };
+            if known { Ok(process) } else { Err(io::Error::last_os_error()) }
+        }
+
+        fn ask(&mut self, line: &str) -> io::Result<String> {
+            self.0.write_all(line.as_bytes())?;
+            let mut answer = String::new();
+            BufReader::new(&self.0).read_line(&mut answer)?;
+            if answer.is_empty() { Err(io::ErrorKind::UnexpectedEof.into()) } else { Ok(answer) }
+        }
     }
 }
 
@@ -275,6 +313,48 @@ mod tests {
         }
     }
 
+    /// Tracker #3657: the service is another one, or gone, at one of the steps of a question.
+    #[test]
+    fn an_answer_counts_only_while_the_same_service_is_at_the_other_end() {
+        use std::cell::Cell;
+        struct End<'a> {
+            process: u32,
+            gone: &'a Cell<bool>,
+            asked: &'a Cell<u32>,
+            during: &'a dyn Fn(),
+        }
+        impl Peer for End<'_> {
+            fn process(&self) -> io::Result<u32> {
+                if self.gone.get() { Err(io::ErrorKind::BrokenPipe.into()) } else { Ok(self.process) }
+            }
+            fn ask(&mut self, _: &str) -> io::Result<String> {
+                self.asked.set(self.asked.get() + 1);
+                (self.during)();
+                Ok("off\n".into())
+            }
+        }
+        // The service manager's process before and after the answer; whether the connection is gone
+        // by then, as it is when that process ended, whatever number the next one has.
+        for (before, after, gone, asked, counts) in [
+            (Some(7), Some(7), false, 1, true),
+            (Some(8), Some(8), false, 0, false),
+            (None, None, false, 0, false),
+            (Some(7), Some(8), false, 1, false),
+            (Some(7), None, false, 1, false),
+            (Some(7), Some(7), true, 1, false),
+        ] {
+            let (service, broken, count) = (Cell::new(before), Cell::new(false), Cell::new(0));
+            let during = || {
+                service.set(after);
+                broken.set(gone);
+            };
+            let mut end = End { process: 7, gone: &broken, asked: &count, during: &during };
+            let answer = ask_live(&mut end, &|| service.get().ok_or(io::ErrorKind::NotConnected.into()), "level\n");
+            assert_eq!(answer.is_ok(), counts, "{before:?}, then {after:?}, gone {gone}: {answer:?}");
+            assert_eq!(count.get(), asked, "nothing is sent to another program");
+        }
+    }
+
     /// Needs no administrator: this account asks itself.
     #[cfg(windows)]
     #[test]
@@ -298,9 +378,9 @@ mod tests {
         let me = std::process::id();
         // More than the pipe holds, both ways.
         let long = format!("{}\n", "x".repeat(300_000));
-        assert_eq!(call(&pipe, me, &long, LIMIT).unwrap(), long.to_uppercase());
-        assert!(call(&pipe, me + 1, "a\n", LIMIT).unwrap_err().to_string().contains("another program"));
-        assert_eq!(call(&pipe, me, "again\n", LIMIT).unwrap(), "AGAIN\n");
+        assert_eq!(call(&pipe, move || Ok(me), &long, LIMIT).unwrap(), long.to_uppercase());
+        assert!(call(&pipe, move || Ok(me + 1), "a\n", LIMIT).unwrap_err().to_string().contains("another program"));
+        assert_eq!(call(&pipe, move || Ok(me), "again\n", LIMIT).unwrap(), "AGAIN\n");
     }
 
     #[cfg(windows)]
@@ -309,7 +389,7 @@ mod tests {
         // SYSTEM alone would leave an elevated test in: the list here names one service only.
         let pipe = name(&format!("test-closed-{}", std::process::id()));
         let _listener = Listener::open(&pipe, &format!("D:P(A;;0x{RIGHTS:x};;;S-1-5-80-1-2-3-4-5)")).unwrap();
-        let refused = call(&pipe, std::process::id(), "a\n", std::time::Duration::from_secs(20)).unwrap_err();
+        let refused = call(&pipe, || Ok(std::process::id()), "a\n", std::time::Duration::from_secs(20)).unwrap_err();
         assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
     }
 }

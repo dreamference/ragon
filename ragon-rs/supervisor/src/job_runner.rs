@@ -8,12 +8,14 @@
 //! The policy is platform-neutral and tested on Linux with the Unix host (a process tree, its RSS
 //! read from /proc); [`windows`] is the Job Object host.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::job_exec::{self, Sandbox};
+use crate::job_service::{LEVEL_WAIT, NodeLevel, Permit};
 use crate::jobs::{self, Action, JOB_STOP_FILE, Reason, STOP_GRACE, Store, TREE_DIR, Watch};
 use crate::json::Value;
 
@@ -59,13 +61,6 @@ struct Active {
     job: Box<dyn RunningJob>,
 }
 
-/// Whether the node is at `/airgapped on`, asked of what may read it. The error says why nothing answers.
-pub type NodeLevel = Box<dyn Fn() -> Result<bool, String> + Send>;
-
-/// How long a queued job waits for an answer to [`NodeLevel`] before it is refused: the service that
-/// gives it may be starting.
-const LEVEL_WAIT: Duration = Duration::from_secs(30);
-
 pub struct Runner<S: Spawner> {
     pub store: Store,
     spawner: S,
@@ -74,12 +69,15 @@ pub struct Runner<S: Spawner> {
     sandbox: Sandbox,
     pub grace: Duration,
     /// Asked right before each start where a job cannot run without the network (Windows): at `on`
-    /// the job is refused, and without an answer none starts. `None`: `exec` reads the level itself
-    /// and cuts the network (`job_cli`), except on Windows, where no job starts then.
+    /// the job is refused, and without an answer none starts. `None`: nothing is asked here, except on
+    /// Windows, where no job starts then. Whatever is said here, `exec` asks for itself before it does
+    /// anything and while the job runs ([`job_exec::execute`]).
     pub level: Option<NodeLevel>,
     pub level_wait: Duration,
-    /// Since when [`Runner::level`] gives no answer.
-    unanswered: Option<Instant>,
+    /// The Windows service whose runner this is: `exec` asks the node's service through its name.
+    pub service: Option<String>,
+    /// Since when [`Runner::level`] gives no answer for a queued job, by its id.
+    unanswered: BTreeMap<String, Instant>,
     active: Vec<Active>,
     last_prune: Option<Instant>,
 }
@@ -88,7 +86,7 @@ const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 
 impl<S: Spawner> Runner<S> {
     pub fn new(store: Store, spawner: S, exec_prefix: Vec<String>, sandbox: Sandbox) -> Self {
-        Runner { store, spawner, exec_prefix, sandbox, grace: STOP_GRACE, level: None, level_wait: LEVEL_WAIT, unanswered: None, active: Vec::new(), last_prune: None }
+        Runner { store, spawner, exec_prefix, sandbox, grace: STOP_GRACE, level: None, level_wait: LEVEL_WAIT, service: None, unanswered: BTreeMap::new(), active: Vec::new(), last_prune: None }
     }
 
     /// Settles the jobs a previous runner left `running`; call once before the first tick.
@@ -227,20 +225,24 @@ impl<S: Spawner> Runner<S> {
         }
     }
 
-    /// Whether a job may start now. The error is why it is refused; `Ok(false)`: not yet.
-    fn admitted(&mut self) -> Result<bool, String> {
-        let answer = match &self.level {
-            Some(level) => level(),
-            None if cfg!(windows) => Err("nobody here reads it".to_string()),
-            None => Ok(false),
+    /// Whether the job `id` may start now. The error is why it is refused; `Ok(false)`: not yet.
+    /// `silent` is why nobody answered in this pass: that is not asked again for each job, which would
+    /// cost each its time, and every job has a wait of its own.
+    fn admitted(&mut self, id: &str, silent: &mut Option<String>) -> Result<bool, String> {
+        let answer = match (&self.level, silent.take()) {
+            (_, Some(why)) => Err(why),
+            (Some(level), None) => level(),
+            (None, None) if cfg!(windows) => Err("nobody here reads it".to_string()),
+            (None, None) => Ok(false),
         };
         match answer {
             Ok(on) => {
-                self.unanswered = None;
-                if on { Err(crate::job_service::airgapped()) } else { Ok(true) }
+                self.unanswered.clear();
+                if on { Err(crate::job_service::not_started()) } else { Ok(true) }
             }
             Err(why) => {
-                let since = *self.unanswered.get_or_insert_with(Instant::now);
+                *silent = Some(why.clone());
+                let since = *self.unanswered.entry(id.to_string()).or_insert_with(Instant::now);
                 if since.elapsed() < self.level_wait { Ok(false) } else { Err(crate::job_service::level_unknown(&why)) }
             }
         }
@@ -250,11 +252,13 @@ impl<S: Spawner> Runner<S> {
         let records = self.store.records();
         let busy: Vec<String> = self.active.iter().map(|a| a.lane.clone()).collect();
         let starting: Vec<Value> = jobs::next_to_start(&records, &busy).into_iter().cloned().collect();
+        self.unanswered.retain(|id, _| starting.iter().any(|record| jobs::id_of(record) == id));
+        let mut silent = None;
         for record in starting {
             let id = jobs::id_of(&record).to_string();
             let lane = jobs::lane_of(&record).to_string();
             // The level last, right before the claim and the start.
-            match jobs::recheck(&record).and_then(|_| self.admitted()) {
+            match jobs::recheck(&record).and_then(|_| self.admitted(&id, &mut silent)) {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(reason) => {
@@ -303,6 +307,9 @@ impl<S: Spawner> Runner<S> {
         let mut argv = self.exec_prefix.clone();
         argv.extend(["--jobs-dir".to_string(), self.store.root.display().to_string()]);
         argv.extend(self.sandbox.to_args());
+        if let Some(service) = &self.service {
+            argv.extend(["--service".to_string(), service.clone()]);
+        }
         argv.push(id.to_string());
         argv
     }
@@ -318,6 +325,8 @@ pub fn exec_prefix(exe: PathBuf) -> Vec<String> {
 pub struct InProcessSpawner {
     pub store: Store,
     pub sandbox: Sandbox,
+    /// What each job asks, as `server job exec` makes it.
+    pub permit: std::sync::Arc<dyn Fn() -> Permit + Send + Sync>,
 }
 
 struct ThreadJob {
@@ -364,9 +373,10 @@ impl Spawner for InProcessSpawner {
         let sandbox = self.sandbox.clone();
         let result = std::sync::Arc::new(std::sync::Mutex::new(None));
         let out = std::sync::Arc::clone(&result);
+        let permit = std::sync::Arc::clone(&self.permit);
         let run_id = id.clone();
         let handle = std::thread::spawn(move || {
-            let code = job_exec::execute(&store, &run_id, &sandbox);
+            let code = job_exec::execute(&store, &run_id, &sandbox, &mut permit());
             *out.lock().unwrap_or_else(|e| e.into_inner()) = Some(code);
         });
         Ok(Box::new(ThreadJob { store: self.store.clone(), id, result, handle: Some(handle) }))
@@ -644,6 +654,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&store.root);
     }
 
+    #[test]
+    fn each_job_has_the_whole_wait_for_an_answer() {
+        let store = temp_store("own-wait");
+        let spawner = FakeSpawner::default();
+        let (mut r, answer) = asked_runner(&store, &spawner);
+        r.level_wait = Duration::from_millis(300);
+        *answer.lock().unwrap() = Err("nobody answers".to_string());
+        let first = submit(&store, "a", "2026-12-26T01:00:00Z", "1h");
+        r.tick();
+        std::thread::sleep(Duration::from_millis(350));
+        let second = submit(&store, "b", "2026-12-26T01:00:01Z", "1h");
+        r.tick();
+        let status = |id: &str| jobs::status_of(&store.read(id).unwrap()).to_string();
+        assert_eq!((status(&first).as_str(), status(&second).as_str()), ("refused", "queued"));
+        *answer.lock().unwrap() = Ok(false);
+        r.tick();
+        assert_eq!(r.active_ids(), [second]);
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    /// The started process asks the node's service itself, so it is told through which service.
+    #[test]
+    fn the_runner_of_a_service_names_it_to_the_process_of_a_job() {
+        let store = temp_store("named");
+        let mut r = runner(Store::new(store.root.clone()), FakeSpawner::default());
+        assert!(!r.exec_argv("x").contains(&"--service".to_string()));
+        r.service = Some("ragon-node-jobs".into());
+        assert_eq!(r.exec_argv("x")[r.exec_argv("x").len() - 3..], ["--service", "ragon-node-jobs", "x"]);
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
 
     /// A submission that arrives over the socket starts the next pass at once, not at the end of the
     /// idle second the last pass asked for.

@@ -20,8 +20,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::job_service::{self, Now, Permit};
 use crate::jobs::{self, JOB_STOP_FILE, OUTPUT_LOG, Store, TREE_DIR};
 use crate::json::Value;
+
+/// The pause while a job waits for an answer to its [`Permit`].
+const LOOK: Duration = Duration::from_millis(250);
+
+/// How often a job with the network asks for its [`Permit`] again.
+const ASK_EVERY: Duration = Duration::from_secs(1);
 
 /// How a job's commands are contained beside the Job Object.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -269,7 +276,7 @@ fn end(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: &str, stop_file: &Path) -> Ended {
+fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: &str, stop_file: &Path, network: &mut Network) -> Ended {
     let mut command = Command::new(&argv[0]);
     command
         .args(&argv[1..])
@@ -298,6 +305,9 @@ fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: 
         // Suspended until it is in its own Job Object (below).
         command.creation_flags(crate::windows_job::ENGINE_CREATION_FLAGS);
     }
+    if let Err(note) = before_a_command(network, stop_file) {
+        return Ended::Stopped(note);
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) => {
@@ -318,8 +328,18 @@ fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: 
             None
         }
     };
+    // At once, before it is looked whether the command ended: the level may have changed while it was
+    // being started.
+    let mut ask_at = Instant::now();
     loop {
+        let mut lost = None;
+        if Instant::now() >= ask_at {
+            lost = while_a_command_runs(network).err();
+            ask_at = Instant::now() + ASK_EVERY;
+        }
         match child.try_wait() {
+            // Ended by itself, but beside the change: what it leaves running is ended below.
+            Ok(Some(_)) if lost.is_some() => {}
             Ok(Some(status)) => {
                 // What the command left running ends with it, as the step's Job Object does on Windows.
                 #[cfg(unix)]
@@ -333,7 +353,7 @@ fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: 
             Ok(None) => {}
             Err(_) => return Ended::Exited(-1),
         }
-        if let Some(note) = stop_requested(stop_file) {
+        if let Some(note) = lost.or_else(|| stop_requested(stop_file)) {
             #[cfg(windows)]
             if let Some(job) = &step_job {
                 let _ = job.terminate(1);
@@ -373,9 +393,74 @@ pub fn refuse(store: &Store, id: &str, why: &str) -> bool {
     refused
 }
 
+/// Asked before the process of a job does anything for it: at `on` the job starts without the network
+/// where that can be cut, and is refused elsewhere, whoever started this process and whatever the
+/// record says by then.
+///
+/// # Errors
+/// Why the job does not start.
+fn admit(store: &Store, id: &str, permit: &mut Permit) -> Result<(), String> {
+    let why = loop {
+        match permit.ask() {
+            Ok(Now::Off) => return Ok(()),
+            Ok(Now::On) if permit.can_cut => {
+                return store.update(id, |record| record.set("airgapped", Value::str("on"))).map(|_| ());
+            }
+            Ok(Now::On) => break job_service::not_started(),
+            Err(why) => break job_service::level_unknown(&why),
+            Ok(Now::Silent) if store.read(id).is_some_and(|r| jobs::is_final(jobs::status_of(&r))) => {
+                return Err(format!("job {id} was cancelled before it started"));
+            }
+            Ok(Now::Silent) => std::thread::sleep(LOOK),
+        }
+    };
+    store.update(id, |record| {
+        if !jobs::is_final(jobs::status_of(record)) {
+            record.set("status", Value::str("refused"));
+            record.set("note", Value::str(why.as_str()));
+            record.set("finished", Value::str(now()));
+        }
+    })?;
+    Err(why)
+}
+
+/// The permission of a job's commands: `None` for a job that has no network to lose.
+type Network<'a> = Option<&'a mut Permit>;
+
+/// Waits for an answer before a command starts.
+///
+/// # Errors
+/// Why it does not start.
+fn before_a_command(network: &mut Network, stop_file: &Path) -> Result<(), String> {
+    while while_a_command_runs(network)? == Now::Silent {
+        if let Some(note) = stop_requested(stop_file) {
+            return Err(note);
+        }
+        std::thread::sleep(LOOK);
+    }
+    Ok(())
+}
+
+/// # Errors
+/// Why it is ended.
+fn while_a_command_runs(network: &mut Network) -> Result<Now, String> {
+    let Some(permit) = network else { return Ok(Now::Off) };
+    match permit.ask() {
+        Ok(Now::On) => Err(job_service::stopped_airgapped()),
+        Err(why) => Err(job_service::stopped_unknown(&why)),
+        answer => answer,
+    }
+}
+
 /// Runs the job and returns its exit code (the test's when the command passed and the test failed;
 /// 1 when it could not run or was stopped).
-pub fn execute(store: &Store, id: &str, sandbox: &Sandbox) -> i32 {
+pub fn execute(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) -> i32 {
+    if store.read(id).is_some_and(|record| matches!(jobs::status_of(&record), "queued" | "running"))
+        && let Err(why) = admit(store, id, permit)
+    {
+        eprintln!("{why}");
+        return 1;
+    }
     let Some(mut record) = store.read(id) else {
         eprintln!("no job {id}");
         return 1;
@@ -429,13 +514,14 @@ pub fn execute(store: &Store, id: &str, sandbox: &Sandbox) -> i32 {
             return 1;
         }
     };
-    let code = steps(&mut record, &repo, &tree, &log, &stop_file, sandbox);
+    let cut = permit.can_cut && record.get("airgapped").and_then(Value::as_str) != Some("off");
+    let code = steps(&mut record, &repo, &tree, &log, &stop_file, sandbox, (!cut).then_some(permit));
     remove_tree(&repo, &tree);
     finish(store, id, &mut record, code, started);
     code
 }
 
-fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &Path, sandbox: &Sandbox) -> i32 {
+fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &Path, sandbox: &Sandbox, mut network: Network) -> i32 {
     let id = jobs::id_of(record).to_string();
     let commit_sha = record.get("commit").and_then(Value::as_str).unwrap_or_default().to_string();
     let added = git(&["--git-dir", &path_str(repo), "worktree", "add", "--detach", &path_str(tree), &commit_sha]);
@@ -477,11 +563,11 @@ fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &P
     } else {
         None
     };
-    let run_step = |label: &str, argv: Vec<String>| -> Result<i32, String> {
+    let mut run_step = |label: &str, argv: Vec<String>| -> Result<i32, String> {
         if !label.is_empty() {
             let _ = writeln!(&*log, "\n--- {label}");
         }
-        match run(&sandbox.wrap(tree, &argv), tree, job_tmp.as_deref(), log, &id, stop_file) {
+        match run(&sandbox.wrap(tree, &argv), tree, job_tmp.as_deref(), log, &id, stop_file, &mut network) {
             Ended::Exited(code) => Ok(code),
             Ended::Stopped(note) => Err(note),
         }
@@ -658,7 +744,7 @@ mod tests {
         let log = File::create(dir.join("log")).unwrap();
         let script = format!("sleep 300 & echo $! > {}", dir.join("pid").display());
         let argv = vec!["/bin/sh".to_string(), "-c".to_string(), script];
-        assert!(matches!(run(&argv, &dir, None, &log, "t", &dir.join("stop")), Ended::Exited(0)));
+        assert!(matches!(run(&argv, &dir, None, &log, "t", &dir.join("stop"), &mut None), Ended::Exited(0)));
         let pid: i32 = std::fs::read_to_string(dir.join("pid")).unwrap().trim().parse().unwrap();
         // Gone, or a zombie waiting for its new parent.
         let gone = || match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
