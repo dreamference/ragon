@@ -6087,13 +6087,26 @@ async fn the_feedback_route_answers_an_admin_with_the_primarys_uploads_and_nobod
 }
 
 #[tokio::test]
-#[ignore = "bug #3862"]
 async fn the_feedback_route_answers_every_upload_not_only_the_accounts_first_page() {
     let env = env("feedback-pages", true, &[]).await;
     uploads(&env, 11);
     let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/feedback?pageSize=50"))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json_of(&body)["items"].as_array().unwrap().len(), 11, "{body}");
+}
+
+#[tokio::test]
+async fn the_feedback_route_says_when_it_stops_at_its_limit() {
+    let env = env("feedback-limit", true, &[]).await;
+    uploads(&env, 1001);
+    let path = format!("v1/nodes/{N1}/feedback?pageSize=200");
+    let (status, body) = send(&env, &Spec::get(&path)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["notice"], "Only the newest 1000 uploads are listed here; older ones are kept.", "{body}");
+    uploads(&env, 1000);
+    let (status, body) = send(&env, &Spec::get(&path)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(json_of(&body).get("notice").is_none(), "{body}");
 }
 
 #[tokio::test]
