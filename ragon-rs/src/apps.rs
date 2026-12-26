@@ -733,6 +733,37 @@ mod desk_send_subcommand_tests {
             "unattended background automation app-server must refuse sends"
         );
     }
+
+    /// The app-server ignores the root `-a`, `-s` and `-C` (#3653): what it runs with is the config file's, so a
+    /// blocking config refuses whatever those flags say, and a root `-a never` or `-s danger-full-access` is still refused.
+    #[test]
+    async fn app_server_ignores_the_root_approval_sandbox_and_folder_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let write = |text: &str| std::fs::write(home.join("config.toml"), format!("{text}[features]\ndesk_work = true\n")).unwrap();
+
+        write("approval_policy = 'never'\n");
+        for args in [
+            vec!["ragon", "-a", "on-request", "app-server"],
+            vec!["ragon", "-a", "untrusted", "app-server"],
+        ] {
+            assert_eq!(allowed(home, &args).await, Some(false), "config never must win: {args:?}");
+        }
+        write("sandbox_mode = 'danger-full-access'\n");
+        assert_eq!(
+            allowed(home, &["ragon", "-s", "workspace-write", "app-server"]).await,
+            Some(false),
+            "config full access must win"
+        );
+        write("");
+        for args in [
+            vec!["ragon", "-a", "never", "app-server"],
+            vec!["ragon", "-s", "danger-full-access", "app-server"],
+        ] {
+            assert_eq!(allowed(home, &args).await, Some(false), "root flag still refused: {args:?}");
+        }
+        assert_eq!(allowed(home, &["ragon", "-a", "on-request", "app-server"]).await, Some(true));
+    }
 }
 
 #[cfg(test)]
