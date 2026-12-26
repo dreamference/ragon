@@ -15,7 +15,9 @@ APP_DIR=/usr/lib/ragon
 BINARY="$APP_DIR/Ragon"
 PROFILE=/etc/apparmor.d/ragon
 
-cat > "$PROFILE" <<'EOF'
+# No AppArmor on this system (no /etc/apparmor.d): skip the profile, the package still configures.
+if [ -d "$(dirname "$PROFILE")" ]; then
+    cat > "$PROFILE" <<'EOF'
 # Written by Ragon's package. It lets the desktop app create the user namespace that
 # Chromium's sandbox needs, which Ubuntu otherwise refuses to programs without a profile
 # (kernel.apparmor_restrict_unprivileged_userns=1). Same shape as Ubuntu's own profiles for
@@ -30,8 +32,9 @@ profile ragon "/usr/lib/ragon/Ragon" flags=(unconfined) {
   include if exists <local/ragon>
 }
 EOF
-if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then
-    apparmor_parser -r -T -W "$PROFILE" || true
+    if command -v apparmor_parser >/dev/null 2>&1 && [ -d /sys/kernel/security/apparmor ]; then
+        apparmor_parser -r -T -W "$PROFILE" || true
+    fi
 fi
 
 cat > /usr/bin/ragon-app <<'EOF'
