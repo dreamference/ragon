@@ -1796,6 +1796,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const sentFrom = (key: string, written: string) => setDraftFor(key, (current) => (current === written ? "" : current));
   /** A message that was not sent goes back into the draft `key`, before what was typed there since. */
   const giveBack = (key: string, message: string) => setDraftFor(key, (current) => (current.trim() && current.trim() !== message ? `${message}\n\n${current}` : message));
+  /** The attachments of a message that failed: one composer holds them for every chat, so not when another place is in front by now. */
+  const putBack = (files: PendingFile[], front: Front) => {
+    if (front()) setPending((list) => [...files, ...list]);
+    else files.forEach((item) => item.preview && URL.revokeObjectURL(item.preview));
+  };
 
   const sendWork = async (message: string, mode: "default" | "steer" | "queue") => {
     if (startingInCloud && newChoice.cloudEnvironment) {
@@ -1835,11 +1840,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       return sendAsk(message, mode);
     }
     const from = draftKeyRef.current;
+    const watching = destination.watch();
     const starting = !selected;
     // `@Browser` in a new chat turns browser use on for that chat when only the user's own settings had it off (§10.3).
     const made = selected ? null : await startThread(browserSwitchable && browserNote === null && browserMentioned(message));
     const target = selected?.thread ?? made?.thread;
     if (!target) return;
+    const front = made?.front ?? watching;
     // A pasted image has no path of its own: the main process writes it under $CODEX_HOME first (B13).
     let images: string[];
     try {
@@ -1880,13 +1887,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       files.forEach((item) => item.preview && URL.revokeObjectURL(item.preview));
     } catch (error) {
       // The new chat was left for another place: its message waits in its own composer, not in that place's.
-      if (made && !made.front()) {
-        giveBack(draftKeyOf("work", target.id), message);
-        files.forEach((item) => item.preview && URL.revokeObjectURL(item.preview));
-      } else {
-        giveBack(from, message);
-        setPending((list) => [...files, ...list]);
-      }
+      giveBack(made && !front() ? draftKeyOf("work", target.id) : from, message);
+      putBack(files, front);
       notice(error);
     }
   };
@@ -1894,12 +1896,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const sendAsk = async (message: string, mode: "default" | "steer" | "queue") => {
     const files = pending;
     const from = draftKeyRef.current;
+    const front = selected ? destination.watch() : destination.asks();
     setSending(true);
     setDraftFor(from, "");
     setPending([]);
     try {
       const starting = !selected;
-      const thread = selected?.thread ?? (await startAsk(incognitoNext && bridge.incognito.available()));
+      const thread = selected?.thread ?? (await startAsk(incognitoNext && bridge.incognito.available(), front));
       // Attachments go into the thread's own folder, which exists once the thread does.
       const attached: Attached[] = await Promise.all(
         files.map(async (item) => ({ kind: item.kind, name: item.name, path: (await bridge.upload(thread.id, item.file, item.kind, item.name)).path })),
@@ -1913,7 +1916,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       files.forEach((item) => item.preview && URL.revokeObjectURL(item.preview));
     } catch (error) {
       giveBack(from, message);
-      setPending((list) => [...files, ...list]);
+      putBack(files, front);
       notice(error);
     } finally {
       setSending(false);
