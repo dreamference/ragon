@@ -217,8 +217,8 @@ class AdvisorServeOnly:
             raise RuntimeError(
                 "The native model server still runs; stop it with `ragon server stop`."
             )
-        if NativeModelServer.windows():
-            return True
+        if sys.platform == WINDOWS:
+            return
         try:
             left = self._model_servers()
         except ERRORS as error:
@@ -304,7 +304,7 @@ class AdvisorServeOnly:
                     state.services_off.append(NATIVE_SERVER)
                 state.write(self.root)
                 NativeModelServer.stop()
-        if NativeModelServer.windows():
+        if sys.platform == WINDOWS:
             return True
         running = self.running()
         if FORGE in running and self.holds_record():
@@ -434,7 +434,7 @@ class AdvisorServeOnly:
         from dreamference.advisor.link_authorization import LinkAuthorization
 
         initial = AdvisorState.read(self.root)
-        if initial.half is not None or not (
+        if self.on(self.root) or not (
             initial.services_off or NativeModelServer.has_hold(self.root)
         ):
             return
@@ -443,7 +443,7 @@ class AdvisorServeOnly:
         try:
             with LinkAuthorization.lock(self.root):
                 state = AdvisorState.read(self.root)
-                if state.half is not None:
+                if self.on(self.root):
                     return
                 NativeModelServer.release(self.root)
                 if not state.services_off:
