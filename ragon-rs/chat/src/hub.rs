@@ -91,6 +91,9 @@ pub enum Inbound {
     NodePairAnswer { chat: String, identity: String, approval: String, choice: usize },
 }
 
+/// The reply where an answer needs the primary and it gave none.
+const ACCOUNTS_SILENT: &str = "The accounts server did not answer; try again in a moment.";
+
 // Existing app and agent approvals use shorter hex nonces. The distinct length and
 // prefix let adapters retain their existing button protocol.
 /// The messengers whose adapters show a node-pairing approval; Signal's bridge has its own.
@@ -1386,6 +1389,11 @@ impl Hub {
             return AgentHandle::channel().0;
         };
         let mut agents = self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // An adapter pairs a revoked chat again on its own: the link of its old key goes here, once no
+        // question it asked is open (that one is still declined on it).
+        agents.retain(|key, agent| {
+            !bindings.chats_of_key(key).is_empty() || self.approvals.values().any(|open| open.link.as_ref().is_some_and(|link| link.is(agent)))
+        });
         agents.entry(binding.key.clone()).or_insert_with(|| factory(&binding.key)).clone()
     }
 
@@ -2112,13 +2120,10 @@ impl Hub {
                 chat, format!("{HELP}\n/desk <task> — work in the desk folder on your machine."),
             ),
             "/help" | "/start" => self.notice(chat, HELP),
-            "/pair" => self.pair_again(chat, words.next().unwrap_or_default()).await,
+            "/pair" => self.pair_again(chat).await,
             "/whoami" | "/sessions" if self.factory.is_none() => self.notice(chat, crate::bindings::NO_ACCOUNTS.to_string()),
             "/whoami" => {
-                let line = match crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(chat)) {
-                    Some(b) => crate::bindings::whoami(&b.username, &crate::bindings::node_name(&self.config.dir)),
-                    None => crate::bindings::instruction(adapter_of(chat)),
-                };
+                let line = self.whoami(chat).await;
                 self.notice(chat, line);
             }
             "/sessions" => {
@@ -2131,17 +2136,36 @@ impl Hub {
         }
     }
 
-    /// A revoked session: its binding leaves `bindings.json` and its link is dropped, so the open
-    /// socket closes and the chat is unbound from now on.
-    fn forget_binding(&mut self, kind: &str, identity: &str) {
-        let mut bindings = crate::bindings::Bindings::load(&self.config.dir);
-        let Some(binding) = bindings.get(kind, identity).cloned() else { return };
-        bindings.remove(kind, identity);
-        if bindings.save(&self.config.dir).is_err() {
+    /// A revoked session: its binding leaves `bindings.json`, unless the identity was paired again since
+    /// `key` was read, and its link is dropped, so the open socket closes.
+    fn forget_binding(&mut self, kind: &str, identity: &str, key: &str) {
+        if crate::bindings::Bindings::replace_if(&self.config.dir, kind, identity, key, None).is_err() {
             eprintln!("ragon chat: could not remove the revoked binding from bindings.json");
         }
-        self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&binding.key);
-        self.refused.remove(&binding.key);
+        self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(key);
+        self.refused.remove(key);
+        self.confirmed.remove(key);
+    }
+
+    /// The identity a private chat is bound to, and its binding.
+    fn bound(&self, chat: &str) -> Option<(String, crate::bindings::Binding)> {
+        let bindings = crate::bindings::Bindings::load(&self.config.dir);
+        bindings.for_kind(adapter_of(chat)).find(|(_, binding)| binding.chat == base_of(chat)).map(|(identity, binding)| (identity.to_string(), binding.clone()))
+    }
+
+    /// `/whoami`: the account of a pairing the primary says stands. One it says was revoked is no
+    /// account's any more, and without its answer nothing is said of whose it is.
+    async fn whoami(&mut self, chat: &str) -> String {
+        let kind = adapter_of(chat);
+        let Some((identity, binding)) = self.bound(chat) else { return crate::bindings::instruction(kind) };
+        match self.binding_stands(&binding.key).await {
+            Some(true) => crate::bindings::whoami(&binding.username, &crate::bindings::node_name(&self.config.dir)),
+            Some(false) => {
+                self.forget_binding(kind, &identity, &binding.key);
+                crate::bindings::instruction(kind)
+            }
+            None => ACCOUNTS_SILENT.to_string(),
+        }
     }
 
     /// `/sessions`: the chats bound to this chat's user; `/sessions revoke <n>` unbinds one.
@@ -2152,15 +2176,21 @@ impl Hub {
         };
         let home = dir.parent().and_then(std::path::Path::parent).map(std::path::Path::to_path_buf).unwrap_or_default();
         let Some(primary) = crate::bindings::Primary::load(&dir, &home) else { return "The accounts server is not known to this bridge.".to_string() };
-        let Ok(listed) = primary.sessions(&binding.key).await else { return "The accounts server did not answer; try again.".to_string() };
+        let Ok(listed) = primary.sessions(&binding.key).await else {
+            // A revoked key is refused too: /whoami tells the two apart.
+            return if self.binding_stands(&binding.key).await == Some(false) { self.whoami(chat).await } else { "The accounts server did not answer; try again.".to_string() };
+        };
         match args {
             ["revoke", n] => {
                 let Some((id, kind, identity)) = ragon_web_server::ascii_uint::<usize>(n).and_then(|n| n.checked_sub(1)).and_then(|n| listed.get(n)) else {
                     return "No such session: /sessions lists them.".to_string();
                 };
+                let held = crate::bindings::Bindings::load(&dir).get(kind, identity).map(|held| held.key.clone());
                 match primary.revoke(&binding.key, id).await {
                     Ok(()) => {
-                        self.forget_binding(kind, identity);
+                        if let Some(key) = held {
+                            self.forget_binding(kind, identity, &key);
+                        }
                         format!("Revoked the {kind} session.")
                     }
                     Err(_) => "The accounts server refused that.".to_string(),
@@ -2174,37 +2204,20 @@ impl Hub {
         }
     }
 
-    /// `/pair <code>` in a chat that has a binding: only a binding the primary says was revoked makes
-    /// room for a new one, and only a code it accepts makes it.
-    async fn pair_again(&mut self, chat: &str, code: &str) {
-        let dir = self.config.dir.clone();
-        let home = crate::bindings::home_of(&dir);
-        let kind = adapter_of(chat);
-        let bindings = crate::bindings::Bindings::load(&dir);
-        let bound = bindings.identities(kind).into_iter().find_map(|identity| {
-            let binding = bindings.get(kind, &identity)?;
-            (binding.chat == base_of(chat)).then(|| (identity.clone(), binding.key.clone()))
-        });
-        let Some((identity, key)) = bound else {
-            self.notice(chat, "This chat is already paired.");
-            return;
-        };
-        if self.factory.is_none() || !crate::bindings::forget_revoked(&dir, &home, kind, &identity).await {
-            self.notice(chat, "This chat is already paired.");
-            return;
-        }
-        self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&key);
-        self.refused.remove(&key);
-        self.confirmed.remove(&key);
-        if !crate::bindings::looks_like_code(code) {
+    /// `/pair` in a chat that has a binding. A code for one the primary says was revoked never comes
+    /// this far: the adapter redeems it as it does a first one, inside its own limits. What comes is
+    /// `/pair` alone, or a binding that stood (or could not be asked about) when the adapter looked.
+    async fn pair_again(&mut self, chat: &str) {
+        let bound = if self.factory.is_some() { self.bound(chat) } else { None };
+        if let Some((identity, binding)) = bound
+            && self.binding_stands(&binding.key).await == Some(false)
+        {
+            let kind = adapter_of(chat);
+            self.forget_binding(kind, &identity, &binding.key);
             self.notice(chat, crate::bindings::instruction(kind));
             return;
         }
-        match crate::bindings::pair(&dir, &home, kind, code, &identity, base_of(chat)).await {
-            Ok((_, line)) => self.notice(chat, format!("{line}. Send a message to start.")),
-            Err(crate::bindings::Refused::Invalid) => self.notice(chat, crate::bindings::instruction(kind)),
-            Err(crate::bindings::Refused::Unreachable) => self.notice(chat, "I could not reach the accounts server to check that code; try again in a moment."),
-        }
+        self.notice(chat, "This chat is already paired.");
     }
 
     async fn stop(&mut self, chat: &str) {
@@ -2467,7 +2480,7 @@ impl Hub {
                 return;
             }
             None => {
-                self.notice(chat, "The accounts server did not answer; try again in a moment.");
+                self.notice(chat, ACCOUNTS_SILENT);
                 return;
             }
         }
@@ -4308,6 +4321,8 @@ impl Hub {
             self.close(pending.chat, approval.to_string(), outcome);
             return;
         }
+        // Looking up the chat's link drops one it no longer uses; the one that asked still gets its answer.
+        let _asked = pending.link.as_ref().and_then(LinkId::handle);
         // A YES counts only while the chat still uses the link that asked, and only in time: a chat
         // paired again in between may belong to another account.
         let refused = if pending.deadline <= Instant::now() {

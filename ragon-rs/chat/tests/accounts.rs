@@ -419,10 +419,10 @@ async fn a_desk_task_is_started_only_from_the_owners_chat() {
     assert!(!started(&unknown.owner_link) && unknown.link("key-ada").is_none_or(|link| !started(&link)));
 }
 
-/// A chat unpaired on the Account page pairs again with a fresh code; a spent code stays refused,
-/// and a chat whose pairing stands, or whose primary says nothing, is still paired (#3860).
+/// `/pair` that reaches the hub: a chat whose pairing stands, or whose primary says nothing, is still
+/// paired; one unpaired on the Account page is told how to pair again (#3860).
 #[tokio::test]
-async fn a_revoked_chat_pairs_again_with_a_fresh_code_and_an_old_code_stays_refused() {
+async fn pair_in_a_revoked_chat_drops_the_binding_and_the_hub_redeems_no_code() {
     let mut rig = rig("repair", Some("ada"), &BOUND, ok_script(), |_| {});
     let said = |rig: &mut Rig| notices(&all(&mut rig.matrix));
     let identity = |rig: &Rig| Bindings::load(&rig.dir).for_chat("matrix:!a:x").map(|b| b.key.clone());
@@ -435,18 +435,73 @@ async fn a_revoked_chat_pairs_again_with_a_fresh_code_and_an_old_code_stays_refu
     assert_eq!(said(&mut rig), vec!["This chat is already paired."]);
     assert_eq!(identity(&rig).as_deref(), Some("key-ada"));
     rig.primary.down.store(false, std::sync::atomic::Ordering::SeqCst);
-    rig.primary.revoked.lock().unwrap().push("key-ada".into());
-    rig.inbound.send(text("matrix:!a:x", "/pair OLD999")).unwrap();
-    pause(400).await;
-    assert_eq!(said(&mut rig), vec![ragon_chat::bindings::instruction("matrix")]);
-    assert_eq!(identity(&rig), None, "the revoked pairing left bindings.json and the old code bound nothing");
-
-    let mut rig = self::rig("repair-fresh", Some("ada"), &BOUND, ok_script(), |_| {});
+    // Revoked: the hub drops the binding and asks for a code. It redeems none itself, not even a fresh
+    // one: that is the adapter's, with its own limits (the pairing tests of each messenger).
     rig.primary.revoked.lock().unwrap().push("key-ada".into());
     rig.inbound.send(text("matrix:!a:x", "/pair ABC234")).unwrap();
     pause(400).await;
-    assert_eq!(said(&mut rig), vec!["Paired to ada on node-one. Send a message to start."]);
-    assert_eq!(identity(&rig).as_deref(), Some("key-ada-new"));
+    assert_eq!(said(&mut rig), vec![ragon_chat::bindings::instruction("matrix")]);
+    assert_eq!(identity(&rig), None, "the revoked pairing left bindings.json and the hub bound nothing");
+}
+
+/// `/whoami` names the account only when the primary says the pairing stands, also before any
+/// `/pair` found out that it does not (#3860). `/sessions` says the same of a revoked one.
+#[tokio::test]
+async fn whoami_names_no_account_the_primary_did_not_confirm() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut rig = rig("whoami", Some("ada"), &BOUND, ok_script(), |_| {});
+    let said = |rig: &mut Rig| notices(&all(&mut rig.matrix));
+    rig.inbound.send(text("matrix:!a:x", "/whoami")).unwrap();
+    pause(400).await;
+    assert_eq!(said(&mut rig), vec!["Paired to ada on node-one"]);
+    rig.primary.down.store(true, SeqCst);
+    rig.inbound.send(text("matrix:!a:x", "/whoami")).unwrap();
+    pause(400).await;
+    assert_eq!(said(&mut rig), vec!["The accounts server did not answer; try again in a moment."]);
+    assert!(Bindings::load(&rig.dir).for_chat("matrix:!a:x").is_some(), "no answer unpairs nothing");
+    rig.primary.down.store(false, SeqCst);
+    rig.primary.revoked.lock().unwrap().extend(["key-ada".to_string(), "key-bob".to_string()]);
+    for (chat, command) in [("matrix:!a:x", "/whoami"), ("matrix:!b:x", "/sessions")] {
+        rig.inbound.send(text(chat, command)).unwrap();
+        pause(400).await;
+        assert_eq!(said(&mut rig), vec![ragon_chat::bindings::instruction("matrix")], "{command}");
+        assert!(Bindings::load(&rig.dir).for_chat(chat).is_none(), "{command}");
+    }
+}
+
+/// An adapter pairs a revoked chat again by itself: the old key's link closes with the new one's first use.
+#[tokio::test]
+async fn the_link_of_a_replaced_binding_closes() {
+    let rig = rig("replaced", Some("ada"), &BOUND, ok_script(), |_| {});
+    rig.inbound.send(text("matrix:!a:x", "hello")).unwrap();
+    until("the first link", || rig.link("key-ada").is_some()).await;
+    let mut bindings = Bindings::load(&rig.dir);
+    bindings.bind("matrix", "@ada:x", Binding { username: "ada".into(), key: "key-ada-new".into(), chat: "matrix:!a:x".into() });
+    bindings.save(&rig.dir).unwrap();
+    rig.inbound.send(text("matrix:!a:x", "hello again")).unwrap();
+    until("the new link", || rig.link("key-ada-new").is_some()).await;
+    let old = rig.link("key-ada").unwrap();
+    until("the old link's end", || *old.closed.lock().unwrap()).await;
+}
+
+/// The old link stays while a question it asked is open, and closes once that is declined on it.
+#[tokio::test]
+async fn the_link_of_a_replaced_binding_waits_for_its_open_question() {
+    let bound = [("telegram:7", "account-one", "initial-key", "telegram:7")];
+    let mut rig = rig("replaced-asking", Some("account-one"), &bound, ok_script(), |_| {});
+    let approval = ask_delete(&mut rig).await;
+    let mut bindings = Bindings::load(&rig.dir);
+    bindings.bind("telegram", "7", Binding { username: "account-two".into(), key: "replacement-key".into(), chat: "telegram:7".into() });
+    bindings.save(&rig.dir).unwrap();
+    rig.inbound.send(text("telegram:7", "/new")).unwrap();
+    rig.inbound.send(text("telegram:7", "hello")).unwrap();
+    until("the new link", || rig.link("replacement-key").is_some()).await;
+    let old = rig.link("initial-key").unwrap();
+    assert!(!*old.closed.lock().unwrap(), "its question is open");
+    rig.inbound.send(Inbound::Answer { chat: "telegram:7".into(), approval, choice: 0 }).unwrap();
+    until("the old link's end", || *old.closed.lock().unwrap()).await;
+    let answers = old.responses.lock().unwrap().clone();
+    assert_eq!((answers.len(), &answers[0].1["success"]), (1, &json!(false)));
 }
 
 /// `/desk` while the accounts server does not answer says so, not that desk work is someone else's,

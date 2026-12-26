@@ -831,6 +831,65 @@ async fn wrong_account_codes_are_limited_and_a_bad_key_or_bot_never_binds() {
     assert_eq!(seen.lock().unwrap().len(), 3);
 }
 
+/// A key unpaired on the Account page pairs again inside the adapter's own limits: wrong codes
+/// count, and once pairing is locked no code reaches the primary, whoever sends it (#3860).
+#[tokio::test]
+async fn a_revoked_key_pairs_again_inside_the_pairing_limits() {
+    for locked in [false, true] {
+        let mut w = world_with(|options, _| options.accounts = true).await;
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let log = seen.clone();
+        let app = Router::new().route("/ragon/v1/bindings", axum::routing::get(|| async { StatusCode::UNAUTHORIZED })).route(
+            "/ragon/v1/bindings/redeem",
+            post(move |Json(body): Json<Value>| async move {
+                let fresh = body["code"] == "ABC234";
+                log.lock().unwrap().push(body);
+                if fresh {
+                    (StatusCode::OK, Json(json!({ "id": "b1", "username": "ada", "key": "sk-ragon-new" })))
+                } else {
+                    (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "invalid_code" } })))
+                }
+            }),
+        );
+        serve_primary(&w, app).await;
+        let mut bindings = ragon_chat::bindings::Bindings::default();
+        bindings.bind("kakao", "bob", ragon_chat::bindings::Binding { username: "ada".into(), key: "sk-ragon-old".into(), chat: "kakao:bob".into() });
+        bindings.save(&w.dir).unwrap();
+        let key = || ragon_chat::bindings::Bindings::load(&w.dir).get("kakao", "bob").map(|b| b.key.clone());
+        // Two of the three tries; the third is bob's own spent code.
+        for n in 0..2 {
+            w.say("mallory", &format!("/pair ZZZ99{}", n + 2), None).await;
+        }
+        if locked {
+            assert_eq!(w.say("bob", "/pair XYZ999", None).await.texts(), ["That pairing code is not valid."]);
+            assert_eq!(key(), None);
+            assert_eq!(w.say("bob", "/pair ABC234", None).await.status, 404, "locked: even the right code gets nothing");
+            assert_eq!(seen.lock().unwrap().len(), 3);
+            assert_eq!(key(), None);
+        } else {
+            assert_eq!(w.say("bob", "/pair ABC234", None).await.texts(), ["Paired. Send a message to start."]);
+            assert_eq!(key().as_deref(), Some("sk-ragon-new"));
+        }
+        assert_eq!(w.forwarded(), None, "no code reaches the hub");
+    }
+}
+
+/// Pairing locked by others: a revoked key's code goes nowhere either.
+#[tokio::test]
+async fn a_revoked_keys_code_is_not_redeemed_while_pairing_is_locked() {
+    let mut w = world_with(|options, _| options.accounts = true).await;
+    let seen = stand_in_primary(&w, Duration::ZERO).await;
+    let mut bindings = ragon_chat::bindings::Bindings::default();
+    bindings.bind("kakao", "bob", ragon_chat::bindings::Binding { username: "ada".into(), key: "sk-ragon-old".into(), chat: "kakao:bob".into() });
+    bindings.save(&w.dir).unwrap();
+    for n in 0..3 {
+        w.say("mallory", &format!("/pair ZZZ99{}", n + 2), None).await;
+    }
+    w.say("bob", "/pair ABC234", None).await;
+    assert_eq!(seen.lock().unwrap().len(), 3, "the code did not reach the primary");
+    assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:bob".into(), text: "/pair ABC234".into() }), "the hub answers, and redeems nothing");
+}
+
 #[tokio::test]
 async fn an_unreachable_or_slow_primary_binds_nothing_and_the_reply_stays_inside_the_deadline() {
     // No primary known to this bridge at all.

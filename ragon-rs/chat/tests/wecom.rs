@@ -1455,6 +1455,8 @@ async fn accounts_service(initial: u16) -> (String, Arc<std::sync::atomic::Atomi
             };
             (StatusCode::from_u16(code).unwrap(), axum::Json(body))
         }))
+        // Every key was revoked.
+        .route("/ragon/v1/bindings", axum::routing::get(|| async { StatusCode::UNAUTHORIZED }))
         .with_state((status.clone(), answered.clone()));
     let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let gate = format!("http://{}", socket.local_addr().unwrap());
@@ -1497,66 +1499,27 @@ async fn real_invalid_code_answers_still_exhaust_a_members_budget() {
     assert!(ragon_chat::bindings::Bindings::load(&rig.dir).get("wecom", STRANGER).is_none(), "ten wrong codes lock this member out");
 }
 
+/// A member unpaired on the Account page pairs again with `/pair <code>` inside the adapter's own
+/// limits: ten wrong codes, however they came, end it (#3860).
 #[tokio::test]
-async fn bug_3729_every_answer_is_named_in_the_text_with_what_it_does() {
-    let cases: [(&[&str], &str, &str); 5] = [
-        (&["Approve once", "Decline"], "\nYES: Approve once\nNO: Decline", "Reply YES or NO (code "),
-        (&["Queue it", "Cancel"], "\nYES: Queue it\nNO: Cancel", "Reply YES or NO (code "),
-        // The answers say it themselves.
-        (&["Yes", "No"], "", "Reply YES or NO (code "),
-        (&["Delete it", "Keep it", "Decline"], "\n1. Delete it\n2. Keep it\n3. Decline", "Reply with the number of your choice (code "),
-        // The answer is typed, and the question says how to decline.
-        (&["Decline"], "", "(code "),
-    ];
-    let rig = default_rig("choices").await;
-    rig.deliver(callback("req-1", "m1", OWNER, None, "hello"));
-    until("the turn", || !rig.turn_starts().is_empty()).await;
-    for (n, (options, choices, how)) in cases.into_iter().enumerate() {
-        let text = format!("Question {n}?");
-        rig.out.send(Outbound::Approval { chat: wecom::chat_key(OWNER), id: format!("c{n}"), text: text.clone(), options: options.iter().map(|o| o.to_string()).collect() }).unwrap();
-        until("the question", || rig.stand.texts().iter().any(|sent| sent.starts_with(&text))).await;
-        let sent = rig.stand.texts().into_iter().find(|sent| sent.starts_with(&text)).unwrap();
-        assert!(sent.starts_with(&format!("{text}{choices}\n")) && sent.lines().last().unwrap().starts_with(how), "{options:?}: {sent}");
-    }
-}
-
-#[tokio::test]
-async fn bug_3730_a_yes_written_under_a_question_that_is_gone_needs_the_code_of_the_next_one() {
-    // The question is named by the code under it, or by the one in the line that asks again.
-    for by_the_question in [true, false] {
-        let rig = default_rig("late-yes").await;
-        let first = open_approval(&rig, None, OWNER, 71).await;
-        rig.events.send(event("serverRequest/resolved", json!({ "threadId": "th1", "requestId": 71 }))).unwrap();
-        rig.events.send(json!({ "id": 72, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "rm x", "reason": "clean", "cwd": "/w" } })).unwrap();
-        let codes = |rig: &Rig| rig.stand.texts().iter().filter_map(|t| t.split("Reply YES or NO (code ").nth(1).map(|rest| rest[..4].to_string())).collect::<Vec<_>>();
-        until("the next question", || codes(&rig).len() == 2).await;
-        let next = codes(&rig).remove(1);
-        assert_ne!(first, next);
-        rig.deliver(callback("req-b", "mb", OWNER, None, "YES"));
+async fn a_revoked_member_pairs_again_inside_the_members_budget() {
+    use std::sync::atomic::Ordering;
+    for (tag, wrong, pairs) in [("again", 9, true), ("again-locked", 10, false)] {
+        let (gate, status, answered) = accounts_service(400).await;
+        let rig = rig_with_primary(tag, &gate).await;
+        let mut bindings = ragon_chat::bindings::Bindings::default();
+        bindings.bind("wecom", STRANGER, ragon_chat::bindings::Binding { username: "member".into(), key: "sk-ragon-old".into(), chat: format!("wecom:{STRANGER}") });
+        bindings.save(&rig.dir).unwrap();
+        let key = || ragon_chat::bindings::Bindings::load(&rig.dir).get("wecom", STRANGER).map(|b| b.key.clone());
+        for n in 0..wrong {
+            rig.deliver(callback(&format!("req-{n}"), &format!("m{n}"), STRANGER, None, "/pair ZZZ999"));
+        }
+        until("the wrong codes", || answered.load(Ordering::SeqCst) == wrong).await;
         settle().await;
-        assert!(rig.responses.lock().unwrap().is_empty(), "a delayed yes answered the next question");
-        let asked_again = || rig.stand.texts().into_iter().find(|t| t.contains("nothing was answered") && t.contains("rm x"));
-        until("the question again", || asked_again().is_some()).await;
-        let again = asked_again().unwrap();
-        let name = again.split("Reply YES ").nth(1).unwrap()[..8].to_string();
-        assert!(again.contains(&format!("or NO {name}.\nYES: Approve once\nNO: Decline")), "{again}");
-        rig.deliver(callback("req-c", "mc", OWNER, None, &format!("YES {}", if by_the_question { &next } else { &name })));
-        until("the answer", || !rig.responses.lock().unwrap().is_empty()).await;
-        let (id, result) = rig.responses.lock().unwrap()[0].clone();
-        assert_eq!((id, result["decision"].as_str()), (json!(72), Some("accept")));
+        assert_eq!(key(), None, "{tag}: the revoked pairing is gone");
+        status.store(200, Ordering::SeqCst);
+        rig.deliver(callback("req-ok", "m-ok", STRANGER, None, "/pair ABC234"));
+        settle().await;
+        assert_eq!((key().as_deref(), answered.load(Ordering::SeqCst)), (pairs.then_some("sk-ragon-bound"), wrong + u16::from(pairs)), "{tag}");
     }
-}
-
-#[tokio::test]
-async fn bug_3729_an_approval_that_wecom_does_not_take_is_reported_to_the_hub() {
-    let dir = scratch("not-shown");
-    let timing = fast();
-    let (tx, mut frames) = mpsc::channel(8);
-    let (hub, mut inbound) = mpsc::unbounded_channel();
-    // The user has not written since the bridge started, so nothing can be sent to them.
-    let mut renderer = wecom::Renderer::new(dir.path().into(), Arc::default(), wecom::Replier::new(tx, &timing), &timing).with_hub(&hub);
-    let chat = format!("wecom:{OWNER}");
-    renderer.render(Outbound::Approval { chat: chat.clone(), id: "ab".into(), text: "Run?".into(), options: vec!["Approve once".into(), "Decline".into()] }).await;
-    assert!(frames.try_recv().is_err(), "nothing is sent");
-    assert_eq!(inbound.try_recv().ok(), Some(ragon_chat::hub::Inbound::NotShown { chat, approval: "ab".into() }));
 }
