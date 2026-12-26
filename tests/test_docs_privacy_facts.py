@@ -65,3 +65,41 @@ def test_the_air_gap_command_stands_whole_in_every_language():
         for name, text in texts.items():
             assert "<code>/airgapped on</code>" in text, name
             assert not glued.search(text), name
+
+
+def _paragraph(page: str, holds: str) -> str:
+    """The one paragraph or list item of a docs page that holds a phrase, on one line."""
+    blocks = [" ".join(block.split()) for block in re.split(r"\n\s*\n|\n(?=- )", _text(page))]
+    found = [block for block in blocks if holds in block]
+    assert len(found) == 1, (page, holds, found)
+    return found[0]
+
+
+def test_the_thread_promise_names_the_administrators_watch_beside_it():
+    """An administrator may watch another account's linked host (tracker #3856)."""
+    paragraph = _paragraph("reference/privacy.md", "never see each other's threads")
+    for words in ("exception", "administrator may watch", "read-only", "audit log"):
+        assert words in paragraph, words
+
+
+def test_network_exposure_says_what_is_not_encrypted_on_the_local_network():
+    """The same passage that speaks of other machines says what they can read (tracker #3854)."""
+    paragraph = _paragraph("reference/privacy.md", "**Network exposure.**")
+    assert "Not everything on your local network is encrypted" in paragraph
+    assert "`http://`" in paragraph and "encrypted end to end" in paragraph
+    assert "it reads nothing of yours" not in paragraph
+    assert "account that `ragon web` serves" in paragraph
+    connect = _paragraph("nodes/connect.md", "**Anyone on your network can then use")
+    assert "nothing is encrypted" not in connect
+    assert "not everything is encrypted" in connect
+
+
+def test_the_front_page_web_ui_card_names_the_other_devices_in_every_language():
+    """An announced node serves the web UI to other devices with an account (tracker #3783)."""
+    website = ROOT / "website"
+    for entry in json.loads((website / "src/languages.json").read_text("utf-8")):
+        code = entry["code"]
+        words = json.loads((website / "i18n/next/top" / f"{code}.json").read_text("utf-8"))
+        assert "Ragon" in words["top.d_web"], code
+        page = website / code / "index.html"
+        assert words["top.d_web"] in page.read_text(encoding="utf-8"), page
