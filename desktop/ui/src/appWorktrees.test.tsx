@@ -48,6 +48,8 @@ let repo: string;
 let checkouts: string;
 let requests: Request[];
 let started: { id: string; cwd: string }[];
+/** The server's named projects, and what the folder picker answers. */
+let projects: unknown[];
 
 beforeEach(async () => {
   localStorage.clear();
@@ -65,6 +67,7 @@ beforeEach(async () => {
   run(repo, "commit", "-q", "-m", "first");
   requests = [];
   started = [];
+  projects = [];
 });
 afterEach(() => {
   act(() => root.unmount());
@@ -84,6 +87,8 @@ async function open(keep: number) {
   const answers = (method: string, params: Record<string, unknown>): unknown => {
     switch (method) {
       case "thread/list": return { data: [thread("thread-0", repo)], nextCursor: null };
+      case "thread/read": case "thread/resume": return { thread: thread(String(params.threadId), repo) };
+      case "project/list": return { data: projects };
       case "thread/start": {
         const id = `thread-${started.length + 1}`;
         started.push({ id, cwd: String(params.cwd) });
@@ -101,6 +106,9 @@ async function open(keep: number) {
     if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: path.join(dir, "ask") };
     if (message.type === "work/target") return { cwd: null };
     if (message.type === "env/list") return { found: [], problems: [] };
+    if (message.type === "app/home" || message.type === "dialog/open-folder") return path.join(dir, "elsewhere");
+    if (message.type === "folder/check") return true;
+    if (message.type === "project/knowledge-list") return [];
     if (message.type.startsWith("cloud/")) return { enabled: false, environments: [], tasks: [] };
     if (message.type === "work/send") {
       const request = message.message as Request;
@@ -260,6 +268,158 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await sendNow("still here");
     await until(() => requests.some((request) => request.method === "turn/start"), "the message is sent");
     expect(started.map((chat) => chat.cwd)).toEqual([repo]);
+  });
+
+  const gitFork = () => host.querySelector('button[aria-label="New permanent worktree"]');
+  const openChat = () => click([...host.querySelectorAll(".project:not(.permanent) .thread-title, .project:not(.permanent) .thread")].find((element) => element.textContent?.includes("thread-0")), "the chat thread-0");
+  const press = (key: string, more: KeyboardEventInit = {}) => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey: true, bubbles: true, ...more })); });
+  /** The folder group's header for the repository (a named project's header comes first and is another thing). */
+  const folderHeader = () => titled(".project h2", repo);
+  /** The folder of every chat that was given a message, by the requests the server got. */
+  const toldIn = () => requests.filter((request) => ["turn/start", "thread/shellCommand", "review/start"].includes(request.method))
+    .map((request) => started.find((chat) => chat.id === request.params.threadId)?.cwd ?? repo);
+  /** Lets the held creation go and waits for the page to have the checkout. */
+  async function finish(creation: { make: () => void }): Promise<string> {
+    await act(async () => creation.make());
+    await until(() => grown().length === 1 && titled(".project.permanent button", grown()[0]), "the page has the permanent worktree");
+    return grown()[0];
+  }
+
+  it("an open chat is left for a new one while its permanent worktree is being made (#3795)", async () => {
+    await open(4);
+    await openChat();
+    const creation = holdCreate();
+    await click(gitFork());
+    await sendNow("in the new one");
+    expect(toldIn()).toEqual([]);
+    const made = await finish(creation);
+    await sendNow("in the new one");
+    await until(() => toldIn().length === 1, "the message is sent");
+    expect(toldIn()).toEqual([made]);
+  });
+
+  it("New chat while the permanent worktree is being made still waits for it (#3795)", async () => {
+    await open(4);
+    await openChat();
+    const creation = holdCreate();
+    await click(gitFork());
+    await click(host.querySelector('.section-head button[aria-label="Add a chat"]'), "Add a chat");
+    await sendNow("in the new one");
+    expect(toldIn()).toEqual([]);
+    expect(started).toEqual([]);
+    const made = await finish(creation);
+    await sendNow("in the new one");
+    await until(() => toldIn().length === 1, "the message is sent");
+    expect(toldIn()).toEqual([made]);
+  });
+
+  it("/init picked from the completion menu waits for the permanent worktree (#3795)", async () => {
+    await open(4);
+    await click(host.querySelector(".project h2"));
+    const creation = holdCreate();
+    await click(gitFork());
+    const area = host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    await act(async () => type(area, "/init"));
+    const entry = [...host.querySelectorAll('[role="option"]')].find((element) => element.textContent?.includes("init"));
+    expect(entry, `/init is in the menu: ${host.querySelector('[role="listbox"]')?.textContent}`).toBeTruthy();
+    await act(async () => { entry!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); });
+    await until(() => host.textContent?.includes("still being made"), "the command is refused with its reason");
+    expect(area.value).toBe("/init");
+    expect(started).toEqual([]);
+    expect(toldIn()).toEqual([]);
+
+    const made = await finish(creation);
+    await click(host.querySelector('.composer button[aria-label="Send"]'));
+    await until(() => toldIn().length === 1, "/init is sent");
+    expect(toldIn()).toEqual([made]);
+  });
+
+  /** A permanent worktree already made, listed under Permanent worktrees. */
+  async function permanent(): Promise<string> {
+    await click(folderHeader());
+    await click(gitFork());
+    await until(() => grown().length === 1 && titled(".project.permanent button", grown()[0]), "the page has the permanent worktree");
+    return grown()[0];
+  }
+  const elsewhere = () => { const folder = path.join(dir, "elsewhere"); fs.mkdirSync(folder, { recursive: true }); return folder; };
+  /** A named project whose folder is `repo`, chosen as where the next chat starts. */
+  async function chooseNamedProject(): Promise<void> {
+    await until(() => host.querySelector(".server-project h2"), "the named project is listed");
+    await click(host.querySelector(".server-project h2"));
+  }
+  const named = () => [{ id: "p1", name: "Named", roots: [{ path: repo }], metadata: {}, position: 0 }];
+
+  it("a permanent worktree clicked with a chat open starts a new chat there (#3795)", async () => {
+    await open(4);
+    const made = await permanent();
+    await openChat();
+    await click(titled(".project.permanent button", made));
+    await sendNow("in the permanent one");
+    await until(() => toldIn().length === 1, "the message is sent");
+    expect(toldIn()).toEqual([made]);
+  });
+
+  it("a permanent worktree clicked with a named project chosen starts the chat there (#3795)", async () => {
+    projects = named();
+    await open(4);
+    const made = await permanent();
+    await chooseNamedProject();
+    await click(titled(".project.permanent button", made));
+    await sendNow("in the permanent one");
+    await until(() => toldIn().length === 1, "the message is sent");
+    expect(toldIn()).toEqual([made]);
+  });
+
+  it("a folder's header clicked with a chat open starts a new chat in that folder (#3874)", async () => {
+    await open(4);
+    await openChat();
+    await click(folderHeader());
+    await sendNow("a new one");
+    await until(() => toldIn().length === 1, "the message is sent");
+    expect(started.map((chat) => chat.cwd)).toEqual([repo]);
+  });
+
+  /** With a named project chosen, `choose` another folder: the next chat must start in that folder. */
+  async function leavesNamedProject(choose: (folder: string) => Promise<void>, expected: (folder: string) => string): Promise<void> {
+    projects = named();
+    const folder = elsewhere();
+    await open(4);
+    await chooseNamedProject();
+    await choose(folder);
+    await sendNow("over there");
+    await until(() => started.length === 1, "a chat is started");
+    expect(started.map((chat) => chat.cwd)).toEqual([expected(folder)]);
+  }
+
+  it("a standalone chat leaves the named project that was chosen (#3874)", async () => {
+    await leavesNamedProject(async () => { await sendNow("/chat"); }, (folder) => folder);
+  });
+
+  it("a folder picked in the command palette leaves the named project that was chosen (#3874)", async () => {
+    const folder = elsewhere();
+    projects = [{ id: "p1", name: "Named", roots: [{ path: folder }], metadata: {}, position: 0 }];
+    await open(4);
+    await chooseNamedProject();
+    await press("k");
+    const box = host.querySelector<HTMLInputElement>(".command-menu input")!;
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, repo); box.dispatchEvent(new Event("input", { bubbles: true })); });
+    const entry = [...host.querySelectorAll('[role="option"]')].find((element) => element.querySelector(".kind.project") !== null && element.querySelector(".command-detail")?.textContent === repo);
+    expect(entry, "the folder is in the palette").toBeTruthy();
+    // The palette takes its entry on the mouse's press, before the box loses focus.
+    await act(async () => { entry!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); });
+    await sendNow("over there");
+    await until(() => started.length === 1, "a chat is started");
+    expect(started.map((chat) => chat.cwd)).toEqual([repo]);
+  });
+
+  it("Open folder leaves the named project that was chosen (#3874)", async () => {
+    await leavesNamedProject(async () => { await press("o"); }, (folder) => folder);
+  });
+
+  it("a link's folder leaves the named project that was chosen (#3874)", async () => {
+    await leavesNamedProject(async (folder) => {
+      await act(async () => { window.dispatchEvent(new MessageEvent("message", { data: { channel: "link", payload: { cwd: folder, thread: null, page: null } } })); });
+    }, (folder) => folder);
   });
 
   it("with the keep count at two, the third worktree chat removes the oldest checkout and keeps the two newest (#3243)", async () => {

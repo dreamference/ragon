@@ -1546,6 +1546,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     setDrawer(false);
   };
 
+  /** A folder chosen as where to work: a new chat there, so nothing goes on to a chat or a project left behind (#3874). */
+  const newChatIn = (folder: string) => {
+    newThread();
+    setNewProject(null);
+    setNewCwd(folder);
+  };
+
   const addFiles = (files: Iterable<File>, paths: (string | null)[] = []) => {
     const added: PendingFile[] = [];
     let index = 0;
@@ -1856,12 +1863,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     promptHistory.push(words ? `/init ${words}` : "/init");
   };
 
+  /** Whether what would be sent now is for the new chat that waits for its permanent worktree (#3795). */
+  const worktreeHolds = () => worktreeAskedFrom.current === sendPlace.current;
+  const WORKTREE_PENDING = "The new permanent worktree is still being made. Your message is kept: send it again once the worktree is there.";
+
   const send = async (text: string, mode: "default" | "steer" | "queue") => {
     const message = text.trim();
     if (sending) return;
-    if (view === "work" && worktreeAskedFrom.current === sendPlace.current) {
-      return notice("The new permanent worktree is still being made. Your message is kept: send it again once the worktree is there.");
-    }
+    if (worktreeHolds()) return notice(WORKTREE_PENDING);
     const slash = parseSlash(message);
     if (slash) {
       setDraft("");
@@ -2175,7 +2184,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const folder = await bridge.chooseFolder();
       if (!folder) return;
       showView("work");
-      setNewCwd(folder);
+      newChatIn(folder);
     } catch (error) {
       notice(error);
     }
@@ -2332,7 +2341,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
     if (entry.kind === "project") {
       showView("work");
-      return setNewCwd(entry.id);
+      return newChatIn(entry.id);
     }
     setSettingsPage(entry.id as SettingsPage);
     setSettingsOpen(true);
@@ -2455,7 +2464,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       const home = await bridge.homeFolder();
       showView("work");
-      setNewCwd(home);
+      newChatIn(home);
     } catch (error) {
       notice(error);
     }
@@ -2518,16 +2527,21 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     showView("work");
     if (target.prompt) setDraftFor(draftKeyOf("work", null), target.prompt);
     // A link's folder only when it is an absolute folder that exists; a remote names the open project it belongs to.
+    // Either one is where the next chat starts, not a named project that was chosen (#3874).
+    const startIn = (folder: string) => {
+      setNewProject(null);
+      setNewCwd(folder);
+    };
     if (target.cwd) {
       const asked = target.cwd;
-      void bridge.folderExists(asked).then((exists) => exists && /^(\/|[A-Za-z]:[\\/])/.test(asked) && setNewCwd(asked)).catch(() => {});
+      void bridge.folderExists(asked).then((exists) => exists && /^(\/|[A-Za-z]:[\\/])/.test(asked) && startIn(asked)).catch(() => {});
     } else if (target.origin && bridge.git.available()) {
       const wanted = target.origin;
       const folders = projects(state, askRoot, (thread) => projectFolder(thread, links)).map((group) => group.cwd);
       void (async () => {
         for (const folder of folders) {
           const remote = await bridge.originOf(folder).catch(() => null);
-          if (remote && sameRemote(remote, wanted)) return setNewCwd(folder);
+          if (remote && sameRemote(remote, wanted)) return startIn(folder);
         }
         notice(`No open project has the remote ${wanted}.`);
       })();
@@ -2855,20 +2869,21 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   /**
-   * A permanent worktree of the project: a project of its own, never cleaned up. Its new chat opens
-   * once the folder exists; until then `send` refuses what would go to the place the user left, and a
-   * failure changes nothing. A user who went elsewhere meanwhile is left there (#3795).
+   * A permanent worktree of the project: a project of its own, never cleaned up. The click leaves the
+   * open chat or named project for a new chat on the project, and that chat moves into the worktree
+   * once the folder exists. Until then nothing is sent from it (`send`, `runCommand`), however it was
+   * reached again (New chat, the folder's header). A user who went elsewhere is left there (#3795).
    */
   const permanentWorktree = async (project: string) => {
     if (worktreeAskedFrom.current !== null) return notice("A permanent worktree is already being made.");
-    const from = sendPlace.current;
+    newChatIn(project);
+    // `sendPlace` as it is once that new chat is on screen.
+    const from = JSON.stringify(["work", null, null, project]);
     worktreeAskedFrom.current = from;
     try {
       const created = await bridge.worktrees.create(project, null, false, wtSettings.root);
       updatePrefs({ permanentWorktrees: [...prefsRef.current.permanentWorktrees, created.root] });
       if (sendPlace.current !== from) return;
-      newThread();
-      setNewProject(null);
       setNewCwd(created.cwd);
     } catch (error) {
       notice(error);
@@ -3008,6 +3023,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const runCommand = async (command: SlashCommand, args = ""): Promise<void> => {
     const threadId = selected?.thread.id ?? null;
+    // A command picked in the completion menu does not pass `send`: what it would tell the folder waits too.
+    const tells = command.name === "init" || command.name === "review" || (args !== "" && (command.name === "goal" || command.name === "night"));
+    if (tells && worktreeHolds()) {
+      setDraft(`/${command.name}${args ? ` ${args}` : ""}`);
+      return notice(WORKTREE_PENDING);
+    }
     try {
       switch (command.name) {
         case "new":
@@ -3906,7 +3927,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             {found || !prefs.projectsOpen || prefs.threadOrder === "chronological" ? null : pinnedFirst(folderGroups.map((group) => ({ ...group, threads: group.threads.filter((thread) => !inProject(thread)) })), prefs.pinnedProjects, (project) => project.cwd)
               .filter((project) => project.threads.some((thread) => !prefs.pinnedThreads.includes(thread.id) && !sectioned.has(thread.id)) || prefs.pinnedProjects.includes(project.cwd)).map((project) => (
               <section key={project.cwd} className="project">
-                <h2 title={project.cwd} {...dragHeader(`folder:${project.cwd}`)} onClick={() => { setNewProject(null); setNewCwd(project.cwd); }}>
+                <h2 title={project.cwd} {...dragHeader(`folder:${project.cwd}`)} onClick={() => newChatIn(project.cwd)}>
                   <Icon name="folder" size={14} />{project.cwd.split(/[\\/]/).filter(Boolean).pop() ?? project.cwd}
                   <button className={`icon project-action${prefs.pinnedProjects.includes(project.cwd) ? " on" : ""}`} title={prefs.pinnedProjects.includes(project.cwd) ? "Unpin the project" : "Pin the project"} aria-label={prefs.pinnedProjects.includes(project.cwd) ? "Unpin the project" : "Pin the project"}
                     onClick={(event) => { event.stopPropagation(); pinProject(project.cwd); }}><Icon name="pin" size={12} /></button>
@@ -3935,7 +3956,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           <section className="project permanent">
             <h2>Permanent worktrees</h2>
             {prefs.permanentWorktrees.map((checkout) => (
-              <button key={checkout} className="thread" title={checkout} onClick={() => setNewCwd(checkout)}>
+              <button key={checkout} className="thread" title={checkout} onClick={() => newChatIn(checkout)}>
                 <span className="thread-label"><Icon name="gitFork" size={12} /> {checkout.split(/[\\/]/).slice(-2).join("/")}</span>
               </button>
             ))}
