@@ -39,7 +39,7 @@
 <h1>Sua privacidade</h1>
 <p>Duas coisas diferentes: o programa que roda na sua máquina e este site.</p>
 <h2 id="ragon">O que o Ragon não envia</h2>
-<p>O Ragon, o programa na sua máquina, não envia telemetria, análises nem relatórios de falhas a nós nem a ninguém. O que ele de facto envia, como pedidos ao modelo, pesquisas, transferências e atualizações, está listado em <a href="https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when">o que chega à rede, e quando</a>. Para verificar uma sessão do agente, <code>ragon-admin audit egress</code> no Linux e <code>ragon audit egress</code> no Windows fazem o rastreio e indicam o que ela contacta; a lista acima abrange mais do que uma sessão assim. Um nó Mac não tem essa auditoria.</p>
+<p>O Ragon, o programa na sua máquina, não envia análises nem relatórios de falhas a nós nem a ninguém, e por predefinição não envia telemetria. Num nó Mac ou Windows, um administrador pode ligar a exportação de registos sobre as suas operações, como nomes, tempos e erros, para um coletor que controla. O que ele de facto envia, como pedidos ao modelo, pesquisas, transferências e atualizações, está listado em <a href="https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when">o que chega à rede, e quando</a>. Para verificar uma sessão do agente, <code>ragon-admin audit egress</code> no Linux e <code>ragon audit egress</code> no Windows fazem o rastreio e indicam o que ela contacta; a lista acima abrange mais do que uma sessão assim. Um nó Mac não tem essa auditoria.</p>
 <h2 id="website">O que este site define</h2>
 <p>O site não é o programa. Está previsto definir cookies de publicidade de duas redes em todas as páginas do site (página inicial, documentação e blog), para que os visitantes possam receber anúncios do Ragon mais tarde. Os públicos são reunidos antes de qualquer anúncio rodar.</p>
 <ul>
@@ -58,6 +58,6 @@
 <h3>Responsável por este site</h3>
 <p>Responsável: <span>The Ragon project</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">O Ragon não envia telemetria, análises nem relatórios de falhas</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">O Ragon não envia análises nem relatórios de falhas e, por predefinição, nem telemetria</a></p></footer>
 </body>
 </html>
