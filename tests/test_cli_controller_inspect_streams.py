@@ -3,6 +3,8 @@
 import json
 from unittest.mock import MagicMock
 
+import pytest
+
 from dreamference.cli import dreamference_cli_controller as ctl
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as C
 
@@ -373,3 +375,20 @@ def test_status_names_remote_access_only_when_it_is_set_up(monkeypatch, capsys):
     monkeypatch.setattr(RemoteAccess, "summary", classmethod(lambda cls: facts))
     out = _status(monkeypatch, capsys, online, None, True)
     assert "Remote Access" in out and "box.example.org" in out and "tunnel active" in out
+
+
+@pytest.mark.parametrize("text", ["{", "{}", "[]"])
+def test_status_says_a_remote_json_that_cannot_be_read(monkeypatch, capsys, text):
+    """Tracker #3974: the row was missing, as on a node that never ran setup."""
+    from dreamference.remote.remote_settings import RemoteSettings
+    from dreamference.remote.remote_tunnel import RemoteTunnel
+
+    online = {"healthy": True, "models": []}
+    assert "Remote Access" not in _status(monkeypatch, capsys, online, None, True)
+    RemoteSettings.write_private("remote.json", text)
+    out = _status(monkeypatch, capsys, online, None, True)
+    assert "Remote Access" in out and "remote.json cannot be read" in out
+    RemoteSettings.write_private("remote.json", '{"dns_name": "box.example.org"}')
+    monkeypatch.setattr(RemoteTunnel, "state", classmethod(lambda cls: "active"))
+    out = _status(monkeypatch, capsys, online, None, True)
+    assert "box.example.org" in out and "cannot be read" not in out

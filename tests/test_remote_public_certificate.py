@@ -31,6 +31,7 @@ from dreamference.remote import (
     RemoteSettings,
 )
 from dreamference.remote import remote_public_certificate as module
+from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
 
 BOX = "remote.example.org"
 ACCOUNT = "https://acme-v02.api.letsencrypt.org/acme/acct/1"
@@ -336,6 +337,22 @@ def _write_account(text, staging=False):
     folder = RemotePublicCertificate.folder(staging) / "accounts" / host / module.ACCOUNT_ID
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "account.json").write_text(text, encoding="utf-8")
+
+
+def test_an_address_list_with_an_odd_entry_is_a_failed_read(monkeypatch):
+    """It ended in a traceback; nothing may be changed over such a list."""
+    sent = []
+
+    def cloudflare(cls, method, path, body=None):
+        if path.startswith("/zones?name="):
+            return 200, {"result": [{"id": "z"}]}
+        if method != "GET":
+            sent.append(method)
+        return 200, {"result": ["odd"]} if method == "GET" else {}
+
+    monkeypatch.setattr(RemotePublicCertificate, "_cloudflare", classmethod(cloudflare))
+    assert RemoteRelayCertificate.ensure_addresses("relay.example.org", BOX) is False
+    assert sent == []
 
 
 @pytest.mark.parametrize(
