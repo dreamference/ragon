@@ -78,11 +78,16 @@ ragon-node-monitor = { path = "../node-monitor" }
 [target.'cfg(windows)'.dependencies]
 # Who can open the public page's own files (src/windows_access.rs); the supervisor's version.
 windows-sys = { version = "0.52", features = [
+    "Wdk_System_SystemInformation",
+    "Wdk_System_Threading",
     "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    "Win32_System_Kernel",
     "Win32_System_Threading",
 ] }
 

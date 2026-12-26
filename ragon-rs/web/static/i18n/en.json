@@ -188,5 +188,22 @@
   "access.js.authorizeAppHost": "{app} on {host} asks to sign in with your Ragon account.",
   "access.js.authorizeApp": "{app} asks to sign in with your Ragon account.",
   "access.js.allowNamed": "Allow {app}",
-  "access.js.wrongAccount": "This ragon web belongs to another account."
+  "access.js.wrongAccount": "This ragon web belongs to another account.",
+  "access.invite.pageTitle": "Choose your password - Ragon",
+  "access.invite.heading": "Choose your password",
+  "access.invite.inviteIntro": "Choose a name and a password for your account on this node.",
+  "access.invite.resetIntro": "Choose a new password for your account. Your open sessions end.",
+  "access.invite.codeIntro": "Enter the code of your invite, or open the link you were given.",
+  "access.invite.repeat": "Repeat the password",
+  "access.invite.save": "Set password",
+  "access.invite.next": "Continue",
+  "access.invite.notEncrypted": "This address is not encrypted, so no password can be set here. Ask an administrator for a new link.",
+  "access.js.inviteInvalid": "This link or code is not valid, was used or has expired. Ask for a new one.",
+  "access.js.inviteLimited": "Too many attempts. Wait a few minutes and try again.",
+  "access.js.inviteName": "A name has 1 to 32 letters, digits, dots, underscores or hyphens.",
+  "access.js.invitePassword": "That password cannot be used. Use 12 to 256 characters and no common password.",
+  "access.js.inviteMismatch": "The two passwords are not the same.",
+  "access.js.inviteCompany": "Sign in with your company account instead.",
+  "access.js.inviteDone": "Your password is set. Sign in as {name}.",
+  "access.js.inviteElsewhere": "Your password is set. Sign in as {name} in the Ragon app or with ragon login on your own device."
 }

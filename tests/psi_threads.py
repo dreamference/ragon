@@ -1,6 +1,7 @@
-"""Finds the memory watchdog's own threads, which `threading` does not list."""
+"""Finds the memory watchdog's own threads, which `threading` does not list, and makes its record."""
 
 import sys
+from pathlib import Path
 
 
 def _owner(frame):
@@ -27,3 +28,11 @@ def running():
     """Every watchdog thread of this process that has begun and not ended."""
     owners = [_owner(frame) for frame in sys._current_frames().values()]
     return {owner for owner in owners if owner is not None and owner.is_alive()}
+
+
+def write_record(container_id: str, name: str, home: Path | None = None) -> Path:
+    """What a server start leaves behind: the ID that Docker's client wrote for `--cidfile`."""
+    record = (home or Path.home()) / ".local/state/ragon/containers" / f"{name}.cid"
+    record.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    record.write_text(container_id)
+    return record

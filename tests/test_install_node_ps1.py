@@ -244,7 +244,9 @@ def test_uninstall_removes_the_advisors_stage_that_runs_from_this_node() -> None
 def test_uninstall_takes_update_rollback_back_before_it_changes_anything() -> None:
     """Its program folder is closed to every writer, so a removal would end halfway (tracker #1254)."""
     body = INSTALL[INSTALL.index("function Uninstall-RagonNode") :]
-    assert body.splitlines()[1].strip() == "Remove-NodeRollback $Paths $Tools"
+    steps = [line.strip() for line in body.splitlines()[1:] if not line.strip().startswith("#")]
+    # Only what ends the folder's running programs comes before it, which writes nothing there (#3742).
+    assert steps[:2] == ["Stop-NodeProcesses $Paths $Hooks", "Remove-NodeRollback $Paths $Tools"]
     undo = INSTALL[INSTALL.index("function Remove-NodeRollback") :]
     undo = undo[: undo.index("\n}\n")]
     assert '$Paths.Rescue @("--undo", "--yes")' in undo and "throw" in undo
@@ -570,3 +572,82 @@ $env:KNOWS = " server memory [--plan]"
         "server memory --plan",
         "server memory --set-and-restart",
     ]
+
+
+@pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
+def test_the_uninstall_ends_the_node_folder_s_programs_before_it_removes_anything() -> None:
+    """A web page that runs from the folder is ended first (tracker #3742); the process list is stood in for."""
+    pwsh = _find_pwsh()
+    assert pwsh is not None
+    harness = Path(__file__).parent / "windows" / "install-node.tests.ps1"
+    command = [pwsh, "-NoProfile", "-File", str(harness), "-ProcessesOnly"]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=600)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_a_command_s_status_is_not_written_as_the_number_of_a_stream() -> None:
+    """`echo 1> file` is "stream 1 goes to the file" for cmd: the file is empty, the status lost (tracker #3737)."""
+    for script in [*sorted((ROOT / "tests" / "windows").glob("*.ps1")), ROOT / "install.ps1"]:
+        text = script.read_text(encoding="utf-8")
+        assert not re.search(r"%errorlevel%\s?>|!errorlevel!\s?>", text, re.IGNORECASE), script.name
+
+
+@pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
+@pytest.mark.parametrize(
+    ("written", "read"),
+    [
+        ("0\r\n", "0"),
+        ("1\r\n", "1"),
+        ("-1\r\n", "-1"),
+        ("", "error"),
+        ("ECHO is off.\r\n", "error"),
+    ],
+)
+def test_the_native_proof_reads_only_a_whole_status(
+    tmp_path: Path, written: str, read: str
+) -> None:
+    """tests/windows/web-page-native.ps1 runs a command as another account by a task; the task is stood in for."""
+    pwsh = _find_pwsh()
+    assert pwsh is not None
+    (tmp_path / "runs" / "A").mkdir(parents=True)
+    (tmp_path / "written").write_text(written, encoding="utf-8", newline="")
+    probe = tmp_path / "probe.ps1"
+    probe.write_text(
+        """
+param($Native, $Work)
+$ErrorActionPreference = "Stop"
+$Tree = [Management.Automation.Language.Parser]::ParseFile($Native, [ref]$null, [ref]$null)
+$Kind = [Management.Automation.Language.FunctionDefinitionAst]
+$Find = { param($Node) $Node -is $Kind -and $Node.Name -eq "Invoke-As" }
+. ([scriptblock]::Create($Tree.Find($Find, $true).Extent.Text))
+$Run = "r"; $Number = 0; $Names = @{ A = "a" }; $Accounts = @{ A = @{ Secret = "s" } }
+function New-ScheduledTaskAction { }
+function New-ScheduledTaskSettingsSet { }
+function Register-ScheduledTask { }
+function Start-ScheduledTask {
+    $At = Join-Path $Work "runs\\A\\1"
+    [IO.File]::WriteAllText("$At.out".Replace("\\", "/"), "said")
+    [IO.File]::Copy("$Work/written", "$At.code".Replace("\\", "/"))
+}
+try { $Said = Invoke-As A Limited "x"; $Said.Code } catch { "error: $($_.Exception.Message)" }
+""",
+        encoding="utf-8",
+    )
+    native = ROOT / "tests" / "windows" / "web-page-native.ps1"
+    command = [
+        pwsh,
+        "-NoProfile",
+        "-File",
+        str(probe),
+        "-Native",
+        str(native),
+        "-Work",
+        str(tmp_path),
+    ]
+    done = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    said = done.stdout.strip()
+    assert done.returncode == 0, done.stdout + done.stderr
+    if read == "error":
+        assert said.startswith("error: how it ended cannot be read"), said + done.stderr
+    else:
+        assert said == read, said + done.stderr
