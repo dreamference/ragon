@@ -240,6 +240,8 @@ def test_every_report_starts_after_the_first_kill_action(monkeypatch, tmp_path, 
     monkeypatch.setattr(psi_watchdog, "which", lambda command: command)
     monkeypatch.setattr("subprocess.Popen", launch)
     watchdog = MemoryPressureWatchdog("test-container")
+    watchdog._container_id = "container-id"
+    monkeypatch.setattr(watchdog, "_look_up", lambda container: None)
     watchdog._direct_kill_ok = route == "direct"
     monkeypatch.setattr(watchdog, "_read_cgroup_pids", lambda: [10001])
     monkeypatch.setattr(psi_watchdog.os, "kill", lambda pid, sig: at_kill.append(reported()))
@@ -881,6 +883,7 @@ def test_a_fallback_kill_that_hangs_does_not_hide_the_trip(monkeypatch, tmp_path
         "subprocess.Popen", lambda argv, **kwargs: SimpleNamespace(wait=hang, kill=lambda: None)
     )
     watchdog = MemoryPressureWatchdog("test-container")
+    monkeypatch.setattr(watchdog, "_look_up", lambda container: None)
     monkeypatch.setattr(watchdog, "_docker_api", lambda action, body=b"": False)
     monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: (0.0, 27.0))
 

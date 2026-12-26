@@ -44,6 +44,7 @@ Three things are load-bearing about the timing, the first two learned from the 1
 
 import contextlib
 import errno
+import json
 import os
 import pathlib
 import signal
@@ -58,7 +59,6 @@ from typing import Final
 
 from dreamference.config.container_restart import ContainerRestart
 from dreamference.vllm_server.open_once_gate import OpenOnceGate
-from dreamference.vllm_server.psi_guard_unit import EXIT_NO_PSI
 from dreamference.vllm_server.unwaited_thread import UnwaitedThread
 
 PSI_MEMORY_PATH: Final[str] = "/proc/pressure/memory"
@@ -102,6 +102,8 @@ HTTP_OK_END: Final[int] = 300
 # The limit for one whole request (connect, send and reply together). It is all that can stand
 # between a trip and the `docker kill` fallback when dockerd does not answer.
 DOCKER_REQUEST_LIMIT_S: Final[float] = 5.0
+# The part of it that a trip without the container's ID may spend on asking for it.
+IDENTITY_LIMIT_S: Final[float] = 2.0
 DOCKER_CLI_LIMIT_S: Final[float] = 30.0
 DOCKER_INSPECT_TIMEOUT_S: Final[float] = 10.0
 # After a direct kill Docker refuses to change the restart policy until it has seen the container
@@ -109,6 +111,7 @@ DOCKER_INSPECT_TIMEOUT_S: Final[float] = 10.0
 # first one no further try begins, so that a Docker that does not answer is not asked again.
 RESTART_POLICY_PAUSES_S: Final[tuple[float, ...]] = (1.0, 2.0, 4.0)
 RESTART_POLICY_LIMIT_S: Final[float] = 10.0
+REPLY_CHUNK: Final[int] = 65536
 DOCKER_KILL_ACTION: Final[str] = "kill?signal=SIGKILL"
 DOCKER_NOT_RUNNING: Final[str] = "false"
 # How long the reports wait for the `docker kill` fallback to end before they go out without its
@@ -256,6 +259,10 @@ class MemoryPressureWatchdog:
         # The container's full ID, kept from the same `docker inspect` that finds the cgroup;
         # resolving it at trip time would mean the fork this class exists to avoid.
         self._container_id: str | None = None
+        # The one container of the trip, settled before anything is done to it: its ID, or the name
+        # if no ID could be had. An ID that arrives later changes nothing about a trip under way.
+        self._bound: str | None = None
+        self._identity_took_s = 0.0  # What that question used of DOCKER_REQUEST_LIMIT_S.
         # Whether this process may actually signal the container's processes. Probed while healthy:
         # reading cgroup.procs needs no privilege, but signalling the root-owned processes does.
         self._direct_kill_ok: bool | None = None
@@ -423,8 +430,60 @@ class MemoryPressureWatchdog:
         return result.stdout.strip() if result.returncode == 0 else None
 
     def _target(self) -> str:
-        """The container in every call about it: its ID, or its name if no ID was ever resolved."""
-        return self._container_id or self.container_name
+        """The container in every call about it: the trip's, from the moment a trip has settled it."""
+        return self._bound or self._container_id or self.container_name
+
+    def _bind(self) -> bool:
+        """Settles the container of a trip that began without its ID; True if by ID.
+
+        The question goes over the control socket, without a fork. An ID the resolver has found by
+        then goes first: it asked earlier. Without any ID the name is good for one action only,
+        because Docker looks it up anew each time and may find another container.
+        """
+        if self._bound is None:
+            began = time.monotonic()
+            try:
+                asked = self._look_up(self.container_name)
+            except Exception:  # noqa: BLE001 - as without an answer: the kill comes first
+                asked = None
+            self._identity_took_s = time.monotonic() - began
+            self._bound = self._container_id or (asked and asked[0]) or self.container_name
+        return self._bound != self.container_name
+
+    def _look_up(self, container: str) -> tuple[str, str] | None:
+        """Asks dockerd over its socket for a container's ID and name; None without an answer."""
+        # HTTP/1.0, so that the answer comes whole and ends with the connection.
+        request = f"GET /containers/{container}/json HTTP/1.0\r\nHost: docker\r\n\r\n".encode()
+        reply = bytearray()
+        if not self._exchange(request, IDENTITY_LIMIT_S, reply, whole=True):
+            return None
+        head, _, body = bytes(reply).partition(b"\r\n\r\n")
+        if not self._succeeded(head):
+            return None
+        try:
+            answer = json.loads(body)
+            return str(answer["Id"]), str(answer["Name"]).removeprefix("/")
+        except (ValueError, KeyError, TypeError):
+            return None
+
+    def _name_moved(self) -> str | None:
+        """The line for the record if the name also stood for a container other than the trip's.
+
+        Asked after the kill, by the threads of the reports. None as well if nobody can say.
+        """
+        if self._bound is None or self._bound == self.container_name:
+            return None
+        now = self._look_up(self.container_name)
+        if now is not None and now[0] != self._bound:
+            when, other = "now stands", now[0]
+        elif self._container_id not in (None, self._bound):
+            when, other = "earlier stood", self._container_id
+        else:
+            return None
+        return (
+            f"'{self.container_name}' {when} for another container ({other}); "
+            f"only {self._bound} was acted on"
+        )
 
     def _probe_direct_kill(self, pids: list[int]) -> None:
         """Determines whether this process is allowed to signal the container's processes.
@@ -525,11 +584,17 @@ class MemoryPressureWatchdog:
             return
         self._hold_over.wait(REPORT_HOLD_S)
         self._send(name)
+        if name == FILE_REPORT:
+            self._kill_over.wait()
+            with contextlib.suppress(Exception):
+                if moved := self._name_moved():
+                    self._report_to_file(moved)
 
     def _send(self, name: str) -> None:
         """Sends the trip line to one destination, unless another thread has; errors end here.
 
-        Whoever wrote the journal's trip line adds the outcome once the kill is over.
+        Whoever wrote the journal's trip line adds the outcome once the kill is over, and then
+        whether the name has moved to another container. The file gets that from its own thread.
         """
         send = self._unclaimed.pop(name, None)
         if send is None or self._trip_reading is None:
@@ -547,6 +612,9 @@ class MemoryPressureWatchdog:
             self._kill_over.wait()
             with contextlib.suppress(Exception):
                 self._report_outcome(*self._trip_reading)
+            with contextlib.suppress(Exception):
+                if moved := self._name_moved():
+                    self._report_to_journal(moved)
 
     @staticmethod
     def _report_to_journal(line: str) -> None:
@@ -636,6 +704,10 @@ class MemoryPressureWatchdog:
         3. The `docker` CLI. Forks and execs a large Go binary and waits on dockerd, which is the
            work least likely to be scheduled during a reclaim livelock — so it is the last resort.
 
+        All of them, and the question at the end, are about one container, which is settled before the
+        first: path 1 works on the cgroup of the ID that is known, and without an ID `_bind` asks
+        for it. If that has no answer either, path 3 alone goes by the name, once.
+
         Each path is tried once, and any error in it means that it did not kill, so that the next has
         its turn: memory that runs out in one is no reason to spare the container. The guards are
         plain `try` statements, because entering one needs no memory.
@@ -648,8 +720,11 @@ class MemoryPressureWatchdog:
         tripped. The memory is free by then, so turning the restart policy off may cost a fork. The
         reports are let out first: dockerd may never answer, and the guard may be stopped meanwhile.
         """
+        # In this order: the resolver sets the ID first, so a permission always comes with its ID.
+        direct = bool(self._direct_kill_ok)
+        self._bound = self._container_id
         try:
-            signalled = bool(self._direct_kill_ok) and self._signal_container()
+            signalled = direct and self._signal_container()
         except Exception:  # noqa: BLE001 - any error means that this path did not kill
             signalled = False
         if signalled:
@@ -661,9 +736,10 @@ class MemoryPressureWatchdog:
             return True
 
         try:
-            answer = self._kill_via_docker_socket()
+            answer = self._kill_via_docker_socket() if self._bind() else False
         except Exception:  # noqa: BLE001 - as above; the request may have gone out, so None
             answer = None
+            self._bound = self._target()  # An error may have come before the container was settled.
         if answer:
             return True
 
@@ -699,7 +775,10 @@ class MemoryPressureWatchdog:
         A failure is not reported:
         the kill itself already succeeded, and nothing more can be done for the host here.
         """
-        ContainerRestart.write_stop(self.container_name)
+        if ContainerRestart.stops_are_written():
+            name = self._name_to_keep_down()
+            if name is not None:
+                ContainerRestart.write_stop(name)
         deadline = time.monotonic() + RESTART_POLICY_LIMIT_S
         for pause in (0.0, *RESTART_POLICY_PAUSES_S):
             if pause and time.monotonic() + pause > deadline:
@@ -709,6 +788,20 @@ class MemoryPressureWatchdog:
                 return
             if self._docker_cli("update", "--restart=no"):
                 return
+
+    def _name_to_keep_down(self) -> str | None:
+        """The name that the killed container has now; None if it has gone and another has its name.
+
+        The service goes by names. Without an answer it is the name the container is guarded under.
+        """
+        try:
+            holder = self._look_up(self.container_name)
+            if holder is None or holder[0] == self._target():
+                return self.container_name
+            killed = self._look_up(self._target())
+        except Exception:  # noqa: BLE001 - as without an answer
+            return self.container_name
+        return killed[1] if killed is not None else None
 
     def _docker_cli(self, *command: str) -> bool:
         """Runs one `docker` command about the container for up to 30 s; True if it succeeded.
@@ -759,20 +852,51 @@ class MemoryPressureWatchdog:
             Optional[bool]: True if dockerd answered 2xx, None if the whole request was sent and
             no answer came in time, False otherwise.
         """
-        sock_path = self._docker_socket_path()
-        if sock_path is None:
-            return False
-
         headers = f"POST /containers/{self._target()}/{action} HTTP/1.1\r\nHost: docker\r\n"
         if body:
             headers += f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
         request = f"{headers}Connection: close\r\n\r\n".encode() + body
 
+        limit_s = DOCKER_REQUEST_LIMIT_S
+        if action == DOCKER_KILL_ACTION:
+            limit_s -= self._identity_took_s
+        reply = bytearray()
+        # b'HTTP/1.1 204 No Content' on a kill; 404 if it already exited, which is not a failure
+        # of this watchdog but is not a kill either.
+        return self._exchange(request, limit_s, reply) and self._succeeded(bytes(reply))
+
+    @staticmethod
+    def _succeeded(reply: bytes) -> bool:
+        """True if an HTTP reply begins with a 2xx status."""
+        parts = reply.split(b" ", HTTP_STATUS_SPLITS)
+        if len(parts) < HTTP_STATUS_PARTS or not parts[1].isdigit():
+            return False
+        return HTTP_OK_MIN <= int(parts[1]) < HTTP_OK_END
+
+    def _exchange(
+        self, request: bytes, limit_s: float, reply: bytearray, whole: bool = False
+    ) -> bool | None:
+        """Sends one request to dockerd's socket and puts its reply into `reply`.
+
+        Args:
+            request: The whole request.
+            limit_s: The limit for connect, send and reply together.
+            reply: Gets the first bytes, which hold the status.
+            whole: Read on until dockerd closes the connection.
+
+        Returns:
+            Optional[bool]: True with a reply, None if the whole request was sent and no reply came
+            in time, False otherwise.
+        """
+        sock_path = self._docker_socket_path()
+        if sock_path is None:
+            return False
+
         af_unix = getattr(socket, "AF_UNIX", None)
         if af_unix is None:
             return False
 
-        deadline = time.monotonic() + DOCKER_REQUEST_LIMIT_S
+        deadline = time.monotonic() + limit_s
 
         def _limit(sock: socket.socket) -> None:
             left = deadline - time.monotonic()
@@ -780,26 +904,26 @@ class MemoryPressureWatchdog:
                 raise TimeoutError
             sock.settimeout(left)
 
+        sent = False
         try:
             with socket.socket(af_unix, socket.SOCK_STREAM) as sock:
                 _limit(sock)
                 sock.connect(sock_path)
                 _limit(sock)
                 sock.sendall(request)
-                try:
+                sent = True
+                _limit(sock)
+                more = sock.recv(REPLY_CHUNK if whole else 64)
+                reply += more
+                while whole and more:
                     _limit(sock)
-                    status = sock.recv(64)
-                except TimeoutError:
-                    return None
+                    more = sock.recv(REPLY_CHUNK)
+                    reply += more
+        except TimeoutError:
+            return None if sent else False
         except OSError:
             return False
-
-        # b'HTTP/1.1 204 No Content' on a kill; 404 if it already exited, which is not a failure
-        # of this watchdog but is not a kill either.
-        parts = status.split(b" ", HTTP_STATUS_SPLITS)
-        if len(parts) < HTTP_STATUS_PARTS or not parts[1].isdigit():
-            return False
-        return HTTP_OK_MIN <= int(parts[1]) < HTTP_OK_END
+        return True
 
     def _docker_container_stopped(self) -> bool:
         """Checks the same container on the same socket after a kill request got no answer."""
@@ -815,8 +939,8 @@ def main(argv: list[str] | None = None) -> int:
         argv (Optional[List[str]]): The container name; defaults to `sys.argv[1:]`.
 
     Returns:
-        int: 0 when stopped, 1 when the watchdog fired, 2 on a usage error or when PSI cannot be
-        read, EXIT_NO_PSI on a kernel without PSI, EXIT_SAMPLER_LOST when nobody watches any more.
+        int: 0 when stopped or on a kernel without PSI, 1 when the watchdog fired, 2 on a usage error
+        or when PSI cannot be read this time, EXIT_SAMPLER_LOST when nobody watches any more.
         After a kill it stays until it is stopped;
         after one that failed it ends by itself, so that the unit starts the guard again.
     """
@@ -847,7 +971,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if not watchdog.start():
             sys.stdout.write("the kernel does not expose /proc/pressure/memory\n")
-            return EXIT_NO_PSI if _kernel_lacks_psi() else 2
+            # Such a kernel stays without until the next boot. Every unit file, also one of an older
+            # release, starts the guard again after any status but 0.
+            return 0 if _kernel_lacks_psi() else 2
         while not watchdog.stop_requested:
             with contextlib.suppress(Empty):
                 stop_asked.get(timeout=SAMPLER_CHECK_S)

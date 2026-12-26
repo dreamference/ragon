@@ -2,7 +2,9 @@
 
 Run `python3 tests/psi_watchdog_box.py direct`, then repeat with `socket`. With
 `--restart unless-stopped` the target gets the model server's restart policy, and the proof then
-watches for 60 s that it stays down and that a second container beside it is untouched.
+watches for 60 s that it stays down and that a second container beside it is untouched. With
+`--name late` a socket trip begins without the container's ID, and with `--name moved` the second
+container has taken the target's name before the trip.
 
 Requires cgroup v2 with PSI, local Docker access as an unprivileged user, and the
 python:3.12-slim image already present. Run this proof outside the normal pytest suite.
@@ -74,7 +76,7 @@ def _docker(*args: str) -> str:
 
 
 def _verify_kill(
-    module, name: str, container_id: str, container: subprocess.Popen, direct: bool
+    module, name: str, container_id: str, container: subprocess.Popen, direct: bool, naming: str
 ) -> None:
     assert container.stdin is not None and container.stdout is not None
     ready, _, _ = select.select([container.stdout], [], [], STARTUP_TIMEOUT)
@@ -97,6 +99,13 @@ def _verify_kill(
     cgroup = Path(watchdog._cgroup_procs).parent
     pids = {int(pid) for pid in (cgroup / "cgroup.procs").read_text().split()}
     assert len(pids) == 2, pids
+    assert watchdog._look_up(name) == (container_id, name)
+    if naming == "late":
+        watchdog._container_id = watchdog._cgroup_procs = watchdog._direct_kill_ok = None
+        watchdog._resolve_attempts = module.MAX_CGROUP_RESOLVE_ATTEMPTS
+    elif naming == "moved":
+        _docker("rename", container_id, f"{name}-old")
+        _docker("rename", f"{name}-bystander", name)
     assert (cgroup / "memory.max").read_text().strip() == str(MEMORY_LIMIT)
 
     # Audit without replacing kill or Docker calls. The fast kill path needs no process spawn.
@@ -113,7 +122,7 @@ def _verify_kill(
 
     sys.addaudithook(audit)
     elapsed = _wait_for_kill(module, cgroup, watchdog, container)
-    state = json.loads(_docker("inspect", "--format", "{{json .State}}", name))
+    state = json.loads(_docker("inspect", "--format", "{{json .State}}", container_id))
     assert state["ExitCode"] == 128 + signal.SIGKILL and not state["OOMKilled"], state
     assert watchdog.killed and trips, (
         f"container exited without a successful watchdog trip "
@@ -121,7 +130,8 @@ def _verify_kill(
     )
     assert signals == (pids if direct else set()), signals
     # After direct SIGKILLs, the watchdog may use the CLI to clear the restart policy, more than once.
-    update = ["docker", "update", "--restart=no", watchdog._container_id]
+    assert watchdog._bound == container_id
+    update = ["docker", "update", "--restart=no", container_id]
     allowed_update = (update, frozenset(pids))
     assert all(direct and spawn == allowed_update for spawn in spawns), spawns
     # Docker may already have removed the empty scope.
@@ -192,7 +202,7 @@ def _verify_stays_down(target: str, bystander: str, before: tuple) -> None:
     print(f"down for {STAY_DOWN_S}s, restarts={killed[2]}, policy now={policy}; bystander up")
 
 
-def _run(module, direct: bool, restart: str) -> None:
+def _run(module, direct: bool, restart: str, naming: str = "known") -> None:
     name = f"psi-watchdog-box-{uuid.uuid4().hex}"
     user = f"{os.getuid()}:{os.getgid()}" if direct else "0:0"
     backing = _prepare_backing_file()
@@ -247,7 +257,12 @@ def _run(module, direct: bool, restart: str) -> None:
             )
         )
         cleanup.callback(container.kill)  # The client; Popen waits for it on the way out.
-        _verify_kill(module, name, container_id, container, direct)
+        _verify_kill(module, name, container_id, container, direct, naming)
+        assert _state(bystander) == before, (before, _state(bystander))
+        if naming == "moved":
+            log = Path(os.environ["HOME"]) / ".local/state/ragon/psi-trips.log"
+            line = f"'{name}' now stands for another container ({bystander}); only {container_id}"
+            assert line in log.read_text(), log.read_text()
         if restart != "no":
             _verify_stays_down(container_id, bystander, before)
 
@@ -260,7 +275,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kill_path", choices=("direct", "socket"))
     parser.add_argument("--restart", choices=("no", "unless-stopped"), default="no")
+    parser.add_argument("--name", choices=("known", "late", "moved"), default="known")
     args = parser.parse_args()
+    if args.name == "late" and args.kill_path == "direct":
+        parser.error("a direct kill needs the ID beforehand")
     with (
         tempfile.TemporaryDirectory() as home,
         patch.dict(
@@ -274,4 +292,4 @@ if __name__ == "__main__":
         ),
     ):
         module = _load_watchdog()
-        _run(module, direct=args.kill_path == "direct", restart=args.restart)
+        _run(module, direct=args.kill_path == "direct", restart=args.restart, naming=args.name)
