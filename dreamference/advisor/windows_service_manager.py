@@ -30,6 +30,10 @@ _LINK_RULE: Final = "Ragon-Advisor-Link"
 _OWN: Final = "own"
 _CLOSED: Final = ("*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F")
 _WAIT: Final = "[TimeSpan]::FromSeconds(20)"
+_STARTED: Final = (  # at most five seconds: with the wait below less than `_run` allows
+    "for ($i = 0; $i -lt 25 -and $service.Status -eq 'StartPending'; $i++) "
+    "{ Start-Sleep -Milliseconds 200; $service.Refresh() }; "
+)
 _MISSING: Final = 1060
 _MAX_PATH: Final = 260
 _SERVICE_SID: Final = re.compile(r"\bS-1-5-80(?:-[0-9]+){5}\b")
@@ -279,8 +283,11 @@ class WindowsServiceManager:
         self._transition("start", "Start", _RUNNING)
 
     def stop(self) -> None:
-        """Stop the installed stage and wait until SCM reports it stopped."""
-        self._transition("stop", "Stop", "Stopped")
+        """Stop the installed stage and wait until SCM reports it stopped.
+
+        A service that is still starting takes no stop, so its start is waited for first.
+        """
+        self._transition("stop", "Stop", "Stopped", _STARTED)
 
     def restart(self) -> None:
         """Wait for stop to complete before starting the stage again."""
@@ -326,11 +333,12 @@ class WindowsServiceManager:
         )
         return result.stdout.strip() == _RUNNING
 
-    def _transition(self, operation: str, verb: str, target: str) -> None:
+    def _transition(self, operation: str, verb: str, target: str, first: str = "") -> None:
         pending = f"{verb}Pending"
         self._powershell(
             operation,
             _SERVICE
+            + first
             + f"if ($service.Status -ne '{target}' -and $service.Status -ne '{pending}') "
             + f"{{ {verb}-Service -InputObject $service }}; "
             + f"$service.WaitForStatus('{target}', {_WAIT})",
