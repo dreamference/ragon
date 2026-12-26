@@ -291,7 +291,10 @@ def test_an_update_that_leaves_the_old_server_running_says_that_its_guard_is_los
     old_node, way, holder
 ):
     home, install = old_node
-    (home / "boxes" / NAME).write_text(holder)
+    boxes = home / "boxes"
+    if holder == OTHER:
+        (boxes / NAME).rename(boxes / "model-server")
+    (boxes / NAME).write_text(holder)
     extra = {"RAGON_JOINS_CLUSTER": "1"} if way == "sent by the primary" else {}
     updated = install("9.9.9", *INSTALL_OPTIONS, **extra)
     assert updated.returncode == 0, updated.stdout + updated.stderr
@@ -309,7 +312,10 @@ def test_an_update_that_leaves_the_old_server_running_says_that_its_guard_is_los
     )
     assert f"{holder} {NAME}" in checked.stdout
     # The old server still runs, and nobody made it a target by its name.
-    assert (home / "boxes" / NAME).read_text() == holder
+    if holder == OTHER:
+        assert f"{OLD} model-server" in checked.stdout
+        assert (boxes / "model-server").read_text() == OLD
+    assert (boxes / NAME).read_text() == holder
     assert not (home / ".local/state/ragon/containers" / f"{NAME}.cid").exists()
 
 
