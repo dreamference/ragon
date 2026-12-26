@@ -992,7 +992,15 @@ describe("native IDE diffs and undo", () => {
       expect(registered.commands.has(DECLINE_DIFF_COMMAND)).toBe(false);
       await reply(fixture, "accept");
       expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "accept" } }]);
+      ask(fixture, 8);
       fixture.item([update("file.txt")], true);
+      await expect(reply(fixture, "accept", 8)).rejects.toThrow(STRINGS.approvalOver);
+      expect(answers(fixture.child)).toHaveLength(1);
+      await reply(fixture, "decline", 8);
+      expect(answers(fixture.child)).toEqual([
+        { id: 7, result: { decision: "accept" } },
+        { id: 8, result: { decision: "decline" } },
+      ]);
       expect(registered.warnings).toEqual([]);
       expect(pendingKey()).toBeUndefined();
     }, null));
