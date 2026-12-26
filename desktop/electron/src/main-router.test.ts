@@ -107,26 +107,30 @@ vi.mock("electron", () => ({
 }));
 
 // Even an accidentally broadened fixture must never start an installed program or connect.
-vi.mock("node:child_process", async () => {
-  const { EventEmitter } = await import("node:events");
+vi.mock("node:child_process", () => {
   const block = () => { throw new Error("unexpected subprocess in IPC fixture"); };
-  // `execTimed` starts its program with `spawn`, all three streams piped or the input shut: the answer is `execFile`'s here, as for Git.
-  const spawn = (file: string, args: string[], options: { stdio?: unknown; detached?: boolean }) => {
-    const timed = Array.isArray(options?.stdio) && "detached" in options && "shell" in options;
-    if (!timed) return desktop.spawn(file, args, options);
-    const stream = () => Object.assign(new EventEmitter(), { setEncoding() { return this; }, destroy: () => undefined });
-    const child = Object.assign(new EventEmitter(), { pid: undefined, stdout: stream(), stderr: stream(), kill: () => false });
-    desktop.execFile(file, args, options, (error: (Error & { code?: unknown }) | null, stdout: string, stderr: string) => setImmediate(() => {
-      child.stdout.emit("data", stdout);
-      child.stderr.emit("data", stderr);
-      const code = error ? error.code : 0;
-      if (error && typeof code !== "number") child.emit("error", error);
-      else child.emit("close", code, null);
-    }));
-    return child;
-  };
-  const methods = { execFile: desktop.execFile, execFileSync: block, exec: block, execSync: block, spawn, spawnSync: block };
+  const methods = { execFile: desktop.execFile, execFileSync: block, exec: block, execSync: block, spawn: desktop.spawn, spawnSync: block };
   return { ...methods, default: methods };
+});
+
+// `execTimed` starts its program under a leader: the answer is `execFile`'s here, as for Git.
+vi.mock("../../shared/leader", async () => {
+  const { EventEmitter } = await import("node:events");
+  return {
+    lead: (file: string, args: string[], options: object) => {
+      const stream = () => Object.assign(new EventEmitter(), { setEncoding() { return this; }, destroy: () => undefined });
+      const child = new EventEmitter();
+      const [out, err] = [stream(), stream()];
+      let failed: string | undefined;
+      desktop.execFile(file, args, options, (error: (Error & { code?: unknown }) | null, stdout: string, stderr: string) => setImmediate(() => {
+        out.emit("data", stdout);
+        err.emit("data", stderr);
+        if (error && typeof error.code !== "number") failed = String(error.code ?? "UNKNOWN");
+        child.emit("close", error ? error.code : 0, null);
+      }));
+      return { child, stdout: out, stderr: err, release: () => undefined, end: () => undefined, outcome: (code: number | null, signal: null) => ({ code, signal, failed }) };
+    },
+  };
 });
 
 const thread = "thread-fixture";

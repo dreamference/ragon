@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { quoteArgument } from "../../shared/leader";
 import { execTimed } from "../../shared/server";
 import { setDefault } from "./airgapped";
 import { command } from "./platform";
@@ -151,6 +152,10 @@ describe("a time limit on a call through a shell", () => {
     }
     expect(offenders).toEqual([]);
   });
+});
+
+it("quotes an argument as Windows programs read it", () => {
+  expect(["a", "", "a b", 'q"x', "end\\", "a b\\", 'x\\"y'].map(quoteArgument)).toEqual(["a", '""', '"a b"', '"q\\"x"', "end\\", '"a b\\\\"', '"x\\\\\\"y"']);
 });
 
 describe("the answer of a call with a time limit", () => {

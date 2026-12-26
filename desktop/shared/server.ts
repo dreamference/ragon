@@ -6,8 +6,9 @@
 
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams, type ExecFileException } from "node:child_process";
 import readline from "node:readline";
+import { StringDecoder } from "node:string_decoder";
 
-import { descendants, endGroup, endGroupLeft, endWindows, listWindows, type Ended, type Listed } from "./tree";
+import { lead, type Outcome } from "./leader";
 
 /** How to start the file: the desktop app wraps a `.cmd` for Windows; the default runs it as it is. */
 export type Launcher = (file: string, args: string[]) => { file: string; args: string[]; shell: boolean };
@@ -82,22 +83,20 @@ export interface TimedOptions {
   windowsHide?: boolean;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
-  /** Characters kept of each output (`execFile`'s own default); more ends the run with an error. */
+  /** Bytes kept of each output (`execFile`'s own default); more ends the run with an error. */
   maxBuffer?: number;
   /** "ignore" gives the program an empty input. */
   stdin?: "pipe" | "ignore";
 }
 
-/** How long after a launcher's end its output may stay open before Windows is asked what it left. */
-const LEFT_MS = 250;
-
 /**
  * `execFile` with a time limit that ends everything the program started too (ragon-tracker#3743), also
  * where the program itself, or the shell before it, has already ended and something behind it still
  * holds its output. Node's own `timeout` ends only the first process, and waits for the others.
- * The answer comes once they are gone. A run past the limit always answers with an error that has
- * `killed` set; a run that ends in time leaves what it started alone. On Linux and macOS a program that moved
- * to a process group of its own is not reached.
+ * A run past the limit always answers with an error that has `killed` set; a run that ends in time leaves
+ * what it started alone. A program that left the group (`setsid`) or had a service start another is not
+ * reached. Where Windows will not hold the program in a job, only a launcher that still runs is ended,
+ * with what is below it: what an ended one left cannot be told from another's.
  */
 export function execTimed(
   file: string,
@@ -107,13 +106,10 @@ export function execTimed(
   killTree?: (pid: number) => boolean,
 ): void {
   const { timeout, maxBuffer = 1 << 20, stdin = "pipe", shell, windowsHide, cwd, env } = options;
-  const from = Date.now();
-  // A group of its own, to end as one. Windows has none, and would open a console instead.
-  const child = spawn(file, args, { shell, windowsHide, cwd, env, stdio: [stdin, "pipe", "pipe"], detached: process.platform !== "win32" });
   const out = { stdout: "", stderr: "" };
-  let endedAt: number | null = null;
-  let left: Promise<Listed[]> | null = null;
-  let ending = false;
+  let endAll = (): void => undefined;
+  let running = false;
+  let failure: ExecFileException | null = null;
   let answered = false;
 
   const answer = (error: ExecFileException | null) => {
@@ -122,56 +118,72 @@ export function execTimed(
     clearTimeout(timer);
     callback(error, out.stdout, out.stderr);
   };
-  const launcher = (): Ended => ({ pid: child.pid!, from: from * 1000, to: (endedAt! + 1) * 1000 });
-  const endAll = async () => {
-    if (child.pid === undefined) return;
-    const windows = process.platform === "win32";
-    if (endedAt === null) {
-      if (windows) endChild(child, true, killTree);
-      else if (!endGroup(child.pid)) child.kill("SIGKILL");
-    } else if (windows) {
-      // Its process id may be another program's by now: only what it started is ended.
-      const known = (await left) ?? [];
-      await endWindows(descendants(await listWindows(), launcher(), known));
-    } else {
-      await endGroupLeft(child.pid, endedAt);
-    }
-  };
   const giveUp = (error: ExecFileException) => {
-    if (ending || answered) return;
-    ending = true;
-    // As Node does at its own limit: nothing that still holds a pipe delays the answer.
-    child.stdout!.destroy();
-    child.stderr!.destroy();
-    void endAll().catch(() => undefined).then(() => answer(error));
+    if (failure || answered) return;
+    failure = error;
+    clearTimeout(timer);
+    endAll();
+    if (!running) return answer(error);
+    // The leader's end answers. One that Windows or a stuck disk holds back must not delay the caller for ever.
+    setTimeout(() => answer(error), 5000).unref();
   };
   const timer = setTimeout(() => giveUp(Object.assign(new Error(`no answer within ${timeout} ms`), { killed: true })), timeout);
-
-  for (const name of ["stdout", "stderr"] as const) {
-    child[name]!.setEncoding("utf8").on("data", (chunk: string) => {
-      out[name] += chunk;
-      if (out[name].length <= maxBuffer) return;
-      out[name] = out[name].slice(0, maxBuffer);
-      giveUp(Object.assign(new RangeError(`${name} maxBuffer length exceeded`), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }));
-    });
-  }
-  child.once("exit", () => {
-    endedAt = Date.now();
-    if (process.platform !== "win32") return;
-    // Asked while what it started still runs: a later program is found through one that may end before the limit.
-    setTimeout(() => {
-      if (!ending && !answered) left = listWindows().then((list) => descendants(list, launcher()));
-    }, LEFT_MS).unref();
-  });
-  child.once("error", (error) => {
-    if (!ending) answer(error);
-  });
-  child.once("close", (code, signal) => {
-    if (ending) return;
+  const notStarted = (code: string) => answer(Object.assign(new Error(`spawn ${file} ${code}`), { code, syscall: `spawn ${file}`, path: file }));
+  const ended = ({ code, signal, failed }: Outcome) => {
+    if (failed) return notStarted(failed);
     if (code === 0 && signal === null) return answer(null);
     const command = [file, ...args].join(" ");
     answer(Object.assign(new Error(`Command failed: ${command}\n${out.stderr}`), { cmd: command, code: code ?? undefined, signal: signal ?? undefined, killed: false }));
-  });
+  };
+
+  const start = (held: boolean) => {
+    const led = held ? lead(file, args, { shell, windowsHide, cwd, env, stdin }) : null;
+    if (held && !led) return void setImmediate(notStarted, "ENOENT");
+    const child = led?.child ?? spawn(file, args, { shell, windowsHide, cwd, env, stdio: [stdin, "pipe", "pipe"] });
+    const outputs = led ?? { stdout: child.stdout!, stderr: child.stderr! };
+    running = true;
+    endAll = () => {
+      if (led) led.end();
+      else if (child.exitCode === null && child.signalCode === null) endChild(child, true, killTree);
+      // As Node does at its own limit: nothing that still holds a pipe delays the answer.
+      outputs.stdout.destroy();
+      outputs.stderr.destroy();
+    };
+    let open = 2;
+    for (const name of ["stdout", "stderr"] as const) {
+      let bytes = 0;
+      outputs[name].setEncoding("utf8").on("data", (chunk: string) => {
+        const room = maxBuffer - bytes;
+        bytes += Buffer.byteLength(chunk);
+        if (bytes <= maxBuffer) return void (out[name] += chunk);
+        // Without the part of a character that the cut leaves.
+        out[name] += new StringDecoder("utf8").write(Buffer.from(chunk).subarray(0, room));
+        giveUp(Object.assign(new RangeError(`${name} maxBuffer length exceeded`), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }));
+      }).on("end", () => {
+        if (--open === 0 && !failure) led?.release();
+      });
+    }
+    let unheld = false;
+    child.once("error", (error: ExecFileException) => {
+      running = false;
+      if (failure) return answer(failure);
+      // The program is known to be there: it is the leader that Windows does not start.
+      if (led && process.platform === "win32") {
+        unheld = true;
+        return start(false);
+      }
+      answer(error);
+    });
+    child.once("close", (code, signal) => {
+      if (unheld) return;
+      running = false;
+      if (failure) return answer(failure);
+      const outcome = led ? led.outcome(code, signal) : { code, signal };
+      if (outcome.unheld) start(false);
+      else ended(outcome);
+    });
+  };
+  start(true);
 }
 
 export class ChildProcess {
