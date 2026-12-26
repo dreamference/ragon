@@ -3384,6 +3384,7 @@ LINUX_ONLY_TESTS = {
             "test_an_old_client_gets_the_message_also_when_it_sends_a_body",
             "test_other_machines_stay_as_they_are",
             "test_the_container_gets_the_folder_that_says_so",
+            "test_the_gate_door_socket_fits_the_macos_unix_path_limit",
             "test_the_message_names_the_primary_by_its_id_when_no_name_is_known",
             "test_the_port_closes_at_the_next_request_once_the_node_is_paired",
             "test_who_the_node_is_stays_readable_so_that_a_client_finds_the_primary",
