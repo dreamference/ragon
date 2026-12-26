@@ -26,9 +26,17 @@ export interface ApprovalChoice {
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** Characters that are not seen, or that reorder the text around them. */
+export const UNSEEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
+/** An unseen character, written out. */
+export const unseen = (char: string): string => (char === "\n" ? "\\n" : char === "\t" ? "\\t" : `\\u{${char.charCodeAt(0).toString(16)}}`);
+
+/** A value on one line, with every unseen character written out. */
+export const plainLine = (value: string): string => value.replace(UNSEEN, unseen);
+
 /** A command prefix as the button shows it: its words joined, quoted where they hold a space. */
 export function prefixLabel(prefix: string[]): string {
-  const words = prefix.map((word) => (/[\s"'\\]/.test(word) ? JSON.stringify(word) : word)).join(" ");
+  const words = plainLine(prefix.map((word) => (/[\s"'\\]/.test(word) ? JSON.stringify(word) : word)).join(" "));
   return words.length > 60 ? `${words.slice(0, 59)}…` : words;
 }
 
@@ -36,8 +44,15 @@ function amendmentOf(value: unknown): string[] | null {
   return Array.isArray(value) && value.length > 0 && value.every((word) => typeof word === "string") ? (value as string[]) : null;
 }
 
+/** The one field of an object that has no other; undefined when it has. */
+function only(value: unknown, field: string): unknown {
+  return isObject(value) && Object.entries(value).every(([key, entry]) => key === field || entry === null || entry === undefined) ? value[field] : undefined;
+}
+
+/** A host rule that says nothing besides its host and what to do with it. */
 function hostRule(value: unknown): { host: string; action: "allow" | "deny" } | null {
   if (!isObject(value) || typeof value.host !== "string" || !value.host.trim()) return null;
+  if (Object.entries(value).some(([key, entry]) => key !== "host" && key !== "action" && entry !== null && entry !== undefined)) return null;
   return value.action === "allow" || value.action === "deny" ? { host: value.host, action: value.action } : null;
 }
 
@@ -48,14 +63,15 @@ export function commandChoices(params: unknown, airgappedOn: boolean, offerDeny 
   const hosts: ApprovalChoice[] = [];
   const addPrefix = (prefix: string[]) => {
     if (always.length) return;
-    always.push({ label: `Always allow ${prefixLabel(prefix)} …`, title: `Run commands starting with ${prefix.join(" ")} without asking, in this and later sessions`, decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: prefix } } });
+    always.push({ label: `Always allow ${prefixLabel(prefix)} …`, title: `Run commands starting with ${plainLine(prefix.join(" "))} without asking, in this and later sessions`, decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: prefix } } });
   };
   const addHost = (rule: { host: string; action: "allow" | "deny" }) => {
     if (rule.action === "allow" && airgappedOn) return;
     if (hosts.some((choice) => typeof choice.decision === "object" && "applyNetworkPolicyAmendment" in choice.decision && choice.decision.applyNetworkPolicyAmendment.network_policy_amendment.host === rule.host && choice.decision.applyNetworkPolicyAmendment.network_policy_amendment.action === rule.action)) return;
+    const host = plainLine(rule.host);
     hosts.push({
-      label: rule.action === "allow" ? `Always allow ${rule.host}` : `Always block ${rule.host}`,
-      title: rule.action === "allow" ? `Let commands reach ${rule.host} from now on without asking` : `Refuse ${rule.host} to commands from now on`,
+      label: rule.action === "allow" ? `Always allow ${host}` : `Always block ${host}`,
+      title: rule.action === "allow" ? `Let commands reach ${host} from now on without asking` : `Refuse ${host} to commands from now on`,
       decision: { applyNetworkPolicyAmendment: { network_policy_amendment: rule } },
     });
   };
@@ -65,11 +81,11 @@ export function commandChoices(params: unknown, airgappedOn: boolean, offerDeny 
   if (listed) {
     for (const decision of listed) {
       if (typeof decision === "string") plain.add(decision);
-      else if (isObject(decision) && isObject(decision.acceptWithExecpolicyAmendment)) {
-        const prefix = amendmentOf(decision.acceptWithExecpolicyAmendment.execpolicy_amendment);
+      else {
+        // Only an answer that is understood whole: one with more in it would be sent back as another.
+        const prefix = amendmentOf(only(only(decision, "acceptWithExecpolicyAmendment"), "execpolicy_amendment"));
         if (prefix) addPrefix(prefix);
-      } else if (isObject(decision) && isObject(decision.applyNetworkPolicyAmendment)) {
-        const rule = hostRule(decision.applyNetworkPolicyAmendment.network_policy_amendment);
+        const rule = hostRule(only(only(decision, "applyNetworkPolicyAmendment"), "network_policy_amendment"));
         if (rule) addHost(rule);
       }
     }

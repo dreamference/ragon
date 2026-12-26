@@ -440,7 +440,7 @@ export function describeDeskCommand(
   const running = item.status === "inProgress";
   const failed = item.status === "failed" || item.status === "declined" || (item.exitCode !== null && item.exitCode !== undefined && item.exitCode !== 0);
   const status: DeskStep["status"] = running ? "inProgress" : failed ? "failed" : "completed";
-  const command = item.command.trim();
+  const command = String(item.command ?? "").trim();
 
   const checked = checkedDeskFile(command, cwd);
   if (checked) {
