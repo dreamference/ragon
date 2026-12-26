@@ -7,7 +7,10 @@ place. Every method that writes is a no-op when the file does not exist, so a no
 enabled is never advertised by a side effect.
 """
 
+import fcntl
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from html import escape, unescape
 from pathlib import Path
 from typing import Final, cast
@@ -278,6 +281,27 @@ class NodeServiceFile:
         return True
 
     @classmethod
+    @contextmanager
+    def locked(cls) -> Iterator[None]:
+        """Holds an exclusive lock on the installed file, so two changes cannot cross.
+
+        The lock is on the file itself: the folder belongs to root, so no lock file can be made
+        beside it. Without the file, or without the right to open it, nothing is locked and the
+        write that follows reports the failure as before.
+        """
+        try:
+            handle = cls.service_path.open("rb")
+        except OSError:
+            yield
+            return
+        with handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+    @classmethod
     def update(  # noqa: PLR0913
         cls,
         state: str | None = None,
@@ -313,47 +337,50 @@ class NodeServiceFile:
             Optional[bool]: None when the node is not advertised (nothing to do), True when the
             file was rewritten or already said so, False when it could not be written.
         """
-        current = cls.read()
-        if current is None or NODE_RECORD not in current:
-            return None
-        if forge is KEEP:
+        with cls.locked():
+            current = cls.read()
+            if current is None or NODE_RECORD not in current:
+                return None
+            if forge is KEEP:
+                try:
+                    forge = cls.parse_forge(cls.service_path.read_text(encoding="utf-8"))
+                except OSError:
+                    forge = None
+            advertised_forge = forge if isinstance(forge, tuple) else None
+            new_state = state or current.get("state", "stopped")
+            leads = current.get("auth") == AUTH_PRIMARY if auth_primary is None else auth_primary
+            role, cluster, primary = cls.place(current, new_state, leads)
+            text = cls.render(
+                port=int(port if port is not None else current["port"]),
+                node_id=current["node"],
+                version=version or current.get("version", ""),
+                state=new_state,
+                web_port=(int(current["web"]) if current.get("web", "").isdigit() else None)
+                if web_port is KEEP
+                else (None if web_port is None else int(cast("int", web_port))),
+                search_port=(
+                    int(current["search"]) if current.get("search", "").isdigit() else None
+                )
+                if search_port is KEEP
+                else (None if search_port is None else int(cast("int", search_port))),
+                main=(MAIN_RECORD in current) if main is None else main,
+                remote=(current.get("remote") or None)
+                if remote is KEEP
+                else (str(remote) if remote else None),
+                forge=advertised_forge,
+                auth_primary=leads,
+                platform=(current.get("platform") or None)
+                if platform is KEEP
+                else (str(platform) if platform else None),
+                display_name=current.get(DISPLAY_NAME_RECORD),
+                advisor=(ADVISOR_RECORD in current) if advisor is None else advisor,
+                role=role,
+                cluster=cluster,
+                primary=primary,
+            )
             try:
-                forge = cls.parse_forge(cls.service_path.read_text(encoding="utf-8"))
+                if cls.service_path.read_text(encoding="utf-8") == text:
+                    return True
             except OSError:
-                forge = None
-        advertised_forge = forge if isinstance(forge, tuple) else None
-        new_state = state or current.get("state", "stopped")
-        leads = current.get("auth") == AUTH_PRIMARY if auth_primary is None else auth_primary
-        role, cluster, primary = cls.place(current, new_state, leads)
-        text = cls.render(
-            port=int(port if port is not None else current["port"]),
-            node_id=current["node"],
-            version=version or current.get("version", ""),
-            state=new_state,
-            web_port=(int(current["web"]) if current.get("web", "").isdigit() else None)
-            if web_port is KEEP
-            else (None if web_port is None else int(cast("int", web_port))),
-            search_port=(int(current["search"]) if current.get("search", "").isdigit() else None)
-            if search_port is KEEP
-            else (None if search_port is None else int(cast("int", search_port))),
-            main=(MAIN_RECORD in current) if main is None else main,
-            remote=(current.get("remote") or None)
-            if remote is KEEP
-            else (str(remote) if remote else None),
-            forge=advertised_forge,
-            auth_primary=leads,
-            platform=(current.get("platform") or None)
-            if platform is KEEP
-            else (str(platform) if platform else None),
-            display_name=current.get(DISPLAY_NAME_RECORD),
-            advisor=(ADVISOR_RECORD in current) if advisor is None else advisor,
-            role=role,
-            cluster=cluster,
-            primary=primary,
-        )
-        try:
-            if cls.service_path.read_text(encoding="utf-8") == text:
-                return True
-        except OSError:
-            pass
-        return cls.write(text)
+                pass
+            return cls.write(text)
