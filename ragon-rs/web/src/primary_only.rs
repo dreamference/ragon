@@ -245,6 +245,8 @@ fn page_base(url: &str) -> Option<String> {
     clean.then(|| url.to_string())
 }
 
+const NEW_LINK: &str = "This link cannot be used here. Ask an administrator for a new link.";
+
 /// Whether nobody on the network can read what a browser sends to this origin: HTTPS, or this machine.
 fn private_origin(url: &str) -> bool {
     url.starts_with("https://") || url.strip_prefix("http://").is_some_and(crate::admin::loopback_host)
@@ -444,6 +446,11 @@ pub(crate) async fn before_routes(State(server): State<Arc<crate::server::Server
     if kept(path) && (!closed || here) {
         return next.run(request).await;
     }
+    // The secret and the new password of an invite or reset: a redirect would keep the method and send
+    // them on, perhaps in the clear, so they stop here, whatever is known of the primary.
+    if path == "/api/auth/invite" || path.starts_with("/api/auth/invite/") {
+        return plain(StatusCode::FORBIDDEN, NEW_LINK);
+    }
     if closed && !asks_for_a_page(&request) { refuse(primary, &id).await } else { answer(primary, &id, path, request.uri().query()).await }
 }
 
@@ -465,7 +472,7 @@ async fn answer(primary: &Primary, id: &str, path: &str, query: Option<&str>) ->
     // The page of an invite or reset link: a one-time secret and a new password. Not over the network in
     // the clear; and the secret of an old link is in its query, which is not handed on.
     if path == "/invite" && (query.is_some() || !private_origin(&page.url)) {
-        return plain(StatusCode::FORBIDDEN, "This link cannot be used here. Ask an administrator for a new link.");
+        return plain(StatusCode::FORBIDDEN, NEW_LINK);
     }
     let target = location(&page, path);
     let Ok(value) = HeaderValue::from_str(&target) else {

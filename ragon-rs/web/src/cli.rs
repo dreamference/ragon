@@ -211,7 +211,7 @@ pub fn host_label(computer_name: &str) -> String {
 /// This node's label: the advertisement's host name (rel11/w-shared's `mdns_host_name` of
 /// `ragon_supervisor::host::host_name()`: on Windows the DNS host name, up to 63 characters, rather
 /// than the NetBIOS `COMPUTERNAME` cut to 15), so the certificate's names, the Host check and the
-/// mDNS record agree.
+/// mDNS record agree. Elsewhere it is the first of [`labels_in`].
 pub fn node_label() -> String {
     #[cfg(windows)]
     let name = ragon_supervisor::host::host_name();
@@ -225,23 +225,32 @@ const HOSTNAME_FILE: &str = "/etc/hostname";
 
 /// [`node_label`] with the file of the name and the names the system gives (for the tests).
 #[cfg(not(windows))]
-fn label_in(file: &Path, _system: &[String]) -> String {
-    host_label(&std::fs::read_to_string(file).unwrap_or_default())
+fn label_in(file: &Path, system: &[String]) -> String {
+    labels_in(file, system).into_iter().next().unwrap_or_else(|| host_label(&std::fs::read_to_string(file).unwrap_or_default()))
 }
 
-/// The labels this machine is reached by on its network, the file's before the system's.
+/// The labels this machine is reached by on its network, the file's before the system's: the node's
+/// certificate is for the system's name (`ModelGateTls.names`), which a file that is missing, empty,
+/// unreadable or older does not say (tracker #4025). Of a full name it is the first label, as there.
 #[cfg(not(windows))]
 fn labels_in(file: &Path, system: &[String]) -> Vec<String> {
-    let kept = std::fs::read_to_string(file).ok().filter(|name| clean_local_host_label(name).is_some());
-    let names = kept.map_or_else(|| system.to_vec(), |name| vec![name]);
-    names.iter().filter_map(|name| clean_local_host_label(name)).collect()
+    let mut labels = Vec::new();
+    for name in std::fs::read_to_string(file).ok().iter().chain(system) {
+        let first = || name.trim().split_once('.').filter(|(_, rest)| !rest.is_empty()).and_then(|(first, _)| clean_local_host_label(first));
+        if let Some(label) = clean_local_host_label(name).or_else(first)
+            && !labels.contains(&label)
+        {
+            labels.push(label);
+        }
+    }
+    labels
 }
 
 /// The names the system gives: on a Mac the one Bonjour serves first.
 #[cfg(not(windows))]
 fn system_host_names() -> Vec<String> {
     #[cfg(target_os = "macos")]
-    let names = macos_host_candidates();
+    let names = macos_host_candidates().into_iter().rev().collect();
     #[cfg(not(target_os = "macos"))]
     let names = posix_hostname().into_iter().collect();
     names
