@@ -1000,7 +1000,7 @@ class VLLMServerManager:
         # max_num_batched_tokens.
         docker_image: str | None = None,
         gate: bool = False,
-        serve_adapters: bool = True,
+        serve_adapters: bool | Path = True,
         engine: str | None = None,
         ragon_sessions: int | None = None,
         no_draft: bool = False,
@@ -1177,13 +1177,20 @@ class VLLMServerManager:
             # only the load routes and only the gate holds it (the caller's key stays refused).
             from dreamference.vllm_server.adapter_serving import AdapterServing
 
-            adapter_args = (
-                AdapterServing.ragon_args(model, recipe, AdapterServing.launch_adapters(model))
-                if gate and serve_adapters
-                else []
-            )
+            adapter_args: list[str] = []
+            library = None
+            if gate and serve_adapters:
+                # The start's own answer; a rebuild (the drift check) takes the list's.
+                library = (
+                    serve_adapters
+                    if isinstance(serve_adapters, Path)
+                    else AdapterServing.listed_library()
+                )
+                adapter_args = AdapterServing.ragon_args(
+                    model, recipe, AdapterServing.launch_adapters(model), library
+                )
             if adapter_args:
-                cmd.extend(AdapterServing.library_mounts())
+                cmd.extend(AdapterServing.library_mounts(library))
             cmd.append(docker_image)
             cmd.extend(
                 RagonServeLaunchBuilder.server_args(
@@ -3015,12 +3022,16 @@ class VLLMServerManager:
 
         if not background:
             with AdvisorServeOnly.admission():
-                return self._launch(cmd, launch, overrides.get("revision"), gate, background)
+                return self._launch(
+                    cmd, launch, overrides.get("revision"), gate, background, serve_adapters
+                )
         with PortTransition.locked(port) as transition, AdvisorServeOnly.admission():
             self._require_fallback_origin(port, transition.generation())
             self._require_current_start(transition.generation())
             self.launch_generation = transition.advance()
-            return self._launch(cmd, launch, overrides.get("revision"), gate, background)
+            return self._launch(
+                cmd, launch, overrides.get("revision"), gate, background, serve_adapters
+            )
 
     def _require_current_start(self, generation: str) -> None:
         """Refuse a start that a stop, removal or newer launch overtook; the port lock is held."""
@@ -3079,6 +3090,7 @@ class VLLMServerManager:
         revision: str | None,
         gate: bool,
         background: bool,
+        prepared: bool | Path,
     ) -> subprocess.Popen[str] | None:
         """Replaces the old engine of the port with a new one; what `start_server` ends with.
 
@@ -3089,10 +3101,13 @@ class VLLMServerManager:
             gate: Whether the model gate takes the public port.
             background: Whether to return once the container exists. Without it no advisor setup
                 begins until the engine ends.
+            prepared: `AdapterServing.prepare()`'s answer.
 
         Returns:
             subprocess.Popen[str] | None: The log stream in background mode.
         """
+        from dreamference.vllm_server.adapter_serving import AdapterServing
+
         port = launch["port"]
         container_name = f"dreamference-vllm-{port}"
         in_docker = bool(cmd) and cmd[0] == DOCKER_BINARY
@@ -3104,6 +3119,7 @@ class VLLMServerManager:
             if in_docker:
                 recorded = self._replace_old_engine(container_name, port)
                 replaced = True
+                AdapterServing.sweep_libraries(prepared)
                 cmd = self._take_public_port(cmd, launch, revision, gate)
             _say(f"🚀 Starting GB10 vLLM Server: {' '.join(cmd)}")
             if in_docker:
