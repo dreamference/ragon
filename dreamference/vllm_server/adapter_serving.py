@@ -274,6 +274,15 @@ class AdapterServing:
                 FileLock.unlock(handle)
 
     @classmethod
+    def _list_stamp(cls) -> tuple[int, int] | None:
+        """What changes when the gate's list is written again; None without one."""
+        try:
+            status = (cls.gate_dir() / LIST_FILE).stat()
+        except OSError:
+            return None
+        return status.st_ino, status.st_mtime_ns
+
+    @classmethod
     def sweep_libraries(cls, keep: object = None) -> None:
         """Removes libraries no engine reads any more: earlier starts' and unfinished ones.
 
@@ -289,9 +298,8 @@ class AdapterServing:
         try:
             with cls._locked():
                 kept = (cls.listed_library(), keep)
-                for folder in root.iterdir():
-                    if folder not in kept:
-                        shutil.rmtree(folder, ignore_errors=True)
+                for folder in [each for each in root.iterdir() if each not in kept]:
+                    shutil.rmtree(folder, ignore_errors=True)
         except OSError:
             return
 
@@ -517,22 +525,19 @@ class AdapterServing:
         recipe = ModelMatrixRegistry.get_launch_overrides(model_key, engine)
         if adapters and cls.ragon_serves(recipe):
             # No patch of an image's Python: the engine serves adapters itself.
-            library = None
+            library, locked, before = None, False, cls._list_stamp()
             try:
                 # Nothing is cleared or published without the lock: what another start has just
                 # published is its own.
                 with cls._locked():
-                    try:
-                        if cls._links_refused():
-                            library = cls._fill_own_library(model_key, adapters)
-                        else:
-                            cls.link_library(adapters)
-                            cls._publish_ragon(model_key, adapters)
-                    except OSError:
-                        cls.clear()  # this start's engine serves the base alone
-                        raise
+                    locked = True
+                    library = cls._place_and_publish(model_key, adapters)
             except OSError as error:
                 say(f"⚠️  Adapters are not served at this start: {error}.")
+                # Without the lock, the list is cleared only if nobody has written it since this
+                # start came: it is then an earlier one's, and would name adapters this engine lacks.
+                if not locked and cls._list_stamp() == before:
+                    cls.clear()
                 return False
             say(
                 f"🧩 Adapters served behind the gate: {', '.join(str(e['name']) for e in adapters)}"
@@ -554,6 +559,30 @@ class AdapterServing:
         names = ", ".join(str(entry["name"]) for entry in adapters)
         say(f"🧩 Adapters served behind the gate: {names}")
         return True
+
+    @classmethod
+    def _place_and_publish(cls, model_key: str, adapters: list[dict[str, object]]) -> Path | None:
+        """Makes the library ragon-serve reads and writes the gate's list. Under the lock only.
+
+        Args:
+            model_key: The model being launched.
+            adapters: The adapters this start serves.
+
+        Returns:
+            Path | None: The library in the gate's own folder, or None where the hub is it.
+
+        Raises:
+            OSError: They cannot be served; no list is left, as the engine serves the base alone.
+        """
+        try:
+            if cls._links_refused():
+                return cls._fill_own_library(model_key, adapters)
+            cls.link_library(adapters)
+            cls._publish_ragon(model_key, adapters)
+        except OSError:
+            cls.clear()
+            raise
+        return None
 
     @classmethod
     def _publish_ragon(
