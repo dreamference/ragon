@@ -2221,7 +2221,7 @@ esac
         install(&server, &home);
         let caller = super::super::Caller {
             user_id: "u1".into(), username: "root".into(), key: None, key_hash: String::new(), client: "web",
-            reach: super::super::Reach::Node, owner: false, ask: None,
+            reach: super::super::Reach::Node, loopback_peer: false, owner: false, ask: None,
         };
         let headers = axum::http::HeaderMap::new();
         let pick = async |node: &str, list: &str| {
