@@ -3819,7 +3819,7 @@ impl Hub {
                     self.notice(&chat, FILES_NOT_KNOWN);
                     return;
                 };
-                files = known.iter().map(|file| file.lines(&place)).collect();
+                files = known.iter().map(|file| file.lines(place)).collect();
                 // The files themselves are added last, in the room that everything else leaves (`files_card`).
                 let mut text = String::new();
                 if let Some(reason) = params.get("reason").and_then(Value::as_str) {
