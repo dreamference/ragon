@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Final
 
@@ -88,3 +89,20 @@ def test_the_windows_pair_is_described_as_it_is() -> None:
     assert "LINK_PORT: u16 = 7611" in stage and "port 7611" in dev
     assert "FRONT_PORT: u16 = 8730" in stage and "`127.0.0.1:8730`" in dev
     assert "ENDS_WITHIN: Duration = Duration::from_secs(10)" in stage and "waits 10 seconds" in dev
+
+
+def test_the_page_on_three_macs_promises_nothing_and_quotes_the_product() -> None:
+    """The preview is off by default, has no figure for speed or memory, and its words are the product's."""
+    page = (REPO / "docs" / "terminal" / "advisor-three-macs.md").read_text(encoding="utf-8")
+    hook = (REPO / "ragon-rs" / "advise" / "src" / "hook.rs").read_text(encoding="utf-8")
+    service = (REPO / "dreamference" / "advisor" / "service.py").read_text(encoding="utf-8")
+
+    assert page.startswith("# Advisor on three Macs (preview)\n")
+    assert "This release cannot set it up yet" in page and "off unless you switch it on" in page
+    assert "[features]\nadvisor_mac_chain = true" in page
+    assert "Speed: measured later" in page and "Memory for each stage: measured later" in page
+    assert not re.search(r"\d\s*(?:GB|GiB|tokens|seconds|minutes)", page)
+    lost = "The advisor did not answer, so this session goes on without advice."
+    assert lost in page and lost in hook
+    assert "stays an ordinary node" in page and "stays an ordinary node" in service
+    assert "not answering" in page and "set up differently; run its setup again" in service

@@ -651,18 +651,119 @@ def test_a_web_page_that_is_not_shared_still_has_port_443(
     assert "is on the local network: a phone" not in out
 
 
-@pytest.mark.parametrize("state", ["alone", "waiting", "member", "earlier member"])
-def test_status_says_what_enable_said(machine, monkeypatch, capsys, ragon_web, state):
-    """Both commands print the same notices, from one place (tracker #3918, #4040)."""
+# What `node enable` and `node status` can say, written out here and not read from the program.
+REACH_SENTENCES = {
+    "waits": (
+        "This machine is a Ragon node that is not paired with a primary, so it serves no model and "
+        "accepts no client."
+    ),
+    "shared": (
+        "Anyone on the local network can now search the web through this node, with no sign-in. "
+        "By default they can also send prompts to its model. On the local network, `https://` "
+        "addresses are encrypted; `http://` addresses and the web search are not. Traffic over "
+        "remote access is encrypted end to end."
+    ),
+    "cluster": (
+        "This node belongs to a cluster: its model answers only this machine and the primary, and "
+        "its web search only this machine."
+    ),
+    "web": (
+        "The Ragon web UI (`ragon web`, port 3100) is on the local network: a phone or another "
+        "computer opens it and signs in to the one account that this `ragon web` serves, with its "
+        "username and password or, where the administrator has set it up, with company sign-in. "
+        "`ragon login` on this node makes the first account. "
+        "`ragon-admin node enable --no-web` closes port 3100 to the network, not port 443, where "
+        "an installed Linux node serves the web UI too."
+    ),
+    "web closed": (
+        "Port 3100 is closed to the network; an installed Linux node still serves the web UI on "
+        "port 443, after a sign-in."
+    ),
+    "web at the primary": (
+        "This node is not the primary: Ragon's web UI is on the primary node, spark-1; this node "
+        "only sends browsers there."
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("state", "no_web", "expected"),
+    [
+        ("alone", False, {"shared", "web"}),
+        ("alone", True, {"shared", "web closed"}),
+        ("waiting", False, {"waits"}),
+        ("waiting", True, {"waits"}),
+        ("member", False, {"cluster", "web at the primary"}),
+        ("member", True, {"cluster", "web at the primary"}),
+        ("earlier member", False, {"shared", "web at the primary"}),
+        ("earlier member", True, {"shared", "web at the primary"}),
+    ],
+)
+def test_status_says_what_enable_said(machine, monkeypatch, capsys, state, no_web, expected):
+    """Both commands say these sentences and none of the others (tracker #3918, #4040)."""
     _node_in(state, monkeypatch)
-    for no_web in (False, True):
-        assert NodeAdvertiser.enable(no_web=no_web) is True
-        said = capsys.readouterr().out.split("✅")[0]
-        notices = NodeAdvertiser.reach_notices(advertised=True, web=not no_web)
-        assert notices
-        for notice in notices:
-            assert notice in said
-            assert notice in NodeAdvertiser.status()
+    assert NodeAdvertiser.enable(no_web=no_web) is True
+    for text in (capsys.readouterr().out, NodeAdvertiser.status()):
+        said = " ".join(text.split())
+        assert {name for name, words in REACH_SENTENCES.items() if words in said} == expected
+
+
+SECONDARY_WEB = {
+    "enabled": "the local network, after signing in",
+    "enabled --no-web": "this machine only",
+    "disabled": "this machine only",
+    "never enabled": "this machine only",
+}
+
+
+@pytest.mark.parametrize("web", list(SECONDARY_WEB))
+@pytest.mark.parametrize(
+    ("pinned", "shown"),
+    [
+        ("7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001", "Lab Primary"),
+        ("7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001", "node-7c1e0c7a"),
+        ("not an id", "node-unknown"),
+    ],
+    ids=["name known", "id known", "neither"],
+)
+def test_a_secondary_always_says_where_the_web_page_is(
+    machine, monkeypatch, capsys, web, pinned, shown
+):
+    """`--no-web` and `node disable` do not hide the primary from `node status` (tracker #4040)."""
+    seen = {"name": "advert", "address": "192.0.2.7", "port": 8000, "node": pinned}
+    if shown == "Lab Primary":
+        seen["display-name"] = shown
+    monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, timeout=6: [seen]))
+    monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(lambda cls, *a, **k: True))
+    NodeSettings.set_pinned_primary(pinned)
+    elsewhere = (
+        f"This node is not the primary: Ragon's web UI is on the primary node, {shown}; "
+        "this node only sends browsers there."
+    )
+    if web != "never enabled":
+        assert NodeAdvertiser.enable(no_web=web == "enabled --no-web") is True
+        assert elsewhere in capsys.readouterr().out
+    if web == "disabled":
+        assert NodeAdvertiser.disable() is True
+    status = NodeAdvertiser.status()
+    (line,) = [row for row in status.splitlines() if row.startswith("Web UI")]
+    assert line == (
+        "Web UI (ragon web, port 3100): sends browsers to the primary "
+        f"({SECONDARY_WEB[web]}). {elsewhere}"
+    )
+    assert status.count(elsewhere) == 1
+    assert "port 443" not in status  # only the primary has that door
+
+
+def test_disable_on_a_secondary_names_the_primary_and_no_port_443(machine, monkeypatch, capsys):
+    """A node that follows a primary serves no web page on port 443 (tracker #4040)."""
+    _node_in("member", monkeypatch)
+    NodeServiceFile.service_path.write_text("x", encoding="utf-8")
+    assert NodeAdvertiser.disable() is True
+    out = " ".join(capsys.readouterr().out.split())
+    assert "SearXNG and the web UI's port 3100 are closed to the network." in out
+    assert REACH_SENTENCES["web at the primary"] in out
+    assert "443" not in out
 
 
 def test_disable_names_the_ports_it_closes(machine, monkeypatch, capsys):
@@ -4584,3 +4685,12 @@ def test_a_secondary_says_its_web_ui_is_the_primarys(machine):
     text = NodeAdvertiser.status()
     assert "Web UI (ragon web, port 3100): sends browsers to the primary" in text
     assert "node-7c1e0c7a" in text
+    # Not shared, then not advertised: the line still says where the page is (tracker #4040).
+    for switches in ({"advertise": True, "web": False}, {"advertise": False}):
+        NodeSettings.save(**switches)
+        (web_ui,) = [row for row in NodeAdvertiser.status().splitlines() if row[:6] == "Web UI"]
+        assert web_ui == (
+            "Web UI (ragon web, port 3100): sends browsers to the primary (this machine only). "
+            "This node is not the primary: Ragon's web UI is on the primary node, node-7c1e0c7a; "
+            "this node only sends browsers there."
+        )
