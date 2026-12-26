@@ -667,21 +667,33 @@ fn remove_windows_task() -> Result<bool, String> {
 /// Ends the server `server.json` names, on Windows, with what it started; false when none runs.
 #[cfg(windows)]
 fn end_windows_server(state: &Path) -> Result<bool, String> {
-    let Some(pid) = std::fs::read_to_string(server_file(state))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|value| value.get("pid")?.as_u64())
-    else {
+    end_server_with(state, windows_tool)
+}
+
+/// [`end_windows_server`] with the programs of System32 it asks, `tool`.
+#[cfg_attr(not(windows), allow(dead_code, reason = "Windows only; tested everywhere"))]
+fn end_server_with(state: &Path, tool: impl Fn(&str, &[&str]) -> Result<String, String>) -> Result<bool, String> {
+    let Some(pid) = server_pid(state) else {
         return Ok(false);
     };
     // A server that died left its file, and its pid may be another program's by now.
     let filter = format!("PID eq {pid}");
-    let listed = windows_tool("tasklist.exe", &["/NH", "/FO", "CSV", "/FI", &filter, "/FI", "IMAGENAME eq ragon.exe"])?;
+    let query = ["/NH", "/FO", "CSV", "/FI", filter.as_str(), "/FI", "IMAGENAME eq ragon.exe"];
+    let listed = tool("tasklist.exe", &query)?;
     let running = listed.contains(&format!("\"{pid}\""));
-    let ended = if running { windows_tool("taskkill.exe", &["/PID", &pid.to_string(), "/T", "/F"]) } else { Ok(String::new()) };
+    let ended = if running { tool("taskkill.exe", &["/PID", &pid.to_string(), "/T", "/F"]) } else { Ok(String::new()) };
+    // A process that could not be ended keeps its record, so a later stop finds it; one that went
+    // on its own in between is what was wanted.
+    if let Err(why) = ended
+        && tool("tasklist.exe", &query)?.contains(&format!("\"{pid}\""))
+    {
+        return Err(format!(
+            "The Ragon web server (process {pid}) still runs: {why}. Run `ragon web stop` again from a shell that may end it (an elevated one when the server runs elevated)."
+        ));
+    }
     // A killed server cannot remove its own file.
     remove_server_file_if_ours(state, u32::try_from(pid).unwrap_or(0));
-    ended.map(|_| running)
+    Ok(running)
 }
 
 /// What starts the server at the user's sign-in (the task on Windows, the agent on macOS) carries no
@@ -2072,6 +2084,34 @@ mod tests {
         // A sync client's Host for an IPv6 node is accepted once the server knows the address.
         let lan = vec!["fd00::5".to_string()];
         assert!(crate::auth::Addresses::new(3100, &lan).hosts.contains("[fd00::5]:3100"));
+    }
+
+    /// `taskkill.exe` refuses (an elevated server, a shell that is not) while the server runs: the
+    /// record stays, so a later stop still finds the process (#3737).
+    #[test]
+    fn a_stop_that_cannot_end_the_server_keeps_its_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = server_file(dir.path());
+        std::fs::write(&record, r#"{"pid": 4242, "port": 3100}"#).unwrap();
+        let still_there = |name: &str, _: &[&str]| match name {
+            "tasklist.exe" => Ok("\"ragon.exe\",\"4242\",\"Console\"".to_string()),
+            _ => Err("taskkill.exe /PID failed: ERROR: Access is denied.".to_string()),
+        };
+        let why = end_server_with(dir.path(), still_there).unwrap_err();
+        assert!(why.contains("4242") && why.contains("Access is denied"), "{why}");
+        assert!(record.is_file(), "the record of a running server was removed");
+
+        // It went on its own between the two: nothing is left to keep a record of.
+        let asked = std::cell::Cell::new(0);
+        let gone = |name: &str, _: &[&str]| match name {
+            "tasklist.exe" => {
+                asked.set(asked.get() + 1);
+                Ok(if asked.get() == 1 { "\"ragon.exe\",\"4242\"".to_string() } else { "INFO: No tasks are running.".to_string() })
+            }
+            _ => Err("ERROR: The process was not found.".to_string()),
+        };
+        assert_eq!(end_server_with(dir.path(), gone), Ok(true));
+        assert!(!record.exists());
     }
 
     #[test]
