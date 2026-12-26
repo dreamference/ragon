@@ -393,7 +393,7 @@ def test_a_failed_kill_tells_the_operator_to_kill_it_by_hand(monkeypatch, capsys
     wd._trip(psi_watchdog.TRIP_REASON_SPIKE, 75.0, 4.0)
     out = capsys.readouterr().out
     assert wd.tripped is True and wd.killed is False
-    assert "every path to kill 'test-container' failed" in out
+    assert "no path to kill 'test-container' reported success" in out
     assert "docker kill test-container" in out
 
 
