@@ -339,17 +339,11 @@ class NodeForgeRecord:
         from dreamference.forge.forge_mirrors import ForgeMirrors
 
         plan = ForgeMirrors.fetch_plan()
-        if self._paired(host) is None or (plan is None and not self._reaches_the_record()):
-            _say(
-                f"⚠️  {host}: its forge runs, but this machine cannot ask the forge of record, so its "
-                "repositories were not checked; `ragon-admin forge mirrors sync` on the record does."
-            )
-            return True
-        if plan is None:
+        if plan is None or self._paired(host) is None:
             self._left(
                 host,
-                "it runs, but the forge of record gave no mirror plan, so its repositories were "
-                "not checked; `ragon-admin forge status` on the record says why",
+                "its repositories could not be checked; check the pairings and "
+                "`ragon-admin forge status` on the record",
             )
             return True
         answer = self._hand_over(host, plan)
@@ -389,16 +383,6 @@ class NodeForgeRecord:
             record = state.get(STATE_RECORD)
             self.provisioner._done(host, f"its forge mirrors {(record == node and name) or record}")
         return True
-
-    @staticmethod
-    def _reaches_the_record() -> bool:
-        """Tell whether this machine is the forge of record, or paired with it."""
-        from dreamference.forge.forge_settings import ForgeSettings
-        from dreamference.node.node_pairing import NodePairing
-
-        state = ForgeSettings.state()
-        known = state.get("record_node")
-        return state.get("role") == RECORD or bool(known and NodePairing.find(known))
 
     def _paired(self, host: str) -> dict[str, Any] | None:
         return self.provisioner.results[host].get("paired_record")
