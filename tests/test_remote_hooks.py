@@ -9,6 +9,7 @@ import argparse
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -1009,14 +1010,150 @@ def test_the_switch_goes_on_up_to_the_listeners_limit_and_not_past_it(world, let
     assert json.loads(switch.read_bytes()) == {"enabled": False, "future": fits + "x"}
 
 
-def test_a_switch_with_no_room_for_the_off_field_is_still_switched_off(world):
+NUMBERS = (
+    (
+        Path(__file__).resolve().parents[1]
+        / "ragon-rs/remote-node/tests/fixtures/extension-numbers.txt"
+    )
+    .read_text()
+    .splitlines()
+)
+
+
+def _with_numbers(path, numbers):
+    fields = path.read_bytes().strip()[:-1]
+    extension = b'"future":{"values":[' + ",".join(numbers).encode() + b"]}"
+    path.write_bytes(fields + b"," + extension + b"}")
+
+
+def _assert_numbers(path, numbers):
+    written = path.read_bytes()
+    tokens = re.search(rb'"values"\s*:\s*\[([^\]]*)\]', written)
+    assert tokens, written
+    assert [part.strip().decode() for part in tokens[1].split(b",")] == numbers
+
+
+@pytest.fixture
+def numeric_record(setup_world):
+    path = RemoteSettings.path("remote.json")
+    numbers = [*NUMBERS, "-0", "1.2300e+02"]
+    _with_numbers(path, numbers)
+    return path, numbers
+
+
+def test_setup_does_not_replace_a_legacy_record_with_a_missing_record(setup_world):
+    # Earlier writers could put a nonstandard constant on disk when an exponent overflowed.
+    path = RemoteSettings.path("remote.json")
+    _with_numbers(path, ["Infinity", *NUMBERS])
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    _assert_numbers(path, ["Infinity", *NUMBERS])
+
+
+def test_setup_preserves_a_whole_number_beyond_the_interpreter_conversion_limit(setup_world):
+    path = RemoteSettings.path("remote.json")
+    number = "9" * 5000
+    _with_numbers(path, [number])
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    _assert_numbers(path, [number])
+
+
+def test_remote_writers_keep_number_text(numeric_record, setup_world):
+    for box_only in (True, False):
+        assert RemoteAccess.setup(BOX, yes=True, box_only=box_only) == 0
+        _assert_numbers(*numeric_record)
+
+
+def test_hooks_journal_writers_keep_number_text(numeric_record, setup_world):
+    setup_world.add(DISPLACED)
+    assert RemoteHooks.on() == 0
+    assert _record()["hooks_cleanup"]["removed"], (
+        "the certificate writer journaled a displaced record"
+    )
+    _assert_numbers(*numeric_record)
+    assert RemoteHooks.off() == 0
+    _assert_numbers(*numeric_record)
+
+
+def test_control_plane_writers_keep_number_text(numeric_record, monkeypatch):
+    monkeypatch.setattr(RemotePublicCertificate, "obtain", classmethod(lambda cls, *a, **kw: True))
+    monkeypatch.setattr(RemotePublicCertificate, "describe", classmethod(lambda cls, *a: None))
+    monkeypatch.setattr(RemotePublicCertificate, "due", classmethod(lambda cls, *a: False))
+    monkeypatch.setattr(RemotePublicCertificate, "serve", classmethod(lambda cls, *a: True))
+    RemoteSettings.write_private("certs/control-plane.crt", CERT_TEXT)
+    RemoteSettings.write_private("certs/control-plane.key", KEY_TEXT)
+    assert RemoteAccess.certificate_issue() == 0
+    _assert_numbers(*numeric_record)
+    assert RemoteAccess.certificate_off() == 0
+    _assert_numbers(*numeric_record)
+
+
+@pytest.mark.parametrize("verified", [False, True])
+def test_relay_writers_keep_number_text(numeric_record, monkeypatch, verified):
+    from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+    from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
+
+    cert, key = RemotePublicCertificate.files(RELAY)
+    cert.parent.mkdir(parents=True, exist_ok=True)
+    cert.write_text(CERT_TEXT)
+    key.write_text(KEY_TEXT)
+    monkeypatch.setattr(RemoteBox, "update_relay", classmethod(lambda cls, *a: True))
+    reply = "verified" if verified else "foreign"
+    monkeypatch.setattr(RemoteBox, "_handshake", classmethod(lambda cls, *a, **kw: reply))
+    assert RemoteRelayCertificate.push(_record(), RELAY) is verified
+    _assert_numbers(*numeric_record)
+    monkeypatch.setattr(
+        RemoteCertificateAuthority, "issue", classmethod(lambda cls, *a: (cert, key))
+    )
+    monkeypatch.setattr(
+        RemoteRelayCertificate, "_point_management", classmethod(lambda cls, *a: True)
+    )
+    assert RemoteRelayCertificate.off(_record())
+    _assert_numbers(*numeric_record)
+
+
+@pytest.mark.parametrize("number", [*NUMBERS, "-0", "1.2300e+02", "1" + "0" * 400])
+def test_listener_writers_keep_number_text(world, number, caplog):
     assert RemoteHooks.on() == 0
     switch = RemoteSettings.path("hooks.json")
-    switch.write_bytes(_raw({"future": "x" * (4096 - len(_raw({"future": ""})))}))
-    assert switch.stat().st_size == 4096
+    _with_numbers(switch, [number])
+    before = switch.read_bytes()
+    if number in {"1e400", "1" + "0" * 400}:
+        assert not RemoteHooks.write_node_files(HOOKS)
+        assert switch.read_bytes() == before and "hooks.json" in caplog.text
+    else:
+        assert RemoteHooks.write_node_files(HOOKS)
+        assert not RemoteHooks.stays_closed({})
+        _assert_numbers(switch, [number])
+    RemoteHooks.rollback_reopen(_record(), HOOKS)
+    _assert_numbers(switch, [number])
+    assert b'"enabled":false' in switch.read_bytes()
+    assert RemoteHooks.stays_closed({})
     assert RemoteHooks.off() == 0
-    assert json.loads(switch.read_bytes()) == {"enabled": False}
-    assert not RemoteSettings.path("hooks_secret").exists()
+    _assert_numbers(switch, [number])
+    assert RemoteHooks.stays_closed({})
+    assert b'"enabled":false' in switch.read_bytes()
+    for filename in ("hooks_cert.pem", "hooks_key.pem", "hooks_secret"):
+        assert not RemoteSettings.path(filename).exists()
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+@pytest.mark.parametrize("owned", [b"", b'"enabled":true,'])
+def test_a_switch_with_no_room_for_the_off_field_is_still_switched_off(world, rollback, owned):
+    assert RemoteHooks.on() == 0
+    switch = RemoteSettings.path("hooks.json")
+    extension = b'"future":"' + b"x" * (4096 - len(owned) - len(b'{"future":""}')) + b'"'
+    switch.write_bytes(b"{" + owned + extension + b"}")
+    assert switch.stat().st_size == 4096
+    if rollback:
+        RemoteHooks.rollback_reopen(_record(), HOOKS)
+    else:
+        assert RemoteHooks.off() == 0
+        for filename in ("hooks_cert.pem", "hooks_key.pem", "hooks_secret"):
+            assert not RemoteSettings.path(filename).exists()
+    written = switch.read_bytes()
+    assert written == b"{" + extension + b"}"
+    assert len(written) <= 4096
+    assert RemoteHooks.stays_closed({}), "even without the cleanup journal"
 
 
 def test_the_switch_takes_the_deepest_nesting_the_listener_reads(world):
@@ -1041,8 +1178,6 @@ def test_setup_reads_a_literal_utf_8_record_whatever_the_locale(world):
 UNREADABLE = [
     b'{"future": NaN}',
     b'{"future": -Infinity}',
-    b'{"future": 1e400}',
-    b'{"future": 1' + b"0" * 400 + b"}",
     b'{"future": "\\ud800"}',
     b'{"future": ' + b"[" * 127 + b"]" * 127 + b"}",
     b'\xef\xbb\xbf{"enabled": true}',
