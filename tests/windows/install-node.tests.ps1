@@ -284,24 +284,60 @@ function Test-NodeProcesses {
             Check "the task that the page's start writes goes" (Events) "removetask Ragon web (PC u)"
         }
 
-        # Another volume mounted in a folder: its drive, a place of its own without one, or unknown.
-        $Mounted = Join-Path $Temp "mounted"
-        [IO.File]::WriteAllText($Mounted, "")
-        $Volume = "{0b0f6c1e-0000-0000-0000-100000000000}"
-        foreach ($Case in @(@("a drive", { [pscustomobject]@{ DeviceID = "\\?\Volume$Volume\"; DriveLetter = $Temp } }, "$($Temp.Replace('\', '/'))/ragon.exe"), @("no drive", { }, "$($Mounted.Replace('\', '/'))/ragon.exe"), @("no answer", { throw "no list" }, "error"))) {
-            $Answer = $Case[1]
-            $Place = & {
-                function Get-CimInstance { param($ClassName, $ErrorAction) & $Answer }
+        # Both mount folders expose the same files. Only the volume metadata is supplied by the fixture.
+        $Mounts = @((Join-Path $Temp "mount-a"), (Join-Path $Temp "mount-b"))
+        $Device = '\\?\Volume{0b0f6c1e-0000-0000-0000-1000000000ab}\'
+        $MountPaths = $Paths.Clone()
+        $MountPaths.Root = $Mounts[0]
+        $Image = Join-Path $Mounts[1] "current/bin/ragon.exe"
+        try {
+            foreach ($Mount in $Mounts) { New-Item -ItemType $Kind -Path $Mount -Value $Paths.Root | Out-Null }
+            & {
                 function Get-Item {
                     param([switch]$Force, [string]$LiteralPath, $ErrorAction)
-                    if ($LiteralPath -eq $Mounted) { return [pscustomobject]@{ Attributes = [IO.FileAttributes]::ReparsePoint; Target = "Volume$Volume\" } }
-                    if ($LiteralPath -eq (Join-Path $Mounted "ragon.exe")) { return [pscustomobject]@{ Attributes = [IO.FileAttributes]::Normal; Target = $null } }
+                    if ($LiteralPath -in $Mounts) {
+                        return [pscustomobject]@{ Attributes = [IO.FileAttributes]::ReparsePoint; Target = $Target }
+                    }
                     Microsoft.PowerShell.Management\Get-Item @PSBoundParameters
                 }
-                try { Get-NodeRealPath (Join-Path $Mounted "ragon.exe") } catch { "error" }
+                function Get-CimInstance { param($ClassName, $ErrorAction) & $VolumeList }
+                function Remove-NodeRollback { $W.Events.Add("rollback"); throw "unexpected rollback" }
+                $Target = $Device.Substring(4)
+                $VolumeList = { [pscustomobject]@{ DeviceID = $Device.ToUpperInvariant(); DriveLetter = $Paths.Root } }
+                Check "both mount folders resolve to the installed image" (Get-NodeRealPath $Image) (Get-NodeRealPath $Exe)
+                Reset @((New-Row 30 1 $Image 130 $Him "other")) $Record
+                Throws "uninstall sees the other account through the second mount" { Uninstall-RagonNode $MountPaths @{} $Hooks "" $true } 'process 30 .*run by other.*Nothing was removed'
+                foreach ($Case in @(
+                    @("no drive letter", { [pscustomobject]@{ DeviceID = $Device; DriveLetter = $null } }, $Device),
+                    @("no volume row", { }, $Device),
+                    @("an unreadable volume list", { throw "no list" }, $Device),
+                    @("no reparse target", { }, $null)
+                )) {
+                    $VolumeList = $Case[1]; $Target = $Case[2]
+                    foreach ($EntryPaths in $Paths, $MountPaths) {
+                        Reset @((New-Row 30 1 $Image 130 $Him "other")) $Record
+                        Throws "uninstall refuses $($Case[0]) under $($EntryPaths.Root)" { Uninstall-RagonNode $EntryPaths @{} $Hooks "" $true } 'the real place of .*cannot be read.*Nothing was removed'
+                        Check "no change before refusal" "$(Events)|$([bool]$W.Task)|$([IO.File]::ReadAllText($File))|$([IO.File]::Exists($Exe))" "|True|$Record|True"
+                    }
+                }
             }
-            # The drive letter stands for a folder here, whose path ends without a separator.
-            Check "a mounted volume with $($Case[0])" "$Place".Replace("\", "/").Replace("//", "/") $Case[2]
+        } finally {
+            foreach ($Mount in $Mounts) { if ([IO.Directory]::Exists($Mount)) { [IO.Directory]::Delete($Mount) } }
+        }
+
+        if ([Environment]::OSVersion.Platform -eq "Win32NT") {
+            # Ask Windows for the second name of the test volume. No mount, service or process is changed.
+            $Drive = [IO.Path]::GetPathRoot($Exe)
+            $Volume = Get-CimInstance Win32_Volume -Filter "DriveLetter = '$($Drive.TrimEnd('\'))'" -ErrorAction Stop
+            $VolumeImage = $Volume.DeviceID + $Exe.Substring($Drive.Length)
+            Check "Windows drive and volume names resolve to the same image" (Get-NodeRealPath $VolumeImage) (Get-NodeRealPath $Exe)
+            & {
+                function Get-CimInstance { throw "volume identity unavailable" }
+                function Remove-NodeRollback { $W.Events.Add("rollback"); throw "unexpected rollback" }
+                Reset @((New-Row 30 1 $VolumeImage 130 $Him "other")) $Record
+                Throws "uninstall refuses the unreadable Windows volume" { Uninstall-RagonNode $Paths @{} $Hooks "" $true } 'the real place of .*cannot be read.*Nothing was removed'
+                Check "the native refusal precedes all changes" "$(Events)|$([bool]$W.Task)|$([IO.File]::ReadAllText($File))|$([IO.File]::Exists($Exe))" "|True|$Record|True"
+            }
         }
 
         # The installer's own list of processes, over a machine that is made up: a row without a creation date
