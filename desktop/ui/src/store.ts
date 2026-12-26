@@ -610,8 +610,8 @@ function laidOver(state: WorkState, answered: Thread): WorkState {
   return { ...state, threads: { ...state.threads, [thread.id]: view } };
 }
 
-/** What may be told to the window's state at any time: all but "opened", which puts a chat in front and has to ask first whether it still may. */
-export type Update = Exclude<Action, { type: "opened" }>;
+/** What may be told to the window's state at any time: all but "opened" and "select", which change the chat in front and have to ask first whether they still may. */
+export type Update = Exclude<Action, { type: "opened" | "select" }>;
 
 export function reduce(state: WorkState, action: Action): WorkState {
   switch (action.type) {

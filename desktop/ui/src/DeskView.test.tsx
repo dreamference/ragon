@@ -62,7 +62,7 @@ function WithDetails(props: Omit<ComponentProps<typeof DeskWorkspaceContent>, "d
 /** The "New task in a folder" dialog as the app shows it (App.tsx): on screen until it says it was closed. */
 function NewTaskDialog(props: { client: RpcClient; onPick: (folder: string) => void; onClose: () => void }) {
   const [open, setOpen] = useState(true);
-  return open ? <TaskFolderDialog client={props.client} notice={() => {}} onPick={props.onPick} onClose={() => { props.onClose(); setOpen(false); }} /> : null;
+  return open ? <TaskFolderDialog client={props.client} notice={() => {}} onAsk={() => ({ resolve: () => true, fail: () => true })} onPick={props.onPick} onClose={() => { props.onClose(); setOpen(false); }} /> : null;
 }
 
 let host: HTMLDivElement;

@@ -30,8 +30,34 @@ export interface Claim {
   fail(why: string): boolean;
 }
 
-/** Whether nothing else was put in front since it was taken. */
-export type Front = () => boolean;
+/** What a window's choices are counted by: the number given out last, and the one of the newest choice that counts. */
+interface Order {
+  given: number;
+  newest: number;
+}
+
+/**
+ * The right to change what is in front: the chat, the view, the place of the next chat, its mode. Whatever changes one of them
+ * asks for it as an argument, and only `Destination` gives one out, in the moment the user asks: before anything is waited for.
+ * Whoever waits hands on the one it has (selection.test.ts refuses one that is taken after an answer). It lapses with every
+ * newer choice, while the changes made with it, however many, leave it standing (#3795, #3874).
+ */
+class Selection {
+  constructor(private readonly order: Order, private readonly number: number) {}
+
+  /** Whether nothing newer was chosen since. */
+  holds(): boolean {
+    return this.order.newest <= this.number;
+  }
+
+  /** Makes this the choice that counts. False when a newer one does: then nothing may be changed. */
+  take(): boolean {
+    if (!this.holds()) return false;
+    this.order.newest = this.number;
+    return true;
+  }
+}
+export type Front = Selection;
 
 const NOWHERE: Place = { folder: "", project: null, checkout: false };
 const CHOOSE = "Choose a folder or a project for this chat first.";
@@ -45,30 +71,33 @@ export const AT_START: NextChat = {
 export class Destination {
   current: NextChat = AT_START;
   private turns = 0;
-  /** Counts every choice of what is in front: a chat opened or left, the other view, a place, its mode. It only goes up. */
-  private moves = 0;
+  /** Every choice of what is in front: a chat opened or left, the other view, a place, its mode. */
+  private readonly order: Order = { given: 0, newest: 0 };
 
   /** `show` puts each new state on screen. */
   constructor(private readonly show: (next: NextChat) => void) {}
 
-  /** Something was put in front by the user. */
-  moved(): void {
-    this.moves++;
+  /**
+   * The user chooses something, now or with an answer still to come: a click, a start, a fork, a link. What was asked for
+   * before gives way to it, and it gives way to every later choice.
+   */
+  asks(): Front {
+    const front = this.watch();
+    front.take();
+    return front;
   }
 
   /**
-   * Something is asked for that puts a chat in front once it is answered: a start, a fork, a resume. What was asked for
-   * before gives way to it, and it gives way to every later choice: its answer selects the chat only while this holds.
+   * The same for something that may come to nothing (a folder picker, which can be closed again) or that works on what is in
+   * front already (an undo): it counts from now on, but takes nothing's turn before it changes something.
    */
-  asks(): Front {
-    this.moved();
-    return this.watch();
+  watch(): Front {
+    return new Selection(this.order, ++this.order.given);
   }
 
-  /** The same for work on what is in front already, which takes nothing's turn. */
-  watch(): Front {
-    const at = this.moves;
-    return () => at === this.moves;
+  /** For a window of one chat only (a pop-out): that chat, which nothing chosen meanwhile replaces. */
+  onlyChat(): Front {
+    return new Selection({ given: 0, newest: 0 }, 0);
   }
 
   private put(next: NextChat): void {
@@ -77,8 +106,16 @@ export class Destination {
   }
 
   /** A place that is known at once. */
-  choose(place: Partial<Place>): void {
-    this.moved();
+  choose(front: Front, place: Partial<Place>): void {
+    if (front.take()) this.place(place);
+  }
+
+  /** A place that was asked for as choice `turn`, for the next new chat: what is in front by now stays there. */
+  chooseBehind(turn: number, place: Partial<Place>): void {
+    if (this.current.turn === turn) this.place(place);
+  }
+
+  private place(place: Partial<Place>): void {
     this.put({ ...NOWHERE, ...place, turn: ++this.turns, held: null, picked: false, before: null });
   }
 
@@ -88,14 +125,26 @@ export class Destination {
   }
 
   /** A place that is asked for now and known later: until then nothing is sent, and `shown` is what the page says. */
-  begin(why: string, shown: Partial<Place> = {}, link = false): Claim {
+  begin(front: Front, why: string, shown: Partial<Place> = {}, link = false): Claim {
     const turn = ++this.turns;
-    this.moved();
+    if (!front.take()) return { resolve: () => false, fail: () => false };
     this.put({ ...NOWHERE, ...shown, turn, held: why, picked: false, before: link ? this.current.before ?? this.current : null });
     return {
       // A mode picked while the place was looked up or made was picked for it.
       resolve: (place) => this.settle(turn, (asked) => ({ ...asked, ...NOWHERE, ...place, held: null, before: null })),
       fail: (reason) => this.settle(turn, (asked) => ({ ...asked, held: `${reason} ${CHOOSE}` })),
+    };
+  }
+
+  /** A place that may be chosen or not, and is known only when it is (a folder picker): until then the one before it stays, and is sent to. */
+  offer(front: Front): Claim {
+    return {
+      resolve: (place) => {
+        if (!front.take()) return false;
+        this.place(place);
+        return true;
+      },
+      fail: () => false,
     };
   }
 
@@ -117,14 +166,13 @@ export class Destination {
   }
 
   /** A link that names no folder: the folder an earlier link named is not for its prompt, so the place before that one counts again. */
-  withoutLink(): void {
-    this.moved();
-    if (this.current.held !== null && this.current.before) this.put(this.current.before);
+  withoutLink(front: Front): void {
+    if (front.take() && this.current.held !== null && this.current.before) this.put(this.current.before);
   }
 
   /** The named project is left or was removed; its folder stays. */
-  leaveProject(): void {
-    this.choose({ folder: this.known().folder });
+  leaveProject(front: Front): void {
+    this.choose(front, { folder: this.known().folder });
   }
 
   /** The folder and project as far as they are known: none while the place is held. */
@@ -133,9 +181,8 @@ export class Destination {
   }
 
   /** Local, Worktree or Cloud picked for this place. */
-  pick(): void {
-    this.moved();
-    this.put({ ...this.current, picked: true });
+  pick(front: Front): void {
+    if (front.take()) this.put({ ...this.current, picked: true });
   }
 }
 
