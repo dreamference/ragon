@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 
 pub use crate::lookup::check_relative;
 
+/// How long a run's pipes may stay open once its command has ended. Only a program the command left
+/// behind can hold one longer, and that one is not waited for.
+const PIPES_CLOSE: Duration = Duration::from_secs(1);
 /// Bytes of a run's output kept (the tail).
 pub const TAIL_BYTES: usize = 128 * 1024;
 /// The systemd slice for background work on the model host.
@@ -196,6 +199,64 @@ mod job {
     }
 }
 
+/// A command and every program it started.
+#[cfg(unix)]
+mod tree {
+    use std::collections::BTreeSet;
+    use std::process::{Command, Stdio};
+
+    /// Ends `leader`'s process group and every descendant of `leader`, also one that made a group or
+    /// a session of its own. `leader` leads its group and has not been waited for.
+    pub fn end(leader: u32) {
+        let group = format!("-{leader}");
+        // Stopped first: none starts another, or loses its parent, while they are listed.
+        signal("-STOP", std::slice::from_ref(&group));
+        let mut found = BTreeSet::new();
+        for _ in 0..5 {
+            let new: Vec<u32> = descendants(leader, &table()).into_iter().filter(|pid| !found.contains(pid)).collect();
+            if new.is_empty() {
+                break;
+            }
+            signal("-STOP", &new.iter().map(u32::to_string).collect::<Vec<_>>());
+            found.extend(new);
+        }
+        let mut targets = vec![group];
+        targets.extend(found.iter().map(u32::to_string));
+        signal("-KILL", &targets);
+    }
+
+    fn signal(signal: &str, targets: &[String]) {
+        let _ = Command::new("kill").args([signal, "--"]).args(targets).stderr(Stdio::null()).status();
+    }
+
+    /// (pid, parent) of every process; empty where `ps` cannot be run.
+    fn table() -> Vec<(u32, u32)> {
+        let Ok(listed) = Command::new("ps").args(["-A", "-o", "pid=,ppid="]).output() else {
+            return Vec::new();
+        };
+        String::from_utf8_lossy(&listed.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+            })
+            .collect()
+    }
+
+    fn descendants(root: u32, table: &[(u32, u32)]) -> BTreeSet<u32> {
+        let mut found = BTreeSet::new();
+        let mut parents = vec![root];
+        while let Some(parent) = parents.pop() {
+            for &(pid, _) in table.iter().filter(|(_, ppid)| *ppid == parent) {
+                if found.insert(pid) {
+                    parents.push(pid);
+                }
+            }
+        }
+        found
+    }
+}
+
 impl Runner for SystemRunner {
     fn run(&self, spec: &RunSpec) -> Result<RunOutput, String> {
         let argv = if spec.batch { batch_wrap(spec.argv.clone()) } else { spec.argv.clone() };
@@ -234,12 +295,9 @@ impl Runner for SystemRunner {
             match child.try_wait() {
                 Ok(Some(status)) => break (status.code(), false),
                 Ok(None) if Instant::now() >= deadline => {
+                    // Before the wait, which frees the number that names the group.
                     #[cfg(unix)]
-                    {
-                        let _ = Command::new("kill")
-                            .args(["-KILL", "--", &format!("-{}", child.id())])
-                            .status();
-                    }
+                    tree::end(child.id());
                     #[cfg(windows)]
                     if let Some(job) = &job {
                         job.end();
@@ -252,8 +310,9 @@ impl Runner for SystemRunner {
                 Err(e) => return Err(format!("{program}: {e}")),
             }
         };
-        for reader in readers {
-            let _ = reader.join();
+        let closing = Instant::now() + PIPES_CLOSE;
+        while readers.iter().any(|reader| !reader.is_finished()) && Instant::now() < closing {
+            std::thread::sleep(Duration::from_millis(10));
         }
         let bytes = tail.lock().map(|b| b.clone()).unwrap_or_default();
         Ok(RunOutput {
@@ -654,5 +713,56 @@ mod tests {
         assert!(linked_worktree(base.join("plain").to_str().unwrap()).is_err());
         assert!(linked_worktree(base.join("linked").to_str().unwrap()).is_ok());
         assert!(repo_root(base.join("main").to_str().unwrap()).is_ok());
+    }
+
+    /// A shell line whose program leaves the command's process group, writes its number to
+    /// `left.pid` and sleeps, holding the command's pipes.
+    #[cfg(unix)]
+    const LEAVES_THE_GROUP: &str =
+        r#"perl -e 'setpgrp(0, 0); open F, ">", "left.tmp"; print F $$; close F; rename "left.tmp", "left.pid"; sleep 30' &"#;
+
+    #[cfg(unix)]
+    fn run_leaving(name: &str, rest: &str) -> (RunOutput, String) {
+        let dir = std::env::temp_dir().join(format!("ragon-exec-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = format!("{LEAVES_THE_GROUP} while [ ! -f left.pid ]; do sleep 0.05; done; {rest}");
+        let ran = SystemRunner.run(&RunSpec::new(&["sh", "-c", &line], &dir, 2)).unwrap();
+        let pid = std::fs::read_to_string(dir.join("left.pid")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        (ran, pid)
+    }
+
+    #[cfg(unix)]
+    fn alive(pid: &str) -> bool {
+        let state = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+        let state = String::from_utf8_lossy(&state.stdout).trim().to_string();
+        !state.is_empty() && !state.starts_with('Z')
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_timeout_ends_a_child_that_left_the_process_group() {
+        let started = Instant::now();
+        let (ran, pid) = run_leaving("left-timeout", "sleep 30");
+        assert!(ran.timed_out);
+        assert!(started.elapsed() < Duration::from_secs(15), "waited {:?}", started.elapsed());
+        let gone_by = Instant::now() + Duration::from_secs(5);
+        while alive(&pid) && Instant::now() < gone_by {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(&pid), "the child that left the group still runs");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_left_behind_does_not_hold_up_a_command_that_ended() {
+        let started = Instant::now();
+        let (ran, pid) = run_leaving("left-ended", "echo done");
+        let waited = started.elapsed();
+        let _ = Command::new("kill").args(["-KILL", &pid]).status();
+        assert_eq!((ran.exit, ran.timed_out), (Some(0), false));
+        assert!(ran.output.contains("done"), "{}", ran.output);
+        assert!(waited < Duration::from_secs(15), "waited {waited:?}");
     }
 }
