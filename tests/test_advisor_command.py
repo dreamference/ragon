@@ -2403,6 +2403,22 @@ def test_a_first_windows_setup_waits_for_a_server_start_that_made_no_box_folder(
     assert refused == [link_authorization.BUSY, link_authorization.BUSY, ""]
 
 
+@pytest.mark.parametrize("owner", ["link", "other"])
+def test_windows_setup_checks_who_owns_the_box_folder_before_it_changes_its_access(
+    env, windows_scm, windows_setup, monkeypatch, owner
+):
+    """Bug #3647: a linked or foreign RagonAdvisor folder is refused with its access list as it was."""
+    monkeypatch.setattr(WindowsServiceManager, "here", staticmethod(lambda: True))
+    monkeypatch.setattr(WindowsServiceManager, "machine_folder", MACHINE_FOLDER)
+    box = WindowsServiceManager.machine_path()
+    box.mkdir(exist_ok=True)
+    windows_scm.access[str(box)] = [PLAIN_READ, *INHERITED]
+    windows_scm.owner = owner
+    before = {path: list(entries) for path, entries in windows_scm.access.items()}
+    assert run(env, *windows_setup) == 1
+    assert windows_scm.access == before
+
+
 @LONE
 def test_windows_lone_entry_outlives_a_setup_with_another_model_folder(
     env, windows_scm, windows_setup, lone

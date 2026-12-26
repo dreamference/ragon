@@ -84,10 +84,11 @@ class WindowsServiceManager:
         """The box's Advisor folder, which only administrators and the system can open.
 
         Raises:
-            OSError: The caller is no administrator.
+            OSError: The caller is no administrator, or the folder is a link or another account's.
         """
         folder = cls.machine_path()
         folder.mkdir(exist_ok=True)
+        cls()._own(folder)  # before the access list: a link or another account's folder is refused
         WindowsAccessList.close(folder)
         return folder
 
