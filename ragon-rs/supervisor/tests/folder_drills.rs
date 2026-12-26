@@ -687,8 +687,10 @@ fn a_refused_install_leaves_no_service_and_a_closed_folder_of_ones_own_works() {
     node.jobs = Some(node.root().join("jobs"));
     node.ok(&["install"]);
     node.ok(&["uninstall"]);
-    // In the web home, which is looked at first, and in a sidecar's folder, which is looked at last.
+    // Beside the folders, in the web home, and in a sidecar's folder, which is looked at last.
+    let settings = node.root().join("sidecars.json");
     for place in [
+        settings.clone(),
         node.root().join(r"web\config.toml"),
         node.root().join(r"standin\state"),
     ] {
@@ -698,6 +700,11 @@ fn a_refused_install_leaves_no_service_and_a_closed_folder_of_ones_own_works() {
         assert_eq!(Listed::of(&place).owner, user.sid);
         std::fs::remove_file(&place).unwrap();
     }
+    // Settings of the node's own that users may write: they could have been changed already.
+    std::fs::write(&settings, "").unwrap();
+    icacls(&settings, &["/grant", &format!("*{USERS}:M")]);
+    node.refused(&[USERS, &settings.display().to_string()]);
+    std::fs::remove_file(&settings).unwrap();
     let link = node.root().join("web");
     std::fs::remove_dir_all(&link).unwrap();
     let made = Command::new("cmd")
