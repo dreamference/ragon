@@ -32,6 +32,7 @@ pub const PLACE_RETRY_MS: i64 = 15_000;
 pub const ON_TIME_GRACE_MS: i64 = 2 * 60_000;
 /// The longest the loop sleeps (edits are noticed by the next tick when nothing wakes it).
 pub const MAX_SLEEP_MS: i64 = 10_000;
+const PRUNE_EVERY_MS: i64 = 86_400_000;
 /// Skips in a row that raise one inbox item (§4.5).
 pub const SKIP_STREAK: usize = 3;
 
@@ -327,6 +328,8 @@ pub struct Scheduler {
     settings: Settings,
     booted: bool,
     last_tick_ms: Option<i64>,
+    /// When old run records and trash were last pruned.
+    pruned_ms: Option<i64>,
     /// Per automation, the time from which due times are looked for next.
     armed: HashMap<String, i64>,
     queue: Vec<Pending>,
@@ -338,7 +341,7 @@ pub struct Scheduler {
 
 impl Scheduler {
     pub fn new(store: AutomationStore, settings: Settings) -> Self {
-        Self { store, settings, booted: false, last_tick_ms: None, armed: HashMap::new(), queue: Vec::new(), seen: HashSet::new(), deferred: BTreeMap::new() }
+        Self { store, settings, booted: false, last_tick_ms: None, pruned_ms: None, armed: HashMap::new(), queue: Vec::new(), seen: HashSet::new(), deferred: BTreeMap::new() }
     }
 
     pub fn store(&self) -> &AutomationStore {
@@ -473,6 +476,7 @@ impl Scheduler {
             self.clock_set_back(prev_tick, now_ms, &mut report)?;
             prev_tick = now_ms;
         }
+        self.prune(now_ms, &mut report);
         if machine.automations_disabled() {
             // The requirement is a hard off (§1 row 2): fire nothing and write no record (a
             // skipped one would feed the three-skips inbox item). Manual requests are dropped,
@@ -603,6 +607,16 @@ impl Scheduler {
         self.store.save_scheduler_state(&SchedulerState { last_tick_ms: Some(tick), next_due_ms: next_due.clone() })?;
         report.next_wake_ms = self.next_wake(&next_due, now_ms);
         Ok(report)
+    }
+
+    /// Once a day: run records past their 90 days (pinned ones stay) and trash past its 30.
+    fn prune(&mut self, now_ms: i64, report: &mut TickReport) {
+        if self.pruned_ms.is_some_and(|at| (now_ms - at).abs() < PRUNE_EVERY_MS) {
+            return;
+        }
+        self.pruned_ms = Some(now_ms);
+        let failed = [self.store.prune_runs(now_ms).err(), self.store.prune_trash(now_ms).err()];
+        report.errors.extend(failed.into_iter().flatten().map(|err| format!("clean-up of old records: {err}")));
     }
 
     fn next_wake(&self, next_due: &BTreeMap<String, Option<i64>>, now_ms: i64) -> i64 {
