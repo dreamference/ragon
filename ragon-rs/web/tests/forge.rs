@@ -485,7 +485,8 @@ async fn a_supervised_node_reaches_its_forge_only_while_the_supervisor_says_runn
     let node_dir = scratch.dir.join("node-dir");
     std::fs::create_dir_all(node_dir.join("node")).unwrap();
     let state = node_dir.join("node").join("sidecars-state.json");
-    server.set_supervised(node_dir.clone());
+    let state_dir = node_dir.join("node");
+    server.set_supervised(ragon_web_server::node_sidecars::Supervisor { node_dir: node_dir.clone(), state_dir });
     let (_, cookie) = owner(&server);
 
     for record in [

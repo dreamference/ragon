@@ -3,7 +3,8 @@
 //!
 //! On a Linux node `ragon web` reaches its sidecars on fixed loopback ports (sidecars.rs, forge.rs).
 //! On a node whose supervisor holds them, the supervisor passes `RAGON_NODE_DIR` to every sidecar
-//! and writes `<node dir>\node\sidecars-state.json` (I2: id, state, port, ports, ...). This server
+//! and writes `sidecars-state.json` (I2: id, state, port, ports, ...) into its state folder, which
+//! `RAGON_NODE_STATE_DIR` names (primary_only.rs). This server
 //! reads that file at each request, never a copy taken at startup, so a port changed in the settings
 //! is followed, and it serves the same routes as on Linux: `/api/transcribe` to `voice`, `/forge/` to
 //! `forge`, image files from `image-search`'s store. A sidecar is ready when the supervisor says
@@ -19,12 +20,21 @@ use serde_json::Value;
 
 /// The variable the supervisor sets for its sidecars: the node's state root (`%ProgramData%\Ragon`).
 pub const NODE_DIR_VAR: &str = "RAGON_NODE_DIR";
-/// The supervisor's state file, under the node dir (I2: its state folder `node`).
-pub const STATE_FILE: &str = "node/sidecars-state.json";
+/// The supervisor's state file, in its state folder.
+pub use ragon_supervisor::sidecar_run::STATE as STATE_FILE;
 /// How long an on-demand sidecar may take to run after its start request.
 pub const START_WAIT: Duration = Duration::from_secs(90);
 /// How often the state file is read while a start is awaited.
 const POLL: Duration = Duration::from_millis(250);
+
+/// The folders of the supervisor that started this server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Supervisor {
+    /// `RAGON_NODE_DIR`, with a data folder for each sidecar.
+    pub node_dir: PathBuf,
+    /// Its state folder, with [`STATE_FILE`]; one service of several in `node_dir` has its own.
+    pub state_dir: PathBuf,
+}
 
 /// One sidecar as the supervisor reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,10 +61,10 @@ pub fn node_dir_from(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
     value.filter(|dir| !dir.is_empty()).map(PathBuf::from)
 }
 
-/// The sidecars in the state file: a list of entries, `{"sidecars": [...]}`, or an object keyed by
+/// The sidecars in the state file of `state_dir`: a list of entries, `{"sidecars": [...]}`, or an object keyed by
 /// id. An unreadable file is no sidecars; an entry without an id or a port is skipped.
-pub fn read(node_dir: &Path) -> Vec<Sidecar> {
-    let Some(value) = std::fs::read_to_string(node_dir.join(STATE_FILE)).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
+pub fn read(state_dir: &Path) -> Vec<Sidecar> {
+    let Some(value) = std::fs::read_to_string(state_dir.join(STATE_FILE)).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
         return Vec::new();
     };
     let entry = |id: Option<&str>, item: &Value| -> Option<Sidecar> {
@@ -76,8 +86,8 @@ pub fn read(node_dir: &Path) -> Vec<Sidecar> {
 }
 
 /// Sidecar `id` as the supervisor reports it now.
-pub fn find(node_dir: &Path, id: &str) -> Option<Sidecar> {
-    read(node_dir).into_iter().find(|sidecar| sidecar.id == id)
+pub fn find(state_dir: &Path, id: &str) -> Option<Sidecar> {
+    read(state_dir).into_iter().find(|sidecar| sidecar.id == id)
 }
 
 /// The image service's store on a supervised node: I2's data folder `<node dir>\image-search\`,
@@ -89,8 +99,8 @@ pub fn images_dir(node_dir: &Path) -> PathBuf {
 /// The forge's base URL on a supervised node, from the state file now. Empty unless the
 /// supervisor reports the forge running: with no record, stopped, failed or a port conflict (its
 /// port may then be another program's) forge.rs refuses, and no sign-in or request goes anywhere.
-pub fn forge_url(node_dir: &Path) -> String {
-    find(node_dir, "forge").filter(Sidecar::running).map(|sidecar| format!("http://{}", sidecar.addr())).unwrap_or_default()
+pub fn forge_url(state_dir: &Path) -> String {
+    find(state_dir, "forge").filter(Sidecar::running).map(|sidecar| format!("http://{}", sidecar.addr())).unwrap_or_default()
 }
 
 /// The owner's forge password on a supervised node: the native forge's own private credential,
@@ -109,8 +119,8 @@ pub fn start_command(ragon: &Path, id: &str) -> (PathBuf, Vec<String>) {
 /// is; otherwise after asking for it and reading the state file until it says running, at most
 /// `wait`, and at the port the state names then. None when the request is refused or it does not
 /// run in time: the caller sends nothing.
-pub async fn running_addr(ragon: &Path, node_dir: &Path, id: &str, wait: Duration) -> Option<String> {
-    if let Some(sidecar) = find(node_dir, id).filter(Sidecar::running) {
+pub async fn running_addr(ragon: &Path, state_dir: &Path, id: &str, wait: Duration) -> Option<String> {
+    if let Some(sidecar) = find(state_dir, id).filter(Sidecar::running) {
         return Some(sidecar.addr());
     }
     let (program, args) = start_command(ragon, id);
@@ -127,7 +137,7 @@ pub async fn running_addr(ragon: &Path, node_dir: &Path, id: &str, wait: Duratio
     }
     let deadline = tokio::time::Instant::now() + wait;
     loop {
-        if let Some(sidecar) = find(node_dir, id).filter(Sidecar::running) {
+        if let Some(sidecar) = find(state_dir, id).filter(Sidecar::running) {
             return Some(sidecar.addr());
         }
         if tokio::time::Instant::now() >= deadline {
@@ -144,7 +154,7 @@ mod tests {
     fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("ragon-node-sidecars-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("node")).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
         dir
     }
 

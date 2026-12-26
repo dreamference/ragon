@@ -82,8 +82,7 @@ fn role_beside(node: Option<String>, home: &Path) -> Role {
 /// The primary's id when this machine is a node without Python that serves its primary alone, as
 /// [`primary_only::primary`] says it; empty when it is not known which. Asked at each request.
 fn node_primary(home: &Path, installed: fn() -> Installed) -> Option<String> {
-    static SUPERVISED: OnceLock<Option<PathBuf>> = OnceLock::new();
-    let primary = match SUPERVISED.get_or_init(service_folder) {
+    let primary = match supervised() {
         Some(folder) => primary_only::primary(folder),
         None => told(installed(), home, &usual_places(), cfg!(any(windows, target_os = "macos"))),
     }?;
@@ -118,6 +117,18 @@ fn say_unread(reason: Option<&String>) {
         }
         *said = reason.cloned();
     }
+}
+
+/// [`service_folder`], looked up once.
+fn supervised() -> Option<&'static PathBuf> {
+    static SUPERVISED: OnceLock<Option<PathBuf>> = OnceLock::new();
+    SUPERVISED.get_or_init(service_folder).as_ref()
+}
+
+/// The state folder of the supervisor whose sidecars have their data in `node_dir`: that of the
+/// service that started this server; without one, the folder a service has there by default.
+pub(crate) fn state_folder_in(node_dir: &Path) -> PathBuf {
+    supervised().cloned().unwrap_or_else(|| node_dir.join("node"))
 }
 
 /// The state folder of the service that started this server; None for a server that no supervisor

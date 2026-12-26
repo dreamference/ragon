@@ -39,6 +39,7 @@ const FORWARDED_ENV: &[&str] = &[
     // Windows: where the native tool finds the sidecar's secret, store and moved port.
     "ProgramData",
     "RAGON_NODE_DIR",
+    "RAGON_NODE_STATE_DIR",
 ];
 
 /// The sidecar's secret, relative to the home folder (`image_search_sidecar.py`).
@@ -222,6 +223,8 @@ mod tests {
         assert_eq!(MCP_SERVER, "ragon_images");
         assert_eq!(ENV_SWITCH, "DREAMFERENCE_RAGON_IMAGES");
         assert!(FORWARDED_ENV.contains(&"HOME") && FORWARDED_ENV.contains(&"DREAMFERENCE_RAGON_AIRGAPPED"));
+        // Tracker #2182: without both, the tool looks for the sidecar's port in another service's folder.
+        assert!(FORWARDED_ENV.contains(&"RAGON_NODE_DIR") && FORWARDED_ENV.contains(&ragon_supervisor::sidecar::STATE_DIR_VAR));
     }
 
     #[test]

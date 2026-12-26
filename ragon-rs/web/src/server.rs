@@ -252,9 +252,9 @@ pub struct Server {
     /// The primary's door (door.rs), taken by `serve_with`.
     #[cfg(unix)]
     door: std::sync::Mutex<Option<tokio::net::UnixListener>>,
-    /// Set by `serve` under a node's supervisor: its folder (`RAGON_NODE_DIR`), whose state file names
-    /// the sidecars' ports and states at each request (node_sidecars.rs).
-    node_dir: std::sync::OnceLock<PathBuf>,
+    /// Set by `serve` under a node's supervisor: its folders, whose state file names the sidecars'
+    /// ports and states at each request (node_sidecars.rs).
+    supervisor: std::sync::OnceLock<crate::node_sidecars::Supervisor>,
     /// The primary this machine follows, and whether it accepts only that one (primary_only.rs).
     pub primary: Arc<crate::primary_only::Primary>,
     /// Optional override for the primary gate's `cloud-notices.json` outbox.
@@ -361,7 +361,7 @@ impl Server {
             node_ca_dir: std::sync::OnceLock::new(),
             #[cfg(unix)]
             door: std::sync::Mutex::new(None),
-            node_dir: std::sync::OnceLock::new(),
+            supervisor: std::sync::OnceLock::new(),
             primary: Default::default(),
             cloud_notices_file: std::sync::OnceLock::new(),
             push: Default::default(),
@@ -369,17 +369,17 @@ impl Server {
         }))
     }
 
-    /// Marks this server as a sidecar of the supervisor whose folder is `node_dir`: the sidecars'
-    /// ports and states are then read from its state file at each request.
-    pub fn set_supervised(&self, node_dir: PathBuf) {
-        let _ = self.node_dir.set(node_dir);
+    /// Marks this server as a sidecar of `supervisor`: the sidecars' ports and states are then read
+    /// from its state file at each request.
+    pub fn set_supervised(&self, supervisor: crate::node_sidecars::Supervisor) {
+        let _ = self.supervisor.set(supervisor);
     }
 
     /// The forge's base URL now: on a supervised node from the supervisor's state file (empty when
     /// the node has none), else the configured one.
     pub fn forge_url(&self) -> Option<String> {
-        match self.node_dir.get() {
-            Some(dir) => Some(crate::node_sidecars::forge_url(dir)),
+        match self.supervisor.get() {
+            Some(supervisor) => Some(crate::node_sidecars::forge_url(&supervisor.state_dir)),
             None => self.config.forge_url.clone(),
         }
     }
@@ -387,8 +387,8 @@ impl Server {
     /// The owner's forge password file now: on a supervised node the native forge's own
     /// (node_sidecars.rs), else the one beside the user's configuration, as before.
     pub fn forge_password_file(&self) -> Option<PathBuf> {
-        match self.node_dir.get() {
-            Some(dir) => Some(crate::node_sidecars::forge_password_file(dir)),
+        match self.supervisor.get() {
+            Some(supervisor) => Some(crate::node_sidecars::forge_password_file(&supervisor.node_dir)),
             None => crate::forge::password_file(self.config.user_config.as_deref()),
         }
     }
@@ -1999,8 +1999,8 @@ async fn transcribe(State(server): State<Arc<Server>>, request: Request) -> Resp
     }
     // On a supervised node voice is where the supervisor's state says, once it says running; it may
     // start on demand (a 64 GB node). The recording stays here until then.
-    let speech_addr = match server.node_dir.get() {
-        Some(dir) => match crate::node_sidecars::running_addr(&server.config.launch.ragon, dir, "voice", crate::node_sidecars::START_WAIT).await {
+    let speech_addr = match server.supervisor.get() {
+        Some(supervisor) => match crate::node_sidecars::running_addr(&server.config.launch.ragon, &supervisor.state_dir, "voice", crate::node_sidecars::START_WAIT).await {
             Some(addr) => addr,
             None => {
                 return json_response(
