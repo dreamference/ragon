@@ -394,7 +394,7 @@ jobs:
           test -x "$RAGON_BIN/ragon"
           work="/private/tmp/ragon-mac-drills-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           rm -rf "$work" && mkdir -p "$work"
-          cp -R ragon-rs/supervisor ragon-rs/node-package ragon-rs/log ragon-rs/vectors "$work/"
+          cp -R ragon-rs/supervisor ragon-rs/node-package ragon-rs/airgapped ragon-rs/log ragon-rs/vectors "$work/"
           cd "$work/supervisor"
           export CARGO_TARGET_DIR="$work/target"
           export RAGON_JOB_TEST_LAUNCHER="$RAGON_BIN/ragon" RAGON_RELEASE_GATE=1
