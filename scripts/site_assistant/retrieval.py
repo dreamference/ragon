@@ -160,7 +160,6 @@ ALL_ROWS: Final[re.Pattern[str]] = re.compile(
 BLANKET: Final[dict[str, int]] = {
     "With /airgapped on, all of it is off": 3267,
     "/airgapped on turns all of it off": 3267,
-    "sends nothing to us or to anyone else": 3628,
 }
 MAIL_LINK: Final[str] = "companies-mail"
 SKIPPED_TAGS: Final[frozenset[str]] = frozenset(

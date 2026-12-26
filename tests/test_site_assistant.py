@@ -501,9 +501,10 @@ def test_a_long_section_is_never_cut_inside_a_paragraph(site: SiteIndex) -> None
 def test_a_sentence_that_says_more_than_is_true_is_never_shown(
     site: SiteIndex, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # tracker #3267, #3628
+    # tracker #3267; the sentence of #3628 is off the page, so its line is off the list
     blanket = dict(retrieval.BLANKET)
-    assert "sends nothing to us or to anyone else" in blanket
+    assert blanket
+    assert not any("sends nothing to us" in passage.text for passage in site.passages)
     for said in blanket:
         assert not any(said in passage.text for passage in site.passages), said
     monkeypatch.setattr(retrieval, "BLANKET", {})
@@ -521,6 +522,7 @@ def test_the_sites_slogans_are_not_offered_as_answers(site: SiteIndex) -> None:
     )
     for slogan in (
         "Nothing leaves the machine",
+        "No telemetry leaves the machine",
         "Your code stays on your desk",
         "sends nothing",
         "Egress audit: pass",
@@ -1285,7 +1287,11 @@ def test_the_buyers_questions_cover_every_subject() -> None:
                 "Another account is refused",
                 # The exception of a cluster's nodes, and of those from an earlier version.
                 "its model answers only the node itself and the cluster's primary",
-                "so does the web search of a DGX Spark or Linux node",
+                "the web search of a DGX Spark or Linux node only the node itself",
+                # A node that waits for its first primary, the networks of a Windows node, port 443.
+                "A DGX Spark or Linux node that waits for its first primary shares nothing, advertised or not",
+                "only on networks set to Private or Domain in Windows, not on Public ones",
+                "(port 443)",
                 "A node that joined with an earlier version stays open until",
             ),
         ),
