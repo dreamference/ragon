@@ -20,7 +20,8 @@
 [[section:top]]
 <main id="main" tabindex="-1">
 <div id="companies-page">
-<h1>{{companies.title}}</h1>
+<p class="companies-label">{{companies.title}}</p>
+<h1>{{companies.offer}}</h1>
 <p>{{companies.page_lead}}</p>
 <p class="cp-buttons"><a class="cp-button cp-primary" href="[[home]]#install">{{companies.page_install}}</a> <a class="cp-button" href="mailto:[[companies_email]]">{{companies.page_talk}}</a></p>
 <h2 id="plans">{{companies.page_plans_title}}</h2>
@@ -35,9 +36,11 @@
 <div>
 <h3>{{companies.business}}</h3>
 <p>{{companies.page_business_for}}</p>
+<p>{{companies.business_video}}</p>
 <p class="companies-price">{{companies.business_price}}</p>
 <p>{{companies.business_terms}}</p>
 <p>{{companies.business_node}}</p>
+<p>{{companies.business_includes}}</p>
 <p class="cp-note">{{companies.available}}</p>
 <p class="cp-buttons"><a class="cp-button" href="mailto:[[companies_email]]">{{companies.page_talk}}</a></p>
 </div>
@@ -61,12 +64,20 @@
 <h2 id="replies">{{companies.page_replies_title}}</h2>
 <table class="cp-replies">
 <colgroup><col><col><col></colgroup>
-<thead><tr><th scope="col">{{companies.page_severity}}</th><th scope="col">{{companies.page_meaning}}</th><th scope="col">{{companies.page_first_reply}}</th></tr></thead>
+<thead><tr><th scope="col">{{companies.page_first_reply}}</th><th scope="col">{{companies.page_col_serious}}</th><th scope="col">{{companies.page_col_other}}</th></tr></thead>
 <tbody>
-<tr><th scope="row">1</th><td>{{companies.page_sev1}}</td><td>{{companies.page_one_day}}</td></tr>
-<tr><th scope="row">2</th><td>{{companies.page_sev2}}</td><td>{{companies.page_one_day}}</td></tr>
-<tr><th scope="row">3</th><td>{{companies.page_sev3}}</td><td>{{companies.page_one_day}}</td></tr>
-<tr><th scope="row">4</th><td>{{companies.page_sev4}}</td><td>{{companies.page_one_day}}</td></tr>
+<tr><th scope="row">{{companies.business}}</th><td data-label="{{companies.page_col_serious}}">{{companies.page_four_hours}}</td><td data-label="{{companies.page_col_other}}">{{companies.page_four_hours}}</td></tr>
+<tr><th scope="row">{{companies.enterprise}}</th><td data-label="{{companies.page_col_serious}}">{{companies.page_one_hour}}</td><td data-label="{{companies.page_col_other}}">{{companies.page_four_hours}}</td></tr>
+</tbody>
+</table>
+<table class="cp-levels">
+<colgroup><col><col></colgroup>
+<thead><tr><th scope="col">{{companies.page_severity}}</th><th scope="col">{{companies.page_meaning}}</th></tr></thead>
+<tbody>
+<tr><th scope="row">1</th><td>{{companies.page_sev1}}</td></tr>
+<tr><th scope="row">2</th><td>{{companies.page_sev2}}</td></tr>
+<tr><th scope="row">3</th><td>{{companies.page_sev3}}</td></tr>
+<tr><th scope="row">4</th><td>{{companies.page_sev4}}</td></tr>
 </tbody>
 </table>
 <p class="cp-note">{{companies.page_hours}}</p>
@@ -102,14 +113,17 @@
 <li><a href="https://dreamference.ai/legal/licences/" hreflang="en">{{companies.paper_licences}}</a></li>
 <li><a href="https://dreamference.ai/legal/lifecycle/" hreflang="en">{{companies.paper_lifecycle}}</a></li>
 </ul>
+<p><a href="https://dreamference.ai/papers/ragon.pdf" hreflang="en" target="_blank" rel="noopener">{{companies.whitepaper}}</a></p>
 <p>{{companies.page_trust_audit}}</p>
 <code class="cp-code" dir="ltr">ragon-admin audit egress</code>
 <p>{{companies.page_trust_audit_windows}}</p>
 <code class="cp-code" dir="ltr">ragon audit egress</code>
 <h2 id="procurement">{{companies.page_faq_title}}</h2>
 <details><summary>{{companies.page_q_seats}}</summary><p>{{companies.page_a_seats}}</p></details>
-<details><summary>{{companies.page_q_growth}}</summary><p>{{companies.page_a_growth}}</p></details>
+<details><summary>{{companies.page_q_extra}}</summary><p>{{companies.page_a_extra}}</p></details>
 <details><summary>{{companies.page_q_billing}}</summary><p>{{companies.page_a_billing}}</p></details>
+<details><summary>{{companies.page_q_serious}}</summary><p>{{companies.page_a_serious}}</p></details>
+<details><summary>{{companies.page_q_users}}</summary><p>{{companies.page_a_users}}</p></details>
 <details><summary>{{companies.page_q_offline}}</summary><p>{{companies.page_a_offline}}</p></details>
 <details><summary>{{companies.page_q_free}}</summary><p>{{companies.page_a_free}}</p></details>
 <h2 id="lifecycle">{{companies.page_life_title}}</h2>

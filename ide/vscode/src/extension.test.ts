@@ -811,6 +811,9 @@ describe("native IDE diffs and undo", () => {
     const root = path.join(temp, "workspace");
     const home = path.join(temp, "config");
     fs.mkdirSync(root);
+    // Its own repository root: a turn's diff names files from the nearest `.git` above (diff.ts), and a
+    // host may have a stray one in the temporary folder (#3716).
+    fs.writeFileSync(path.join(root, ".git"), "");
     fs.mkdirSync(home);
     if (setting !== null) fs.writeFileSync(path.join(home, "config.toml"), setting);
     if (requirements !== undefined) fs.writeFileSync(path.join(home, "requirements.toml"), requirements);
@@ -1423,7 +1426,7 @@ describe("native IDE diffs and undo", () => {
       fixture.finish();
       registered.configuration.set("files.autoSave", "afterDelay");
       await registered.commands.get(UNDO_TURN_COMMAND)?.();
-      expect(fs.readdirSync(fixture.root).sort()).toEqual(["edited-new.txt", "plain.txt"]);
+      expect(fs.readdirSync(fixture.root).filter((file) => file !== ".git").sort()).toEqual(["edited-new.txt", "plain.txt"]);
       expect(fs.statSync(local("plain.txt")).mode & 0o777).toBe(0o755);
       expect(registered.warnings.at(-1)).toContain(`edited.txt (${STRINGS.nativeUndoAutoSave})`);
     } finally {
@@ -1439,6 +1442,7 @@ describe("native IDE diffs and undo", () => {
     try {
       const local = (file: string) => path.join(fixture.root, file);
       // The working folder is below the repository, and the diff names files from the repository.
+      fs.rmSync(local(".git"));
       fs.mkdirSync(path.join(fixture.temp, ".git"));
       fs.writeFileSync(local("notes.txt"), "mine\n");
       fs.writeFileSync(local("target.txt"), "mine too\n");

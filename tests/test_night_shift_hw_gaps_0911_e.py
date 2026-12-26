@@ -16,6 +16,8 @@ def _run() -> NightShiftTaskRun:
 
 
 def test_bash_is_plain_bash_when_it_is_on_path(monkeypatch):
+    # Not Windows, whichever system runs this: there the full path is returned (#2783).
+    monkeypatch.setattr(night_shift_task_run, "WINDOWS_OS", "not this system")
     monkeypatch.setattr(night_shift_task_run.shutil, "which", lambda name: "/usr/bin/bash")
     assert NightShiftTaskRun._bash_executable() == "bash"
 

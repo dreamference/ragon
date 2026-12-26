@@ -1541,6 +1541,58 @@ def _set_the_stage(monkeypatch, host, stage):
     monkeypatch.setattr(host, "_act", bounded)
 
 
+def _time_the_holds_from_their_events(monkeypatch, host, route, expected):
+    """Makes the two scaled limits wait for what they stand for, so that load costs no record.
+
+    A report's hold runs out only once the `docker kill` it goes beside has been called, and
+    `stop()` starts its own limit only once the record is as `expected`. Both limits still run.
+
+    Returns:
+        list[float]: The limit of every wait that `stop()` asked for.
+    """
+    guard, asked = host.guard, []
+    hold, settled = guard._hold_over.wait, guard._settled.wait
+
+    def held(timeout):
+        if route == "fallback":
+            _within(SOON_S, lambda: "kill" in host.did() or guard._hold_over.is_set())
+        return hold(timeout)
+
+    def stopping(timeout):
+        asked.append(timeout)
+        _within(SOON_S, lambda: host.record() == expected())
+        return settled(timeout)
+
+    monkeypatch.setattr(guard._hold_over, "wait", held)
+    monkeypatch.setattr(guard._settled, "wait", stopping)
+    return asked
+
+
+@linux_only
+@pytest.mark.parametrize("late", ["the kill's launch", "the reports"])
+def test_a_slow_machine_leaves_the_same_record(monkeypatch, tmp_path, late):
+    """The cell that failed once under load, with a loaded machine's delays put in (#3723)."""
+    popen, send = Host._popen, MemoryPressureWatchdog._send
+
+    def late_launch(host, argv, **kwargs):
+        if argv[:2] == ["docker", "kill"]:
+            time.sleep(2 * psi_watchdog.REPORT_HOLD_S)
+        return popen(host, argv, **kwargs)
+
+    def late_report(guard, name):
+        if current_name() == "psi-report":
+            time.sleep(1.5 * psi_watchdog.STOP_WAIT_S)
+        send(guard, name)
+
+    if late == "the reports":
+        monkeypatch.setattr(MemoryPressureWatchdog, "_send", late_report)
+    else:
+        monkeypatch.setattr(Host, "_popen", late_launch)
+    test_every_pair_of_states_leaves_its_record(
+        monkeypatch, tmp_path, "for two", "fallback launch", "inbox launch", True
+    )
+
+
 @linux_only
 @pytest.mark.parametrize("stop", [False, True], ids=["", "stop"])
 @pytest.mark.parametrize("stalled", STALLS)
@@ -1560,6 +1612,7 @@ def test_every_pair_of_states_leaves_its_record(monkeypatch, tmp_path, room, sta
     _set_the_stage(monkeypatch, host, stage)
     _stall(monkeypatch, host, stalled)
     started = _limit_room(monkeypatch, host, room)
+    asked = _time_the_holds_from_their_events(monkeypatch, host, route, lambda: now)
     try:
         host.start()
         started.set()
@@ -1572,6 +1625,7 @@ def test_every_pair_of_states_leaves_its_record(monkeypatch, tmp_path, room, sta
             began = time.monotonic()
             host.guard.stop()
             assert time.monotonic() - began < SOON_S
+            assert set(asked) <= {psi_watchdog.STOP_WAIT_S}
         else:
             assert _within(SOON_S, lambda: host.record() == now), host.record()
         assert host.record() == now

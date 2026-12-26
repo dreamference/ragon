@@ -74,6 +74,8 @@ def rich_console() -> "Console":
 
 
 # `ragon-admin benchmark_server` is retired in favour of `ragon-admin profile` (one release of pointer).
+# The config key `server start` says it ignores (#3811).
+SCHEDULER_STEPS_KEY: Final[str] = "num_scheduler_steps"
 BENCHMARK_SERVER_POINTER: Final[str] = (
     "`ragon-admin benchmark_server` was retired: use `ragon-admin profile` "
     "(specs/DREAMFERENCE_PROFILING.md; `ragon-admin profile --help`)."
@@ -1959,7 +1961,6 @@ class DreamferenceCLIController:
             "Prefix Caching / Chunked",
             "[bold green]Enabled (Blackwell GB10 Optimized)[/bold green]",
         )
-        agent_table.add_row("Multi-Step Scheduling", f"{config.num_scheduler_steps} steps/iter")
         agent_table.add_row("KV Cache Dtype", config.kv_cache_dtype or "from model recipe")
         agent_table.add_row("Tool Call Parser", config.resolve_tool_call_parser())
         # Surfaced because on GB10 (SM121) the wrong MoE kernel does not error — it produces
@@ -2478,7 +2479,7 @@ class DreamferenceCLIController:
             "--num-scheduler-steps",
             type=int,
             default=None,
-            help="Multi-step scheduling iterations per step",
+            help="Refused: no engine Ragon starts takes a scheduler-step count",
         )
         start_server_parser.add_argument(
             "--attention-backend",
@@ -3540,7 +3541,7 @@ class DreamferenceCLIController:
         advisor_setup_parser.add_argument(
             "--keep-desktop", action="store_true", help="Do not switch the box to text-only"
         )
-        cls._add_windows_advisor_commands(advisor_setup_parser, advisor_subparsers)
+        cls._add_windows_advisor_commands(advisor_subparsers)
         advisor_subparsers.add_parser("status", help="Show the Advisor's state")
         advisor_remove_parser = advisor_subparsers.add_parser(
             "remove", help="Remove the Advisor; the model stays on disk"
@@ -3921,12 +3922,10 @@ class DreamferenceCLIController:
 
     @staticmethod
     def _add_windows_advisor_commands(
-        advisor_setup_parser: argparse.ArgumentParser,
         advisor_subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
     ) -> None:
-        """Register the Windows service executable option and lifecycle commands."""
+        """Register the lifecycle commands of the Windows service."""
         if sys.platform == _WINDOWS:
-            advisor_setup_parser.add_argument("--service-executable", help=argparse.SUPPRESS)
             for verb in ("start", "stop", "restart"):
                 advisor_subparsers.add_parser(verb)
 
@@ -5530,6 +5529,31 @@ class DreamferenceCLIController:
             raise
 
     @classmethod
+    def _refuse_scheduler_steps(cls, args: argparse.Namespace, config: DreamferenceConfig) -> None:
+        """Refuse `--num-scheduler-steps`, and say the old config key is ignored.
+
+        No engine Ragon starts has a setting for it, so a value given would change nothing. A line
+        left in a config file does not stop the start: the node's own service starts from that file.
+
+        Args:
+            args: The parsed `server start` command line.
+            config: Active DreamferenceConfig, for the config file's contents.
+
+        Raises:
+            SystemExit: The flag was given.
+        """
+        if getattr(args, "num_scheduler_steps", None) is not None:
+            raise SystemExit(
+                "❌ --num-scheduler-steps is not accepted: no engine Ragon starts takes a "
+                "scheduler-step count. Leave the option out."
+            )
+        if SCHEDULER_STEPS_KEY in config.file_data:
+            print(
+                "⚠️  The config key num_scheduler_steps is ignored: no engine Ragon starts takes "
+                "a scheduler-step count. Remove the line."
+            )
+
+    @classmethod
     def _handle_server_start(
         cls, args: argparse.Namespace, config: DreamferenceConfig, raw_argv: list[str]
     ) -> None:
@@ -5541,6 +5565,7 @@ class DreamferenceCLIController:
             raw_argv (list[str]): The command line given, for the hand-over to SGLang.
         """
         VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
+        cls._refuse_scheduler_steps(args, config)
         cls._refuse_during_night_run("server start")
         cls.display_header()
         # An explicit --model wins; otherwise the configured main model serves, so
@@ -6679,9 +6704,6 @@ class DreamferenceCLIController:
             if words[0] == _ADVISOR_SETUP:
                 words += ["--half", str(args.half), "--peer", args.peer]
                 words += ["--keep-desktop"] if args.keep_desktop else []
-                executable = getattr(args, "service_executable", None)
-                if executable is not None:
-                    words += ["--service-executable", executable]
             elif words[0] == _ADVISOR_REMOVE and args.purge:
                 words.append("--purge")
             elif words[0] == _ADVISOR_TEXT_ONLY:

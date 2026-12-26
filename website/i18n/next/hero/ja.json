@@ -7,6 +7,7 @@
   "hero.requirements": "お使いのマシンで Ragon を実行できるか確認する",
   "hero.intro": "Ragon は、クラウドアカウントなしで、あなた自身のマシン上で AI を動かします。",
   "hero.github": "GitHub",
+  "hero.whitepaper": "ホワイトペーパーを読む",
   "hero.label": "届いてすぐ使える、ローカル AI エンジン。Claude と Codex に完全対応。",
   "hero.platforms": "お手元の DGX Spark、Apple silicon Mac、AMD Ryzen AI Max PC 上だけで動作します。"
 }

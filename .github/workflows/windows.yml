@@ -216,12 +216,15 @@ jobs:
           python-version: "3.12"
       # The builder imports only these; the package's own dependencies (PyTorch among them) are
       # for the node and have no Windows on Arm wheels.
+      # This job signs: only hashed files, and no build backend fetched for the checkout
+      # (tracker #3903). bash stops at the first command that fails.
       - name: Install the builder
+        shell: bash
         run: |
-          pip install --no-deps -e .
-          pip install requests rich
+          pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/windows-builder.txt
           # For the launcher tests: tests/pairing_live.rs runs the accounts service from this checkout.
           pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/launcher-tests.txt
+          pip install --no-build-isolation --no-deps -e .
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable
         with:
           targets: ${{ matrix.target }}
@@ -1195,8 +1198,11 @@ jobs:
           PYTHONUTF8: "1"
         run: |
           set -euo pipefail
-          python -m pip install --no-deps -e .
-          python -m pip install --only-binary=:all: 'argon2-cffi>=23.1.0' 'cryptography>=42.0'
+          # This job signs: only the hashed files, and no build backend fetched for the checkout
+          # (tracker #3903).
+          python -m pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/launcher-tests.txt
+          python -m pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/windows-builder.txt
+          python -m pip install --no-build-isolation --no-deps -e .
           python scripts/desktop_signin_release_check.py \
             --app "desktop/electron/out/Ragon-win32-${{ matrix.arch }}/Ragon.exe" --version "$RAGON_VERSION"
       # Sign the app and its bundled programs before NSIS embeds them.

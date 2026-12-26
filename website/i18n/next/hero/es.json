@@ -7,6 +7,7 @@
   "hero.requirements": "Compruebe si su equipo puede ejecutar Ragon",
   "hero.intro": "Ragon ejecuta IA en su propio equipo, sin cuenta en la nube.",
   "hero.github": "GitHub",
+  "hero.whitepaper": "Leer el documento técnico",
   "hero.label": "Un motor de IA local, listo para usar. Totalmente compatible con Claude y Codex.",
   "hero.platforms": "Se ejecuta íntegramente en su DGX Spark, su Mac con Apple silicon o su PC con AMD Ryzen AI Max."
 }

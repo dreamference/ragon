@@ -7,6 +7,7 @@
   "hero.requirements": "Angalia kama kompyuta yako inaweza kuendesha Ragon",
   "hero.intro": "Ragon huendesha AI kwenye mashine yako mwenyewe, bila akaunti ya wingu.",
   "hero.github": "GitHub",
+  "hero.whitepaper": "Soma waraka",
   "hero.label": "Injini ya AI ya ndani iliyo tayari kutumika. Inaoana kikamilifu na Claude na Codex.",
   "hero.platforms": "Inaendeshwa kikamilifu kwenye DGX Spark yako, Mac ya Apple silicon au PC ya AMD Ryzen AI Max."
 }
