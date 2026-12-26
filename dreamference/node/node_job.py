@@ -38,6 +38,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO, Final
 
+from dreamference.bash_not_found_error import BashNotFoundError
 from dreamference.config.file_lock import FileLock
 from dreamference.git_bash import GitBash
 from dreamference.runner.safe_git import SafeGit
@@ -685,6 +686,7 @@ class NodeJob:
                 )
                 return 1
             network = record["airgapped"] != AIRGAP_ON
+            command, test = cls._commands(record)
             with Path(log).open("ab") as sink:
                 env_dir, problem = cls._environment(record, tree, network, sink)
                 if problem:
@@ -698,16 +700,12 @@ class NodeJob:
                         tree, command, network, job_id, readable=readable, environment=variables
                     )
 
-                code = cls._run(sandboxed(GitBash.command(record["command"])), sink, tree)
+                code = cls._run(sandboxed(command), sink, tree)
                 record["exit_code"] = code
-                if code == 0 and record.get("test"):
+                if code == 0 and test:
                     sink.write(f"\n--- test: {record['test']}\n".encode())
                     sink.flush()
-                    test_code = cls._run(
-                        sandboxed(GitBash.command(["bash", "-c", record["test"]])), sink, tree
-                    )
-                    record["test_exit_code"] = test_code
-                    code = test_code
+                    code = record["test_exit_code"] = cls._run(sandboxed(test), sink, tree)
             if code != 0 and not env_dir and cls.missing_module(log):
                 record["note"] = (
                     "an environment failure, not a failing job: a Python module was missing, and with "
@@ -719,7 +717,8 @@ class NodeJob:
             record["branch"] = cls._commit(record, tree, admin)
             return code
         except Exception as error:  # A runner bug must not leave the job `running` forever.
-            record["note"] = f"job runner error: {error}"
+            why = "not started" if isinstance(error, BashNotFoundError) else "job runner error"
+            record["note"] = f"{why}: {error}"
             return 1
         finally:
             cls._remove_tree(repo, tree)
@@ -797,6 +796,20 @@ class NodeJob:
             "PATH": f"{env_dir}/bin:/usr/local/bin:/usr/bin:/bin",
         }
 
+    @staticmethod
+    def _commands(record: dict[str, Any]) -> tuple[list[str], list[str] | None]:
+        """The job's command and its test, if it has one, as this system starts them.
+
+        Both are looked up before the job, so that a missing shell stops it before anything starts.
+
+        Raises:
+            BashNotFoundError: One of them needs `bash`, and Windows has none that can run it.
+        """
+        test = record.get("test")
+        return GitBash.command(record["command"]), (
+            GitBash.command(["bash", "-c", test]) if test else None
+        )
+
     @classmethod
     def _environment(
         cls, record: dict[str, Any], tree: Path, network: bool, sink: BinaryIO
@@ -820,13 +833,14 @@ class NodeJob:
                     record["environment"] = f"{key} (reused)"
                     os.utime(env_dir / ".complete")
                     return env_dir, None
+                build = GitBash.command(["bash", "-c", setup])
                 shutil.rmtree(env_dir, ignore_errors=True)
                 env_dir.mkdir()
                 sink.write(f"--- setup: {setup}\n".encode())
                 sink.flush()
                 argv = cls.sandbox_command(
                     tree,
-                    GitBash.command(["bash", "-c", setup]),
+                    build,
                     network,
                     record["id"],
                     writable=[str(env_dir)],
