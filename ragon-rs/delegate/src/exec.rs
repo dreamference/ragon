@@ -439,6 +439,7 @@ mod tree {
             fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
             fn setsid() -> i32;
             fn posix_spawnattr_init(attributes: *mut *mut c_void) -> i32;
+            fn posix_spawnattr_destroy(attributes: *mut *mut c_void) -> i32;
             fn posix_spawnattr_setflags(attributes: *mut *mut c_void, flags: i16) -> i32;
             fn posix_spawnp(
                 pid: *mut i32,
@@ -490,6 +491,15 @@ mod tree {
                     posix_spawnp(std::ptr::null_mut(), self.argv[0], std::ptr::null(), &self.attributes, self.argv.as_ptr(), self.envp.as_ptr())
                 };
                 std::io::Error::from_raw_os_error(error)
+            }
+        }
+
+        impl Drop for Image {
+            fn drop(&mut self) {
+                // SAFETY: made by `prepare`, and nothing else holds them.
+                unsafe {
+                    posix_spawnattr_destroy(&mut self.attributes);
+                }
             }
         }
 
