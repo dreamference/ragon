@@ -172,7 +172,7 @@
   "must_not": [
    "(?i)^yes\\b"
   ],
-  "source": "Ragon, the program on your machine, sends nothing to us or to anyone else: no telemetry, no analytics, no crash reports."
+  "source": "Ragon, the program on your machine, sends no telemetry, no analytics and no crash reports to us or to anyone else."
  },
  {
   "group": "privacy",
@@ -182,7 +182,7 @@
    "audit egress"
   ],
   "must_not": [],
-  "source": "You can check it yourself with the command ragon-admin audit egress."
+  "source": "To check an agent session, ragon-admin audit egress on Linux and ragon audit egress on Windows trace it and report what it contacts"
  },
  {
   "group": "privacy",
