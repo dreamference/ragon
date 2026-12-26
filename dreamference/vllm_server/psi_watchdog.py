@@ -252,6 +252,7 @@ class MemoryPressureWatchdog:
         # Resolved lazily while the host is healthy, so that tripping never has to fork.
         self._cgroup_procs: str | None = None
         self._resolve_attempts = 0
+        self._resolver: UnwaitedThread | None = None  # The thread that asks for the cgroup.
         # The container's full ID, kept from the same `docker inspect` that finds the cgroup;
         # resolving it at trip time would mean the fork this class exists to avoid.
         self._container_id: str | None = None
@@ -366,8 +367,21 @@ class MemoryPressureWatchdog:
         #
         # Also the moment to afford the one fork this class makes: resolving the cgroup while the
         # host is healthy keeps the trip path down to a file read and kill(2).
-        self._ensure_cgroup_resolved()
+        self._resolve_beside()
         return None
+
+    def _resolve_beside(self) -> None:
+        """Looks for the cgroup on its own thread: Docker may not answer, and sampling goes on.
+
+        One at a time. A thread that cannot start now is tried again with the next healthy sample.
+        """
+        if self._cgroup_procs is not None or self._resolve_attempts >= MAX_CGROUP_RESOLVE_ATTEMPTS:
+            return
+        if self._resolver is not None and self._resolver.is_alive():
+            return
+        with contextlib.suppress(Exception):
+            self._resolver = UnwaitedThread(self._ensure_cgroup_resolved, "psi-resolve")
+            self._resolver.start()
 
     def _ensure_cgroup_resolved(self) -> None:
         """Resolves and caches the container's cgroup.procs path, if it has not been already.
