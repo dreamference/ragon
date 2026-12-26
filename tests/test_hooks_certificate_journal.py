@@ -113,12 +113,23 @@ def test_our_own_marked_record_is_deleted_without_a_journal_entry(world):
 
 
 def test_a_full_journal_blocks_a_new_deletion_but_not_a_journalled_one(world):
-    removed = {str(i): {"type": "A"} for i in range(hc.MAX_RECORDS)}
+    saved = {"type": "A", "name": NAME, "content": "192.0.2.9"}
+    removed = {str(i): saved for i in range(hc.MAX_RECORDS)}
     world.settings[hc.JOURNAL]["removed"] = removed
-    assert HooksCertificate._delete_record("z", {"id": "new", "name": NAME}) == 0
+    assert HooksCertificate._delete_record("z", {"id": "new", **saved}) == 0
     assert world.deletes == []
     assert HooksCertificate._delete_record("z", {"id": "5", "name": NAME}) == 200
     assert world.deletes == ["5"]
+
+
+@pytest.mark.parametrize("journal", [[], "odd", {"name": NAME}, {"name": NAME, "marker": MARKER}])
+def test_a_malformed_journal_changes_nothing_at_the_provider(world, journal):
+    """#4144: it ended in a traceback, or in a record without its marker."""
+    world.settings = {hc.JOURNAL: journal}
+    body = {"type": "A", "name": NAME, "content": "192.0.2.9"}
+    assert HooksCertificate._cloudflare("POST", "/zones/z/dns_records", body) == (0, {})
+    assert HooksCertificate._delete_record("z", {"id": "r", **body}) == 0
+    assert world.calls == world.deletes == world.writes == []
 
 
 def test_restore_refuses_a_journal_for_another_name_or_an_unknown_zone(world, monkeypatch):
