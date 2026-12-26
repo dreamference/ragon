@@ -1443,14 +1443,17 @@ class ModelGateService:
         )
         return True
 
-    def node_info(self, door_ca: str | None = None, *, here: bool = True) -> dict[str, Any]:
+    def node_info(
+        self, door_ca: str | None = None, *, here: Callable[[], bool] | None = None
+    ) -> dict[str, Any]:
         """`/ragon/v1/info`: the node's id and name, its primary, and its CA's fingerprint.
 
         Args:
             door_ca: The fingerprint of the cluster's authority, for a client at the door: the
                 certificate it sees there is that one's, not this node's own CA's.
-            here: Whether a program of this machine asks. A machine that `node add` paired has no
-                role: its own programs stay there, and only other machines go to its primary.
+            here: Tells whether a program of this machine asks (`None`: it does). Asked only on a
+                machine that `node add` paired, which has no role: its own programs stay there,
+                and only other machines go to its primary. No other answer depends on the caller.
         """
         node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
         info: dict[str, Any] = {
@@ -1458,8 +1461,10 @@ class ModelGateService:
             for key in ("node_id", "name", "primary_id", "primary_name", "issuer", "cluster")
         }
         # A node of a cluster names its primary: a client that reaches it by an address turns there.
-        elsewhere = node.get("only_primary") if not here and self.primary_only(node) else None
-        if follows := node.get("follows") or elsewhere:
+        follows = node.get("follows")
+        if not follows and node.get("only_primary") and self.primary_only(node):
+            follows = None if here is None or here() else node["only_primary"]
+        if follows:
             info["follows"] = follows
         # The launcher asks for a sign-in only when this is true; the node opts in with
         # `[accounts] enabled` (off in 0.9.8, on by default from 0.9.9).
@@ -1549,8 +1554,10 @@ class ModelGateService:
         elif route == INFO_PATH:
             door_ca = writer.get_extra_info(gate_door.DOOR_FINGERPRINT)
             peer = str((writer.get_extra_info("peername") or ("",))[0])
-            here = self.on_this_machine(writer, peer) or self.from_container(peer)
-            info = self.node_info(door_ca, here=here)
+            info = self.node_info(
+                door_ca,
+                here=lambda: self.on_this_machine(writer, peer) or self.from_container(peer),
+            )
             await self.respond(writer, 200, "OK", info, head_only=head_only)
         elif route == VERSION_PATH:
             node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
