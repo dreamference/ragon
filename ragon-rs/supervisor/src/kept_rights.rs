@@ -195,9 +195,10 @@ pub fn judged(entries: &[Entry]) -> Vec<(u8, String, u32)> {
         .collect()
 }
 
-/// The entries as the text that Windows makes an access list of.
+/// The entries as the text that Windows makes an access list of. `ARAI` marks a list that hands its
+/// entries down: without it, what is new in the folder has them as its own, and closing leaves them.
 pub fn sddl(protected: bool, entries: &[Entry]) -> String {
-    let mut text = String::from(if protected { "D:P" } else { "D:ARAI" });
+    let mut text = String::from(if protected { "D:PARAI" } else { "D:ARAI" });
     for entry in entries {
         let kind = if entry.kind == 0 { "A" } else { "D" };
         let flags: String = [
@@ -419,7 +420,7 @@ mod tests {
                     entry(1, FILES | INHERITED, SOMEBODY, 1)
                 ]
             ),
-            "D:P(A;OICI;0x1200a9;;;S-1-5-32-545)(D;OIID;0x1;;;S-1-5-21-7)"
+            "D:PARAI(A;OICI;0x1200a9;;;S-1-5-32-545)(D;OIID;0x1;;;S-1-5-21-7)"
         );
     }
 }

@@ -468,7 +468,7 @@ mod registered {
         use windows_sys::Win32::Foundation::LocalFree;
         use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
         use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, SetFileSecurityW};
-        let list: Vec<u16> = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)".encode_utf16().chain(Some(0)).collect();
+        let list: Vec<u16> = "D:PARAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)".encode_utf16().chain(Some(0)).collect();
         let root: Vec<u16> = root.as_os_str().encode_wide().chain(Some(0)).collect();
         let mut sd = std::ptr::null_mut();
         // SAFETY: NUL-terminated strings; the descriptor is freed after its one use.
