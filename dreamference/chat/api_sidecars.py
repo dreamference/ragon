@@ -261,9 +261,14 @@ class ApiSidecars:
             # Its model comes from the internet. One that runs has it, and is left as it is; one
             # this node stopped still has it, and is started again.
             state = cls.state(sidecar)
+            if state and not cls.started_here(sidecar):
+                return (
+                    f"the container {sidecar.container} was left as it is: it does not carry "
+                    f"this node's mark, so it may belong to something else"
+                )
             if state == RUNNING:
                 return ""
-            if state and cls.started_here(sidecar):
+            if state:
                 started = cls._docker("start", sidecar.container)
                 if started.returncode == 0:
                     return ""

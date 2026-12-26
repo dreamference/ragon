@@ -160,6 +160,7 @@ def test_a_start_leaves_a_same_named_container_that_is_not_this_nodes(node, caps
         subprocess.run(["docker", "run", "-d", "--name", name, "image"], check=True)
     node.start()
     assert not [argv for argv in node.docker.argv() if argv[0] == "rm"]
+    assert len([argv for argv in node.docker.argv() if argv[0] == "run"]) == 2  # only the two above
     assert statuses(node) == {EMBEDDINGS: "running", TTS: "running"}
     out = capsys.readouterr().out
     assert "left as it is" in out and EMBEDDINGS in out and TTS in out
@@ -194,6 +195,17 @@ def test_an_air_gapped_node_keeps_the_text_to_speech_service_that_runs(node, mon
     made = [value(argv, "--name") for argv in node.docker.argv() if argv[0] == "run"]
     assert made == [EMBEDDINGS, TTS, EMBEDDINGS] and node.running() == {EMBEDDINGS, TTS}
     assert "⚠️" not in capsys.readouterr().out
+
+
+def test_an_air_gapped_node_warns_of_a_running_tts_container_that_is_not_its_own(
+    node, monkeypatch, capsys
+):
+    """#2643: a running container of the service's name is not accepted without its mark."""
+    subprocess.run(["docker", "run", "-d", "--name", TTS, "image"], check=True)
+    monkeypatch.setenv("DREAMFERENCE_RAGON_AIRGAPPED", "on")
+    node.start()
+    out = capsys.readouterr().out
+    assert TTS in out and "left as it is" in out and "⚠️" in out
 
 
 @pytest.mark.parametrize("settings", ["", ON + OWN])

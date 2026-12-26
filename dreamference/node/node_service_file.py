@@ -7,7 +7,6 @@ place. Every method that writes is a no-op when the file does not exist, so a no
 enabled is never advertised by a side effect.
 """
 
-import fcntl
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -15,6 +14,7 @@ from html import escape, unescape
 from pathlib import Path
 from typing import Final, cast
 
+from dreamference.config.file_lock import FileLock
 from dreamference.node.node_settings import DISPLAY_NAME_RECORD, NodeSettings
 
 SERVICE_TYPE: Final[str] = "_ragon-node._tcp"
@@ -295,11 +295,11 @@ class NodeServiceFile:
             yield
             return
         with handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+            FileLock.lock(handle)
             try:
                 yield
             finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
+                FileLock.unlock(handle)
 
     @classmethod
     def update(  # noqa: PLR0913
