@@ -437,12 +437,23 @@ class ModelGateNodes:
         )
 
     @contextlib.asynccontextmanager
-    async def opened(self, asked: Any) -> AsyncIterator[asyncio.StreamReader]:  # noqa: ANN401
+    async def opened(
+        self,
+        asked: Any,  # noqa: ANN401
+        outer: dict[str, Any] | None = None,
+    ) -> AsyncIterator[asyncio.StreamReader]:
         """The answer to a request of `asked_by_gate`, read as one from the own engine.
 
         Leaving it before the answer's end is what a client's leaving is: the node stops its work.
+
+        Args:
+            asked: `asked_by_gate`'s answer.
+            outer: The tap of who reads the answer: its account is counted by the routing log here.
         """
         tap: dict[str, Any] = {"carry": b"", "usage": None}  # for the routing log
+        if outer is not None:
+            outer["routed"] = True
+            tap["meter"] = outer.get("meter")
         end = self.module("gate_answer").GateAnswer()
         client = self.module("tapped_client").TappedClient(
             end, (), lambda piece: self.gate.feed_usage(tap, piece)

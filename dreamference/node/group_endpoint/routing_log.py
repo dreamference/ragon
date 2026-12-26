@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.node.group_endpoint.door_request import ANONYMOUS, DoorRequest
-from dreamference.node.group_endpoint.forward_result import ForwardResult
+from dreamference.node.group_endpoint.forward_result import CLIENT_GONE, ForwardResult
 
 # The folder of the gate's state that its container may write (`model_gate.RUNTIME_DIR`).
 RUNTIME_DIR: Final[str] = "runtime"
@@ -71,9 +71,13 @@ class RoutingLog:
             asked: The request.
             result: How it ended.
             duration_s: From its arrival to its end.
-            tap: The gate's usage tap, whose `usage` is the answer's, or None.
+            tap: The gate's usage tap, whose `usage` is the answer's, or None. Its `meter`, for a
+                caller that is counted, estimates an answer that ended before the report.
         """
-        usage = (tap or {}).get("usage") or {}
+        usage = (tap or {}).get("usage")
+        if usage is None and (meter := (tap or {}).get("meter")) is not None:
+            usage = meter.used(result.status or None, left=result.outcome == CLIENT_GONE)
+        usage = usage or {}
         record = {
             "time": time.strftime(TIME_FORMAT, time.gmtime()),
             "user": None if asked.user.startswith(ANONYMOUS) else asked.user,
@@ -89,14 +93,13 @@ class RoutingLog:
         }
         self._put(record)
 
-    def count(self, user: str, tap: Mapping[str, Any]) -> None:
+    def count(self, user: str, usage: Mapping[str, Any]) -> None:
         """Hand the tokens of an account's request to the writer; it never waits.
 
         Args:
             user: The account's subject.
-            tap: The gate's usage tap, whose `usage` is the answer's.
+            usage: The answer's `usage`.
         """
-        usage = tap.get("usage") or {}
         self._put(
             {
                 "time": time.strftime(TIME_FORMAT, time.gmtime()),
