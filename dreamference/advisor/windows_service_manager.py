@@ -213,7 +213,7 @@ class WindowsServiceManager:
         )
 
     def grant(self, path: Path, rights: str) -> None:
-        """Gives the service's account `rights` on one file, beside what it inherits."""
+        """Gives the account of the registered service `rights` on one file, beside what it inherits."""
         self._run(
             "set who may open the files of",
             "icacls.exe",
@@ -252,27 +252,36 @@ class WindowsServiceManager:
         )
 
     def _revoke_model_access(self, model_dir: Path) -> None:
+        """Takes that grant back, also when the service is gone.
+
+        `icacls` looks the account up even by its SID, and an account whose service is gone is not
+        found (exit 1332). The access list itself takes the SID as it is.
+        """
         if model_dir.is_dir():
-            self._run(
+            name = str(model_dir).replace("'", "''")
+            self._powershell(
                 "revoke model access from",
-                "icacls.exe",
-                str(model_dir),
-                "/remove:g",
-                self.account(),
+                f"$ErrorActionPreference = 'Stop'; $item = Get-Item -Force -LiteralPath '{name}'; "
+                "$access = $item.GetAccessControl('Access'); $access.PurgeAccessRules("
+                f"[Security.Principal.SecurityIdentifier]'{self._sid()}'); "
+                "$item.SetAccessControl($access)",
             )
 
     def account(self) -> str:
-        """The service's own account, as `icacls` takes it.
+        """The service's own account, as `icacls` takes it while the service is registered.
 
         Raises:
             OSError: The service manager did not name it.
         """
-        # A numeric SID works for cleanup even after the registration is gone.
+        return f"*{self._sid()}"
+
+    def _sid(self) -> str:
+        """The SID of that account; it follows from the service's name, registered or not."""
         result = self._run("resolve the account SID for", "sc.exe", "showsid", SERVICE_NAME)
         sid = _SERVICE_SID.search(result.stdout)
         if sid is None:
             raise OSError(f"Could not resolve the account SID for {SERVICE_NAME}.")
-        return f"*{sid[0]}"
+        return sid[0]
 
     def start(self) -> None:
         """Start the installed stage and wait until SCM reports it running."""
