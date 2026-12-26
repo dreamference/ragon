@@ -20,3 +20,15 @@ def test_docs_admin_reference_matches_the_cli(monkeypatch):
     assert module.generate() == committed, (
         "docs/reference/admin.md is out of date: run `.venv/bin/python scripts/gen_admin_reference.py`"
     )
+
+
+def test_the_no_web_row_names_the_port_it_closes_and_the_one_it_does_not():
+    """The published row, in Markdown and in the Ask reference (tracker #4040)."""
+    page = pathlib.Path(ROOT, "docs", "reference", "admin.md").read_text(encoding="utf-8")
+    section = page.partition("#### `ragon-admin node enable`\n")[2].partition("\n####")[0]
+    (row,) = [line for line in section.splitlines() if line.startswith("| `--no-web` |")]
+    asked = pathlib.Path(ROOT, "ragon-rs", "web", "admin-reference.json").read_text("utf-8")
+    help_text = row.split("|")[2].strip().rstrip(".")
+    assert "port 3100" in help_text and "not port 443" in help_text
+    assert "on this machine" not in help_text
+    assert help_text in asked
