@@ -47,12 +47,27 @@ describe.skipIf(!ragon)("the air-gap gate against the real ragon airgapped", () 
   });
 
   it("saves the default the app's `/airgapped default` sets, and reads it back", async () => {
-    await withCleanHome(async () => {
+    await withCleanHome(async (home) => {
       const launcher = ragon as string;
+      const config = path.join(home, ".config", "dreamference", "config.toml");
+      if (process.platform === "win32") {
+        // A clean home has no Windows sandbox set up, so `on` is refused there on purpose, with a
+        // non-zero exit (tracker #4629), and nothing is saved. The launcher's own test sets one up.
+        await expect(setDefault(launcher, "on")).rejects.toThrow(/^Airgapped not changed: no Windows sandbox is set up/);
+        expect(fs.existsSync(config)).toBe(false);
+        expect(await airgapped(launcher, null)).toMatchObject({ level: "off", source: "default" });
+        // `off` is saved there all the same: over a file that says on, it reads back from the file.
+        fs.mkdirSync(path.dirname(config), { recursive: true });
+        fs.writeFileSync(config, 'ragon_airgapped = "on"\n');
+        expect(await airgapped(launcher, null)).toMatchObject({ level: "on", source: expect.stringContaining("config.toml") });
+        await setDefault(launcher, "off");
+        expect(await airgapped(launcher, null)).toMatchObject({ level: "off", source: expect.stringContaining("config.toml") });
+        return;
+      }
       await setDefault(launcher, "on");
-      expect(await airgapped(launcher, null)).toMatchObject({ level: "on" });
+      expect(await airgapped(launcher, null)).toMatchObject({ level: "on", source: expect.stringContaining("config.toml") });
       await setDefault(launcher, "off");
-      expect(await airgapped(launcher, null)).toMatchObject({ level: "off" });
+      expect(await airgapped(launcher, null)).toMatchObject({ level: "off", source: expect.stringContaining("config.toml") });
     });
   });
 
