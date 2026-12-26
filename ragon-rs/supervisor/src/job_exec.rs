@@ -396,29 +396,41 @@ pub fn refuse(store: &Store, id: &str, why: &str) -> bool {
 ///
 /// # Errors
 /// Why the job does not start.
-fn admit(store: &Store, id: &str, permit: &mut Permit) -> Result<(), String> {
-    let why = loop {
+fn admit(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) -> Result<Value, String> {
+    let node_on = loop {
         match permit.ask() {
-            Ok(Now::Off) => return Ok(()),
-            Ok(Now::On) if permit.can_cut => {
-                return store.update(id, |record| record.set("airgapped", Value::str("on"))).map(|_| ());
-            }
-            Ok(Now::On) => break job_service::not_started(),
-            Err(why) => break job_service::level_unknown(&why),
-            Ok(Now::Silent) if store.read(id).is_some_and(|r| jobs::is_final(jobs::status_of(&r))) => {
+            Ok(Now::On) => break Ok(true),
+            Ok(Now::Off) => break Ok(false),
+            Err(why) => break Err(job_service::level_unknown(&why)),
+            Ok(Now::Silent) if store.read(id).is_none_or(|r| jobs::is_final(jobs::status_of(&r))) => {
                 return Err(format!("job {id} was cancelled before it started"));
             }
             Ok(Now::Silent) => std::thread::sleep(LOOK),
         }
     };
-    store.update(id, |record| {
-        if !jobs::is_final(jobs::status_of(record)) {
-            record.set("status", Value::str("refused"));
-            record.set("note", Value::str(why.as_str()));
-            record.set("finished", Value::str(now()));
+    let mut decision = Ok(());
+    let record = store.update(id, |record| {
+        if !matches!(jobs::status_of(record), "queued" | "running") {
+            decision = Err(format!("job {id} is {}, not queued", jobs::status_of(record)));
+            return;
         }
-    })?;
-    Err(why)
+        let why = match node_on {
+            Ok(false) if record.get("airgapped").and_then(Value::as_str) == Some("off") => return,
+            Ok(_) => {
+                record.set("airgapped", Value::str("on"));
+                if permit.can_cut && sandbox == &Sandbox::Seatbelt {
+                    return;
+                }
+                job_service::not_started()
+            }
+            Err(why) => why,
+        };
+        record.set("status", Value::str("refused"));
+        record.set("note", Value::str(&why));
+        record.set("finished", Value::str(now()));
+        decision = Err(why);
+    })?.ok_or_else(|| format!("no job {id}"))?;
+    decision.map(|()| record)
 }
 
 /// The permission of a job's commands: `None` for a job that has no network to lose.
@@ -452,13 +464,7 @@ fn while_a_command_runs(network: &mut Network) -> Result<Now, String> {
 /// Runs the job and returns its exit code (the test's when the command passed and the test failed;
 /// 1 when it could not run or was stopped).
 pub fn execute(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) -> i32 {
-    if store.read(id).is_some_and(|record| matches!(jobs::status_of(&record), "queued" | "running"))
-        && let Err(why) = admit(store, id, permit)
-    {
-        eprintln!("{why}");
-        return 1;
-    }
-    let Some(mut record) = store.read(id) else {
+    let Some(record) = store.read(id) else {
         eprintln!("no job {id}");
         return 1;
     };
@@ -466,6 +472,13 @@ pub fn execute(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) 
         eprintln!("job {id} is {}, not queued", jobs::status_of(&record));
         return 1;
     }
+    let mut record = match admit(store, id, sandbox, permit) {
+        Ok(record) => record,
+        Err(why) => {
+            eprintln!("{why}");
+            return 1;
+        }
+    };
     if let Err(reason) = jobs::recheck(&record) {
         let _ = store.update(id, |r| {
             r.set("status", Value::str("refused"));
@@ -511,7 +524,7 @@ pub fn execute(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) 
             return 1;
         }
     };
-    let cut = permit.can_cut && record.get("airgapped").and_then(Value::as_str) != Some("off");
+    let cut = record.get("airgapped").and_then(Value::as_str) == Some("on");
     let code = steps(&mut record, &repo, &tree, &log, &stop_file, sandbox, (!cut).then_some(permit));
     remove_tree(&repo, &tree);
     finish(store, id, &mut record, code, started);

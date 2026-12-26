@@ -221,7 +221,7 @@ pub const LEVEL_WAIT: Duration = Duration::from_secs(30);
 pub struct Permit {
     level: Option<NodeLevel>,
     pub wait: Duration,
-    /// Whether this system can run a job without the network: at `on` the job then starts so.
+    /// Whether the host supports the network-denying Seatbelt profile. Execution also requires that mode.
     pub can_cut: bool,
     /// Since when nobody answers.
     silent: Option<Instant>,
@@ -239,7 +239,7 @@ pub enum Now {
 impl Permit {
     /// Without a `level` it is never given.
     pub fn new(level: Option<NodeLevel>) -> Self {
-        Permit { level, wait: LEVEL_WAIT, can_cut: !cfg!(windows), silent: None }
+        Permit { level, wait: LEVEL_WAIT, can_cut: cfg!(target_os = "macos"), silent: None }
     }
 
     /// Asks.
