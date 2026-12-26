@@ -24,7 +24,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::kept_rights::{CHANGES_IT, Entry, List, below, closed, plain, private, readable, sddl};
+use crate::kept_rights::{
+    CHANGES_IT, Entry, INHERITED, List, below, closed, plain, private, readable, sddl,
+};
 use crate::sidecar_run::{
     Access, SID_ADMINISTRATORS, SID_SYSTEM, dacl_is_private, is_there, no_link_in,
     nobody_else_writes, only_theirs,
@@ -388,6 +390,40 @@ pub trait Computer {
     fn close(&self, folder: &Path) -> Result<(), String>;
 }
 
+/// Refuses, before anything is changed, what the closing leaves as it is and the look afterwards refuses:
+/// an entry of the private `folder`'s own that lets another account in, and with `deep` an entry of its own
+/// that the rules do not read on something in the folder. An inherited one goes with the folder's.
+fn none_stays(
+    folder: &Path,
+    deep: bool,
+    readers: &[&str],
+    on: &impl Computer,
+) -> Result<(), String> {
+    if !is_there(folder)? {
+        return Ok(());
+    }
+    let own = on.listed(folder)?.1.entries.into_iter();
+    let own: Vec<Entry> = own.filter(|e| e.flags & INHERITED == 0).collect();
+    readable(&own).map_err(|why| told(folder, why))?;
+    let lets_in = |e: &&Entry| e.kind == 0 && e.mask != 0 && !readers.contains(&e.sid.as_str());
+    if let Some(Entry { sid, .. }) = own.iter().find(lets_in) {
+        return Err(told(
+            folder,
+            format!("another account ({sid}) may read it, by an entry of its own. {BELIEVED}"),
+        ));
+    }
+    if !deep {
+        return Ok(());
+    }
+    for place in places(folder, true)?.iter().skip(1) {
+        let list = on.listed(place)?.1;
+        let own = |entry: &&Entry| list.protected || entry.flags & INHERITED == 0;
+        let own: Vec<Entry> = list.entries.iter().filter(own).cloned().collect();
+        readable(&own).map_err(|why| told(place, why))?;
+    }
+    Ok(())
+}
+
 /// Makes one folder private to the service, SYSTEM and the Administrators, who own it from then on, and
 /// reads back what it has. `reach` tells how much of what is in it is looked at and closed too: the rule
 /// at the top of this file.
@@ -426,10 +462,11 @@ pub fn close_private(
     close_after(
         first,
         folder,
-        reach == Reach::All,
+        reach != Reach::Itself,
         &trust,
         rights,
         |theirs| {
+            none_stays(folder, reach != Reach::Itself, trust.readers, on)?;
             accounts.take(theirs, |place| on.give(place))?;
             on.close(folder)?;
             if reach == Reach::Itself {
@@ -649,7 +686,6 @@ pub use on_windows::{close, close_folder};
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kept_rights::INHERITED;
     use std::cell::Cell;
 
     const SERVICE: &str = "S-1-5-80-1";
