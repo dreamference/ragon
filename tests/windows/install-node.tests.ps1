@@ -929,10 +929,18 @@ try {
             $Permit = "*" + $Job.SID.Value
             $Seed = Join-Path $Temp "request-seed.ps1"
             $Json = Join-Path $Temp "request-seed.json"
-            Set-Content -Encoding ASCII -Path $Seed -Value @('param($Inbox, $Json, $Id)',
-                '[IO.File]::Copy($Json, (Join-Path $Inbox "$Id.submit.json"))',
-                '[IO.File]::WriteAllBytes((Join-Path $Inbox "$Id.cancel"), @())',
-                '[IO.File]::WriteAllBytes((Join-Path $Inbox "$Id.fetched"), @())')
+            $SenderExe = Join-Path $Temp "request-sender.exe"
+            Copy-Item -LiteralPath $env:RAGON_DRILL_BINARY -Destination $SenderExe
+            Set-Content -Encoding ASCII -Path $Seed -Value @('param($Inbox, $Json, $Id, $Binary)',
+                '$ErrorActionPreference = "Stop"',
+                '$env:RAGON_JOBS_DIR = Split-Path -Parent $Inbox',
+                '$Encoded = [Convert]::ToBase64String([IO.File]::ReadAllBytes($Json)).Replace("+", "-").Replace("/", "_")',
+                'foreach ($Request in "night-submit $Encoded", "night-cancel $Id", "night-fetched $Id") {',
+                '    $env:SSH_ORIGINAL_COMMAND = $Request',
+                '    $Reply = & $Binary node serve-job --key 0123456789abcdef',
+                '    if ($LASTEXITCODE -ne 0) { throw "the sender could not leave the request: $Reply" }',
+                '    if (-not (($Reply | ConvertFrom-Json).status)) { throw "no status in the reply" }',
+                '}')
             & icacls.exe $Temp /grant:r ("${Permit}:(OI)(CI)RX") | Out-Null
             if ($LASTEXITCODE) { throw "the job account cannot reach the fixture" }
             Install-RagonNode $Private "v0.9.10" $Binaries $Zip $Native $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
@@ -954,7 +962,7 @@ try {
                 if ($LASTEXITCODE) { throw "cannot grant fixture access" }
                 $Request = @{ id = $Id; repo = "demo"; base = $Base; task = "Read the fixture"; sender = "sender"; airgapped = "off" }
                 [IO.File]::WriteAllText($Json, ($Request | ConvertTo-Json -Compress))
-                $Child = Start-Process -Wait -PassThru -Credential $Credential -WorkingDirectory $Temp -FilePath "$PSHOME\powershell.exe" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$Seed`" `"$Inbox`" `"$Json`" $Id"
+                $Child = Start-Process -Wait -PassThru -Credential $Credential -WorkingDirectory $Temp -FilePath "$PSHOME\powershell.exe" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$Seed`" `"$Inbox`" `"$Json`" $Id `"$SenderExe`""
                 Check "the sender wrote its pending request and markers" $Child.ExitCode 0
                 $Submitted = Join-Path $Inbox "$Id.submit.json"
                 Check "the pending request belongs to the sender" ((Get-Acl $Submitted).GetOwner([Security.Principal.SecurityIdentifier]).Value) $Job.SID.Value
