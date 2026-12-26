@@ -1,0 +1,73 @@
+{
+ "what": "What one half of the Windows Advisor pair needs of its computer, in MiB, for the node's own set-up (ragon-rs/supervisor/src/memory_setup.rs). tests/test_windows_node_memory.py holds it to the planner and to the engine's own answers.",
+ "planned_mib": [
+  85683,
+  85145
+ ],
+ "graphics_mib": 98304,
+ "graphics_floor_mib": 98048,
+ "reserve_mib": 10240,
+ "spare_mib": 2048,
+ "page_file_sizes": [
+  {
+   "stage": 0,
+   "left_without_page_file_mib": -30720,
+   "page_file_mib": 129024
+  },
+  {
+   "stage": 0,
+   "left_without_page_file_mib": 6143,
+   "page_file_mib": 92160
+  },
+  {
+   "stage": 0,
+   "left_without_page_file_mib": 14002,
+   "page_file_mib": 84992
+  },
+  {
+   "stage": 0,
+   "left_without_page_file_mib": 24005,
+   "page_file_mib": 74752
+  },
+  {
+   "stage": 0,
+   "left_without_page_file_mib": 24242,
+   "page_file_mib": 74752
+  },
+  {
+   "stage": 0,
+   "left_without_page_file_mib": 24243,
+   "page_file_mib": 73728
+  },
+  {
+   "stage": 0,
+   "left_without_page_file_mib": 24244,
+   "page_file_mib": 73728
+  },
+  {
+   "stage": 0,
+   "left_without_page_file_mib": 24531,
+   "page_file_mib": 73728
+  },
+  {
+   "stage": 1,
+   "left_without_page_file_mib": 24125,
+   "page_file_mib": 73728
+  },
+  {
+   "stage": 1,
+   "left_without_page_file_mib": 24531,
+   "page_file_mib": 73728
+  },
+  {
+   "stage": 1,
+   "left_without_page_file_mib": 24728,
+   "page_file_mib": 73728
+  },
+  {
+   "stage": 1,
+   "left_without_page_file_mib": 24729,
+   "page_file_mib": 72704
+  }
+ ]
+}
