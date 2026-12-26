@@ -1771,3 +1771,60 @@ fn a_model_copy_goes_in_place_and_the_engine_serves_again() {
     assert_eq!(runner.join().unwrap(), 0);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn server_start_refuses_a_half_even_before_it_finishes_loading() {
+    let dir = std::env::temp_dir().join(format!("ragon-advisor-start-{}", std::process::id()));
+    let advisor = dir.join(".local/share/dreamference/advisor");
+    std::fs::create_dir_all(&advisor).unwrap();
+    for half in [0, 1, 2] {
+        std::fs::write(advisor.join("state.json"), format!(r#"{{"installed":false,"half":{half}}}"#)).unwrap();
+        let reply = Command::new(SUPERVISOR)
+            .args(["server", "start", "--name", "unused-advisor-test", "--state-dir"])
+            .arg(dir.join("node")).env("HOME", &dir).env("USERPROFILE", &dir).output().unwrap();
+        assert_eq!(reply.status.code(), Some(1), "{}", String::from_utf8_lossy(&reply.stderr));
+        assert!(String::from_utf8_lossy(&reply.stderr).contains("ragon-admin advisor remove"));
+        assert!(!dir.join("node").exists());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn direct_server_commands_preserve_the_advisor_recovery_record() {
+    let dir = state_dir("advisor-recovery");
+    let advisor = dir.join(".local/share/dreamference/advisor");
+    std::fs::create_dir_all(&advisor).unwrap();
+    let record = advisor.join("state.json");
+    let port = free_port();
+    let invoke = |operation| {
+        let mut command = server_command(&dir, port, &[operation, "--wait", "10"]);
+        command.env("HOME", &dir).env("USERPROFILE", &dir);
+        if operation == "start" {
+            command.args(engine_args(port, &[]));
+        }
+        command.output().unwrap()
+    };
+    for (half, pending) in [("null", false), ("0", true), ("0", false)] {
+        let stopping = if pending { r#"["native-model-server"]"# } else { "[]" };
+        let text = format!(r#"{{"half":{half},"services_off":["native-model-server"],"stopping":{stopping}}}"#);
+        std::fs::write(&record, &text).unwrap();
+        let reply = invoke("start");
+        if half == "null" {
+            assert!(reply.status.success(), "{}", String::from_utf8_lossy(&reply.stderr));
+            let again = invoke("start");
+            assert!(again.status.success());
+            assert!(String::from_utf8_lossy(&again.stdout).contains("already running"));
+        } else {
+            assert_eq!(reply.status.code(), Some(1));
+            assert!(String::from_utf8_lossy(&reply.stderr).contains("advisor remove"));
+        }
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), text);
+        for _ in 0..2 {
+            let stop = invoke("stop");
+            assert!(stop.status.success(), "{}", String::from_utf8_lossy(&stop.stderr));
+            assert!(String::from_utf8_lossy(&stop.stdout).contains("supervisor: stopped"));
+            assert_eq!(std::fs::read_to_string(&record).unwrap(), text);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -25,6 +25,7 @@ from dreamference.advisor.link_binding import (
     LinkBinding,
 )
 from dreamference.advisor.model_hash_error import ModelHashError
+from dreamference.advisor.native_model_server import NATIVE_SERVER, NativeModelServer
 from dreamference.advisor.optional_output import OptionalOutput
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.process_engine import LINK_PORT
@@ -617,14 +618,37 @@ class AdvisorService:
                 state.files = self.store.inventory()
                 state.manifest = self.env.stage_manifest or self.env.manifest_sha256 or ""
                 self._register_windows_stage(manager, state, peer_key, registered)
-                if self.windows_control("start"):
-                    return 1
+                self._start_windows_stage(state, registered)
         except (RuntimeError, OSError, ValueError) as error:
             self.say(f"❌ {error} {WITHOUT_ADVICE}")
             return 1
         self.say(f"✅ Advisor is set up (half {half}, link {link}).")
         self.say(PREVIEW_NOTE)
         return 0
+
+    def _start_windows_stage(self, state: AdvisorState, registered: bool) -> None:
+        """Stop the native model before starting the stage registered under the box lock."""
+        others = AdvisorServeOnly(self.env.root, self.say)
+        checked = False
+        with SetupSignals() as signals:
+            try:
+                if NativeModelServer.here():
+                    others.turn_off(state)
+                    others.refuse_beside_a_server()
+                checked = True
+                if self.windows_control("start"):
+                    raise OSError("The Windows Advisor stage did not start.")
+            except BaseException:
+                signals.hold_off()
+                undo = not checked or NATIVE_SERVER in state.services_off
+                if undo and not registered:
+                    self._undo_new_windows_stage(state)
+                raise
+
+    def _undo_new_windows_stage(self, state: AdvisorState) -> None:
+        """Remove the new stage before its displaced model server can restart."""
+        with OptionalOutput.of_this_program():
+            self._windows_remove(state, False, box_held=True)
 
     def _windows_manager(self, peer: str) -> WindowsServiceManager:
         """The service manager, once all that needs no look at the box allows a setup.
@@ -764,6 +788,8 @@ class AdvisorService:
                 if refusal:
                     self.say(f"{refusal} {WITHOUT_ADVICE}")
                     return 1
+                if operation != _STOP and NativeModelServer.here():
+                    AdvisorServeOnly(self.env.root, self.say).refuse_beside_a_server()
                 if operation != _STOP:
                     self._offer_to_peer(manager)
                 actions[operation]()

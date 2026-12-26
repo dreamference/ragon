@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Final
 
+from dreamference.advisor.native_model_server import NATIVE_SERVER, NativeModelServer
 from dreamference.advisor.state import AdvisorState
 
 FORGE: Final[str] = "forge"
@@ -90,6 +91,18 @@ class AdvisorServeOnly:
         """
         if AdvisorState.damaged(self.root):
             raise SystemExit(self._refused(UNREADABLE))
+        if sys.platform == WINDOWS:
+            from dreamference.advisor.windows_service_manager import WindowsServiceManager
+
+            try:
+                registered = WindowsServiceManager().exists()
+            except OSError as error:
+                raise SystemExit(
+                    self._refused(f"Could not check the Advisor service: {error}")
+                ) from error
+            if registered or self.on(self.root):
+                raise SystemExit(self._refused(NO_SERVER))
+            return
         if self.on(self.root) and self.turn_off():
             raise SystemExit(self._refused(NO_SERVER))
 
@@ -212,6 +225,10 @@ class AdvisorServeOnly:
         Raises:
             RuntimeError: A model server still runs, or nobody can tell.
         """
+        if NativeModelServer.here() and NativeModelServer.running():
+            raise RuntimeError(
+                "The native model server still runs; stop it with `ragon server stop`."
+            )
         if sys.platform == WINDOWS:
             return
         try:
@@ -270,7 +287,7 @@ class AdvisorServeOnly:
         return found
 
     def _labels(self, names: list[str]) -> list[str]:
-        known = {**self._services(), FORGE: FORGE_LABEL}
+        known = {**self._services(), FORGE: FORGE_LABEL, NATIVE_SERVER: MODEL_SERVER_LABEL}
         for name in names:
             if name.startswith(MODEL_SERVER):
                 known[name] = MODEL_SERVER_LABEL
@@ -281,7 +298,7 @@ class AdvisorServeOnly:
     def turn_off(self, state: AdvisorState | None = None) -> bool:
         """Stops what runs beside the advisor model and says so in one line.
 
-        A Windows half says nothing: its services are Windows programs, which are not stopped here.
+        A native half stops its model supervisor before loading the stage.
 
         Args:
             state: The record of a setup that holds the lock and writes it again later.
@@ -292,6 +309,8 @@ class AdvisorServeOnly:
         """
         from dreamference.advisor.link_authorization import LinkAuthorization
 
+        if NativeModelServer.here() and state is not None:
+            self._stop_native(state)
         if sys.platform == WINDOWS:
             return True
         running = self.running()
@@ -313,9 +332,26 @@ class AdvisorServeOnly:
         servers = [name for name in running if name.startswith(MODEL_SERVER) and name not in failed]
         if servers:
             self._advertise_stopped()
-        off = [*self._labels(servers), *self._off(failed)]
+        off = dict.fromkeys([*self._labels(servers), *self._off(failed)])
         self.say(f"💡 {ONLY} Off here: {', '.join(off)}. {BACK}")
         return True
+
+    def _stop_native(self, state: AdvisorState) -> None:
+        """Journal the stop under the setup lock, before the supervisor can act on it."""
+        NativeModelServer.hold(self.root)
+        if NativeModelServer.running():
+            if NATIVE_SERVER not in state.services_off:
+                state.services_off.append(NATIVE_SERVER)
+            if sys.platform == MACOS and NATIVE_SERVER not in state.stopping:
+                state.stopping.append(NATIVE_SERVER)
+            state.write(self.root)
+            if sys.platform == MACOS:
+                self.say("Stopping the model server before loading the Advisor model.")
+            NativeModelServer.stop()
+        if NATIVE_SERVER in state.stopping:
+            NativeModelServer.wait_stopped()
+            state.stopping.remove(NATIVE_SERVER)
+            state.write(self.root)
 
     def _off(self, running: list[str]) -> list[str]:
         """What is off here by rule, less what runs all the same. The node API's services are optional."""
@@ -323,6 +359,10 @@ class AdvisorServeOnly:
 
         optional = {sidecar.container for sidecar in SIDECARS}
         names = [name for name in [*self._services(), FORGE] if name not in optional]
+        if sys.platform == MACOS:
+            with contextlib.suppress(*ERRORS):
+                if not NativeModelServer.running():
+                    names.insert(0, NATIVE_SERVER)
         still = self._labels(running)
         return [label for label in self._labels(names) if label not in still]
 
@@ -376,9 +416,24 @@ class AdvisorServeOnly:
             raise
         noted.stopping.remove(name)
 
+    def _settle_native(self, state: AdvisorState, names: list[str]) -> None:
+        """Keep the hold until the completed native stop is recorded on disk."""
+        if NATIVE_SERVER in state.stopping:
+            if NATIVE_SERVER not in names:
+                return
+            try:
+                NativeModelServer.wait_stopped()
+            except ERRORS as error:
+                self.say(f"⚠️  Could not confirm the native model server stopped: {error}")
+                return
+            state.stopping.remove(NATIVE_SERVER)
+            state.write(self.root)
+        NativeModelServer.release(self.root)
+
     def _settle(self, state: AdvisorState, names: list[str]) -> list[str]:
-        """Waits for the stops that docker had not confirmed; returns the services still stopping."""
-        for name in [each for each in names if each in state.stopping]:
+        """Wait for unconfirmed stops before restarting a service."""
+        self._settle_native(state, names)
+        for name in [each for each in names if each in state.stopping and each != NATIVE_SERVER]:
             try:
                 self._end(name, state)
             except ERRORS as error:
@@ -412,8 +467,8 @@ class AdvisorServeOnly:
         """Starts what `turn_off` stopped, once this machine is no advisor machine any more.
 
         Never raises. What does not start stays on record, and the next `server start` tries again.
-        A model server stays on record until it answers: the `server start` that begins here can still
-        refuse, and its load can fail.
+        A container stays on record until it answers. On a Mac the supervisor confirms its own
+        start before the model endpoint is ready.
 
         Args:
             server: False when the caller is `server start`, which starts the model server of its own
@@ -421,28 +476,43 @@ class AdvisorServeOnly:
         """
         from dreamference.advisor.link_authorization import LinkAuthorization
 
-        if self.on(self.root) or not AdvisorState.read(self.root).services_off:
+        initial = AdvisorState.read(self.root)
+        if self.on(self.root) or not (
+            initial.services_off or NativeModelServer.has_hold(self.root)
+        ):
             return
         started: list[str] = []
         waiting: list[str] = []
         try:
             with LinkAuthorization.lock(self.root):
                 state = AdvisorState.read(self.root)
+                if self.on(self.root):
+                    return
+                if not state.services_off:
+                    NativeModelServer.release(self.root)
+                    return
                 if not server:
-                    waiting += [n for n in state.services_off if n.startswith(MODEL_SERVER)]
+                    waiting += [
+                        n
+                        for n in state.services_off
+                        if n.startswith(MODEL_SERVER) or n == NATIVE_SERVER
+                    ]
                 names = [name for name in state.services_off if name not in waiting]
                 stuck = self._settle(state, names)
                 names = [name for name in names if name not in stuck]
                 left = [*stuck, *self._start_all(names, started, waiting)]
                 state.services_off = [*left, *waiting]
                 state.write(self.root)
-            self._advertise()
+            if not NativeModelServer.windows():
+                self._advertise()
         except (RuntimeError, *ERRORS) as error:
             self.say(f"⚠️  The services that were off were not all started again: {error}")
             return
         if started:
             self.say(f"💡 Started again: {', '.join(self._labels(started))}.")
-        if any(not name.startswith(MODEL_SERVER) for name in left):
+        if NATIVE_SERVER in left:
+            self.say("Run `ragon-admin advisor remove` to retry the native model server.")
+        elif any(not name.startswith(MODEL_SERVER) for name in left):
             self.say("The next `ragon-admin server start` tries the rest again.")
         self._say_servers(left)
 
@@ -533,11 +603,16 @@ class AdvisorServeOnly:
         return left
 
     def _start(self, name: str) -> bool:
-        """Starts one service; False when a person removed or switched it off meanwhile.
+        """Starts one service; True adds it to the shared list of completed starts.
 
         Raises:
             OSError: It did not start.
         """
+        if name == NATIVE_SERVER:
+            if NativeModelServer.start():
+                return True
+            self.say("The model server is starting. Its supervisor is running.")
+            return False
         if name == FORGE:
             from dreamference.forge.forge_service import ForgeService
             from dreamference.forge.forge_settings import ForgeSettings

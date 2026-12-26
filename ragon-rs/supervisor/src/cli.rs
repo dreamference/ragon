@@ -446,6 +446,9 @@ pub fn supervise(opts: &Options, stop: &AtomicBool) -> i32 {
 
 /// [`supervise`] with the processes and the state hook of [`NodeHooks`].
 pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks) -> i32 {
+    if advisor_refuses_start() {
+        return 1;
+    }
     let _panic_log = log_panics_to(opts.state_dir.join(SUPERVISOR_LOG));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     append_log(&opts.state_dir.join(SUPERVISOR_LOG), &start_line(std::process::id(), now, host_boot_unix(now)));
@@ -1191,7 +1194,61 @@ fn start_service(name: &str, doors: impl FnOnce(&str) -> Result<(), String>, sta
     start(name)
 }
 
+/// The daemon must see the hold even if a setup was interrupted. Never follow
+/// the profile link from a process running as the service account.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn mac_advisor_half(marker: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(marker) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// A service start after an update can run as another account. Check the box-wide
+/// registration as well as an in-progress setup in the calling profile.
+fn advisor_half() -> Result<bool, String> {
+    #[cfg(windows)]
+    if crate::windows_service::query(crate::advisor_stage::SERVICE)
+        .map_err(|error| error.to_string())?.is_some()
+    {
+        return Ok(true);
+    }
+    #[cfg(target_os = "macos")]
+    if mac_advisor_half(Path::new("/Library/Application Support/Ragon/advisor-half")).map_err(|error| error.to_string())? {
+        return Ok(true);
+    }
+    let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) else {
+        return Ok(false);
+    };
+    let path = PathBuf::from(home).join(".local/share/dreamference/advisor/state.json");
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let state = crate::json::parse(&text)?;
+            match state.get("half") {
+                None | Some(crate::json::Value::Null) => Ok(false),
+                Some(half) if half.as_u64().is_some() => Ok(true),
+                _ => Err("invalid half in the Advisor setup".into()),
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn advisor_refuses_start() -> bool {
+    match advisor_half() {
+        Ok(false) => return false,
+        Ok(true) => eprintln!("This machine holds an Advisor half; run `ragon-admin advisor remove` before starting the model server."),
+        Err(error) => eprintln!("Cannot check this machine's Advisor setup: {error}; the model server stays stopped."),
+    }
+    true
+}
+
 fn start(opts: &Options) -> i32 {
+    if advisor_refuses_start() {
+        return 1;
+    }
     if service_installed(opts) {
         // A node from before the job service gets it here: an update ends with this start, elevated
         // and from the new program. The model is served without it too; no job runs then.
@@ -1921,6 +1978,17 @@ mod tests {
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mac_daemon_keeps_the_hold_until_the_setup_releases_it() {
+        let marker = std::env::temp_dir().join(format!("ragon-advisor-hold-{}", std::process::id()));
+        assert!(!mac_advisor_half(&marker).unwrap());
+        std::os::unix::fs::symlink("a-profile-the-daemon-cannot-read", &marker).unwrap();
+        assert!(mac_advisor_half(&marker).unwrap());
+        std::fs::remove_file(&marker).unwrap();
+        assert!(!mac_advisor_half(&marker).unwrap());
     }
 
     /// #1432: what every updater runs from the new tree, whatever sidecars that tree describes.
