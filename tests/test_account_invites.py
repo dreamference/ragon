@@ -212,3 +212,29 @@ def test_an_invite_whose_group_is_gone_gives_no_group_and_tells_the_admin(tmp_pa
     assert groups.group_of("ann") is None and groups.list_groups() == {}
     told = [line for line in lines if "invite-group-not-applied:group=research" in line]
     assert len(told) == 1 and "user=ann" in told[0] and "by=root" in told[0]
+
+
+@pytest.mark.parametrize("hand_over", [False, True])
+def test_a_reset_with_no_chat_sender_gives_the_admin_the_link_to_hand_over(tmp_path, hand_over):
+    store, inv, lines, _sent, _c = _setup(tmp_path)
+    chat = _bound_person(store, inv)
+    inv.sender = None
+    token = store.issue_refresh_token("ann", "c", "m")
+    target = {"hand_over": True} if hand_over else {"channel": chat}
+    answer = inv.reset("root", "ann", step_up=True, **target)
+    assert answer["once"].startswith("/invite#token=")
+    assert "nothing was sent" in answer["page"]
+    assert "Give this link to ann only" in answer["page"]
+    assert not store.refresh_token_valid(token)
+    secret = answer["once"].split("=", 1)[1]
+    assert not any(secret in line for line in lines)
+    assert inv.redeem_reset(secret, "fresh")["username"] == "ann"
+    assert [x for x in lines if "reset-use" in x and "hand-over" in x]
+
+
+def test_a_reset_with_no_chat_sender_still_refuses_a_chat_that_is_not_the_persons(tmp_path):
+    store, inv, _l, _s, _c = _setup(tmp_path)
+    _bound_person(store, inv)
+    inv.sender = None
+    with pytest.raises(AccountsError):
+        inv.reset("root", "ann", channel="nope", step_up=True)

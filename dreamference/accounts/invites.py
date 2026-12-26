@@ -81,6 +81,8 @@ TEXT: Final[dict[str, str]] = {
     "reset.send_failed": "The link could not be sent to that chat; nothing was changed.",
     "reset.message": "Open this link to choose a new password for your account: {link}",
     "reset.sent_to": "sent to {kind}",
+    "reset.no_sender_page": "Ragon cannot send a message to a chat from here, so nothing was "
+    "sent. Give this link to {name} only; using it yourself is recorded.",
     "reset.hand_over_page": "Give this link to {name} only; using it yourself is recorded.",
     "notice.reset_issued": "An administrator started a password reset for your account.",
     "notice.reset_used": "Your password was changed with a reset link.",
@@ -354,13 +356,15 @@ class AccountsInvites:
             admin: The admin's username.
             name: The person.
             channel: The id of one of the person's own bound chats (`AccountsBindings.list`).
-            hand_over: Ask for a link for the admin to hand over; refused while a chat is bound.
+            hand_over: Ask for a link for the admin to hand over; refused while a chat is bound
+                and can be sent to.
             step_up: Whether the admin proved their password for this request.
             base_url: What to put before the link in the chat message (the node's address).
 
         Returns:
             dict[str, Any]: With a channel `{"sent": "sent to <kind>", "once": ""}`; with
-            `hand_over` `{"once": <link>, "page": <text>}`. The person's devices are signed out.
+            `hand_over`, or with no chat sender, `{"once": <link>, "page": <text>}`. The person's
+            devices are signed out.
 
         Raises:
             AccountsError: On a missing step-up, both or neither target, a chat that is not the
@@ -377,8 +381,14 @@ class AccountsInvites:
             # Refused before anything is sent or signed out: the link could never be redeemed.
             raise AccountsError(NO_CREDENTIAL.format(name=user["username"]))
         bound = self.bindings.list(user["user_id"])
-        if hand_over and bound:
+        if hand_over and bound and self.sender is not None:
             raise AccountsError(TEXT["reset.has_chat"])
+        target = next((b for b in bound if b["id"] == channel), None) if channel else None
+        if channel and target is None:
+            raise AccountsError(TEXT["reset.not_bound"])
+        # Nothing here can send to a chat: the admin gets the link to hand over instead.
+        unsent = self.sender is None and bool(bound)
+        hand_over = hand_over or self.sender is None
         made = self._make(
             KIND_RESET,
             user["role"],
@@ -387,11 +397,7 @@ class AccountsInvites:
             {"user_id": user["user_id"], "hand_over": hand_over},
         )
         answer: dict[str, Any]
-        if channel:
-            target = next((b for b in bound if b["id"] == channel), None)
-            if target is None or self.sender is None:
-                self._drop(made["invite_id"])
-                raise AccountsError(TEXT["reset.not_bound"])
+        if target is not None and self.sender is not None:
             try:
                 self.sender(
                     target["chat_kind"],
@@ -406,7 +412,9 @@ class AccountsInvites:
         else:
             answer = {
                 "once": made["link"],
-                "page": TEXT["reset.hand_over_page"].format(name=user["username"]),
+                "page": TEXT["reset.no_sender_page" if unsent else "reset.hand_over_page"].format(
+                    name=user["username"]
+                ),
             }
             via = "hand-over"
         self._end_other_resets(user["user_id"], made["invite_id"])

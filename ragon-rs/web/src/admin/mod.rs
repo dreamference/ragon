@@ -3066,8 +3066,10 @@ fn scrub(action: &str, inputs: &Value, result: &Value) -> Value {
             other => other.clone(),
         }
     }
-    let hand_over = inputs.get("handOver") == Some(&Value::Bool(true))
+    // The runner says `handOver` too when a chat reset could not be sent from this node.
+    let asked = inputs.get("handOver") == Some(&Value::Bool(true))
         && !inputs.get("channel").and_then(Value::as_str).is_some_and(|ch| !ch.is_empty());
+    let hand_over = asked || result.pointer("/fields/handOver") == Some(&Value::Bool(true));
     let mut cleaned = clean(result);
     if hand_over
         && let Some(link) = result.pointer("/once/link").and_then(Value::as_str).filter(|s| !s.is_empty())

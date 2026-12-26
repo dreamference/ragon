@@ -744,7 +744,8 @@ class AdminAccounts:
             hand_over=hand_over,
             step_up=stepped,
         )
-        if channel:
+        # No link to show: it went to the person's chat.
+        if not answer["once"]:
             sent = str(answer.get("sent", ""))
             return {
                 "summary": TEXT["reset_sent"].format(sent=sent),

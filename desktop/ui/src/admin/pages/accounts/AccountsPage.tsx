@@ -101,9 +101,12 @@ export async function runAccountsMutation(
   const clearSelectedUser =
     Boolean(removedTarget) && callbacks.selectedUser === removedTarget;
   const activeSelectedUser = clearSelectedUser ? null : callbacks.selectedUser;
+  // A chat reset that could not be sent comes back with a link to hand over.
+  const handOverUser = item.handOverUser ??
+    (item.request.action === "node.user.reset" && answer.once?.link ? String(item.request.inputs.name) : undefined);
   const once =
     answer.once && Object.keys(answer.once).length > 0
-      ? { values: answer.once, handOverUser: item.handOverUser }
+      ? { values: answer.once, handOverUser }
       : undefined;
 
   // Commit the action's summary, one-time secret and job id before refreshing so a

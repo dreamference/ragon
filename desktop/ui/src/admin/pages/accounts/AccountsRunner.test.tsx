@@ -72,6 +72,26 @@ value = [list(row) for row in store.db.execute(
       .toEqual([["reset", 1, null, 1]]);
   }, 60_000);
 
+  it("shows the link to hand over when the node cannot send it to the person's chat", async () => {
+    await admin.python(`from dreamference.accounts.accounts_bindings import AccountsBindings
+AccountsBindings(store).bind(store.user_by_name("ana"), "signal", "+100")`);
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<AccountsPage node={node} session={session} transport={admin.transport}
+      openJob={() => {}} initialSelectedUser="ana" />));
+    await until(() => host.querySelector('[data-admin-control="accounts.person-reset-channel"]'), "ana's bound chat");
+    const chat = host.querySelector<HTMLSelectElement>('[data-admin-control="accounts.person-reset-channel"]')!;
+    await type(chat, chat.options[1].value);
+    await press(host, '[data-admin-control="accounts.person-reset-submit"]');
+    await confirm(host);
+    const link = await until(() => [...host.querySelectorAll("output")].map(item => item.textContent ?? "")
+      .find(text => text.includes("/invite#token=")), "the hand-over link");
+    await settled();
+    expect(link).toContain("/invite#token=");
+    expect(host.textContent).toContain("Hand-over reset link");
+    expect(host.textContent).toContain("nothing was sent");
+  }, 60_000);
+
   it("ends one session of a person", async () => {
     const devices = 'value = [s["machine"] for s in store.sessions(store.user_by_name("ana")["user_id"])]';
     expect(await admin.python(devices)).toEqual(["laptop"]);

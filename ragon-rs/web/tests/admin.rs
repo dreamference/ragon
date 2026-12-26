@@ -1880,6 +1880,24 @@ async fn accounts_routes_resolve_primary_bind_selected_node_and_fail_closed() {
     let (_, ho_replay) = send(&env, &ho_req).await;
     assert!(!ho_replay.contains("hand-tok"));
 
+    // A chat reset on a node that cannot send answers with a hand-over: the link is kept (#3829).
+    *env.answer.lock().unwrap() = RunAnswer::Done {
+        result: json!({
+            "ok": true,
+            "summary": "Nothing was sent. Give this link to ana only.",
+            "fields": { "handOver": true },
+            "once": { "link": "/invite#token=unsent-tok" }
+        }),
+    };
+    let cs_inputs = json!({ "name": "ana", "channel": "0123456789abcdef" });
+    let cs_tok = token_for(&env, "node.user.reset", N2, &cs_inputs).await;
+    let cs_req = run_with("node.user.reset", N2, cs_inputs, 18, &cs_tok);
+    let (cs_status, cs_first) = send(&env, &cs_req).await;
+    assert_eq!(cs_status, StatusCode::OK);
+    assert!(json_of(&cs_first)["result"]["once"]["link"].as_str().unwrap_or_default().ends_with("/invite#token=unsent-tok"), "{cs_first}");
+    let (_, cs_replay) = send(&env, &cs_req).await;
+    assert!(!cs_replay.contains("unsent-tok"));
+
     // Primary lock serializes member-selected Accounts mutations against primary jobs.
     *env.answer.lock().unwrap() = RunAnswer::Started { job: "bbbbbbbbbbbbbbbb".into(), member: false };
     assert_eq!(send(&env, &Spec::post("run", run_body(N1, "server.stop", json!({}), 15))).await.0, StatusCode::ACCEPTED);
