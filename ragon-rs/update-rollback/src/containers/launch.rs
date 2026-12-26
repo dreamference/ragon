@@ -464,7 +464,10 @@ impl Made {
             docker(&["volume", "inspect", "--format", "{{.Name}}", &name])
                 .map_err(|why| format!("its volume {name} cannot be used: {why}"))?;
         }
-        for (from, _) in binds(&self.create) {
+        for from in mounts(&self.create)
+            .into_iter()
+            .filter_map(|mount| mount.source)
+        {
             fs::metadata(&from).map_err(|error| at(&from, error))?;
         }
         self.models.iter().try_for_each(files::check_snapshot)?;
@@ -552,42 +555,46 @@ fn named_volumes(create: &Value) -> Vec<String> {
     short.chain(long).collect()
 }
 
-/// Where the container sees a volume of Docker.
-fn volume_targets(create: &Value) -> Vec<String> {
-    let host = &create["HostConfig"];
-    let short = strings(&host["Binds"]).into_iter().filter_map(|bind| {
-        let mut parts = bind.split(':');
-        let name = parts.next()?;
-        (!name.starts_with('/')).then(|| parts.next().map(String::from))?
-    });
-    let long = host["Mounts"].as_array().into_iter().flatten();
-    let long = long
-        .filter(|mount| mount["Type"] == "volume")
-        .filter_map(|mount| Some(mount["Target"].as_str()?.to_string()));
-    short.chain(long).collect()
+/// A container mount. Only a host bind exposes a source that rescue can inspect.
+struct Mount {
+    target: PathBuf,
+    source: Option<PathBuf>,
 }
 
-/// The folders of this machine that the container sees, and where it sees them.
-fn binds(create: &Value) -> Vec<(PathBuf, String)> {
+fn mounts(create: &Value) -> Vec<Mount> {
     let host = &create["HostConfig"];
     let short = strings(&host["Binds"]);
     let short = short.iter().filter_map(|bind| {
         let mut parts = bind.split(':');
-        Some((parts.next()?.to_string(), parts.next()?.to_string()))
+        let source = Path::new(parts.next()?);
+        Some(Mount {
+            target: parts.next()?.into(),
+            source: source.is_absolute().then(|| source.into()),
+        })
     });
-    let long = host["Mounts"].as_array().into_iter().flatten();
-    let long = long
-        .filter(|mount| mount["Type"] == "bind")
+    let long = host["Mounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
         .filter_map(|mount| {
-            let part = |name: &str| mount[name].as_str().map(String::from);
-            Some((part("Source")?, part("Target")?))
+            let source = mount["Source"]
+                .as_str()
+                .map(Path::new)
+                .filter(|path| mount["Type"] == "bind" && path.is_absolute());
+            Some(Mount {
+                target: mount["Target"].as_str()?.into(),
+                source: source.map(Path::to_owned),
+            })
         });
-    // The rest are volumes, which Docker keeps itself.
-    short
-        .chain(long)
-        .filter(|(from, _)| from.starts_with('/'))
-        .map(|(from, to)| (from.into(), to))
-        .collect()
+    let tmpfs = host["Tmpfs"]
+        .as_object()
+        .into_iter()
+        .flat_map(|map| map.keys())
+        .map(|target| Mount {
+            target: target.into(),
+            source: None,
+        });
+    short.chain(long).chain(tmpfs).collect()
 }
 
 /// What the arguments and the environment of a container say about its models.
@@ -600,15 +607,27 @@ struct Named {
 /// The models that the arguments name: by the folder of a revision, or by the name of a repository, which
 /// means the revision after `--revision` or else the one that the hub's folder calls `main`.
 fn models(create: &Value) -> Result<Named> {
-    let binds = binds(create);
-    let volumes = volume_targets(create);
-    let is_cache = |target: &str| {
-        let last = target.trim_end_matches('/').rsplit('/').next();
-        last.is_some_and(|last| matches!(last, "hub" | "huggingface" | ".cache"))
+    let mounts = mounts(create);
+    let env = strings(&create["Env"]);
+    let hub = cache_path(&env, &create["User"]);
+    let named_model = |name: &str, revision: Option<&str>| {
+        let cache = hub.as_deref().and_then(|path| here(&mounts, path, name));
+        by_name(cache, name, revision)
     };
-    let cache_here = binds.iter().any(|(_, to)| is_cache(to));
-    // Docker keeps such a cache by the name of its volume, and nothing here can look into it.
-    let cache_in_volume = !cache_here && volumes.iter().any(|to| is_cache(to));
+    // A model variable in a client can name a remote model. A cache mount or
+    // explicit cache setting identifies a local requirement even for opaque storage.
+    let local_models = mounts.iter().any(|mount| {
+        matches!(
+            mount.target.file_name().and_then(|s| s.to_str()),
+            Some("hub" | "huggingface" | ".cache")
+        ) || hub
+            .as_ref()
+            .is_some_and(|hub| hub.starts_with(&mount.target))
+    }) || env.iter().filter_map(|word| word.split_once('=')).any(
+        |(key, value)| {
+            !value.is_empty() && matches!(key, "HF_HUB_CACHE" | "HUGGINGFACE_HUB_CACHE" | "HF_HOME")
+        },
+    );
     let arguments: Vec<String> = ["Entrypoint", "Cmd"]
         .iter()
         .flat_map(|part| strings(&create[part]))
@@ -628,19 +647,20 @@ fn models(create: &Value) -> Result<Named> {
         let revision = rest.split(['/', ',', '"']).next().unwrap_or_default();
         // An argument or a variable can hold more than the path.
         let hub = &before[before.rfind(['=', '"', ',']).map_or(0, |end| end + 1)..];
-        let model = here(&binds, hub).map(|hub| model(&hub, name, revision));
-        let in_volume = volumes.iter().any(|to| Path::new(hub).starts_with(to));
-        Some((name.replace("--", "/"), model, !in_volume))
+        let model = here(&mounts, Path::new(hub), name)
+            .filter(|_| plain(name) && plain(revision))
+            .map(|(root, rest)| model(&root.join(rest), name, revision));
+        Some((name.replace("--", "/"), model))
     };
-    for word in strings(&create["Env"]) {
-        if let Some((name, model, needed)) = by_path(&word) {
-            add(name, model, needed);
+    for word in &env {
+        if let Some((name, model)) = by_path(word) {
+            add(name, model, true);
         } else if let Some((variable, value)) = word.split_once('=')
             && variable.to_ascii_uppercase().contains("MODEL")
             && let Some(name) = repository(value)
         {
             // Without a cache it is the name of a model that another server has.
-            add(value.into(), by_name(&binds, &name, None)?, cache_here);
+            add(value.into(), named_model(&name, None)?, local_models);
         }
     }
     let revision = arguments.iter().enumerate().find_map(|(index, word)| {
@@ -655,8 +675,8 @@ fn models(create: &Value) -> Result<Named> {
             Some((option, value)) if option.starts_with("--") => (option, value),
             _ => (before, word.as_str()),
         };
-        if let Some((name, model, needed)) = by_path(word) {
-            add(name, model, needed);
+        if let Some((name, model)) = by_path(word) {
+            add(name, model, true);
         } else if option == "--served-model-name" {
             continue;
         } else if let Ok(Value::Object(parts)) = serde_json::from_str(value) {
@@ -665,16 +685,16 @@ fn models(create: &Value) -> Result<Named> {
                 && let Some(name) = repository(value)
             {
                 let revision = parts.get("revision").and_then(Value::as_str);
-                let model = by_name(&binds, &name, revision)?;
-                add(value.into(), model, !cache_in_volume);
+                let model = named_model(&name, revision)?;
+                add(value.into(), model, true);
             }
         } else if let Some(name) = repository(value) {
             let is_draft = option.contains("draft");
             let needed = option == "serve"
                 || option.starts_with("--")
                     && (is_draft || option.contains("model") || option.contains("tokenizer"));
-            let model = by_name(&binds, &name, revision.filter(|_| !is_draft))?;
-            add(value.into(), model, needed && !cache_in_volume);
+            let model = named_model(&name, revision.filter(|_| !is_draft))?;
+            add(value.into(), model, needed);
         }
     }
     Ok(named)
@@ -703,49 +723,94 @@ fn repository(word: &str) -> Option<String> {
     (plain(owner) && plain(name)).then(|| format!("{owner}--{name}"))
 }
 
-/// In the first cache that has this repository.
+/// The hub as seen by this process inside the container.
+fn cache_path(env: &[String], user: &Value) -> Option<PathBuf> {
+    let get = |key| {
+        env.iter()
+            .filter_map(|word| word.split_once('='))
+            .find_map(|(name, value)| {
+                (name == key && !value.is_empty()).then_some(Path::new(value))
+            })
+    };
+    if let Some(hub) = get("HF_HUB_CACHE").or_else(|| get("HUGGINGFACE_HUB_CACHE")) {
+        return Some(hub.into());
+    }
+    if let Some(home) = get("HF_HOME") {
+        return Some(home.join("hub"));
+    }
+    if let Some(cache) = get("XDG_CACHE_HOME") {
+        return Some(cache.join("huggingface/hub"));
+    }
+    let root = matches!(
+        user.as_str().unwrap_or("").split(':').next(),
+        Some("" | "0" | "root")
+    );
+    let home = get("HOME").or_else(|| root.then_some(Path::new("/root")))?;
+    Some(home.join(".cache/huggingface/hub"))
+}
+
 fn by_name(
-    binds: &[(PathBuf, String)],
+    cache: Option<(&Path, &Path)>,
     name: &str,
     revision: Option<&str>,
 ) -> Result<Option<Model>> {
-    let hubs = binds.iter().map(|(from, _)| from);
-    let hubs = hubs.flat_map(|from| [from.clone(), from.join("hub"), from.join("huggingface/hub")]);
-    for hub in hubs {
-        let repository = format!("models--{name}");
-        let folder = hub.join(&repository);
-        if !folder.is_dir() {
-            continue;
-        }
-        let revision = match revision {
-            Some(revision) => revision.to_string(),
-            None => {
-                // A user can write here: a short line of plain letters in the cache itself, or nothing.
-                let mut text = String::new();
-                files::open_below(&hub, &[&repository, "refs", "main"])
-                    .and_then(|file| file.take(MAX_REVISION).read_to_string(&mut text))
-                    .map_err(|error| at(&folder.join("refs/main"), error))?;
-                text.trim().to_string()
-            }
-        };
-        if !plain(&revision) {
-            return Err(at(&folder, "names no revision"));
-        }
-        return Ok(Some(model(&hub, name, &revision)));
+    let Some((root, rest)) = cache else {
+        return Ok(None);
+    };
+    let hub = root.join(rest);
+    let repository = format!("models--{name}");
+    let folder = hub.join(&repository);
+    if !folder.is_dir() {
+        return Ok(None);
     }
-    Ok(None)
+    let revision = match revision {
+        Some(revision) => revision.to_string(),
+        None => {
+            // A user can write here: a short line of plain letters in the cache itself, or nothing.
+            let mut text = String::new();
+            let mut parts: Vec<_> = rest
+                .iter()
+                .map(|part| part.to_str().expect("container path is UTF-8"))
+                .collect();
+            parts.extend([repository.as_str(), "refs", "main"]);
+            files::open_below(root, &parts)
+                .and_then(|file| file.take(MAX_REVISION).read_to_string(&mut text))
+                .map_err(|error| at(&folder.join("refs/main"), error))?;
+            text.trim().to_string()
+        }
+    };
+    if !plain(&revision) {
+        return Err(at(&folder, "names no revision"));
+    }
+    Ok(Some(model(&hub, name, &revision)))
 }
 
-/// The folder of this machine behind a path in the container.
-fn here(binds: &[(PathBuf, String)], path: &str) -> Option<PathBuf> {
-    let inside = |(from, to): &(PathBuf, String)| {
-        let rest = Path::new(path).strip_prefix(to).ok()?;
-        Some((to.len(), from.join(rest)))
-    };
-    let found = binds.iter().filter_map(inside);
-    found
-        .max_by_key(|(length, _)| *length)
-        .map(|(_, path)| path)
+/// Resolve a container path at its most specific bind. An opaque mount hiding the
+/// path, or a mount splitting the model cache underneath it, gives no single host tree.
+fn here<'a>(mounts: &'a [Mount], path: &'a Path, name: &str) -> Option<(&'a Path, &'a Path)> {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
+        return None;
+    }
+    let mount = mounts
+        .iter()
+        .filter(|mount| path.starts_with(&mount.target))
+        .max_by_key(|mount| mount.target.components().count())?;
+    let repository = path.join(format!("models--{name}"));
+    if mounts.iter().any(|other| {
+        other.target != path
+            && other.target.starts_with(path)
+            && (repository.starts_with(&other.target) || other.target.starts_with(&repository))
+    }) {
+        return None;
+    }
+    Some((
+        mount.source.as_deref()?,
+        path.strip_prefix(&mount.target).ok()?,
+    ))
 }
 
 fn strings(list: &Value) -> Vec<String> {

@@ -2270,8 +2270,8 @@ fn server(linux: &Linux, id: &str) -> PathBuf {
         config["Image"] = "sha256:one".into();
         config["Config"] = serde_json::json!({
             "Image": "registry/engine@sha256:9", "Hostname": id, "Env": ["A=1", "HF_HUB_OFFLINE=0"],
-            "Cmd": ["serve", "--model", "/hub/models--a--main/snapshots/r1", "--served-model-name", "a/main",
-                "--draft={\"path\":\"/hub/models--a--drafter/snapshots/r7\"}", "b/named"],
+            "Cmd": ["serve", "--model", "/root/.cache/huggingface/hub/models--a--main/snapshots/r1", "--served-model-name", "a/main",
+                "--draft={\"path\":\"/root/.cache/huggingface/hub/models--a--drafter/snapshots/r7\"}", "b/named"],
             "Labels": {"x": "y"}
         });
         config["NetworkSettings"] = serde_json::json!({"Networks": {
@@ -2282,8 +2282,10 @@ fn server(linux: &Linux, id: &str) -> PathBuf {
     });
     change(&folder, "hostconfig.json", |host| {
         host["NetworkMode"] = "side".into();
-        host["Binds"] =
-            serde_json::json!([format!("{}:/hub:ro", hub.display()), "named-volume:/data"]);
+        host["Binds"] = serde_json::json!([
+            format!("{}:/root/.cache/huggingface/hub:ro", hub.display()),
+            "named-volume:/data"
+        ]);
         host["Memory"] = 77.into();
     });
     folder
@@ -2417,7 +2419,10 @@ fn a_version_that_comes_back_gets_its_own_containers() {
         config["Labels"],
         serde_json::json!({"x": "y", "ragon.restart": "unless-stopped", "ragon.generation": "old"})
     );
-    assert_eq!(config["Cmd"][2], "/hub/models--a--main/snapshots/r1");
+    assert_eq!(
+        config["Cmd"][2],
+        "/root/.cache/huggingface/hub/models--a--main/snapshots/r1"
+    );
     let side = serde_json::json!({"side": {"IPAMConfig": {"IPv4Address": "10.1.1.2"}, "Aliases": ["web"],
         "Links": null, "DriverOpts": null}});
     assert_eq!(made["NetworkSettings"]["Networks"], side);
@@ -3304,7 +3309,7 @@ fn a_repository_requires_the_configured_cache_mount() {
     change(&folder, "hostconfig.json", |host| {
         host["Binds"] = serde_json::json!([
             format!("{}:/data:ro", hub.display()),
-            format!("{}:/hub:ro", empty.display()),
+            format!("{}:/root/.cache/huggingface/hub:ro", empty.display()),
         ]);
     });
     let why = keeps(&linux, &["serve", "b/named"], &[]).unwrap_err();
@@ -3316,6 +3321,18 @@ fn a_repository_requires_the_configured_cache_mount() {
             .join("saved/old/containers.json")
             .exists()
     );
+    let configured = ["HF_HOME=/unused", "HF_HUB_CACHE=/data"];
+    assert_eq!(
+        keeps(&linux, &["serve", "b/named"], &configured),
+        Ok(vec!["b/named r3".into()])
+    );
+    change(&folder, "hostconfig.json", |host| {
+        host["Binds"] = serde_json::json!([format!("{}:/data:ro", linux.base().display())]);
+        host["Mounts"] =
+            serde_json::json!([{"Type":"volume", "Source":"cache", "Target":"/data/hub"}]);
+    });
+    let why = keeps(&linux, &["serve", "b/named"], &["HF_HUB_CACHE=/data/hub"]).unwrap_err();
+    assert!(why.contains("b/named"), "{why}");
 }
 
 /// #4158: a model that the server needs and that is in no cache here refuses, however the arguments say it.
