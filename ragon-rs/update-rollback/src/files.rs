@@ -437,6 +437,14 @@ pub(crate) fn check_snapshot(model: &Model) -> Result<()> {
     Ok(())
 }
 
+/// Only a missing name makes a file operation optional.
+fn if_present<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        result => result.map(Some),
+    }
+}
+
 /// Copy the present state of `paths` into `folder`. The index is written last.
 pub(crate) fn save(folder: &Path, paths: &[PathBuf]) -> Result<()> {
     remove_tree(folder)?;
@@ -447,16 +455,15 @@ pub(crate) fn save(folder: &Path, paths: &[PathBuf]) -> Result<()> {
         make_folder(folder)?;
         let mut index = Vec::new();
         for (number, path) in paths.iter().enumerate() {
-            let file = match fs::symlink_metadata(path) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                Err(error) => return Err(error),
-                Ok(data) if !data.is_file() => {
+            let file = match if_present(fs::symlink_metadata(path))? {
+                None => None,
+                Some(data) if !data.is_file() => {
                     return Err(io::Error::other(format!(
                         "{} is not a plain file",
                         path.display()
                     )));
                 }
-                Ok(data) => {
+                Some(data) => {
                     let bytes = fs::read(path)?;
                     put(&folder.join(number.to_string()), &bytes, os::own)?;
                     Some(SavedFile {
@@ -511,8 +518,7 @@ fn read_saved(folder: &Path) -> io::Result<Vec<(PathBuf, Option<Content>)>> {
                 Some((bytes, file.access))
             }
         };
-        let is_folder = |path: &Path| fs::symlink_metadata(path).is_ok_and(|data| data.is_dir());
-        if is_folder(&saved.path) {
+        if if_present(fs::symlink_metadata(&saved.path))?.is_some_and(|data| data.is_dir()) {
             return Err(io::Error::other(at(&saved.path, "is a folder now")));
         }
         if content.is_some() && !saved.path.parent().is_some_and(Path::is_dir) {
@@ -543,24 +549,20 @@ pub(crate) fn restore(folder: &Path) -> io::Result<()> {
 pub(crate) fn apply(change: &Change) -> io::Result<()> {
     match &change.content {
         None => remove_file(&change.path),
-        Some(bytes) => {
-            let old = match fs::symlink_metadata(&change.path) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-                found => Some(os::access(&change.path, &found?)?),
-            };
-            match old {
-                Some(access) => put(&change.path, bytes, |new| os::set_access(new, &access)),
-                None => atomic_write(&change.path, bytes),
+        Some(bytes) => match if_present(fs::symlink_metadata(&change.path))? {
+            Some(data) => {
+                let access = os::access(&change.path, &data)?;
+                put(&change.path, bytes, |new| os::set_access(new, &access))
             }
-        }
+            None => atomic_write(&change.path, bytes),
+        },
     }
 }
 
 fn remove_file(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        Err(_) => Ok(()),
-        Ok(()) => path.parent().map_or(Ok(()), os::sync_folder),
+    match if_present(fs::remove_file(path))? {
+        None => Ok(()),
+        Some(()) => path.parent().map_or(Ok(()), os::sync_folder),
     }
 }
 
