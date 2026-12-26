@@ -261,6 +261,8 @@ impl Told<'_> {
         for (name, text) in [("state", &said.0), ("why", &said.1), ("build", &self.stage.build), ("manifest", &self.stage.manifest), ("split", &self.stage.split)] {
             value.set(name, Value::str(text.as_str()));
         }
+        // `advisor status` compares it with the service manager's: which start of the service says this.
+        value.set("process", Value::num(f64::from(std::process::id())));
         value.set("at", Value::num(now as f64));
         let text = value.to_json();
         // Written over and cut afterwards: a reader never finds the file empty.

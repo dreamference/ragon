@@ -1056,7 +1056,7 @@ def test_windows_start_failure_preserves_registration_and_recovers(
     assert sum(argv[1] == "create" for argv in windows_scm.commands) == 1
     assert run(env, "status") == 0
 
-    windows_scm.fail = "Get-Service"
+    windows_scm.fail = "Win32_Service"
     assert run(env, "status") == 1
     assert "Sessions can continue without advice." in capsys.readouterr().out
 
@@ -2356,7 +2356,7 @@ def test_status_does_not_join_two_registrations(
 ):
     """The id was read of one service and its health of the next."""
     assert run(env, *windows_setup) == 0
-    healthy, left = WindowsServiceManager.healthy, [changes]
+    process, left = WindowsServiceManager.process, [changes]
 
     def replaced(manager):
         if left[0]:
@@ -2366,9 +2366,9 @@ def test_status_does_not_join_two_registrations(
                 state = AdvisorState.read(env.root)
                 state.setup_id = str(left[0]) * 32
                 state.write(env.root)
-        return healthy(manager)
+        return process(manager)
 
-    monkeypatch.setattr(WindowsServiceManager, "healthy", replaced)
+    monkeypatch.setattr(WindowsServiceManager, "process", replaced)
     capsys.readouterr()
     assert run(env, "status") == 1
     out = capsys.readouterr().out
