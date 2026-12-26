@@ -293,6 +293,26 @@ def test_a_program_the_image_has_a_profile_for_gets_no_second_one(
     assert does is None or does in log
 
 
+@linux_only
+@pytest.mark.parametrize("with_match", [False, True])
+@pytest.mark.parametrize("case", SHARED)
+def test_incomplete_profile_scan_ends_step(tmp_path: Path, case: tuple, with_match: bool) -> None:
+    workflow, job, name, _, does = case
+    profiles = tmp_path / "apparmor.d"
+    profiles.mkdir()
+    # A dangling link gives real grep a read error even when the tests run as root.
+    (profiles / "unreadable").symlink_to(profiles / "missing")
+    if with_match:
+        (profiles / "image-profile").write_text("/usr/bin/bwrap {\n}\n", encoding="utf-8")
+    done, log = _run(tmp_path, workflow, job, name, profile_loads=True)
+    assert done.returncode != 0, log
+    assert "sudo tee" not in log
+    assert "apparmor_parser" not in log
+    assert "bwrap --ro-bind" not in log
+    assert does is None or does not in log
+    assert "::error::" in done.stdout + done.stderr
+
+
 def test_no_step_turns_the_rule_off_for_the_whole_runner() -> None:
     off = {
         (path.name, job, step.get("name"))
