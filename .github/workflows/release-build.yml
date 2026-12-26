@@ -972,6 +972,8 @@ jobs:
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           # The binary the build above made, not any other: it must exist and be executable.
           test -x "$bin/ragon-docs"
+          # The tests' memory inputs (the `test-host` feature) are not in the program that ships.
+          ! grep -aq RAGON_DOCS_TEST_MEM "$bin/ragon-docs" || { echo "ragon-docs was built with test-host" >&2; exit 1; }
           # Exit 0 only when the fixture was indexed and found in traced worker scopes with no destination.
           ragon-admin audit egress --docs --ragon-docs-bin "$bin/ragon-docs" | tee "$audit_out"
           grep -Fq 'Docs egress audit: pass' "$audit_out"
