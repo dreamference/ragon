@@ -1611,7 +1611,12 @@ def test_a_record_of_an_older_version_is_read(box):
 def test_a_launch_that_is_cut_off_gives_the_guard_back_to_the_server_that_runs(
     box, guard, monkeypatch, cut_at
 ):
-    """One guard for all servers: it watched the replaced engine, or already the one to come."""
+    """One guard for all servers: it watched the replaced engine, or already the one to come.
+
+    The gate goes with what stands beside it: alone it would answer every request 502.
+    """
+    ended = []
+    monkeypatch.setattr(ModelGate, "stop_web", classmethod(lambda cls: ended.append("web")))
     box.set_containers({OTHER_PORT: "running", SERVER: "exited"})
     guard.watches = SERVER
     monkeypatch.setattr(psi_watchdog.MemoryPressureWatchdog, "start", lambda self: True)
@@ -1624,6 +1629,7 @@ def test_a_launch_that_is_cut_off_gives_the_guard_back_to_the_server_that_runs(
     with pytest.raises(KeyboardInterrupt):
         launch_for_real(monkeypatch, cut if cut_at == "gate" else lambda: None)
     assert box.states() == {OTHER_PORT: "running"} and guard.watches == OTHER_PORT
+    assert ended == ["web"]
 
 
 def test_a_late_refusal_leaves_the_server_that_a_removal_brought_back(box, monkeypatch):
