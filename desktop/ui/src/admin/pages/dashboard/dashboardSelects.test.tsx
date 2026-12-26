@@ -214,3 +214,89 @@ it("the pager turns the fleet table, and a filter, a search or a sort goes back 
   await press("dashboard.sort.name");
   onFirst(ids.slice(1, 51), "Showing 1–50 of 55 nodes");
 });
+
+it("Run sends one fleet.run for exactly the ticked nodes, or for the tag, once the dialog is confirmed", async () => {
+  const { transport, calls } = mockFleet(4, {
+    overrides: { 1: { tags: ["core"] }, 2: { tags: ["interactive"] }, 3: { tags: ["interactive"] } },
+  });
+  await openDashboard(transport);
+  const table = [...host.querySelectorAll("button")].find(button => button.textContent === "Table")!;
+  await act(async () => { table.click(); });
+
+  const box = (id: string) => host.querySelector<HTMLInputElement>(`tr[data-node="${id}"] input[type="checkbox"]`)!;
+  const tick = async (id: string) => { await act(async () => { box(id).click(); }); };
+  const ticked = () => rowNames().filter(id => box(id!).checked);
+  const bar = () => host.querySelector('[data-admin-control="dashboard.bulk"]')!;
+  const summary = () => bar().querySelector('[role="status"]')?.textContent;
+  const barButton = (text: string) => [...bar().querySelectorAll("button")].find(button => button.textContent === text);
+  const clickBar = async (text: string) => { await act(async () => { barButton(text)!.click(); }); };
+  const dialog = () => host.querySelector("dialog.admin-dialog");
+  const confirm = async () => {
+    await act(async () => { dialog()!.querySelector<HTMLButtonElement>(".primary")!.click(); });
+    expect(dialog()).toBeNull();
+  };
+  const log = () => transport.jobs("primary").at(-1)?.log;
+
+  // Nothing ticked and no tag: there is nothing to run on.
+  expect(summary()).toBeUndefined();
+  expect(bar().querySelectorAll("button")).toHaveLength(0);
+
+  // Each box ticks its own row, and a second click takes it back.
+  await tick("node-01");
+  await tick("node-02");
+  await tick("node-03");
+  expect(ticked()).toEqual(["node-01", "node-02", "node-03"]);
+  await tick("node-02");
+  expect(ticked()).toEqual(["node-01", "node-03"]);
+  expect(summary()).toBe("2 of 4 fleet nodes selected");
+
+  // Run only asks: nothing reaches the fleet before the dialog's own button, and Cancel sends nothing.
+  await pick("fleet.run.action", "host.check");
+  await clickBar("Run on 2 selected nodes");
+  expect(dialog()!.textContent).toContain("Run host.check across selected nodes as one job with one line per node.");
+  expect(calls).toEqual([]);
+  const cancel = [...dialog()!.querySelectorAll("button")].find(button => button.textContent === "Cancel")!;
+  await act(async () => { cancel.click(); });
+  expect(dialog()).toBeNull();
+  expect(calls).toEqual([]);
+
+  await clickBar("Run on 2 selected nodes");
+  await confirm();
+  expect(calls.splice(0)).toEqual([{ node: "primary", action: "fleet.run",
+    inputs: { action: "host.check", inputs: {}, nodes: ["node-01", "node-03"] } }]);
+  expect(log()).toEqual(["Node 01: host.check ok", "Node 03: host.check ok"]);
+
+  // A ticked node the filter hides is left out of the run.
+  await pick("dashboard.filter-tag", "interactive");
+  expect(summary()).toBe("1 of 2 matching nodes selected (1 outside filter excluded)");
+  await pick("fleet.run.action", "status");
+  await clickBar("Run on 1 selected matching node");
+  await confirm();
+  expect(calls.splice(0)).toEqual([{ node: "primary", action: "fleet.run",
+    inputs: { action: "status", inputs: {}, nodes: ["node-03"] } }]);
+
+  // Run on tag sends the tag itself, whatever is ticked.
+  await pick("fleet.run.action", "host.check");
+  await clickBar("Run on tag interactive");
+  expect(dialog()!.textContent).toContain("Run host.check across interactive as one job with one line per node.");
+  expect(calls).toEqual([]);
+  await confirm();
+  expect(calls.splice(0)).toEqual([{ node: "primary", action: "fleet.run",
+    inputs: { action: "host.check", inputs: {}, tag: "interactive" } }]);
+  expect(log()).toEqual(["Node 02: host.check ok", "Node 03: host.check ok"]);
+
+  // The header's box ticks and unticks the rows on show; Clear selection drops the rest.
+  const header = () => host.querySelector<HTMLInputElement>('[data-admin-control="dashboard.select-visible"]')!;
+  expect(header().checked).toBe(false);
+  await act(async () => { header().click(); });
+  expect(ticked()).toEqual(["node-02", "node-03"]);
+  expect(header().checked).toBe(true);
+  await act(async () => { header().click(); });
+  expect(ticked()).toEqual([]);
+  await pick("dashboard.filter-tag", "");
+  expect(ticked()).toEqual(["node-01"]);
+  await press("dashboard.clear-selection");
+  expect(ticked()).toEqual([]);
+  expect(summary()).toBeUndefined();
+  expect(calls).toEqual([]);
+});
