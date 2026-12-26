@@ -1170,3 +1170,24 @@ def test_primary_choice_after_a_request_expired(machine, monkeypatch, primary_ca
     assert seen == ([(PRIMARY, None)] if same else [(PRIMARY, None), (new, None)])
     assert ServiceKey.read() == f"sk-ragon-{new}"
     assert trust.exists() is same
+
+
+def test_switch_records_retirement_with_the_new_role(machine, added, monkeypatch):
+    """The first disk image containing the new role also identifies the old pairing."""
+    new = "22222222-3333-4444-8555-666666666666"
+    NodeSettings.set_pinned_primary(PRIMARY)
+    replace = NodeSettings._replace
+    committed = []
+
+    def observe(changes):
+        result = replace(changes)
+        if result.get("primary") == new:
+            committed.append(json.loads(NodeSettings.path().read_text()))
+        return result
+
+    monkeypatch.setattr(NodeSettings, "_replace", staticmethod(observe))
+    NodeAdminRuntime.choose_primary(new)
+    record = committed[0]["retiring_primary"]
+    assert record["primary"] == PRIMARY and record["certified"] is True
+    assert added.tag in record["tags"]
+    assert "retiring_primary" not in committed[-1]
