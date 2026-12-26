@@ -96,18 +96,29 @@ export const ACCOUNT_UNREAD = "It could not be read which account is signed in, 
 export const OTHER_ACCOUNT = "It cannot be confirmed that this window still belongs to the account this was written for: it was not saved.";
 
 /**
- * Which account the window's words belong to, or null when that cannot be told: nobody is signed in, or the node did not say.
- * An account, an API key and a node that has no accounts are each named with their node, so none is taken for another.
- * Only a reachable primary can confirm its identity. Its display names may be shared by other nodes.
+ * Who a complete reading says is in: an account, an API key, or a node that asks for neither. Null when nobody is, or
+ * the node did not say. Only a reachable primary can. `id` tells this one from others of its
+ * kind, null when an older launcher does not name it.
+ */
+function whoIsIn(state: AccountState | null): { kind: string; id: string | null } | null {
+  if (!state?.reachable || state.error || state.replaced) return null;
+  if (state.signedIn) return state.user?.trim() ? { kind: "account", id: state.user } : null;
+  if (state.apiKey) return { kind: "API key", id: state.apiKeyId?.trim() ? state.apiKeyId : null };
+  if (state.accounts && !state.setup) return null;
+  return { kind: state.accounts ? "no account yet" : "no accounts", id: "" };
+}
+
+/** Whether it is confirmed who is in: what acting now needs (#4314). An older launcher, which names no ids, can say this too. */
+export const accountConfirmed = (state: AccountState | null): boolean => whoIsIn(state) !== null;
+
+/**
+ * Which account the window's words belong to, to be compared after a wait (#4288), or null when that cannot be told: nobody
+ * is confirmed, or without the ids. Each is named with its node, so none is taken for another; display names may be shared.
  */
 export function windowOwner(state: AccountState | null): string | null {
-  if (!state?.reachable || state.error || state.replaced) return null;
-  const node = state.primaryId;
-  if (!node?.trim()) return null;
-  if (state.signedIn) return state.user?.trim() ? JSON.stringify(["account", node, state.user]) : null;
-  if (state.apiKey) return state.apiKeyId?.trim() ? JSON.stringify(["API key", node, state.apiKeyId]) : null;
-  if (state.accounts && !state.setup) return null;
-  return JSON.stringify([state.accounts ? "no account yet" : "no accounts", node]);
+  const who = whoIsIn(state);
+  const node = state?.primaryId;
+  return who && who.id !== null && node?.trim() ? JSON.stringify([who.kind, node, who.id]) : null;
 }
 
 /** The English table, for a launcher too old to send its own and for a key it lacks. */

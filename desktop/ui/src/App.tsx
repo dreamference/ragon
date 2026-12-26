@@ -141,7 +141,7 @@ import { BrowserFirstRunCard } from "./BrowserFirstRunCard";
 import { decodeFirstRun, firstRunPath, firstRunToShow, parseBrowserComposer, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { InstallQuestionPage } from "./InstallQuestionPage";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
-import { windowOwner, accountView, behindTheGate, chipText, dismissible, gateShut, isGate, nodeName, SIGN_IN_FIRST, ACCOUNT_UNREAD, type AccountState, type AdminState } from "./account";
+import { accountConfirmed, windowOwner, accountView, behindTheGate, chipText, dismissible, gateShut, isGate, nodeName, SIGN_IN_FIRST, ACCOUNT_UNREAD, OTHER_ACCOUNT, type AccountState, type AdminState } from "./account";
 import { AccountGate, ReplacedDialog } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
@@ -268,11 +268,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** The account as last read, without waiting for a render, and whether its note was put away. */
   const accountNow = useRef<AccountState | null>(null);
   const putAwayNow = useRef(false);
-  /** Cleared as soon as the account changes, and set only by a confirmed reading. */
-  const ownerNow = useRef<string | null>(null);
+  /** Cleared as soon as the account changes, and set only by a confirmed reading; `owner` is null when that names no ids to compare. */
+  const confirmedNow = useRef<{ owner: string | null } | null>(null);
   const refusal = useRef(() => {
     if (gateShut(accountNow.current, putAwayNow.current, Boolean(POPOUT))) return SIGN_IN_FIRST;
-    return ownerNow.current === null ? ACCOUNT_UNREAD : null;
+    return confirmedNow.current ? null : ACCOUNT_UNREAD;
   });
   /** Settles with the first answer about the account, or its failure; null after it. */
   const firstAccount = useRef<{ waiting: Promise<void> | null; end: () => void }>(null!);
@@ -342,7 +342,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** Whose window it is, for words that go out after a wait (ProjectDialog.tsx, #4288). A failed reading tells nobody. */
   const whoseWindow = useMemo(() => {
     const read = () => (bridge.account.available() ? bridge.account.state().then(windowOwner) : webSession().then(webWindowOwner)).catch(() => null);
-    return { read, last: () => ownerNow.current };
+    return { read, last: () => confirmedNow.current?.owner ?? null };
   }, []);
   const accountRetry = useRef<{ timer: number | undefined; failed: number }>({ timer: undefined, failed: 0 });
   const readAccount = useCallback(async (refresh = false) => {
@@ -352,7 +352,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         const next = await bridge.account.state();
         if (seq !== accountRead.current) return;
         accountNow.current = next;
-        ownerNow.current = windowOwner(next);
+        confirmedNow.current = accountConfirmed(next) ? { owner: windowOwner(next) } : null;
         setAccount(next);
         // A note put away stays away; the dialog of a node that now asks for a sign-in does not.
         if (!refresh || !dismissible(accountView(next))) putAway(false);
@@ -361,7 +361,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         if (seq !== accountRead.current) return;
         const owner = await webWindowOwner(next);
         if (seq !== accountRead.current) return;
-        ownerNow.current = owner;
+        confirmedNow.current = owner === null ? null : { owner };
         setWebAccount(next);
       }
       accountRetry.current.failed = 0;
@@ -369,7 +369,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       setAccountResolved(true);
     } catch {
       if (seq !== accountRead.current) return;
-      ownerNow.current = null;
+      confirmedNow.current = null;
       // A reading that failed signs nobody in: a dialog that was up stays (#4314).
       if (!isGate(accountView(accountNow.current))) accountNow.current = null;
       setAccount(accountNow.current);
@@ -951,7 +951,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (notification.method === "project/changed") void loadProjectsRef.current();
       if (notification.method === "account/updated") {
         // Until it is read again, who is signed in is not known.
-        ownerNow.current = null;
+        confirmedNow.current = null;
         void readAccountRef.current();
       }
       if (notification.method === "account/login/completed") setCompanyEnded((last) => ({ seq: (last?.seq ?? 0) + 1, success: notification.params.success === true, loginId: typeof notification.params.loginId === "string" ? notification.params.loginId : null }));
@@ -2047,8 +2047,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   /** A project made with no folder gets one of its own (Add folder), and the next thread starts there. */
   const addProjectFolder = async (project: Project) => {
-    // The main process makes the folder, so the client's own check would come after it.
-    const refused = refusal.current();
+    // The main process makes the folder, so the client's own check would come after it. A folder is an account's (#4288).
+    const refused = refusal.current() ?? (whoseWindow.last() === null ? OTHER_ACCOUNT : null);
     if (refused) return notice(refused);
     try {
       const folder = await giveFolder(client, project);
