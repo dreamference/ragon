@@ -746,7 +746,7 @@ mac_note_dirs() {  # <root> <path>: the folders of <path> below <root>
     mac_note_new dir "${dirs[@]}"
 }
 mac_record_begin() {
-    local made=0 older=0
+    local made=0 older=0 lines
     if mac_absent "$MAC_PREFIX"; then made=1; fi
     mac_root install -d -m 0755 -o root -g wheel "$MAC_PREFIX" || return 1
     if mac_absent "$MAC_RECORD"; then
@@ -756,8 +756,9 @@ mac_record_begin() {
         say "⚠️  $MAC_RECORD is not an install record of this version's; it stays as it is. Look whose it is, and move it away before you run this again."
         return 1
     fi
-    record_lines "$MAC_RECORD" > "$WORK/install-record" \
-        && record_put "$MAC_RECORD" $SUDO < "$WORK/install-record" 2>> "$LOG" || return 1
+    # Not through a file of the user's: `ragon uninstall --node` removes what root's record names.
+    lines="$(record_lines "$MAC_RECORD")" \
+        && printf '%s\n' "$lines" | record_put "$MAC_RECORD" $SUDO 2>> "$LOG" || return 1
     MAC_RECORDED=1
     if [ "$older" = 1 ]; then mac_note older - "$MAC_PREFIX" || return 1; fi
     if [ "$made" = 1 ]; then mac_note dir - "$MAC_PREFIX" || return 1; fi
@@ -811,6 +812,51 @@ mac_note_settings() {
 
 # Every change outside the home folder goes through "$SUDO" (asked for once), logged.
 mac_root() { $SUDO "$@" >> "$LOG" 2>&1 < /dev/null; }
+
+# What root installs was downloaded and checked in a folder that the user can change, so root takes a
+# copy into a closed folder of its own, compares that with the signed sums there, and uses only that.
+MAC_STEP="$MAC_PREFIX/.step"
+MAC_STEP_ON=0  # 1: the folder is made, and the sums in it are checked
+MAC_SUMS=""
+mac_step_begin() {
+    mac_root rm -rf "$MAC_STEP" && mac_root mkdir -m 0700 "$MAC_STEP" || return 1
+    if [ "$RELEASE_SIGNED" = 1 ]; then
+        mac_copy SHA256SUMS && mac_copy SHA256SUMS.sig \
+            && printf '%s\n' "$SIGNERS" | $SUDO tee "$MAC_STEP/signers" > /dev/null 2>> "$LOG" || return 1
+        if ! $SUDO sh -c 'ssh-keygen -Y verify -f "$1/signers" -I ragon-release -n ragon-release \
+                -s "$1/SHA256SUMS.sig" < "$1/SHA256SUMS"' sh "$MAC_STEP" >> "$LOG" 2>&1 < /dev/null; then
+            say "   ❌ SHA256SUMS changed after it was checked; nothing was taken from this download. Run this again."
+            return 1
+        fi
+        MAC_SUMS="$($SUDO cat "$MAC_STEP/SHA256SUMS" 2>> "$LOG" < /dev/null)" || return 1
+    fi
+    MAC_STEP_ON=1
+}
+mac_step_end() { mac_root rm -rf "$MAC_STEP"; MAC_STEP_ON=0; }
+mac_copy() { $SUDO sh -c 'umask 077; cat "$1" > "$2"' sh "$WORK/$1" "$MAC_STEP/$1" 2>> "$LOG" < /dev/null; }
+# mac_take <asset>: root's own copy of a download, in $MAC_STEP. The sum is the signed one, or, of a
+# release or bundle without a signature, the one it was checked against (CHECKED_SUMS).
+mac_take() {
+    local sum
+    [ "$MAC_STEP_ON" = 1 ] || return 1
+    sum="$(printf '%s\n%s\n' "$MAC_SUMS" "$CHECKED_SUMS" \
+        | awk -v file="$1" '{ f = $2; sub(/^\*/, "", f); if (f == file && !seen) { print $1; seen = 1 } }')"
+    [ -n "$sum" ] && mac_copy "$1" || return 1
+    if [ "$(mac_sha "$MAC_STEP/$1")" != "$sum" ]; then
+        mac_root rm -f "$MAC_STEP/$1"
+        say "   ❌ $1 changed after it was checked; it was not used. Run this again."
+        return 1
+    fi
+}
+# mac_program <name>: the release's program, for the daemon: root-owned, and noted with its own sum.
+mac_program() {
+    local sum
+    mac_take "$1-$TARGET.gz" \
+        && $SUDO sh -c 'umask 077; gzip -dc "$1" > "$2"' sh "$MAC_STEP/$1-$TARGET.gz" "$MAC_STEP/$1" 2>> "$LOG" < /dev/null \
+        && sum="$(mac_sha "$MAC_STEP/$1")" \
+        && mac_note file "$sum" "$MAC_PREFIX/bin/$1" \
+        && mac_root install -m 0755 -o root -g wheel "$MAC_STEP/$1" "$MAC_PREFIX/bin/$1"
+}
 # The label of the node's mode: the cap, and the one-conversation clause only in the slower modes.
 mac_label_text() { case "$MAC_MODE" in older) echo "$MAC_OLDER_LABEL" ;; *) echo "$MAC_SLOWER_LABEL" ;; esac; }
 mac_mode_label() { [ "$MAC_MODE" = standard ] || say "  ⚠️  $(mac_label_text) ($MAC_MODE)"; }
@@ -899,6 +945,10 @@ mac_model_fetch() {
 
 MAC_NODE=0
 [ "$ROLE" = "node" ] && [ "$os" = "apple-darwin" ] && MAC_NODE=1
+# sudo on a Mac keeps the caller's PATH, where a folder that the user can change may come first
+# (Homebrew's is one): root's tools, and sudo itself, are the system's. RAGON_MAC_PATH is for the tests.
+USER_PATH="$PATH"
+if [ "$MAC_NODE" = 1 ]; then PATH="${RAGON_MAC_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}"; export PATH; fi
 if [ "$UNDO_REMOTE_LOGIN" = 1 ]; then
     [ "$MAC_NODE" = 1 ] && [ "$DRY_RUN" = 0 ] || fail "--undo-remote-login requires --role node on macOS, without --dry-run."
     mac_undo_remote_login
@@ -1014,6 +1064,7 @@ WORK="$(mktemp -d)"
 KEEPALIVE=""
 MOUNTED=""
 cleanup() {
+    if [ "$MAC_STEP_ON" = 1 ]; then mac_step_end || true; fi
     if [ -n "$MOUNTED" ]; then hdiutil detach "$MOUNTED" -force -quiet 2>/dev/null || true; fi
     rm -rf "$WORK"
     if [ -n "$KEEPALIVE" ]; then kill "$KEEPALIVE" 2>/dev/null || true; fi
@@ -1149,6 +1200,8 @@ manifest_digest() {
 }
 
 RELEASE_SIGNED=0
+SIGNERS=""
+CHECKED_SUMS=""  # "<sha256>  <asset>" of each download that was compared with it
 CHECKOUT_BUNDLE=0
 SIGNATURE_NOTE=""
 if [ -n "$(asset_url SHA256SUMS.sig)" ]; then
@@ -1156,7 +1209,8 @@ if [ -n "$(asset_url SHA256SUMS.sig)" ]; then
 check the release's signature and was not found. On Debian and Ubuntu: sudo apt install openssh-client."
     fetch SHA256SUMS.sig || fail "${FETCH_ERR:+$FETCH_ERR: }could not download SHA256SUMS.sig."
     fetch SHA256SUMS || fail "release $TAG has SHA256SUMS.sig but no SHA256SUMS; nothing was installed."
-    printf '%s\n' "$RELEASE_KEYS" | signers > "$WORK/allowed_signers"
+    SIGNERS="$(printf '%s\n' "$RELEASE_KEYS" | signers)"
+    printf '%s\n' "$SIGNERS" > "$WORK/allowed_signers"
     # A key rotation: the release names the new key, signed by a key trusted here under a namespace
     # of its own (specs/DREAMFERENCE_RELEASE_SIGNING.md §5).
     if [ -n "$(asset_url release-key-transition.pub)" ]; then
@@ -1165,7 +1219,9 @@ check the release's signature and was not found. On Debian and Ubuntu: sudo apt 
         ssh-keygen -Y verify -f "$WORK/allowed_signers" -I ragon-release -n ragon-release-key \
             -s "$WORK/release-key-transition.pub.sig" < "$WORK/release-key-transition.pub" >/dev/null 2>&1 \
             || fail "release $TAG names a new release key that no trusted key has signed; nothing was installed."
-        signers < "$WORK/release-key-transition.pub" >> "$WORK/allowed_signers"
+        SIGNERS="$SIGNERS
+$(signers < "$WORK/release-key-transition.pub")"
+        printf '%s\n' "$SIGNERS" > "$WORK/allowed_signers"
     fi
     if ! ssh-keygen -Y verify -f "$WORK/allowed_signers" -I ragon-release -n ragon-release \
         -s "$WORK/SHA256SUMS.sig" < "$WORK/SHA256SUMS" > "$WORK/verify.out" 2>&1; then
@@ -1501,6 +1557,8 @@ for name in $REQUIRED $OPTIONAL; do
     if [ -n "$signed_wanted" ] && [ "$signed_wanted" != "$wanted" ]; then
         fail "$asset has mismatched checksums between $SUMS and SHA256SUMS; nothing was installed."
     fi
+    CHECKED_SUMS="$CHECKED_SUMS
+$wanted  $asset"
     gzip -dc "$WORK/$asset" > "$WORK/$name" \
         || fail "$asset could not be unpacked; nothing was installed."
     INSTALLED="$INSTALLED $name"
@@ -1537,11 +1595,13 @@ if [ "$MAC_NODE" = 1 ]; then
         fail "$engine has a link member, which an engine tarball never has. Nothing was installed."
     fi
     ENGINE="$engine"
+    CHECKED_SUMS="$CHECKED_SUMS
+$wanted  $engine"
     if [ "$MODEL" = 1 ]; then
         say "🔎 Listing the model ($MAC_MODEL_REPO) ..."
-        mac_model_list > "$WORK/model.list" || fail "could not list the model's files ($MAC_MODEL_REPO at $MAC_MODEL_REVISION from $MAC_HF, and the drafter's release). Nothing was installed."
-        MODEL_LIST="$WORK/model.list"
-        need="$(mac_model_needed < "$MODEL_LIST")"
+        # Kept here and in no file: root downloads what it names, to where it says.
+        MODEL_LIST="$(mac_model_list)" || fail "could not list the model's files ($MAC_MODEL_REPO at $MAC_MODEL_REVISION from $MAC_HF, and the drafter's release). Nothing was installed."
+        need="$(printf '%s\n' "$MODEL_LIST" | mac_model_needed)"
         space_dir="$MAC_STATE"
         while [ ! -d "$space_dir" ] && [ "$space_dir" != "/" ]; do space_dir="$(dirname "$space_dir")"; done
         free="$(df -k "$space_dir" | awk 'NR == 2 {print $4 * 1024}')"
@@ -2271,13 +2331,10 @@ if [ "$MAC_NODE" = 1 ]; then
     MAC_BROKEN=""
     if mac_record_begin && mac_note_new dir "$MAC_PREFIX/bin" && mac_note_new data "$MAC_PREFIX/remote-login.flock" \
         && mac_root install -d -m 0755 -o root -g wheel "$MAC_PREFIX" "$MAC_PREFIX/bin" \
-        && mac_note file "$(sha256 "$INSTALL_DIR/bin/ragon")" "$MAC_PREFIX/bin/ragon" \
-        && mac_root install -m 0755 -o root -g wheel "$INSTALL_DIR/bin/ragon" "$MAC_PREFIX/bin/ragon" \
+        && mac_step_begin && mac_program ragon \
         && case " $INSTALLED " in
             # The daemon's Admin and supervisor look for it beside its ragon; an older release has none.
-            *" ragon-telemetry-export "*)
-                mac_note file "$(sha256 "$INSTALL_DIR/bin/ragon-telemetry-export")" "$MAC_PREFIX/bin/ragon-telemetry-export" \
-                    && mac_root install -m 0755 -o root -g wheel "$INSTALL_DIR/bin/ragon-telemetry-export" "$MAC_PREFIX/bin/ragon-telemetry-export" ;;
+            *" ragon-telemetry-export "*) mac_program ragon-telemetry-export ;;
         esac; then
         step done "ragon for the node daemon, root-owned, in $MAC_PREFIX/bin"
     else
@@ -2287,8 +2344,9 @@ if [ "$MAC_NODE" = 1 ]; then
     engine_version="${ENGINE#ragon-engine-macos-arm64-}"; engine_version="${engine_version%.tar.gz}"
     staged="$MAC_PREFIX/.engine-$engine_version.new"
     if mac_root rm -rf "$staged" \
+        && mac_take "$ENGINE" \
         && mac_root install -d -m 0755 -o root -g wheel "$staged" \
-        && mac_root tar -xzf "$WORK/$ENGINE" -C "$staged" \
+        && mac_root tar -xzf "$MAC_STEP/$ENGINE" -C "$staged" \
         && mac_note_engine "$staged" \
         && mac_root chown -R root:wheel "$staged" \
         && mac_root rm -rf "$MAC_PREFIX/.engine-$engine_version.old" \
@@ -2303,6 +2361,7 @@ if [ "$MAC_NODE" = 1 ]; then
         MAC_BROKEN="$MAC_BROKEN engine"
         step failed "engine: could not unpack $ENGINE into $MAC_PREFIX, see $LOG"
     fi
+    mac_step_end || true
 
     # The role account runs the daemon and has no shell; a re-run keeps what exists.
     if mac_account "$MAC_ROLE_USER" "Ragon node" /usr/bin/false "$MAC_STATE/node" \
@@ -2318,7 +2377,7 @@ if [ "$MAC_NODE" = 1 ]; then
     MAC_MODEL_OK=0
     if [ "$MODEL" = 1 ]; then
         say "📥 Downloading the model into $MAC_STATE/node (resumable; run this again if it stops) ..."
-        if mac_model_fetch < "$MODEL_LIST"; then
+        if printf '%s\n' "$MODEL_LIST" | mac_model_fetch; then
             MAC_MODEL_OK=1
             step done "model: $MAC_MODEL_REPO, the DFlash2 drafter and its sparse head, in $MAC_STATE/node"
         else
@@ -2445,7 +2504,7 @@ fi
 
 # -- the summary -----------------------------------------------------------------------------
 
-case ":$PATH:" in
+case ":$USER_PATH:" in
     *":$LINK_DIR:"*) ;;
     *)
         # The profile the user's login shell reads: zsh is the Mac's default.
