@@ -74,6 +74,10 @@ def seats(rows):
                 over = sum(wait(a) > 1.25 * wait(b) for a, b in zip(turns, controls))
                 slow = sum(pace(a) < 0.75 * pace(b) for a, b in zip(turns, controls))
                 tokens = sum(a["output_tokens"] for a in turns)
+                solo_tokens = sum(b["output_tokens"] for b in controls)
+                differ = sum(
+                    a["output_tokens"] != b["output_tokens"] for a, b in zip(turns, controls)
+                )
                 latency = sorted(map(wait, turns))
                 table.append(
                     dict(
@@ -82,6 +86,10 @@ def seats(rows):
                         ttft_median_s=statistics.median(latency),
                         ttft_p95_s=latency[-1],
                         tok_per_s=tokens / sum(map(elapsed, turns)),
+                        output_tokens=tokens,
+                        solo_output_tokens=solo_tokens,
+                        tokens_differ_turns=differ,
+                        tokens_mark="DIFFERS" if differ else "",
                         wait_over_share=over / len(turns),
                         pace_under_share=slow / len(turns),
                         background_tokens=sum(
@@ -119,7 +127,23 @@ def seats(rows):
         contiguous = contiguous and passed
         if contiguous:
             cap = level
-    return {"developers": cap, "levels": tables}
+    return {
+        "developers": cap,
+        "developers_means": "coding-agent sessions running at once with their tool pauses",
+        "solo_spread": solo_spread(records),
+        "levels": tables,
+    }
+
+
+def solo_spread(records):
+    """Largest relative gap between the two solo rounds, per turn: noise a level-2 failure must beat."""
+    gaps = {"wait": 0.0, "pace": 0.0}
+    for seat in range(10):
+        for turn in range(1, 6):
+            a, b = (records[1, rnd, seat, turn] for rnd in ROUNDS[:2])
+            for name, f in (("wait", wait), ("pace", pace)):
+                gaps[name] = max(gaps[name], abs(f(a) - f(b)) / min(f(a), f(b)))
+    return {"wait_max_relative": gaps["wait"], "pace_max_relative": gaps["pace"]}
 
 
 def power(rows, mode, device, loads):
