@@ -917,6 +917,12 @@ class CloudTasks:
         if diff_turn is not None:
             diff_turn.update(id=task["id"] + "_d", sibling_turn_ids=assistant["sibling_turn_ids"])
         return {
+            # `ragon cloud status <task>` reads the task and its state from these two.
+            "task": {
+                key: task.get(key)
+                for key in ("id", "title", "environment_id", "created_at", "updated_at")
+            },
+            "task_status_display": cls.status_display(task, siblings),
             "current_user_turn": user_turn,
             "current_assistant_turn": assistant,
             "current_diff_task_turn": diff_turn,
