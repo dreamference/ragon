@@ -48,6 +48,7 @@ from dreamference.hardware.model_matrix_registry import (
     ModelMatrixRegistry,
     require_pinned_image,
 )
+from dreamference.vllm_server.container_record import ContainerRecord
 from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 from dreamference.vllm_server.ragon_serve_launch_builder import (
     RAGON_SERVE_PROGRAM,
@@ -2731,7 +2732,10 @@ class VLLMServerManager:
         # Step 3: Cleanup potential container name conflicts prior to launch
         if cmd and cmd[0] == DOCKER_BINARY:
             container_name = f"dreamference-vllm-{port}"
+            self._prepare_record(container_name)
             self._remove_old_engine(container_name, port)
+            # The guard acts only on the container that this very start writes down.
+            ContainerRecord.clear(container_name)
             # The model gate takes the public port once the old engine has let go of it; the engine
             # then listens behind it on loopback. A gate that cannot start must not leave the model
             # unreachable, so the engine then serves the port itself, as before the gate. Not with
@@ -2811,6 +2815,8 @@ class VLLMServerManager:
                 self.watchdog.stop()
                 self.watchdog = None
                 self.psi_guard_running = True
+            if self.watchdog is not None or self.psi_guard_running:
+                cmd[2:2] = ContainerRecord.args(container_name)
 
         if background:
             if cmd and cmd[0] == DOCKER_BINARY:
@@ -2855,6 +2861,31 @@ class VLLMServerManager:
         # Unconditional: `server stop` runs in a new process, not the one that started the unit.
         PsiGuardUnit.stop()
         self.psi_guard_running = False
+
+    @staticmethod
+    def _prepare_record(container_name: str) -> None:
+        """Makes sure that the new engine's ID can be written down, while the old engine still runs.
+
+        Args:
+            container_name: The engine's container on this port.
+
+        Raises:
+            SystemExit: It cannot, on a host with a memory guard, which would then have no container to
+                act on.
+        """
+        from dreamference.vllm_server.psi_watchdog import read_memory_pressure_full
+
+        if read_memory_pressure_full() is None:
+            return
+        try:
+            ContainerRecord.prepare(container_name)
+        except OSError as error:
+            folder = ContainerRecord.path(container_name).parent
+            raise SystemExit(
+                f"❌ The engine was not started: {folder} cannot be used ({error}). The memory guard "
+                "reads there which container it may stop, and a load without it can freeze this "
+                "machine. Make the folder yours and writable, then run `ragon-admin server start` again."
+            ) from error
 
     def _remove_old_engine(self, container_name: str, port: int) -> None:
         """Removes an earlier engine's container, and makes sure that it is gone.

@@ -15,10 +15,11 @@ in system.slice, which is not opted in by default; earlyoom will not act until f
 low, which driver-pinned pages can never make happen. This watchdog needs no root, no cgroup
 configuration and no daemon — it reads /proc/pressure/memory and SIGKILLs the container's cgroup.
 
-It acts on one container only: the one whose full ID it bound while the host was healthy. Docker was
-asked at a healthy reading, and the answer was there at a later one, with no other reading in between.
-A name alone, a later answer or none is never a target. Without that ID there is no stop and no mark
-that there was one, but one line in the trip file and the journal; the next reading tries again.
+It acts on one container only: the one whose full ID the server start had written down when it made the
+container (container_record). That record is read at any reading, so a guard that starts under pressure
+can act too. A name is never a target, nor is what Docker says about it: it only gives a line in the
+trip file and the journal. Without the record there is no stop and no mark that there was one, but such
+a line; the next reading looks again.
 
 Three things are load-bearing about the timing, the first two learned from the 14:11 reset:
 
@@ -52,7 +53,6 @@ import errno
 import json
 import os
 import pathlib
-import re
 import signal
 import socket
 import subprocess
@@ -64,6 +64,7 @@ from shutil import which
 from typing import Final
 
 from dreamference.config.container_restart import ContainerRestart
+from dreamference.vllm_server.container_record import FULL_CONTAINER_ID, ContainerRecord
 from dreamference.vllm_server.open_once_gate import OpenOnceGate
 from dreamference.vllm_server.unwaited_thread import UnwaitedThread
 
@@ -139,13 +140,14 @@ STOP_WAIT_S: Final[float] = 12.5
 SAMPLER_CHECK_S: Final[float] = 1.0
 EXIT_SAMPLER_LOST: Final[int] = 3
 
-# How often to ask for the container's ID with every healthy sample, and how long to wait between two
-# questions after that. Each costs a fork, and the loop runs for the life of the server. It does not
-# give up: the guard starts before `docker run`, and until it knows its container it cannot act.
+# How long a sample waits for the record of the container, which is a small file. One that takes longer
+# is read on beside the sampling: its disk may not answer.
+RECORD_WAIT_S: Final[float] = 0.2
+# How often to ask who has the container's name with every healthy sample, and how long to wait between
+# two questions after that. Each costs a fork, and the loop runs for the life of the server. It does not
+# give up before Docker has answered: the guard starts before `docker run`.
 EAGER_RESOLVE_ATTEMPTS: Final[int] = 30
 RESOLVE_PAUSE_S: Final[float] = 10.0
-# Docker takes a full ID before any name; what is shorter could be a name or stand for another container.
-FULL_CONTAINER_ID: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
 
 
 def _full_line_averages(line: str) -> tuple[float, float] | None:
@@ -214,7 +216,8 @@ class MemoryPressureWatchdog:
         """Set up the watchdog.
 
         Args:
-            container_name (str): Docker container to kill when a threshold is breached.
+            container_name (str): Docker container to kill when a threshold is breached. The name
+                finds the record of its ID (ContainerRecord); only that ID is acted on.
             limit_pct (float): `full avg10` percentage that counts as dangerous.
             trip_duration_s (float): How long limit_pct must hold continuously before killing.
             sustained_pct (float): `full avg60` percentage that trips on sight.
@@ -264,12 +267,14 @@ class MemoryPressureWatchdog:
         self._cgroup_procs: str | None = None
         self._resolve_attempts = 0
         self._ask_again_at = 0.0  # Counts once EAGER_RESOLVE_ATTEMPTS are used up.
-        self._resolver: UnwaitedThread | None = None  # The thread that asks for the ID.
-        # Where that thread puts its answer. Only healthy samples hand it on to each other, so an
-        # answer that any other sample came between is gone.
-        self._question: list[str] | None = None
+        self._resolver: UnwaitedThread | None = None  # The thread that asks who has the name.
+        self._name_owner: str | None = None  # Who had it when Docker last said so.
+        self._name_compared = False  # Whether that question needs no more asking.
+        self._name_line: str | None = None  # What the logs are still to be told about it.
+        self._reader: UnwaitedThread | None = None  # The thread that reads the record,
+        self._read: list[str] = []  # and where it puts the ID.
         # The guarded container's full ID, the only target there is. Set once, on the sampler's thread
-        # and by a healthy sample, so that it cannot change during a trip.
+        # and before a sample is acted on, so that it cannot change during a trip.
         self._container_id: str | None = None
         self._seen_running = (
             False  # Whether Docker said after the kill that the container still runs.
@@ -362,7 +367,7 @@ class MemoryPressureWatchdog:
 
         Takes and returns the time since when avg10 has been over its limit, None if it is not.
         """
-        asked, self._question = self._question, None  # Only a healthy sample puts it back.
+        self._identify()
         reading = read_memory_pressure_full()
         if reading is None:
             return None
@@ -387,14 +392,14 @@ class MemoryPressureWatchdog:
         # spikes a large sequential read produces on its way through, and the avg60 rule above is
         # what stops a well-timed dip from buying an unhealthy load free time.
         #
-        # Also the moment to afford the one fork this class makes: finding the container while the
-        # host is healthy keeps the trip path down to a file read and kill(2).
+        # Also the moment to afford the one fork this class makes, the question who has the name, and
+        # to find the cgroup, which keeps the trip path down to a file read and kill(2).
         self._refused = False
-        self._resolve(asked)
+        self._resolve()
         return None
 
     def _act(self, reason: str, pressure: float, held_for_s: float) -> None:
-        """Trips, or says once per stall that nothing was stopped, because the container is not known.
+        """Trips, or says once per stall that nothing was stopped, because no record says which container it is.
 
         A refusal decides nothing: the sampling goes on, and the next reading tries again.
         """
@@ -403,9 +408,16 @@ class MemoryPressureWatchdog:
         elif not self._refused:
             self._refused = self._note(
                 f"memory stalled {pressure:.0f}% of the last {held_for_s:.0f}s ({reason}); nothing "
-                f"was stopped: which container '{self.container_name}' is was not confirmed while "
-                f"the host was healthy"
+                f"was stopped: {self._no_record()}"
             )
+
+    def _no_record(self) -> str:
+        """Says why there is no container to act on, and what makes one known."""
+        return (
+            f"there is no usable record of the container that the server start made as "
+            f"'{self.container_name}' ({ContainerRecord.path(self.container_name)}), as after a start by "
+            f"an older version or by hand; `ragon-admin server start` writes one"
+        )
 
     def _note(self, line: str) -> bool:
         """Adds a line to the trip file and the journal; True once a thread has it.
@@ -432,26 +444,41 @@ class MemoryPressureWatchdog:
         with contextlib.suppress(Exception):
             report(line)
 
-    def _resolve(self, asked: list[str] | None) -> None:
-        """Binds the container, then finds its cgroup. Called only from healthy samples.
+    def _identify(self) -> None:
+        """Binds the container that the server start wrote down. Called before every reading.
 
-        Docker may not answer, so it is asked on a thread of its own while the sampling goes on, one
-        question at a time. Its answer counts only if every sample since the question was healthy,
-        this one included: under pressure an answer may be late, and the name may by then have gone to
-        another container. The ID is bound once: a container that takes the name over later is not
-        the one being guarded.
-
-        Args:
-            asked: Where the answer to the question is; None if there is no question that counts.
+        Also under pressure: the record was made with the container and cannot be about another one,
+        however late it is read. Its disk may not answer, so it is read on a thread of its own, and the
+        sample waits for RECORD_WAIT_S at most. The ID is bound once: a new server start has a new guard.
         """
-        if self._container_id is None:
-            if self._resolver is not None and self._resolver.is_alive():
-                self._question = asked
-                return
-            if asked:
-                self._container_id = asked[0]
+        if self._container_id is not None:
+            return
+        # A thread that cannot start now is tried again with the next sample.
+        with contextlib.suppress(Exception):
+            if self._reader is None or not self._reader.is_alive():
+                self._reader = UnwaitedThread(self._read_record, "psi-record")
+                self._reader.start()
+                self._reader.join(RECORD_WAIT_S)
+        if self._read:
+            self._container_id = self._read[0]
+            self._resolve_attempts, self._name_compared = 0, False  # Now there is an ID to compare.
+
+    def _read_record(self) -> None:
+        """Puts the recorded ID into `_read`; nothing without one."""
+        if container_id := ContainerRecord.read(self.container_name):
+            self._read.append(container_id)
+
+    def _resolve(self) -> None:
+        """Finds the container's cgroup, and tells the logs if the name says something else than the record.
+
+        Called only from healthy samples. Docker may not answer, so it is asked on a thread of its own
+        while the sampling goes on, one question at a time. Its answer never makes a target.
+        """
         if self._container_id is not None:
             self._find_cgroup(self._container_id)
+        if self._name_line is not None and self._note(self._name_line):
+            self._name_line = None
+        if self._name_compared or (self._resolver is not None and self._resolver.is_alive()):
             return
         now = time.monotonic()
         if self._resolve_attempts >= EAGER_RESOLVE_ATTEMPTS and now < self._ask_again_at:
@@ -460,17 +487,32 @@ class MemoryPressureWatchdog:
         self._ask_again_at = now + RESOLVE_PAUSE_S
         # A thread that cannot start now is tried again with a later healthy sample.
         with contextlib.suppress(Exception):
-            answer: list[str] = []
-            self._resolver = UnwaitedThread(self._ask_for_id, "psi-resolve", (answer,))
+            self._resolver = UnwaitedThread(
+                self._compare_name, "psi-resolve", (self._container_id,)
+            )
             self._resolver.start()
-            self._question = answer
 
-    def _ask_for_id(self, answer: list[str]) -> None:
-        """Puts the ID of the container that has the name now into `answer`; nothing without one."""
+    def _compare_name(self, recorded: str | None) -> None:
+        """Asks Docker who has the name now, and prepares the line if that is not the recorded one.
+
+        Without a record it takes two answers with the same ID: Docker knows a new container a moment
+        before its client has written the record.
+        """
         question = ("inspect", "--type=container", "--format", "{{.Id}}", self.container_name)
-        container_id = self._ask_docker(*question)
-        if container_id and FULL_CONTAINER_ID.fullmatch(container_id):
-            answer.append(container_id)
+        owner = self._ask_docker(*question)
+        if not owner or not FULL_CONTAINER_ID.fullmatch(owner):
+            return
+        seen_before, self._name_owner = self._name_owner == owner, owner
+        if recorded is None:
+            if not seen_before or self._container_id is not None:
+                return
+            self._name_line = f"{owner} is not guarded: {self._no_record()}"
+        elif owner != recorded:
+            self._name_line = (
+                f"'{self.container_name}' stands for another container ({owner}) than the one that the "
+                f"server start made; only {recorded} is guarded"
+            )
+        self._name_compared = True
 
     def _find_cgroup(self, container_id: str) -> None:
         """Finds the container's cgroup.procs, if it has not been found already."""
@@ -503,7 +545,7 @@ class MemoryPressureWatchdog:
         """The ID of the guarded container, the only thing that is ever acted on.
 
         Raises:
-            LookupError: It is not known. Its name is no substitute.
+            LookupError: There is no record of it. Its name is no substitute.
         """
         if self._container_id is None:
             raise LookupError(f"the container '{self.container_name}' is not known")
@@ -771,8 +813,8 @@ class MemoryPressureWatchdog:
         3. The `docker` CLI. Forks and execs a large Go binary and waits on dockerd, which is the
            work least likely to be scheduled during a reclaim livelock — so it is the last resort.
 
-        All of them, and the question at the end, are about the one container whose ID was bound while
-        the host was healthy. Without that ID nothing is done.
+        All of them, and the question at the end, are about the one container whose ID the server start
+        wrote down. Without that ID nothing is done.
 
         Each path is tried once, and any error in it means that it did not kill, so that the next has
         its turn: memory that runs out in one is no reason to spare the container. The guards are
@@ -1014,7 +1056,7 @@ def main(argv: list[str] | None = None) -> int:
         or when PSI cannot be read this time, EXIT_SAMPLER_LOST when nobody watches any more.
         After a kill it stays until it is stopped;
         after one that failed it ends by itself, so that the unit starts the guard again. The new
-        one has to bind its container anew, at healthy readings.
+        one reads the same record, and so acts on the same container, also under pressure.
     """
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 1:
