@@ -213,16 +213,8 @@ fn a_served_node_hands_out_its_certificate_authority_to_a_client_with_no_sign_in
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let log_path = dir.path().join("server.log");
     let log = std::fs::File::create(&log_path).unwrap();
-    let mut command = Command::new(std::env::current_exe().unwrap());
+    let mut command = server_child_command(dir.path(), port);
     command
-        .args(["server_child", "--exact", "--nocapture", "--test-threads", "1"])
-        .env(CHILD_HOME, &home)
-        .env(CHILD_PORT, port.to_string())
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
-        .env_remove("RAGON_NODE_DIR")
-        .env_remove("RAGON_SIDECAR_ID")
-        .stdin(Stdio::null())
         .stdout(log.try_clone().unwrap())
         .stderr(log);
     let mut child = command.spawn().unwrap();

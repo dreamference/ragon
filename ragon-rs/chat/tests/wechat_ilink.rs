@@ -1751,3 +1751,66 @@ async fn a_revoked_binder_pairs_again_inside_the_limit() {
         assert_eq!((hits.load(Ordering::SeqCst), paired(&dir)), (wrong + u32::from(pairs), pairs), "{tag}");
     }
 }
+
+#[tokio::test]
+async fn bug_3729_every_answer_is_named_in_the_text_with_what_it_does() {
+    let cases: [(&[&str], &str, &str); 5] = [
+        (&["Approve once", "Decline"], "\nYES: Approve once\nNO: Decline", "Reply YES or NO (code "),
+        (&["Queue it", "Cancel"], "\nYES: Queue it\nNO: Cancel", "Reply YES or NO (code "),
+        // The answers say it themselves.
+        (&["Yes", "No"], "", "Reply YES or NO (code "),
+        (&["Delete it", "Keep it", "Decline"], "\n1. Delete it\n2. Keep it\n3. Decline", "Reply with the number of your choice (code "),
+        // The answer is typed, and the question says how to decline.
+        (&["Decline"], "", "(code "),
+    ];
+    let mut rig = rig("choices", false, false).await;
+    rig.poll(batch("c0", vec![msg(1, USER, "hello", "ctx-1")])).await;
+    let (out, seen) = mpsc::unbounded_channel();
+    tokio::spawn(Renderer::new(IlinkApi::new(&rig.root, TOKEN), rig.dir.clone(), rig.shared.clone()).run(seen));
+    for (n, (options, choices, how)) in cases.into_iter().enumerate() {
+        let text = format!("Question {n}?");
+        out.send(Outbound::Approval { chat: format!("wechat:{USER}"), id: format!("c{n}"), text: text.clone(), options: options.iter().map(|o| o.to_string()).collect() }).unwrap();
+        until("the question", || rig.stand.sent_texts().iter().any(|sent| sent.starts_with(&text))).await;
+        let sent = rig.stand.sent_texts().into_iter().find(|sent| sent.starts_with(&text)).unwrap();
+        assert!(sent.starts_with(&format!("{text}{choices}\n")) && sent.lines().last().unwrap().starts_with(how), "{options:?}: {sent}");
+    }
+}
+
+#[tokio::test]
+async fn bug_3729_an_approval_that_wechat_does_not_take_is_reported_to_the_hub() {
+    let rig = rig("not-shown", false, false).await;
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    // The user has not written since the bridge started, so nothing can be sent to them.
+    let mut renderer = Renderer::new(IlinkApi::new(&rig.root, TOKEN), rig.dir.clone(), rig.shared.clone()).with_hub(&hub);
+    let chat = format!("wechat:{USER}");
+    renderer.render(Outbound::Approval { chat: chat.clone(), id: "ab".into(), text: "Run?".into(), options: vec!["Approve once".into(), "Decline".into()] }).await;
+    assert!(rig.stand.sent_texts().is_empty());
+    assert_eq!(inbound.try_recv().ok(), Some(Inbound::NotShown { chat, approval: "ab".into() }));
+}
+
+#[tokio::test]
+async fn bug_3730_a_yes_written_under_a_question_that_is_gone_needs_the_code_of_the_next_one() {
+    // The question is named by the code under it, or by the one in the line that asks again.
+    for (tag, by_the_question) in [("late-yes-code", true), ("late-yes-name", false)] {
+        let mut rig = rig(tag, false, false).await;
+        let first = open_approval(&mut rig, 1, 71).await;
+        rig.events.send(event("serverRequest/resolved", json!({ "threadId": "th1", "requestId": 71 }))).unwrap();
+        rig.events.send(json!({ "id": 72, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "rm x", "reason": "clean", "cwd": "/w" } })).unwrap();
+        let codes = |rig: &Rig| rig.stand.sent_texts().iter().filter_map(|t| t.split("Reply YES or NO (code ").nth(1).map(|rest| rest[..4].to_string())).collect::<Vec<_>>();
+        until("the next question", || codes(&rig).len() == 2).await;
+        let next = codes(&rig).remove(1);
+        assert_ne!(first, next);
+        rig.poll(batch("a1", vec![msg(2, USER, "YES", "ctx-2")])).await;
+        settle().await;
+        assert!(rig.responses.lock().unwrap().is_empty(), "a delayed yes answered the next question");
+        let asked_again = |rig: &Rig| rig.stand.sent_texts().into_iter().find(|t| t.contains("nothing was answered") && t.contains("rm x"));
+        until("the question again", || asked_again(&rig).is_some()).await;
+        let again = asked_again(&rig).unwrap();
+        let name = again.split("Reply YES ").nth(1).unwrap()[..8].to_string();
+        assert!(again.contains(&format!("or NO {name}.\nYES: Approve once\nNO: Decline")), "{again}");
+        rig.poll(batch("a2", vec![msg(3, USER, &format!("YES {}", if by_the_question { &next } else { &name }), "ctx-3")])).await;
+        until("the answer", || !rig.responses.lock().unwrap().is_empty()).await;
+        let (id, result) = rig.responses.lock().unwrap()[0].clone();
+        assert_eq!((id, result["decision"].as_str()), (json!(72), Some("accept")));
+    }
+}
