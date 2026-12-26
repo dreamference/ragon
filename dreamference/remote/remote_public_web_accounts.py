@@ -39,6 +39,8 @@ NO_JSON: Final[object] = object()  # what `_json` answers for no file or no JSON
 MAX_DEPTH: Final[int] = 64  # serde_json, `ragon web`'s reader, gives up at 128
 MAX_BITS: Final[int] = 64  # it reads a longer whole number as a float, or not at all
 MAX_DIGITS: Final[int] = 20  # of such a number, with its sign; Python itself refuses thousands
+# A member serde_json keeps for its own use: with some of its features the object is another value.
+SERDE_MEMBER: Final[str] = "$serde_json::private::"
 ODD: Final[object] = object()  # stands for what the file says and a decoded value would not show
 # A node's id, a host name or an address: nothing in it means anything in a JSON pointer.
 PLAIN_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9._:%-]+")
@@ -88,7 +90,8 @@ class PublicWebAccounts:
         def members(pairs: list[tuple[str, Any]]) -> object:
             # Of a member given twice only the last is kept, and `ragon web` may refuse the first.
             found = dict(pairs)
-            return found if len(found) == len(pairs) else ODD
+            odd = len(found) != len(pairs) or any(key.startswith(SERDE_MEMBER) for key in found)
+            return ODD if odd else found
 
         def whole(digits: str) -> object:
             return int(digits) if len(digits) <= MAX_DIGITS else ODD
