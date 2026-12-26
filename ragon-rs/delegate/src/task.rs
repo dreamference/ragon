@@ -415,8 +415,7 @@ impl Ledger {
                         s.tasks += 1;
                         let verdict = records
                             .iter()
-                            .filter(|r| r["kind"] == "verdict" && r["id"] == t["id"])
-                            .next_back()
+                            .rfind(|r| r["kind"] == "verdict" && r["id"] == t["id"])
                             .and_then(|r| r["verdict"].as_str());
                         match verdict {
                             Some("accept") => s.accepted += 1,
