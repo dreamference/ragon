@@ -695,8 +695,9 @@ def test_the_patches_stay_small():
     # bwrap AppArmor profile clears. Its allowance is its own size.
     assert sizes.pop("0075-sandbox-parent-death.patch") <= 1_590
     # Tracker #2588: 0078 lets ragon-rs/granted_file.rs open and mount a writable root that is a file.
-    # Its allowance is its own size.
-    assert sizes.pop("0078-one-file-write-grant.patch") <= 1_972
+    # Its allowance is its own size, with one test of Codex's own, inline in bwrap.rs, that looked for
+    # the mount by name.
+    assert sizes.pop("0078-one-file-write-grant.patch") <= 2_526
     # Tracker #2772: 0001 rebrands the expected usage lines of the plugin marketplace help test, which
     # is inline in cli/src/main.rs, where the test patches of codex-tests/ cannot reach (815 bytes).
     assert sum(sizes.values()) - sign_in_growth - log_growth < 133_294

@@ -504,7 +504,8 @@ mod tests {
 
     #[test]
     fn a_marker_that_cannot_be_judged_keeps_the_passwords_back() {
-        let cases: [(&str, fn(&Path, &Path)); 4] = [
+        type Change = fn(&Path, &Path);
+        let cases: [(&str, Change); 4] = [
             ("not-json", |alice, _| std::fs::write(alice.join(".sandbox").join("setup_marker.json"), "not json").unwrap()),
             ("a-folder", |alice, _| {
                 let file = alice.join(".sandbox").join("setup_marker.json");

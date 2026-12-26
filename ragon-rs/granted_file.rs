@@ -118,7 +118,8 @@ mod tests {
 
     #[test]
     fn a_file_replaced_while_the_sandbox_is_prepared_is_refused() {
-        let changes: [(&str, fn(&Path)); 3] = [
+        type Change = fn(&Path);
+        let changes: [(&str, Change); 3] = [
             ("another file", |file| {
                 fs::write(file.with_extension("new"), "another").expect("other file");
                 fs::rename(file.with_extension("new"), file).expect("replace");

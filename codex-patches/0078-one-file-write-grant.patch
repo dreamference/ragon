@@ -24,6 +24,19 @@
 +mod granted_file;
 +
  #[cfg(test)]
+@@ -2654,8 +2660,6 @@ mod tests {
+             .position(|window| {
+-                window
+-                    == [
+-                        "--bind",
+-                        allowed_file_str.as_str(),
+-                        allowed_file_str.as_str(),
+-                    ]
++                window[0] == "--bind-fd"
++                    && std::fs::read_link(format!("/proc/self/fd/{}", window[1]))
++                        .is_ok_and(|opened| opened == allowed_file.as_path())
++                    && window[2] == allowed_file_str
+             })
 --- a/codex-rs/linux-sandbox/src/launcher.rs
 +++ b/codex-rs/linux-sandbox/src/launcher.rs
 @@ -64,3 +64,3 @@

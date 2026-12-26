@@ -39,7 +39,7 @@
  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 --- a/codex-rs/linux-sandbox/tests/suite/nested_metadata_tests.rs
 +++ b/codex-rs/linux-sandbox/tests/suite/nested_metadata_tests.rs
-@@ -202,3 +202,133 @@ fi
+@@ -202,3 +202,132 @@ fi
          assert_eq!(std::fs::read_to_string(path).expect("read file"), expected);
      }
  }
@@ -159,7 +159,7 @@
 +        ]),
 +        NetworkSandboxPolicy::Enabled,
 +    );
-+    let output = run_cmd_result_with_permission_profile_for_cwd(
++    let result = run_cmd_result_with_permission_profile_for_cwd(
 +        &["/bin/sh", "-c", "echo started"],
 +        AbsolutePathBuf::from_absolute_path("/").expect("absolute cwd"),
 +        permission_profile,
@@ -167,9 +167,8 @@
 +        LONG_TIMEOUT_MS,
 +        /*use_legacy_landlock*/ false,
 +    )
-+    .await
-+    .expect("the helper ends by itself");
++    .await;
 +
-+    assert_ne!(output.exit_code, 0);
++    let output = super::expect_denied(result, "a writable pipe");
 +    assert_eq!(output.stdout.text, "");
 +}
