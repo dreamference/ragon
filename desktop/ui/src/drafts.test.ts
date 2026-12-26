@@ -57,16 +57,38 @@ describe("whose the kept messages are (#3795)", () => {
     expect([keeping.whose(ann), keeping.whose(nobody)]).toEqual(["gone", "gone"]);
   });
 
-  it("an account that cannot be read keeps the window, unless somebody signed in or out", () => {
+  // This expected "here" once: a reading that fails does not say that the account is still there, so nothing of it is shown or sent.
+  it("an account that cannot be read has its words neither here nor gone, whether or not somebody signed in or out", () => {
     const keeping = known();
     const ann = keeping.now;
     keeping.read(null);
-    expect([keeping.sure, keeping.whose(ann)]).toEqual([false, "here"]);
+    expect([keeping.sure, keeping.whose(ann), keeping.whoseKey(draftKeyOf("work", "one", ann))]).toEqual([false, "away", "away"]);
+    // The time is the account's still: what holds its words does not start anew.
+    expect(keeping.now).toBe(ann);
+    keeping.read(ANN);
+    expect([keeping.sure, keeping.whose(ann)]).toEqual([true, "here"]);
     keeping.changing();
     keeping.read(null);
     expect([keeping.sure, keeping.whose(ann)]).toEqual([false, "away"]);
     keeping.read(ANN);
     expect([keeping.sure, keeping.whose(ann)]).toEqual([true, "here"]);
+  });
+
+  it("nothing is here while it is not known who is, and another account found then has none of it", () => {
+    const keeping = known();
+    const ann = keeping.now;
+    keeping.read("");
+    const nobody = keeping.now;
+    keeping.read(null);
+    expect([keeping.whose(ann), keeping.whose(nobody)]).toEqual(["away", "away"]);
+    keeping.read("");
+    expect([keeping.whose(ann), keeping.whose(nobody)]).toEqual(["away", "here"]);
+    keeping.read(ANN);
+    keeping.changing();
+    expect(keeping.whose(ann)).toBe("away");
+    keeping.read(null);
+    keeping.read(BOB);
+    expect([keeping.whose(ann), keeping.whose(nobody), keeping.whose(keeping.now)]).toEqual(["gone", "gone", "here"]);
   });
 
   it("what is on its way waits until the account is read", async () => {

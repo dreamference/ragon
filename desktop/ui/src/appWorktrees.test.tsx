@@ -3177,7 +3177,8 @@ describe("worktrees", { timeout: 120_000 }, () => {
         await start.asked();
         await failed(start);
         expect(composer().value).toBe(words);
-        return { found: async () => { await click(button("Put back"), "Put back"); } };
+        // After a sign-out it is listed; while the account only could not be read it stays opened, and is in the composer again.
+        return { found: async () => { const again = button("Put back"); if (again) await click(again); } };
       },
     };
     describe.each(Object.keys(kept))("a message %s", (where) => {
@@ -3454,26 +3455,328 @@ describe("worktrees", { timeout: 120_000 }, () => {
       }
     });
 
-    it("a listed message waits while the account cannot be read, and nothing is sent", async () => {
+    /** The account is read again by itself, with no word of a change, as every half a minute. */
+    const readAgain = async (next: unknown) => {
+      state = next;
+      await act(async () => { window.dispatchEvent(new Event("storage")); });
+      await settle();
+    };
+    /** What such a reading can be that does not tell who is signed in. */
+    const unknown: Record<string, unknown> = {
+      "fails": new Error("no answer"),
+      "finds the node away": { ...signedOut, reachable: false, accounts: false, error: "no route to the node" },
+    };
+    /** Whether `entry` is in sight: in the page, and under nothing that is not displayed. */
+    const inSight = (entry: Element | null) => {
+      if (!entry?.isConnected) return false;
+      for (let at: Element | null = entry; at; at = at.parentElement) if (getComputedStyle(at).display === "none") return false;
+      return true;
+    };
+    const notKnown = "It is not known right now which account is signed in";
+    const content = ["turn/start", "turn/steer", "thread/shellCommand", "thread/queue/add"];
+    const carried = () => requests.filter((request) => content.includes(request.method)).length + sent.filter((message) => ["ask/upload", "work/attach", "cloud/create"].includes(String(message.type))).length;
+
+    // This was "stays in sight" once: a reading that fails says nothing of who is there, so what is kept is not shown to whoever it is.
+    it("a listed message is hidden while the account cannot be read, and nothing is sent", async () => {
       account(as("ann"));
       await open(4);
       await settle();
       await kept["listed as not sent"]();
-      // Read again by itself, with no word of a change: the message stays in sight.
-      state = new Error("no answer");
-      await act(async () => { window.dispatchEvent(new Event("storage")); });
-      await settle();
-      expect(rows()).toHaveLength(1);
       const before = requests.length;
-      await click(button("Put back"));
-      expect(rows()).toHaveLength(1);
-      expect(host.textContent).toContain("It is not known right now which account is signed in");
+      await readAgain(new Error("no answer"));
+      empty("not known who is signed in");
+      expect(button("Put back")).toBeFalsy();
+      expect(host.textContent).toContain(notKnown);
+      expect(host.textContent).not.toContain("were thrown away");
       expect(requests).toHaveLength(before);
-      state = as("ann");
-      await act(async () => { window.dispatchEvent(new Event("storage")); });
-      await settle();
+      await readAgain(as("ann"));
+      expect(host.textContent).not.toContain(notKnown);
       await click(button("Put back"));
       expect(composer().value).toBe(words);
+      expect(attached()).toEqual([picture]);
+    });
+
+    describe.each(Object.keys(unknown))("while an ordinary reading of the account %s", (why) => {
+      it.each(Object.keys(kept))("a message %s is hidden, not recalled and not sent, and then there again, whole", async (where) => {
+        account(as("ann"));
+        await open(4);
+        await settle();
+        const { found } = await kept[where]();
+        const before = carried();
+        await readAgain(unknown[why]);
+        empty("not known who is signed in");
+        expect(inSight(composer())).toBe(false);
+        await recall();
+        expect(composer().value).toBe("");
+        // Whatever still reaches the composer sends nothing and loses nothing.
+        await act(async () => type(composer(), "typed by whoever it is"));
+        await send();
+        await settle();
+        expect(carried()).toBe(before);
+        await readAgain(unknown[why]);
+        empty("still not known");
+        await readAgain(as("ann"));
+        await found();
+        expect(inSight(composer())).toBe(true);
+        expect(composer().value).toBe(words);
+        expect(attached()).toEqual([picture]);
+        await send();
+        await until(() => told().length === 1, "it is sent");
+        expect(told()[0]).toMatchObject({ text: words });
+        expect(told()[0].files).toHaveLength(1);
+      });
+
+      it.each(Object.keys(kept))("a message %s is thrown away when another account is found after it", async (where) => {
+        account(as("ann"));
+        await open(4);
+        await settle();
+        await kept[where]();
+        await readAgain(unknown[why]);
+        await readAgain(as("bob"));
+        const said = host.textContent;
+        await onlyOwn();
+        expect(said).toContain("were thrown away");
+      });
+    });
+
+    describe.each(Object.keys(onTheWay))("a message that waits for %s while the account cannot be read", (what) => {
+      it.each(["fails", "is answered"] as const)("which %s, is not sent and is kept for its own account", async (how) => {
+        const { ask, open: inOpen, hold } = onTheWay[what];
+        account(as("ann"));
+        if (ask && inOpen) await openQuestion(); else await open(4);
+        await settle();
+        if (ask && !inOpen) await newQuestion();
+        if (!ask && inOpen) await openChatNamed("thread-0");
+        if (!ask && !inOpen) await click(folderHeader());
+        await write();
+        const held = hold();
+        await send();
+        await held.asked();
+        // What was asked for before is not counted: only what follows it.
+        const asked = () => requests.filter((request) => content.includes(request.method)).length;
+        const before = asked();
+        await readAgain(new Error("no answer"));
+        await (how === "fails" ? held.fail() : held.make());
+        await settle();
+        expect(asked()).toBe(before);
+        empty("not known who is signed in");
+        await readAgain(as("ann"));
+        if (what.startsWith("the turn") && how === "is answered") return expect(composer().value).toBe("");
+        const again = button("Put back");
+        if (again) await click(again);
+        else await openChatNamed(ask && inOpen ? "question-0" : inOpen ? "thread-0" : started[0].id);
+        expect(composer().value).toBe(words);
+        expect(attached()).toEqual([picture]);
+        expect(asked()).toBe(before);
+      });
+    });
+
+    it("a picture that is written for a chat while the account cannot be read is not sent, and is kept", async () => {
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await click(folderHeader());
+      await write();
+      window.electronBridge!.pathForFile = () => "";
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: { files: [new File(["x"], "pasted.png", { type: "image/png" })], getData: () => "" } });
+      await act(async () => { composer().dispatchEvent(event); });
+      mainAnswers["work/attach"] = () => "/written/pasted.png";
+      const written = holdCreate("work/attach");
+      await send();
+      await settle();
+      await readAgain(new Error("no answer"));
+      await act(async () => written.make());
+      await settle();
+      expect(told()).toEqual([]);
+      empty("not known who is signed in");
+      await readAgain(as("ann"));
+      expect(composer().value).toBe(words);
+      expect(attached()).toEqual([picture, "pasted.png"]);
+    });
+
+    it.each(Object.keys(otherSends))("%s that waits while the account cannot be read is not sent, and is kept", async (what) => {
+      account(as("ann"));
+      await open(4);
+      await settle();
+      const { go, waits, carries } = otherSends[what];
+      const held = heldAnswer(waits);
+      await go();
+      await held.asked();
+      await readAgain(new Error("no answer"));
+      await held.make();
+      await settle();
+      expect(requests.filter((request) => request.method === carries)).toEqual([]);
+      expect(composer().value).toBe("");
+      expect(rows()).toEqual([]);
+      await readAgain(as("ann"));
+      const again = button("Put back");
+      if (again) await click(again);
+      else await openChatNamed(what === "an edit in a new chat" ? "fork-0" : started[0].id);
+      expect(composer().value).toContain(words);
+    });
+
+    it("a cloud task that cannot be made while the account cannot be read is kept, and hidden", async () => {
+      cloud = [{ id: "env-1", label: "Spark" }];
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await click(folderHeader());
+      await click(host.querySelector(".location-chip"));
+      await click(await vi.waitFor(() => {
+        const found = [...host.querySelectorAll('[role="menuitemradio"]')].find((candidate) => candidate.textContent?.includes("Cloud: Spark"));
+        expect(found).toBeDefined();
+        return found!;
+      }));
+      const create = holdCreate("cloud/create");
+      await sendNow(words);
+      await settle();
+      await readAgain(new Error("no answer"));
+      await act(async () => create.fail("no room in the cloud"));
+      await settle();
+      empty("not known who is signed in");
+      await readAgain(as("ann"));
+      await click(button("Put back"));
+      expect(composer().value).toBe(words);
+    });
+
+    it("the side chat is out of sight while the account cannot be read, with its words kept", async () => {
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await openChatNamed("thread-0");
+      await sendNow("/side");
+      const box = await vi.waitFor(() => { const found = host.querySelector<HTMLTextAreaElement>(".side-chat textarea"); expect(found).not.toBeNull(); return found!; });
+      await act(async () => type(box, words));
+      await readAgain(new Error("no answer"));
+      expect(inSight(box)).toBe(false);
+      await click(host.querySelector('button[aria-label="Send to the side chat"]'));
+      await settle();
+      expect(told()).toEqual([]);
+      expect(requests.filter((request) => request.method === "thread/unsubscribe")).toEqual([]);
+      await readAgain(as("ann"));
+      expect(inSight(box)).toBe(true);
+      expect(box.value).toBe(words);
+      await click(host.querySelector('button[aria-label="Send to the side chat"]'));
+      await until(() => told().length === 1, "it is sent");
+    });
+
+    it("a side chat that is being kept while the account cannot be read is not sent, and stays", async () => {
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await openChatNamed("thread-0");
+      await sendNow("/side");
+      const box = await vi.waitFor(() => { const found = host.querySelector<HTMLTextAreaElement>(".side-chat textarea"); expect(found).not.toBeNull(); return found!; });
+      await act(async () => type(box, words));
+      await click(host.querySelector('button[aria-label="Send to the side chat"]'));
+      await until(() => told().length === 1, "it is sent to the side chat");
+      await act(async () => say({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1", items: [], status: "inProgress", error: null } } }));
+      await act(async () => say({ method: "item/completed", params: { threadId: "thread-1", turnId: "turn-1", item: { type: "userMessage", id: "item-1", content: [{ type: "text", text: words, text_elements: [] }] } } }));
+      const start = heldAnswer("thread/start");
+      await click([...host.querySelectorAll(".side-chat button")].find((entry) => /keep/i.test(`${entry.textContent} ${entry.getAttribute("title")}`)), "Keep as a chat");
+      await start.asked();
+      await readAgain(new Error("no answer"));
+      await start.make();
+      await settle();
+      expect(told()).toHaveLength(1);
+      expect(inSight(host.querySelector(".side-chat"))).toBe(false);
+      await readAgain(as("ann"));
+      expect(inSight(host.querySelector(".side-chat"))).toBe(true);
+      expect(host.querySelector(".side-chat")!.textContent).toContain(words);
+    });
+
+    it("what was sent is not recalled while the account cannot be read, and then is", async () => {
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await click(folderHeader());
+      await goesTo(words);
+      await newChat();
+      await readAgain(new Error("no answer"));
+      await recall();
+      expect(composer().value).toBe("");
+      await readAgain(as("ann"));
+      await recall();
+      expect(composer().value).toBe(words);
+    });
+
+    it("an open incognito question is out of sight while the account cannot be read, and is not deleted", async () => {
+      await incognito(as("ann"));
+      const { id } = told()[0];
+      await act(async () => say({ method: "turn/started", params: { threadId: id, turn: { id: "turn-1", items: [], status: "inProgress", error: null } } }));
+      await act(async () => say({ method: "item/completed", params: { threadId: id, turnId: "turn-1", item: { type: "userMessage", id: "item-1", content: [{ type: "text", text: "between us", text_elements: [] }] } } }));
+      await write();
+      expect(host.textContent).toContain("between us");
+      await readAgain(new Error("no answer"));
+      empty("not known who is signed in");
+      expect(host.textContent).not.toContain("between us");
+      expect(sent.some((message) => message.type === "ask/forget")).toBe(false);
+      await readAgain(as("ann"));
+      expect(host.textContent).toContain("between us");
+      expect(composer().value).toBe(words);
+      expect(attached()).toEqual([picture]);
+      expect(sent.some((message) => message.type === "ask/forget")).toBe(false);
+    });
+
+    it("who is typing when the account cannot be read for a moment goes on where they were", async () => {
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await click(folderHeader());
+      await act(async () => { composer().focus(); type(composer(), words); });
+      act(() => composer().setSelectionRange(3, 7));
+      const box = composer();
+      await readAgain(new Error("no answer"));
+      // A browser takes the focus from what is not displayed; this page does not.
+      act(() => box.blur());
+      await readAgain(as("ann"));
+      expect(composer()).toBe(box);
+      expect(document.activeElement).toBe(box);
+      expect([box.value, box.selectionStart, box.selectionEnd]).toEqual([words, 3, 7]);
+    });
+
+    it("words that come from a link while the account cannot be read do not take the place of those that are kept", async () => {
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await newChat();
+      await act(async () => type(composer(), words));
+      await readAgain(new Error("no answer"));
+      await follow({ prompt: "from the link" });
+      expect(composer().value).toBe("");
+      await readAgain(as("ann"));
+      expect([composer().value, ...rows().map((row) => row.textContent)].join()).toContain(words);
+      expect([composer().value, ...rows().map((row) => row.textContent)].join()).toContain("from the link");
+    });
+
+    it("what was written while nobody is signed in is hidden too when that cannot be read any more", async () => {
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await accountIs(signedOut);
+      await follow({ prompt: words });
+      expect(composer().value).toBe(words);
+      await readAgain(new Error("no answer"));
+      empty("not known who is signed in");
+      await readAgain(signedOut);
+      expect(composer().value).toBe(words);
+      await readAgain(as("ann"));
+      await onlyOwn();
+    });
+
+    it("a window that never knew an account goes on, whatever the readings say", async () => {
+      account(new Error("no answer"));
+      await open(4);
+      await settle();
+      await click(folderHeader());
+      await write();
+      await readAgain(new Error("no answer"));
+      expect(inSight(composer())).toBe(true);
+      expect(composer().value).toBe(words);
+      expect(host.textContent).not.toContain(notKnown);
+      await send();
+      await until(() => told().length === 1, "it is sent");
     });
 
     it("what was written before anybody was known goes to the first account that is", async () => {
@@ -3514,6 +3817,26 @@ describe("worktrees", { timeout: 120_000 }, () => {
       await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: "ragon.account.token" })); });
       await settle();
       empty("the other account's new chat");
+    });
+
+    it("in the browser a message is hidden while the account cannot be read, and then there again", async () => {
+      inBrowser = true;
+      let answers = true;
+      localStorage.setItem("ragon.account.token", "token-1");
+      vi.stubGlobal("fetch", async (url: unknown) => (!String(url).includes("/users/me") ? new Response("{}", { status: 404 })
+        : answers ? new Response(JSON.stringify({ username: "ann", role: "user" })) : new Response(JSON.stringify({ error: { code: "accounts_unavailable" } }), { status: 403 })));
+      await open(4);
+      await settle();
+      await click(folderHeader());
+      await act(async () => type(composer(), words));
+      const again = async () => { await act(async () => { window.dispatchEvent(new Event("storage")); }); await settle(); };
+      answers = false;
+      await again();
+      empty("not known who is signed in");
+      expect(inSight(composer())).toBe(false);
+      answers = true;
+      await again();
+      expect(composer().value).toBe(words);
     });
 
     // An incognito question that is open, and left.
@@ -3663,6 +3986,105 @@ describe("worktrees", { timeout: 120_000 }, () => {
       await accountIs(as("bob"));
       expect(written()).toEqual([]);
       expect(host.textContent).not.toContain(words);
+    });
+
+    it.each(Object.keys(fields))("%s that is being written is out of sight while the account cannot be read, and then goes on", async (what) => {
+      const { show, field } = fields[what];
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await show();
+      await until(() => host.querySelector(field), "the field is shown");
+      const box = host.querySelector<HTMLInputElement | HTMLTextAreaElement>(field)!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, words);
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(inSight(box)).toBe(true);
+      await readAgain(new Error("no answer"));
+      expect(inSight(box)).toBe(false);
+      await readAgain(as("ann"));
+      expect(inSight(box)).toBe(true);
+      expect(box.value).toBe(words);
+      await readAgain(new Error("no answer"));
+      await readAgain(as("bob"));
+      expect(box.isConnected).toBe(false);
+      expect(host.textContent).not.toContain(words);
+    });
+
+    it("a queued message that is being edited goes on after the account could not be read", async () => {
+      account(as("ann"));
+      appServer["thread/queue/list"] = () => ({ data: [{ id: "queued-1", input: [{ type: "text", text: "as it was", text_elements: [] }] }] });
+      await open(4);
+      await settle();
+      await openChatNamed("thread-0");
+      await until(() => host.querySelector('button[aria-label^="Edit"].icon, .queued button.icon'), "the queued message is shown");
+      await click(host.querySelector(".queued button.icon"), "Edit");
+      const box = host.querySelector<HTMLInputElement>(".queued-edit")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, words);
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+        box.focus();
+      });
+      await readAgain(new Error("no answer"));
+      expect(inSight(box)).toBe(false);
+      act(() => box.blur());
+      await readAgain(as("ann"));
+      expect(host.querySelector<HTMLInputElement>(".queued-edit")?.value).toBe(words);
+      expect(inSight(box)).toBe(true);
+      expect(document.activeElement).toBe(box);
+    });
+
+    it("a request that is out of sight while the account cannot be read is not answered by a key", async () => {
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await openChatNamed("thread-0");
+      await act(async () => say({ id: 78, method: "item/commandExecution/requestApproval", params: { threadId: "thread-0", turnId: "turn-1", itemId: "item-1", command: "make", cwd: repo } }));
+      const card = await vi.waitFor(() => { const found = host.querySelector(".approval-host"); expect(found).not.toBeNull(); return found!; });
+      const press = async () => {
+        act(() => (document.activeElement as HTMLElement | null)?.blur());
+        for (const key of ["y", "a", "Enter", "n", "d"]) await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
+        await settle();
+      };
+      await readAgain(new Error("no answer"));
+      expect(inSight(card)).toBe(false);
+      await press();
+      await readAgain(as("ann"));
+      expect(card.isConnected).toBe(true);
+      expect(inSight(card)).toBe(true);
+      // The keys that answer it are among them.
+      await press();
+      expect(host.querySelector(".approval-host")).toBeNull();
+    });
+
+    it("a text of the settings that is being written goes on after the account could not be read", async () => {
+      account(as("ann"));
+      mainAnswers["personal/read"] = () => ({ text: "", path: "/written/AGENTS.md" });
+      const { showModal, close } = HTMLDialogElement.prototype;
+      // This page has no modal dialogs of its own.
+      HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+      HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); this.dispatchEvent(new Event("close")); };
+      try {
+        await open(4);
+        await settle();
+        await follow({ page: "settings", settingsPage: "personalization" } as Parameters<typeof follow>[0]);
+        const edit = await vi.waitFor(() => { const found = host.querySelector<HTMLButtonElement>('button[aria-label="Edit the personal instructions"]:not(:disabled)'); expect(found).not.toBeNull(); return found!; });
+        await click(edit);
+        const box = host.querySelector<HTMLTextAreaElement>("dialog.text-dialog textarea")!;
+        await act(async () => type(box, words));
+        await readAgain(new Error("no answer"));
+        expect(inSight(box)).toBe(false);
+        // Nothing modal is left over the rest of the window, and Escape does not close what is out of sight.
+        expect(host.querySelector("dialog[open]")).toBeNull();
+        await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+        await readAgain(as("ann"));
+        expect(host.querySelector("dialog[open]")).not.toBeNull();
+        expect(inSight(box)).toBe(true);
+        expect(box.value).toBe(words);
+      } finally {
+        Object.assign(HTMLDialogElement.prototype, { showModal, close });
+      }
     });
 
     // A window that is loaded again, or started again: what it kept was only its own memory.
