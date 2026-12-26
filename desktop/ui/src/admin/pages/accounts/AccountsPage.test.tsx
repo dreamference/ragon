@@ -125,6 +125,30 @@ describe("Admin Accounts page buttons", () => {
     expect(control("accounts-people.select.ana")).toBeNull();
   });
 
+  it("says why when the node has no HTTPS address for an invite or reset link", async () => {
+    const asked: unknown[] = [];
+    const fake = server(fresh());
+    // As ragon-rs/web/src/admin/mod.rs answers; the page words the reason in the admin's language.
+    const send: typeof fake.send = async message => {
+      const m = message as Record<string, unknown>;
+      if (m.type !== "admin/run" || (m.action !== "node.user.invite" && m.action !== "node.user.reset")) return fake.send(message);
+      if (m.action === "node.user.reset" && !m.stepUp) return { status: 428, body: { stepUp: "required", risk: "danger" } };
+      asked.push(m.action);
+      return { status: 409, body: { error: "No link was made.", refused: "no_link_address" } };
+    };
+    const transport: AdminTransport = await connectAdmin(send, true);
+    await act(async () => root.render(<AccountsPage node={node} session={session} transport={transport} openJob={() => undefined} />));
+    await act(async () => undefined);
+    const alert = async (count: number) => {
+      for (let turn = 0; turn < 400 && asked.length < count; turn++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+      await act(async () => undefined);
+      return Array.from(host.querySelectorAll("[role=alert]")).map(el => el.textContent).join(" ");
+    };
+    await press(control("accounts.create-invite"));
+    expect(await alert(1)).toMatch(/No link was made.*HTTPS/);
+    expect(asked).toEqual(["node.user.invite"]);
+  });
+
   it("restores a removed account with its button", async () => {
     const state = { ...fresh(), people: [person("root", "admin")], removed: [{ name: "ana", selector: "ana" }] };
     const n = await open(state);
