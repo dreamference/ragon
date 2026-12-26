@@ -11,12 +11,13 @@ ragon-admin node enable        # asks for your password once; `--no-web` keeps t
 ```
 
 That announces the node on the local network and lets other computers reach its web search and
-its web UI. **Anyone on your network can then use the model and search through the node**, and
-not everything is encrypted on the local network
-([what is not](../reference/privacy.md#what-ragon-switches-off)), so do this only on a network you
-trust; the web UI (`ragon web`, port 3100) serves another computer or phone only after it signs in
-with the username and password of the account the web UI serves. `ragon-admin node disable` undoes
-it, and `ragon-admin node status` shows what is announced.
+its web UI. **Anyone on your network can then use web search through the node**, with no sign-in.
+By default they can also send prompts to its model, even without this command; a Linux node can
+require a sign-in for that ([how](../reference/privacy.md#what-ragon-switches-off)). On the local
+network not everything is encrypted (the same section says what), so do this only on a network you
+trust. The web UI (`ragon web`, port 3100) serves another computer or phone only after it signs in
+with the username and password of the account the web UI serves; another account is refused.
+`ragon-admin node disable` undoes the command, and `ragon-admin node status` shows what is announced.
 
 On the other computer, type `ragon`. It finds the node and remembers it:
 

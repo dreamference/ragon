@@ -53,14 +53,19 @@ a URL, a mailbox read.
   encrypted: on a Linux or Mac node the web page's usual `http://` address is not (signing in and
   passwords included), nor is web search through the node, nor what a program sends the model at an
   `http://` address. Traffic over [remote access](../nodes/remote.md) is encrypted end to end.
-  The sidecars (search, Google, images, voice) are published on `127.0.0.1`
-  only. OpenHands, if you use it, is published on `127.0.0.1:3001`.
+  Web search is published on `127.0.0.1` only until you advertise the node; from then on anyone on
+  your network can search through it, with no sign-in. The other sidecars (Google, images, voice)
+  stay on `127.0.0.1`. OpenHands, if you use it, is published on `127.0.0.1:3001`.
   **The main model server is the exception, by design:** Ragon assumes your local network is
-  trusted. The model server listens on every interface at port 8000, with no API key, because
-  image search and OpenHands run in Docker containers and reach it through the Docker bridge, which a
-  loopback-only server would not answer. Another machine on your network can therefore send it
-  prompts (that gives it no access to your files, but it can use the model). If you run Ragon on a
-  network you do not trust, block the port for everything but the bridge, for example
+  trusted. The model server listens on every interface at port 8000, advertised or not, because
+  image search and OpenHands run in Docker containers and reach it through the Docker bridge,
+  which a loopback-only server would not answer. By default it asks for no sign-in and no API key.
+  Another machine on your network can therefore send it prompts (that gives it no access to your
+  files, but it can use the model). On a Linux node you can close that: write `auth_enforce = true`
+  under `[node]` in `~/.config/dreamference/config.toml`, then stop and start the model
+  server; from then on a prompt without a Ragon sign-in or API key is refused. A Mac or Windows
+  node has no such check. If you run Ragon on a network you do not trust, block the port for
+  everything but the bridge, for example
   `sudo ufw deny in on <your-LAN-interface> to any port 8000`.
 
   See [Terminal agent](../terminal/overview.md#what-ragon-removes).

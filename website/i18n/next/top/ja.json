@@ -18,7 +18,7 @@
   "top.benchmarks": "ベンチマーク",
   "top.community": "コミュニティ",
   "top.d_terminal": "リポジトリへの変更を依頼し、差分を確認します。",
-  "top.d_web": "ブラウザで Ask and Work を使います。このマシン上のみ、または有効にしたノードではネットワーク内からも Ragon アカウントで利用できます。",
+  "top.d_web": "ブラウザで Ask and Work を使います。このマシン上のみ、または有効にしたノードではネットワーク内からも、この Web UI が対象とする Ragon アカウントで利用できます。",
   "top.d_phone": "質問して、マシンからステータス行を受け取ります。",
   "top.d_node": "DGX Spark、AMD Ryzen AI Max（Linux または Windows 11）、Apple silicon Mac でモデルを実行。",
   "top.d_linux": "任意の Linux PC から接続、または Linux AMD Ryzen AI Max ノードを実行。",

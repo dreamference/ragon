@@ -1,6 +1,8 @@
 # Accounts and signing in
 
-Every Ragon node asks you to sign in before it answers. One node of your network, the **primary**,
+`ragon` asks you to sign in to your node when it starts. A program that sends the model a prompt
+with no sign-in is still answered, unless the node requires one ([how to require
+it](../reference/privacy.md#what-ragon-switches-off)). One node of your network, the **primary**,
 keeps the accounts; every other node, a **secondary**, asks the primary. You sign in once per
 machine and `ragon` remembers it.
 
@@ -53,12 +55,13 @@ box has no accounts yet. Its first account is made on box itself: run ragon in a
 
 ## Signing in on the web
 
-The web page signs in with a username and a password, from any address. Wrong passwords are slowed
-down in two ways. For one account and one address, each wrong password makes the next try wait twice
-as long (1, 2, 4 seconds and so on); the tenth wrong password locks that account for that address
-for 15 minutes. Another account, or the same account from another address, is not affected. On top
-of that, more than 50 wrong passwords for one account within an hour, from all addresses other than
-the node itself, lock web sign-in of that account for those addresses until the hour has passed.
+The web page signs in, from any address, with the username and password of the account that this
+`ragon web` serves; another account is refused. Wrong passwords are slowed down in two ways. For one
+account and one address, each wrong password makes the next try wait twice as long (1, 2, 4 seconds
+and so on); the tenth wrong password locks that account for that address for 15 minutes. Another
+account, or the same account from another address, is not affected. On top of that, more than 50
+wrong passwords for one account within an hour, from all addresses other than the node itself, lock
+web sign-in of that account for those addresses until the hour has passed.
 Sign-in from the node itself is never locked by this second limit, so guessing from outside cannot
 lock the owner out. Each wrong and each correct web sign-in leaves one line in the audit log with the
 account name and the result, never a password. A browser that signed in stays signed in for 30 days

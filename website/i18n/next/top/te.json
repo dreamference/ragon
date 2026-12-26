@@ -18,7 +18,7 @@
   "top.benchmarks": "బెంచ్‌మార్క్‌లు",
   "top.community": "సముదాయం",
   "top.d_terminal": "మీ రిపాజిటరీలో మార్పు కోరి, diff ను సమీక్షించండి.",
-  "top.d_web": "బ్రౌజర్‌లో Ask and Work: ఈ మెషీన్‌లో మాత్రమే, లేదా మీరు ఎనేబుల్ చేసిన నోడ్‌లో మీ Ragon ఖాతాతో మీ నెట్‌వర్క్ నుండి కూడా.",
+  "top.d_web": "బ్రౌజర్‌లో Ask and Work: ఈ మెషీన్‌లో మాత్రమే, లేదా మీరు ఎనేబుల్ చేసిన నోడ్‌లో ఈ వెబ్ UI సేవలందించే Ragon ఖాతాతో మీ నెట్‌వర్క్ నుండి కూడా.",
   "top.d_phone": "ప్రశ్న అడిగి, మెషీన్ నుండి స్టేటస్ లైన్ పొందండి.",
   "top.d_node": "మోడల్‌ను DGX Spark, AMD Ryzen AI Max (Linux లేదా Windows 11) లేదా Apple silicon Mac పై నడపండి.",
   "top.d_linux": "ఏ Linux PC నుండైనా కలవండి, లేదా Linux AMD Ryzen AI Max నోడ్ నడపండి.",
