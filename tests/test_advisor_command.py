@@ -1663,6 +1663,66 @@ def test_windows_setup_refuses_one_of_its_two_entries_without_the_other(
     assert windows_scm.access[str(model)] == [*INHERITED]
 
 
+def _lone_entry(env, scm) -> None:
+    model = (env.root / "model").resolve()
+    model.mkdir(parents=True)
+    scm.access[str(model)] = [scm.OWN[1]]
+
+
+def _no_program(env, scm) -> None:
+    _node_program(ENGINE).unlink()
+
+
+def _not_paired(env, scm) -> None:
+    def unpaired(peer):
+        raise RuntimeError("no such node")
+
+    env.peer_id = unpaired
+
+
+def _other_half(env, scm) -> None:
+    assert run(env, "setup", "--half", "1", "--peer", "stage-peer") == 0
+
+
+def _other_profile(env, scm) -> None:
+    assert run(env, "setup", "--half", "0", "--peer", "stage-peer") == 0
+    env.root = env.root.with_name("second-profile")
+    state = AdvisorState(setup_id="f" * 32)
+    state.write(env.root)
+
+
+@pytest.mark.parametrize("there", [True, False], ids=["the folder is there", "it is not"])
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        (_lone_entry, "did not leave there like this"),
+        (_no_program, "which the native Ragon node of this box installs"),
+        (_not_paired, "no such node"),
+        (_other_half, "Remove the current Advisor stage before changing its half"),
+        (_other_profile, "was set up from another profile"),
+    ],
+    ids=["lone entry", "no program", "not paired", "other half", "other profile"],
+)
+def test_windows_setup_that_refuses_leaves_the_box_folder_as_it_is(
+    env, windows_scm, monkeypatch, refusal, there, capsys
+):
+    """Opening the lock of the box makes its folder and closes it, so a refusal comes before that."""
+    arrange, says = refusal
+    arrange(env, windows_scm)
+    box = WindowsServiceManager.machine_path()
+    windows_scm.access[str(box)] = [PLAIN_READ, *INHERITED]
+    if not there:
+        shutil.rmtree(box)
+    monkeypatch.setattr(WindowsServiceManager, "here", staticmethod(lambda: True))
+    monkeypatch.setattr(WindowsServiceManager, "machine_folder", MACHINE_FOLDER)
+    windows_scm._forget_deleted()
+    before = {path: list(entries) for path, entries in windows_scm.access.items()}
+    capsys.readouterr()
+    assert run(env, "setup", "--half", "0", "--peer", "stage-peer") == 1
+    assert says in capsys.readouterr().out
+    assert box.exists() == there and windows_scm.access == before
+
+
 @LONE
 def test_windows_lone_entry_outlives_a_setup_with_another_model_folder(
     env, windows_scm, windows_setup, lone
