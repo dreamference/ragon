@@ -716,7 +716,7 @@ def test_a_sentence_on_the_air_gap_or_on_32_gb_comes_with_its_condition(
         "Use /airgapped on when nothing may leave the machine",
         "Turn on /airgapped on",
         "network access for sandboxed commands",
-        "Physical 32 GB machines are refused",
+        "On Linux and Windows, physical 32 GB machines are refused",
         "physical 32 GB machines are refused",
         "Machines with 32 GiB of memory are client-only",
     ):
