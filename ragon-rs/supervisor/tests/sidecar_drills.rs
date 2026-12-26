@@ -413,30 +413,41 @@ fn a_drill_whose_chosen_port_is_taken_before_start_moves_to_a_new_port_and_clean
     stop(sup, &state);
 }
 
-/// `server sidecar firewall` reads the descriptors and settings and names the rules of this service:
-/// one inbound rule for a `lan` port, two blocks for a confined sidecar, none for a loopback port.
-/// On Windows the command makes the rules (as administrator), which a test must not do.
-#[cfg(not(windows))]
-#[test]
-fn the_firewall_command_names_the_rules_of_each_sidecar() {
+/// Three sidecars of a service `server sidecar firewall` reads: `door` with a `lan` port, `boxed`
+/// confined, `plain` on loopback. Returns the state folder, the sidecars folder and `door`'s port.
+fn firewall_layout(name: &str) -> (PathBuf, PathBuf, u16) {
     let port = free_port();
     let lan = DESCRIPTOR.replace("\"standin\"", "\"door\"").replace("\"loopback\"", "\"lan\"");
     let boxed = DESCRIPTOR.replace("\"standin\"", "\"boxed\"").replace("\"local\"", "\"confined\"");
     let plain = DESCRIPTOR.replace("\"standin\"", "\"plain\"");
-    let (state, dir) = layout("firewall", port, &[("door", lan), ("boxed", boxed), ("plain", plain)]);
+    let (state, dir) = layout(name, port, &[("door", lan), ("boxed", boxed), ("plain", plain)]);
     // Two sidecars cannot share a port: each gets its own.
     let (boxed_port, plain_port) = (free_port(), free_port());
     let settings = format!(
         r#"{{"door": {{"ports": {{"http": {port}}}}}, "boxed": {{"ports": {{"http": {boxed_port}}}}}, "plain": {{"ports": {{"http": {plain_port}}}}}}}"#
     );
     std::fs::write(state.parent().unwrap().join("sidecars.json"), settings).unwrap();
-    let out = Command::new(SUPERVISOR)
-        .args(["server", "sidecar", "firewall", "--name", "nightnode", "--state-dir"])
-        .arg(&state)
+    (state, dir, port)
+}
+
+fn firewall_command(service: &str, state: &Path, dir: &Path) -> std::process::Output {
+    Command::new(SUPERVISOR)
+        .args(["server", "sidecar", "firewall", "--name", service, "--state-dir"])
+        .arg(state)
         .arg("--sidecars-dir")
-        .arg(&dir)
+        .arg(dir)
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+/// `server sidecar firewall` reads the descriptors and settings and names the rules of this service:
+/// one inbound rule for a `lan` port, two blocks for a confined sidecar, none for a loopback port.
+/// On Windows the command makes the rules: see the drill below.
+#[cfg(not(windows))]
+#[test]
+fn the_firewall_command_names_the_rules_of_each_sidecar() {
+    let (state, dir, port) = firewall_layout("firewall");
+    let out = firewall_command("nightnode", &state, &dir);
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert_eq!(out.status.code(), Some(0), "{text}{}", String::from_utf8_lossy(&out.stderr));
     let mut lines: Vec<&str> = text.lines().collect();
@@ -451,4 +462,72 @@ fn the_firewall_command_names_the_rules_of_each_sidecar() {
     }
     assert!(lines[2].contains(&format!("(TCP {port}, ")), "{text}");
     assert!(text.contains("every inbound connection to") && text.contains("every outbound connection of"), "{text}");
+}
+
+#[cfg(windows)]
+fn powershell(script: &str) -> String {
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"])
+        .arg(format!("$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; {script}"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The firewall's rules whose names start with `prefix`.
+#[cfg(windows)]
+fn under(prefix: &str) -> String {
+    format!("@(Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object {{ $_.Name.StartsWith('{prefix}') }})")
+}
+
+/// Removes the drill's rules however the test ends.
+#[cfg(windows)]
+struct RemoveRules(String);
+
+#[cfg(windows)]
+impl Drop for RemoveRules {
+    fn drop(&mut self) {
+        // Not `powershell`: a panic here, while the test unwinds, would end the run.
+        let script = format!("$r = {}; if ($r.Count -gt 0) {{ $r | Remove-NetFirewallRule }}", under(&self.0));
+        let _ = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).status();
+    }
+}
+
+/// The Windows side of the test above: the rules `server sidecar firewall` makes, read back from the
+/// firewall itself. It changes the machine's firewall, so it runs only where RAGON_FIREWALL_DRILL=1
+/// says the machine is thrown away (job `supervisor-drills` of windows.yml).
+#[cfg(windows)]
+#[test]
+#[ignore = "changes the firewall: needs an administrator on a disposable machine and RAGON_FIREWALL_DRILL=1"]
+fn the_firewall_command_makes_the_rules_of_each_sidecar() {
+    assert_eq!(std::env::var("RAGON_FIREWALL_DRILL").as_deref(), Ok("1"), "set RAGON_FIREWALL_DRILL=1 on a disposable machine only");
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let service = format!("drill3263-{}-{nanos}", std::process::id());
+    let prefix = format!("Ragon-Node-{service}-");
+    let (state, dir, port) = firewall_layout("firewall-real");
+    let _remove = RemoveRules(prefix.clone());
+    let out = firewall_command(&service, &state, &dir);
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(0), "{text}{}", String::from_utf8_lossy(&out.stderr));
+
+    let read = powershell(&format!(
+        "{} | ForEach-Object {{ $p = $_ | Get-NetFirewallPortFilter; $a = $_ | Get-NetFirewallApplicationFilter; \
+         @($_.Name, $_.Direction, $_.Action, $_.Enabled, $_.Profile, $p.Protocol, $p.LocalPort, $a.Program) -join '|' }}",
+        under(&prefix)
+    ));
+    println!("{text}{read}");
+    let mut rules: Vec<Vec<&str>> = read.lines().map(|l| l.trim().split('|').collect()).collect();
+    rules.sort();
+    assert_eq!(rules.len(), 3, "{read}");
+    let port = port.to_string();
+    for (rule, name, rest) in [
+        (&rules[0], "SC-boxed-block-inbound.", ["Inbound", "Block", "True", "Any", "Any", "Any"]),
+        (&rules[1], "SC-boxed-block-outbound.", ["Outbound", "Block", "True", "Any", "Any", "Any"]),
+        (&rules[2], "SC-door-http.", ["Inbound", "Allow", "True", "Domain, Private", "TCP", port.as_str()]),
+    ] {
+        assert!(rule[0].starts_with(&format!("{prefix}{name}")), "{read}");
+        assert_eq!(rule[1..7], rest, "{read}");
+        assert!(rule[7].contains("ragon-standin-engine"), "{read}");
+    }
 }
