@@ -882,6 +882,11 @@ function Save-NodeNightRequests($Paths, $Tools) {
     if ($Code -eq 1) {
         throw "Night Shift requests from other machines wait in $Inbox and could not be taken now ($($script:NodeNativeOutput -join ' ')). They were left as they are; run this again."
     }
+    if ((Get-Item -Force -LiteralPath $Inbox).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        Remove-NodeTree $Inbox
+        Write-Host "Removed $Inbox, which was a link. What it points to was left as it is."
+        return
+    }
     $Left = @(Get-ChildItem -Force -LiteralPath $Inbox).Count
     if ($Left -gt 0) { Write-Host "Removed $Left files in $Inbox that are not known to be requests of the job account. A task that another machine sent and that is not listed there any more has to be sent again." }
     Remove-NodeTree $Inbox

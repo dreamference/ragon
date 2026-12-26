@@ -306,6 +306,21 @@ def test_waiting_night_requests_are_taken_before_their_owner_is_changed() -> Non
         assert uninstall.index(take) < uninstall.index(later), later
 
 
+def _save_requests(tmp_path: Path, jobs: Path, ragon: Path) -> subprocess.CompletedProcess[str]:
+    names = ("Invoke-NodeNative", "Remove-NodeTree", "Save-NodeNightRequests")
+    script = tmp_path / "run.ps1"
+    script.write_text(
+        '$ErrorActionPreference = "Stop"\n'
+        + "\n".join(f"{_function(name)}\n}}" for name in names)
+        + f"\nSave-NodeNightRequests @{{ Jobs = '{jobs}' }} @{{ Ragon = '{ragon}' }}\n"
+    )
+    pwsh = _find_pwsh()
+    assert pwsh is not None
+    return subprocess.run(
+        [pwsh, "-NoProfile", "-File", str(script)], capture_output=True, text=True, timeout=60
+    )
+
+
 @pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
 @pytest.mark.parametrize(
     ("code", "taken", "kept"),
@@ -328,23 +343,29 @@ def test_the_request_folder_goes_unless_its_requests_can_be_taken_later(
     if code is not None:
         ragon.write_text(f'#!/bin/sh\necho "$@" >> {tmp_path}/calls\nexit {code}\n')
         ragon.chmod(0o755)
-    names = ("Invoke-NodeNative", "Remove-NodeTree", "Save-NodeNightRequests")
-    script = tmp_path / "run.ps1"
-    script.write_text(
-        '$ErrorActionPreference = "Stop"\n'
-        + "\n".join(f"{_function(name)}\n}}" for name in names)
-        + f"\nSave-NodeNightRequests @{{ Jobs = '{jobs}' }} @{{ Ragon = '{ragon}' }}\n"
-    )
-    pwsh = _find_pwsh()
-    assert pwsh is not None
-    done = subprocess.run(
-        [pwsh, "-NoProfile", "-File", str(script)], capture_output=True, text=True, timeout=60
-    )
+    done = _save_requests(tmp_path, jobs, ragon)
     assert (done.returncode == 0) is taken, done.stdout + done.stderr
     assert inbox.exists() is kept
     assert (elsewhere / "file").read_text() == "kept"
     if code is not None:
         assert (tmp_path / "calls").read_text() == f"night node --take-requests --jobs-dir {jobs}\n"
+
+
+@pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
+def test_a_request_folder_that_is_a_link_goes_without_what_it_points_to(tmp_path: Path) -> None:
+    """#4139: only the link is removed, and that is what is said."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "file").write_text("kept")
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    (jobs / "night-inbox").symlink_to(elsewhere)
+    done = _save_requests(tmp_path, jobs, tmp_path / "none")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not (jobs / "night-inbox").is_symlink()
+    assert (elsewhere / "file").read_text() == "kept"
+    assert "was a link" in done.stdout
+    assert "Removed 1 files" not in done.stdout
 
 
 def test_the_release_artifact_proof_harness_stays_ascii_and_powershell_5_1_compatible() -> None:
