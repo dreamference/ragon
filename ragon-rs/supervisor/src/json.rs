@@ -533,12 +533,43 @@ mod tests {
             assert_eq!(value.to_json(), text);
             assert_eq!(parse(&format!("{{\"a\": [{text}]}}")).unwrap().to_json(), format!("{{\"a\": [{text}]}}"));
             assert_eq!(value.as_f64(), text.parse().ok(), "still read as the nearest f64");
-            assert!(value.truthy(), "{text}");
         }
         assert_ne!(parse("9007199254740993").unwrap(), parse("9007199254740992").unwrap());
         // Text that is no JSON number cannot be copied, and is refused rather than changed.
         for bad in ["09007199254740993", "9007199254740993.", "-.12345678901234567890"] {
             assert!(parse(bad).is_err(), "{bad} parsed");
+        }
+    }
+
+    /// The truth a flag had when every number was read as an `f64`, written out as literals.
+    #[test]
+    fn a_number_is_as_true_as_its_f64_however_it_is_kept() {
+        for (text, truth, written) in [
+            // Kept as text, and nothing but zero to an `f64`.
+            ("1e-400", false, "1e-400"),
+            ("-1E-400", false, "-1E-400"),
+            ("2e-324", false, "2e-324"),
+            ("1e-99999999999999999999", false, "1e-99999999999999999999"),
+            ("0e99999999999999999999", false, "0e99999999999999999999"),
+            // Kept as text, and not zero.
+            ("3e-324", true, "3e-324"),
+            ("1.23456789e-320", true, "1.23456789e-320"),
+            ("-9007199254740993", true, "-9007199254740993"),
+            ("9007199254740993", true, "9007199254740993"),
+            ("1e400", true, "1e400"),
+            // Plain numbers.
+            ("0", false, "0"),
+            ("0.0", false, "0"),
+            ("-0", false, "0"),
+            ("-0.0", false, "0"),
+            ("0e5", false, "0"),
+            ("0E-5", false, "0"),
+            ("1", true, "1"),
+            ("-0.5", true, "-0.5"),
+        ] {
+            let value = parse(text).unwrap();
+            assert_eq!(value.truthy(), truth, "{text}");
+            assert_eq!(value.to_json(), written, "{text}");
         }
     }
 
