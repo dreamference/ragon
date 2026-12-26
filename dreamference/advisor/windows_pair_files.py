@@ -30,8 +30,8 @@ PAIRED_ACCOUNT: Final = "RagonJob"  # install.ps1 `$NodeJobAccount`
 OFFER_NAME: Final = "offer.json"
 STATE_NAME: Final = "state.json"
 STAGE_NAME: Final = "stage.json"
-STATE_KEPT_S: Final = 10.0  # `STATE_KEPT` in advisor_answers.rs
-STOPPED: Final = "stopped"
+STATE_KEPT_S: Final = 10  # `STATE_KEPT` in advisor_answers.rs
+READ_AGAIN_S: Final = 0.05  # as `fresh` there
 # Half 0 answers once it is connected. Half 1 serves once it listens; from then on it says only whether
 # half 0 is connected (`record` in advisor_answers.rs).
 SERVES: Final = {0: ("up",), 1: ("listening", "up", "down")}
@@ -65,7 +65,7 @@ class WindowsPairFiles:
             raise OSError(f"{error} {NEEDS_NODE}") from error
         path = folder / OFFER_NAME
         if peer is None:
-            peer = self._field(path, "peer")
+            peer = self._text(self._read(path), "peer")
         staging = path.with_suffix(".tmp")
         staging.write_text(json.dumps({"key": key, "peer": peer}), encoding="utf-8")
         staging.replace(path)
@@ -113,20 +113,50 @@ class WindowsPairFiles:
             STAGE_NAME: json.dumps(started).encode(),
         }
 
-    def health(self) -> tuple[str, str]:
-        """What the service last said of its stage and why; "" when it says nothing now."""
+    def health(self, state: AdvisorState, process: int) -> tuple[str, str]:
+        """What the service last said of its stage and why; "" when it says nothing now.
+
+        The file outlives the service and the setup that wrote it, so only what names the half that is
+        installed here and this start of the service counts, and only while the service renews it.
+
+        Args:
+            state: This box's setup.
+            process: The process id of the running service.
+        """
         path = self._manager.machine_path() / PAIR_FOLDER / STATE_NAME
-        said, why = self._field(path, "state"), self._field(path, "why")
-        try:
-            kept = abs(time.time() - path.stat().st_mtime) < STATE_KEPT_S
-        except OSError:
+        said = self._read(path)
+        if not said:
+            # The service writes over the file, so one reading may meet it half written.
+            time.sleep(READ_AGAIN_S)
+            said = self._read(path)
+        own = {
+            "half": state.half or 0,
+            "process": process,
+            "build": state.build,
+            "manifest": state.manifest,
+            "split": state.split,
+        }
+        at = said.get("at")
+        # `true` equals 1 in Python, so the types are compared too.
+        if (
+            any(type(said.get(name)) is not type(value) for name, value in own.items())
+            or any(said[name] != value for name, value in own.items())
+            or type(at) is not int
+            or abs(int(time.time()) - at) > STATE_KEPT_S
+        ):
             return "", ""
-        return (said, why) if kept or said == STOPPED else ("", "")
+        return self._text(said, "state"), self._text(said, "why")
 
     @staticmethod
-    def _field(path: Path, name: str) -> str:
+    def _read(path: Path) -> dict[str, object]:
+        """The object in the file; empty when there is none."""
         try:
-            value = json.loads(path.read_text("utf-8"))[name]
-        except (OSError, ValueError, KeyError, TypeError):
-            return ""
+            value = json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    @staticmethod
+    def _text(said: dict[str, object], name: str) -> str:
+        value = said.get(name)
         return value if isinstance(value, str) else ""
