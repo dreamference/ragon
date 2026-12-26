@@ -10,7 +10,8 @@ their stages 2 and 1 by hand and name stage 1 with `--peer`, `--link-key` and `-
 
 Each of the 60 questions is asked at low and at high effort, one run of stage 0 for each answer. After
 `--minutes` no further question starts, and the same command goes on where it stopped: the program
-itself refuses a file with answers of another program, model or stop set. Needs Python 3.9 and nothing else.
+itself refuses a file with answers of another program, model or stop set. SIGTERM ends the stages too and
+loses only the question that was being answered. Needs Python 3.9 and nothing else.
 
 Exit code: 0 all 120 answers are there, 2 not yet.
 """
@@ -21,6 +22,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -57,6 +59,17 @@ def read_questions(path: Path) -> dict[str, str]:
     return {json.loads(line)["id"]: line for line in lines if line.strip()}
 
 
+def end_when_told() -> None:
+    """Makes the end of the hold on a Mac (SIGTERM) end every stage too: they lock 70 GB."""
+
+    def stop(*_: object) -> None:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        print("Stopped: run the same command again.", flush=True)
+        sys.exit(2)
+
+    signal.signal(signal.SIGTERM, stop)
+
+
 def ask(
     questions: dict[Key, str],
     out: Path,
@@ -68,6 +81,7 @@ def ask(
     `command` makes stage 0's command from a file with one question and its key. Every call asks at
     least once, also when nothing is left: the program compares the file's answers with its own run.
     """
+    end_when_told()
     until = None if minutes is None else time.monotonic() + minutes * 60
     given = read_answers(out)
     left = [key for key in questions if key not in given]
@@ -189,6 +203,7 @@ def record(args: argparse.Namespace) -> int:
     questions = {(name, effort): line for effort in EFFORTS for name, line in lines.items()}
     with tempfile.TemporaryDirectory(prefix="advisor-stages-") as scratch:
         stages: LocalStages | None = None
+        end_when_told()
         peer, key, peers = args.peer, args.link_key, args.link_peers
         try:
             if not peer:
