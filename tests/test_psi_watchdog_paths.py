@@ -977,6 +977,7 @@ def test_a_server_of_an_older_version_is_not_guarded_and_the_logs_say_so(
     "fault",
     [
         *("short", "two", "empty", "not text", "link", "folder", "pipe"),
+        *("more after the limit", "more after blanks", "far too long", "a blank before"),
         *("open folder", "linked folder", "another owner"),
     ],
 )
@@ -986,7 +987,16 @@ def test_a_record_that_someone_else_could_have_made_is_no_target(
     watchdog, pressure = guard
     aside = tmp_path / "aside"
     aside.write_text(GUARDED)
-    texts = {"short": GUARDED[:12], "two": f"{GUARDED}\n{GUARDED}", "empty": ""}
+    texts = {
+        "short": GUARDED[:12],
+        "two": f"{GUARDED}\n{GUARDED}",
+        "empty": "",
+        # Bug #4263: what follows was cut off before the check, and the rest looked like an ID.
+        "more after the limit": GUARDED + "\n" * 64 + REPLACEMENT,
+        "more after blanks": f"{GUARDED}\n\n",
+        "far too long": GUARDED + " " * 1_000_000,
+        "a blank before": f" {GUARDED}",
+    }
     if fault == "another owner":
         uid = os.getuid()
         monkeypatch.setattr(os, "getuid", lambda: uid + 1)
@@ -1018,6 +1028,15 @@ def test_a_record_that_someone_else_could_have_made_is_no_target(
 
     assert _said(tmp_path, 1)
     assert dockerd.asked == [] and not watchdog.tripped
+
+
+@pytest.mark.parametrize("end", ["", "\n"], ids=["as Docker writes it", "with a line end"])
+def test_a_whole_record_makes_the_target(dockerd, guard, end):
+    write_record(GUARDED + end, "model")
+    dockerd.answer.set()
+    guard[1].go_on()
+    _trip(guard)
+    assert dockerd.addressed and set(dockerd.addressed) == {GUARDED}
 
 
 def test_sampling_goes_on_while_the_disk_with_the_record_does_not_answer(
