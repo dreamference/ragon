@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -677,5 +678,26 @@ def test_a_changed_terminal_agent_command_fails(before: str, after: str) -> None
     problems = CHECK.check(
         readme.replace(before, after), front_html, repo_root=ROOT, site_url=site_url
     )
+
+    assert [item for item in problems if item.startswith("surfaces: commands differ")], problems
+
+
+@pytest.mark.parametrize(
+    "removed",
+    [
+        r'(?s)(<div class="terminal-panel"[^>]*>.*?)<code>.*?</code>',
+        r'(?s)<div class="terminal-panel"[^>]*>.*?</div>\s*',
+    ],
+    ids=["every command", "every panel"],
+)
+def test_a_front_page_without_its_terminal_commands_fails(removed: str) -> None:
+    """A page that lost all its commands must not pass for want of anything to compare (#3013)."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    front_html, site_url = CHECK.render_english_front_page(ROOT)
+    kept = r"\1" if removed.startswith("(?s)(") else ""
+    front_html, count = re.subn(removed, kept, front_html)
+    assert count == 4
+
+    problems = CHECK.check(readme, front_html, repo_root=ROOT, site_url=site_url)
 
     assert [item for item in problems if item.startswith("surfaces: commands differ")], problems
