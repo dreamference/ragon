@@ -61,7 +61,7 @@ vi.mock("node:child_process", async (original) => {
   return { ...methods, default: methods };
 });
 
-import { gitEnv } from "./git";
+import { gitEnv, gitMissing } from "./git";
 import { interrupted, send } from "./handoff";
 import { main } from "./main";
 
@@ -92,11 +92,13 @@ async function failedHandoff(): Promise<{ id: string; text: string }[]> {
   git("remote", "add", "origin", "https://example.invalid/project.git");
   git("-c", "user.name=Quit Test", "-c", "user.email=quit@example.invalid", "commit", "-q", "--allow-empty", "-m", "Start");
   const thread = { id, path: history, cwd: project, ephemeral: false, status: { type: "idle" }, turns: [] };
-  await expect(send(home, async () => ({ result: { thread } }), id, project, file)).rejects.toThrow();
+  await expect(send(home, async () => ({ result: { thread } }), id, project, file)).rejects.toMatchObject({ syscall: "rename", dest: file });
   return interrupted(home);
 }
 
 it("keeps for the next start the handoff that a quit cut off, and none before that", async () => {
+  // Exercise the system Git discovery path even on machines that have a different Git on PATH.
+  expect(gitMissing({ platform: "darwin", pathEnv: "" })).toBeNull();
   vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
   await main({ work: null, audit: null });
   vi.useRealTimers();
