@@ -1419,6 +1419,7 @@ def test_a_member_answers_its_own_pick_list_over_the_signed_hop(member_runner):
     assert _answer(start, verb="start")["ok"] is False
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no unreadable folders by mode")
 @pytest.mark.parametrize(
     "folder", [".local/share/dreamference/models", ".cache/huggingface/hub"], ids=["own", "hub"]
 )
