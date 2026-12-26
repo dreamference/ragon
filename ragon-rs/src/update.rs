@@ -3061,6 +3061,11 @@ mod tests {
         std::fs::create_dir_all(&app).unwrap();
         let me = std::fs::metadata(&folder).unwrap().uid();
         let somebody_else = me + 1;
+        // The test harness makes its own folder for temporary files, by some umasks with the group's right to write.
+        let temp = std::fs::metadata(std::env::temp_dir()).unwrap();
+        if temp.uid() == me {
+            mode(&std::env::temp_dir(), temp.mode() & 0o7755);
+        }
         let place = |admin| installed_app_with(&bin, admin).map(|(_, record)| record.path);
 
         record(&app);
