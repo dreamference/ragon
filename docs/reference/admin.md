@@ -1057,13 +1057,13 @@ Advertise the node and publish the web UI and web search to the local network.
 
 | Option | Description |
 |---|---|
-| `--no-web` | Keep the web UI on this machine; clients get ragon and web search only. |
+| `--no-web` | Close the web UI's port 3100 to the network, but not port 443, where an installed Linux node serves it after a sign-in. |
 | `--yes` | Never wait for input: root through `sudo -n` only, with no terminal needed (what install.sh runs) |
 | `--no-forge` | Do not set up the node's forge (Forgejo); `forge on` does it later. |
 
 #### `ragon-admin node disable`
 
-Stop advertising and put the web UI and web search back on this machine only.
+Stop advertising and close web search and the web UI's port 3100 to the network, but not port 443.
 
 #### `ragon-admin node status`
 
