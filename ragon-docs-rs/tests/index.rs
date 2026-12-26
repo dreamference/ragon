@@ -1191,6 +1191,7 @@ fn pdf_server(
         .env("RAGON_FETCH_BIN", fake_fetch(home))
         .env("TMPDIR", home.join("tmp"))
         .env_remove("DREAMFERENCE_RAGON_AIRGAPPED")
+        .env_remove("DREAMFERENCE_RAGON_DOCS_BM25_WEIGHT")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     std::fs::create_dir_all(home.join("run")).unwrap();
@@ -2606,9 +2607,12 @@ fn a_background_run_logs_no_names_with_telemetry_on() {
     assert_eq!(text, "outcome=failed\n");
 }
 
+/// A collection's files: (name, content).
+type TestFiles<'a> = &'a [(&'a str, Vec<u8>)];
+
 /// Collections of the given files under `home`, saved to its `docs.toml` and indexed once with
 /// the test embedder; a file named `old-*` was last changed in 2001.
-fn indexed_collections(home: &Path, collections: &[(&str, &[(&str, Vec<u8>)])]) {
+fn indexed_collections(home: &Path, collections: &[(&str, TestFiles)]) {
     let mut docs = DocsToml::default();
     for (name, files) in collections {
         let root = home.join(name);
@@ -2919,8 +2923,9 @@ fn the_docs_search_tool_argument_collection_searches_one_collection() {
 fn docs_bm25_weight_changes_the_weight_of_keywords() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (_dir, home) = scratch_home();
-    // By meaning (the test embedder counts words) the short note is nearer to the query; by
-    // keywords the long one wins, the only one that holds both words.
+    // By meaning (the test embedder counts words) near.md is first, keyword.md second and
+    // both.md third; by keywords keyword.md is first, both.md second and near.md third. So the
+    // fusion puts near.md first at weight 0 and keyword.md first at weight 1.
     indexed_collections(
         &home,
         &[(
@@ -2931,6 +2936,10 @@ fn docs_bm25_weight_changes_the_weight_of_keywords() {
                     "keyword.md",
                     note("zircon obsidian among maple harbor violin lantern meadow copper saddle walnut\n"),
                 ),
+                (
+                    "both.md",
+                    note("zircon obsidian beside river anchor pepper window garden pillow ticket engine bridge candle forest hammer island jacket kettle\n"),
+                ),
                 ("other1.md", note("Invoices are due.\n")),
                 ("other2.md", note("The meeting moved.\n")),
                 ("other3.md", note("Order new chairs.\n")),
@@ -2938,7 +2947,9 @@ fn docs_bm25_weight_changes_the_weight_of_keywords() {
         )],
     );
     let config = home.join("config.toml");
-    let first = |weight: &str| -> (String, String) {
+    // The order of near.md and keyword.md, from the command line and from the MCP tool. Both
+    // must be there: an answer without them has no order.
+    let order = |weight: &str| -> (Vec<&'static str>, Vec<&'static str>) {
         std::fs::write(&config, format!("docs_bm25_weight = {weight}\n")).unwrap();
         let env = [("DREAMFERENCE_CONFIG_PATH", config.to_str().unwrap())];
         let answer: serde_json::Value = serde_json::from_str(&docs_cli(
@@ -2947,23 +2958,39 @@ fn docs_bm25_weight_changes_the_weight_of_keywords() {
             &env,
         ))
         .unwrap();
-        let cli = answer["hits"][0]["rel"].as_str().unwrap().to_string();
+        let cli: Vec<&str> = answer["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["rel"].as_str().unwrap())
+            .collect();
         let (mut server, mut ask) = pdf_server(&home, &home, &env);
         ask(serde_json::json!({ "method": "initialize", "params": {} }));
-        let tool = text(&ask(call(
+        let reply = ask(call(
             "docs_search",
             serde_json::json!({ "query": "zircon obsidian" }),
-        )));
+        ));
         server.kill().unwrap();
         server.wait().unwrap();
-        let at = |name: &str| tool.find(name).unwrap_or(usize::MAX);
-        let tool_first = if at("near.md") < at("keyword.md") {
-            "near.md"
-        } else {
-            "keyword.md"
+        assert_ne!(reply["result"]["isError"], true, "{reply}");
+        let tool = text(&reply);
+        let sorted = |from: &str, at: &dyn Fn(&str) -> Option<usize>| {
+            let mut found = ["near.md", "keyword.md"].map(|name| {
+                let at = at(name).unwrap_or_else(|| panic!("no hit for {name} from {from}"));
+                (at, name)
+            });
+            found.sort();
+            found.map(|(_, name)| name).to_vec()
         };
-        (cli, tool_first.to_string())
+        (
+            sorted("the command line", &|name| {
+                cli.iter().position(|rel| *rel == name)
+            }),
+            sorted("the MCP tool", &|name| tool.find(name)),
+        )
     };
-    assert_eq!(first("0"), ("near.md".into(), "near.md".into()));
-    assert_eq!(first("4"), ("keyword.md".into(), "keyword.md".into()));
+    let near_first = vec!["near.md", "keyword.md"];
+    let keyword_first = vec!["keyword.md", "near.md"];
+    assert_eq!(order("0"), (near_first.clone(), near_first));
+    assert_eq!(order("1"), (keyword_first.clone(), keyword_first));
 }
