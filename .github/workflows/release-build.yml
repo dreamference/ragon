@@ -884,6 +884,11 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y bubblewrap
           fi
+          # The indexer runs in bwrap, which Ubuntu 24.04 refuses a user namespace without a profile. No
+          # earlier step of a release gives one (tracker #4264): bwrap alone gets it, as in the indexer step below.
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
           python -m pip install pytest
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           RAGON_TEST_CODE_BINARY="$bin/ragon-code" python -m pytest -q \
