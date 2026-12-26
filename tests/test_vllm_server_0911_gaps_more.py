@@ -2,8 +2,9 @@
 
 import asyncio
 import socket
+from types import SimpleNamespace
 
-from dreamference.vllm_server import psi_watchdog
+from dreamference.vllm_server import model_gate_tls, psi_watchdog
 from dreamference.vllm_server.host_safety_setup import HostSafetySetup
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
@@ -29,7 +30,11 @@ def test_peek_falls_back_to_select_when_the_loop_has_no_add_reader(monkeypatch):
             right.send(b"G")  # data arrives while the helper thread waits
             return real_select(*args)
 
-        monkeypatch.setattr("dreamference.vllm_server.model_gate_tls.select.select", spy)
+        # The gate's own name for the module, not `select.select`, which every caller shares (#3914).
+        monkeypatch.setattr(model_gate_tls, "select", SimpleNamespace(select=spy))
+        # Another caller of the standard `select`, as the event loop itself is on Windows (#3914).
+        real_select([right], [], [], 0)
+        __import__("select").select([right], [], [], 0)
         return await asyncio.wait_for(ModelGateTls.peek(left), 5)
 
     try:
