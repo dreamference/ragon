@@ -19,6 +19,7 @@ use ragon_log::shown::{FileChange, field, literal, marked, visible};
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::agent::Accepted;
 use crate::agent::AgentHandle;
@@ -1132,10 +1133,12 @@ fn command_card(adapter: &str, command: Option<&str>, below: &str) -> Option<Str
     let Some(command) = command else {
         return Some(format!("{HEAD}{below}")).filter(|text| fits(adapter, text));
     };
-    let total = command.chars().count();
+    // Counted and cut as they are read: a flag or a letter with its accent is one character.
+    let ends: Vec<usize> = command.grapheme_indices(true).map(|(at, one)| at + one.len()).collect();
+    let total = ends.len();
     let card = |shown: usize| {
-        let part: String = command.chars().take(shown).collect();
-        let mut part = if adapter == "kakao" { marked(&part) } else { literal(&part) };
+        let part = &command[..shown.checked_sub(1).map_or(0, |last| ends[last])];
+        let mut part = if adapter == "kakao" { marked(part) } else { literal(part) };
         let mut note = String::new();
         if shown < total {
             part.push('…');
