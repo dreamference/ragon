@@ -257,8 +257,8 @@ mod tree {
     #[cfg(target_os = "linux")]
     pub fn prepare(command: &mut Command) -> Result<(), String> {
         use std::os::unix::process::CommandExt;
-        if !std::path::Path::new("/proc/self/stat").exists() {
-            return Err("without /proc a time limit could not end every program of the command".to_string());
+        if let Some(error) = table().error {
+            return Err(format!("cannot inspect processes before starting the command: {error}"));
         }
         command.process_group(0);
         // SAFETY: between fork and exec; one system call that allocates nothing.
@@ -279,6 +279,25 @@ mod tree {
         parent: i32,
         /// With the number, what names one process and no later one.
         started: u64,
+    }
+
+    #[derive(Default)]
+    struct Snapshot {
+        processes: Vec<Process>,
+        error: Option<std::io::Error>,
+    }
+
+    impl Snapshot {
+        /// Keep usable records for cleanup even when another read fails.
+        fn read<T>(&mut self, value: std::io::Result<T>) -> Option<T> {
+            match value {
+                Ok(value) => Some(value),
+                Err(error) => {
+                    self.error.get_or_insert(error);
+                    None
+                }
+            }
+        }
     }
 
     #[derive(Debug)]
@@ -305,7 +324,11 @@ mod tree {
             const SIGCONT: i32 = 19;
             let leader = leader.id() as i32;
             let answers = mac::answers()?;
-            let own = table().into_iter().find(|one| one.pid == leader);
+            let snapshot = table();
+            if let Some(error) = snapshot.error {
+                return Err(format!("cannot inspect processes before starting the command: {error}"));
+            }
+            let own = snapshot.processes.into_iter().find(|one| one.pid == leader);
             match own {
                 // SAFETY: a plain question about a number.
                 Some(own) if unsafe { answers(leader) } == leader => {
@@ -320,16 +343,30 @@ mod tree {
         }
 
         #[cfg(target_os = "linux")]
-        fn is_marked(&self, _: &Process) -> bool {
-            false
+        fn is_marked(&self, _: &Process) -> std::io::Result<bool> {
+            Ok(false)
         }
 
         /// Whether macOS names the command as the one that answers for `one`, or `one` is in its
         /// session. What an earlier command of the same number left had started before this one.
         #[cfg(not(target_os = "linux"))]
-        fn is_marked(&self, one: &Process) -> bool {
+        fn is_marked(&self, one: &Process) -> std::io::Result<bool> {
+            if one.started <= self.started {
+                return Ok(false);
+            }
             // SAFETY: plain questions about a number.
-            one.started > self.started && unsafe { (self.answers)(one.pid) == self.leader || getsid(one.pid) == self.leader }
+            let responsible = unsafe { (self.answers)(one.pid) };
+            let session = unsafe { getsid(one.pid) };
+            if responsible == self.leader || session == self.leader {
+                return Ok(true);
+            }
+            if responsible < 0 || session < 0 {
+                if mac::vanished(one.pid) {
+                    return Ok(false);
+                }
+                return Err(std::io::Error::other("cannot determine process ownership"));
+            }
+            Ok(false)
         }
 
         fn is_seen(&self, one: &Process) -> bool {
@@ -337,11 +374,13 @@ mod tree {
         }
 
         /// The command's programs that run now, without the command itself.
-        fn look(&mut self) -> Vec<Process> {
-            let (mut own, mut rest): (Vec<Process>, Vec<Process>) = table()
+        fn look(&mut self) -> Snapshot {
+            let mut snapshot = table();
+            let processes = std::mem::take(&mut snapshot.processes);
+            let (mut own, mut rest): (Vec<Process>, Vec<Process>) = processes
                 .into_iter()
                 .filter(|one| one.pid != self.leader)
-                .partition(|one| self.is_seen(one) || self.is_marked(one));
+                .partition(|one| self.is_seen(one) || snapshot.read(self.is_marked(one)).unwrap_or(false));
             let mut parents: Vec<i32> = own.iter().map(|one| one.pid).collect();
             parents.push(self.leader);
             while let Some(parent) = parents.pop() {
@@ -350,12 +389,13 @@ mod tree {
                 parents.extend(children.iter().map(|one: &Process| one.pid));
                 own.extend(children);
             }
-            own
+            snapshot.processes = own;
+            snapshot
         }
 
         /// Ends the command and its programs; returns those that still run. The command has not been
         /// waited for, so its number is still its own.
-        pub fn end(&mut self) -> Vec<i32> {
+        pub fn end(&mut self) -> Result<Vec<i32>, String> {
             // Stopped first: none starts another, or loses its parent, while they are looked for.
             signal(self.leader, SIGSTOP);
             signal(-self.leader, SIGSTOP);
@@ -363,7 +403,7 @@ mod tree {
             let (until, mut quiet) = (Instant::now() + CHASE, 0);
             while quiet < 2 && Instant::now() < until {
                 quiet += 1;
-                for one in self.look() {
+                for one in self.look().processes {
                     if !self.is_seen(&one) {
                         self.seen.insert(one.pid, one.started);
                         signal(one.pid, SIGSTOP);
@@ -375,18 +415,21 @@ mod tree {
             let until = Instant::now() + CHASE;
             let left = loop {
                 let left = self.look();
-                for one in &left {
+                for one in &left.processes {
                     self.seen.insert(one.pid, one.started);
                     signal(one.pid, SIGKILL);
                 }
-                if left.is_empty() || Instant::now() >= until {
+                if (left.error.is_none() && left.processes.is_empty()) || Instant::now() >= until {
                     break left;
                 }
                 std::thread::sleep(Duration::from_millis(5));
             };
             signal(-self.leader, SIGKILL);
             signal(self.leader, SIGKILL);
-            left.iter().map(|one| one.pid).collect()
+            if let Some(error) = left.error {
+                return Err(format!("cannot verify timeout cleanup: {error}"));
+            }
+            Ok(left.processes.iter().map(|one| one.pid).collect())
         }
     }
 
@@ -424,31 +467,43 @@ mod tree {
 
     /// Every process but those that have ended and wait for their parent.
     #[cfg(target_os = "linux")]
-    fn table() -> Vec<Process> {
+    fn table() -> Snapshot {
         let root = "/proc";
         #[cfg(test)]
         let root = if read_fault_active() { "/dev/null" } else { root };
-        let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
-        entries
-            .flatten()
-            .filter_map(|entry| {
-                let pid = entry.file_name().to_str()?.parse().ok()?;
-                let stat = std::fs::read(entry.path().join("stat")).ok()?;
-                let stat = String::from_utf8_lossy(&stat);
-                // After the name, which may hold spaces and brackets: state, parent, ..., start.
-                let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
-                let (state, parent, started) = (fields.first()?, fields.get(1)?, fields.get(19)?);
-                (!matches!(*state, "Z" | "X")).then_some(())?;
-                Some(Process { pid, parent: parent.parse().ok()?, started: started.parse().ok()? })
-            })
-            .collect()
+        let mut snapshot = Snapshot::default();
+        let Some(entries) = snapshot.read(std::fs::read_dir(root)) else { return snapshot };
+        for entry in entries {
+            let Some(entry) = snapshot.read(entry) else { continue };
+            let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse().ok()) else { continue };
+            let stat = match std::fs::read(entry.path().join("stat")) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(3) => continue,
+                value => snapshot.read(value),
+            };
+            let Some(stat) = stat else { continue };
+            let stat = String::from_utf8_lossy(&stat);
+            // After the name, which may hold spaces and brackets: state, parent, ..., start.
+            let parsed = stat.rsplit_once(')').and_then(|(_, rest)| {
+                let mut fields = rest.split_whitespace();
+                let state = fields.next()?;
+                let parent = fields.next()?.parse().ok()?;
+                let started = fields.nth(17)?.parse().ok()?;
+                Some((state, Process { pid, parent, started }))
+            });
+            match parsed {
+                Some(("Z" | "X", _)) => (),
+                Some((_, process)) => snapshot.processes.push(process),
+                None => { snapshot.error.get_or_insert(std::io::ErrorKind::InvalidData.into()); }
+            }
+        }
+        if !snapshot.processes.iter().any(|process| process.pid == std::process::id() as i32) {
+            snapshot.error.get_or_insert_with(|| std::io::Error::other("process table does not include this runner"));
+        }
+        snapshot
     }
 
-    /// Every process of this user but those that have ended and wait for their parent.
     #[cfg(not(target_os = "linux"))]
-    fn table() -> Vec<Process> {
-        mac::table()
-    }
+    use mac::table;
 
     #[cfg(not(target_os = "linux"))]
     mod mac {
@@ -457,7 +512,8 @@ mod tree {
         use std::os::unix::process::CommandExt;
         use std::process::Command;
 
-        use super::Process;
+        use super::{Process, Snapshot};
+        use std::io;
 
         /// Which process answers for this one: itself, or the one it has that from.
         pub type Answers = unsafe extern "C" fn(i32) -> i32;
@@ -477,7 +533,8 @@ mod tree {
                 argv: *const *const c_char,
                 envp: *const *const c_char,
             ) -> i32;
-            fn proc_listallpids(buffer: *mut c_void, bytes: i32) -> i32;
+            fn getuid() -> u32;
+            fn proc_listpids(kind: u32, uid: u32, buffer: *mut c_void, bytes: i32) -> i32;
             fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, buffer: *mut c_void, bytes: i32) -> i32;
         }
 
@@ -577,18 +634,31 @@ mod tree {
             Ok(())
         }
 
-        /// `proc_pidinfo` with `flavor`; `None` when the process has ended or is another user's.
-        fn ask<T: Default>(pid: i32, flavor: i32) -> Option<T> {
+        /// Query a live record. Only a vanished process may be omitted.
+        fn ask<T: Default>(pid: i32, flavor: i32) -> io::Result<Option<T>> {
             let mut info = T::default();
             let size = size_of::<T>() as i32;
             // SAFETY: the buffer is as large as stated, and `T` is made of plain numbers.
             #[cfg(test)]
             let flavor = if super::read_fault_active() { -1 } else { flavor };
             let filled = unsafe { proc_pidinfo(pid, flavor, 0, (&raw mut info).cast(), size) };
-            (filled == size).then_some(info)
+            if filled == size {
+                return Ok(Some(info));
+            }
+            let error = if filled <= 0 { io::Error::last_os_error() } else { io::ErrorKind::InvalidData.into() };
+            if vanished(pid) {
+                Ok(None)
+            } else {
+                Err(error)
+            }
         }
 
-        pub fn table() -> Vec<Process> {
+        pub(super) fn vanished(pid: i32) -> bool {
+            // SAFETY: signal zero tests for existence without delivering a signal.
+            unsafe { super::kill(pid, 0) == -1 && io::Error::last_os_error().raw_os_error() == Some(3) }
+        }
+
+        pub(super) fn table() -> Snapshot {
             /// `struct proc_bsdinfo` of `<sys/proc_info.h>`.
             #[repr(C)]
             #[derive(Default)]
@@ -614,20 +684,31 @@ mod tree {
             }
             const _: () = assert!(size_of::<Unique>() == 56);
             const PROC_PIDUNIQIDENTIFIERINFO: i32 = 17;
-            // SAFETY: asked without a buffer it only counts.
-            let count = unsafe { proc_listallpids(std::ptr::null_mut(), 0) };
-            let mut pids = vec![0i32; usize::try_from(count).unwrap_or(0) + 256];
+            const PROC_UID_ONLY: u32 = 4;
+            let mut snapshot = Snapshot::default();
+            // SAFETY: a null buffer asks for the size in bytes.
+            let uid = unsafe { getuid() };
+            let bytes = unsafe { proc_listpids(PROC_UID_ONLY, uid, std::ptr::null_mut(), 0) };
+            let Some(capacity) = bytes.checked_add(1024).filter(|_| bytes > 0) else {
+                snapshot.error = Some(io::Error::last_os_error());
+                return snapshot;
+            };
+            let mut pids = vec![0i32; capacity as usize / size_of::<i32>()];
+            let capacity = (pids.len() * size_of::<i32>()) as i32;
             // SAFETY: the buffer is as large as stated.
-            let count = unsafe { proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * 4) as i32) };
-            pids.truncate(usize::try_from(count).unwrap_or(0));
-            pids.into_iter()
-                .filter(|pid| *pid > 0)
-                .filter_map(|pid| {
-                    let info: BsdInfo = ask(pid, PROC_PIDTBSDINFO)?;
-                    let unique: Unique = ask(pid, PROC_PIDUNIQIDENTIFIERINFO)?;
-                    (info.status != SZOMB).then_some(Process { pid, parent: info.parent as i32, started: unique.number })
-                })
-                .collect()
+            let filled = unsafe { proc_listpids(PROC_UID_ONLY, uid, pids.as_mut_ptr().cast(), capacity) };
+            if filled <= 0 || filled >= capacity || filled % 4 != 0 {
+                snapshot.error = Some(if filled <= 0 { io::Error::last_os_error() } else { io::ErrorKind::InvalidData.into() });
+            }
+            pids.truncate(filled.max(0) as usize / size_of::<i32>());
+            for pid in pids.into_iter().filter(|pid| *pid > 0) {
+                let Some(info) = snapshot.read(ask::<BsdInfo>(pid, PROC_PIDTBSDINFO)).flatten() else { continue };
+                if info.status == SZOMB { continue }
+                if let Some(unique) = snapshot.read(ask::<Unique>(pid, PROC_PIDUNIQIDENTIFIERINFO)).flatten() {
+                    snapshot.processes.push(Process { pid, parent: info.parent as i32, started: unique.number });
+                }
+            }
+            snapshot
         }
     }
 }
@@ -680,9 +761,15 @@ impl Runner for SystemRunner {
                 Ok(Some(status)) => break (status.code(), false),
                 Ok(None) if Instant::now() >= deadline => {
                     // Before the wait, which frees the number that names the group.
-                    left = held.end();
+                    #[cfg(unix)]
+                    let cleanup = held.end();
+                    #[cfg(windows)]
+                    { left = held.end(); }
                     let _ = child.kill();
-                    match child.wait().ok().and_then(|status| status.code()) {
+                    let status = child.wait();
+                    #[cfg(unix)]
+                    { left = cleanup?; }
+                    match status.ok().and_then(|status| status.code()) {
                         // It ended by itself at that very moment; what it left is no longer its own.
                         #[cfg(unix)]
                         Some(code) => break (Some(code), false),

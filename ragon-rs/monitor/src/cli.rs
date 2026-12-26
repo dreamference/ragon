@@ -183,16 +183,13 @@ impl Probe for SystemProbe {
     }
 }
 
-/// Runs the notify command with the message as its one argument; gives up after 30 seconds. It starts
-/// the program that [`find_program`] names, so `doctor` speaks of the same one.
+/// Runs the notify command with one argument, using the platform's executable search.
 fn notify(command: &str, text: &str) -> bool {
-    let Some(program) = find_program(command, std::env::var_os("PATH").as_deref()) else {
+    #[cfg(windows)]
+    let Some(command) = find_program(command, std::env::var_os("PATH").as_deref()) else {
         return false;
     };
-    let mut start = Command::new(program);
-    // The program still sees the name it was given.
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::arg0(&mut start, command);
+    let mut start = Command::new(command);
     let Ok(mut child) = start
         .arg(text)
         .stdin(std::process::Stdio::null())
@@ -474,7 +471,7 @@ fn file_names(command: &str, windows: bool) -> Vec<PathBuf> {
     }
 }
 
-/// The program that `command` names, as the notifier starts it and `doctor` judges it: the file at the
+/// A candidate for the configured command, without executing it: the file at the
 /// path it names or, for a bare name, the first that may be run in the folders of `path`.
 ///
 /// Unix without a `PATH` looks into the system's own folders, and an empty entry is the current folder.
