@@ -989,9 +989,12 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   const knownAt = new Map<string, number>();
   // Jobs shown as cancelling because this page asked for it, before any node said so.
   const cancelGuesses = new Set<string>();
+  // When a cancelling was learnt; `knownAt` holds when the question that brought it was asked.
+  const cancellingHeard = new Map<string, number>();
   const know = (job: Job, at = ++moment) => {
     jobs.set(job.id, job);
     cancelGuesses.delete(job.id);
+    if (job.state === "cancelling") cancellingHeard.set(job.id, ++moment);
     // An end counts from when it is learnt: a question still on its way may bring an earlier state.
     knownAt.set(job.id, Math.max(isJobActive(job.state) ? at : ++moment, knownAt.get(job.id) ?? 0));
   };
@@ -1001,7 +1004,10 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   const outdated = (answer: Job, asked: number) => {
     const held = jobs.get(answer.id);
     // Until the node answers the cancel, a job it still lists as waiting or running is being cancelled.
-    if (cancelsUnanswered.has(answer.id) && (answer.state === "queued" || answer.state === "running")) return true;
+    const uncancelled = answer.state === "queued" || answer.state === "running";
+    if (cancelsUnanswered.has(answer.id) && uncancelled) return true;
+    // Nor does an answer on its way since before the cancelling was learnt know of it, but it may bring the end.
+    if (held?.state === "cancelling" && uncancelled && (cancellingHeard.get(answer.id) ?? 0) > asked) return true;
     if (!held || !newerThan(held.id, asked)) return false;
     if (held.state === "cancelling") return answer.state !== "cancelling";
     return isJobActive(answer.state) && !isJobActive(held.state);
@@ -1021,6 +1027,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       if (!seen.has(id) && existing.state !== "cancelling" && !newerThan(id, asked)) {
         jobs.delete(id);
         knownAt.delete(id);
+        cancellingHeard.delete(id);
       }
     }
     notifyJobs();
