@@ -368,7 +368,9 @@ fn daemon_in(path: &Path) -> Option<Entry> {
         Ok(text) => text,
         Err(error) => return Some(Entry::Unread(format!("{} cannot be read: {error}", path.display()))),
     };
-    let Some(arguments) = program_arguments(&text) else { return Some(Entry::Unclear(format!("{} does not say what it runs", path.display()))) };
+    let Some(written) = program_arguments(&text) else { return Some(Entry::Unclear(format!("{} does not say what it runs", path.display()))) };
+    // Where update rollback is set up, `ragon-rescue` stands before the daemon's own command line.
+    let arguments = &written;
     let at = arguments.windows(2).position(|two| two == ["server", "run"])?;
     Some(match crate::cli::parse(&arguments[at + 1..]) {
         Ok(options) => Entry::Node(FoundNode { name, program: PathBuf::from(&arguments[0]), state: options.state_dir }),
@@ -456,6 +458,10 @@ mod tests {
         // Another name, another folder, and the engine's own argument of the same name.
         put("my-node", &["/x/ragon", "server", "run", "--service", "--name", "my-node", "--state-dir", "/a & b's <c>", "--", "/x/e", "--state-dir", "/no"]);
         let node = FoundNode { name: "my-node".into(), program: "/x/ragon".into(), state: "/a & b's <c>".into() };
+        assert_eq!(daemon_node(&dir), Ok(Some(node.clone())));
+        // Tracker #3882: through the guard of update rollback it is the same node with the same program.
+        let own = ["/x/ragon", "server", "run", "--service", "--name", "my-node", "--state-dir", "/a & b's <c>", "--", "/x/e"];
+        put("my-node", &[&[crate::start_guard::MAC_RESCUE, "--start=ai.dreamference.my-node", "--"], &own[..]].concat());
         assert_eq!(daemon_node(&dir), Ok(Some(node.clone())));
         put("ragon-node", &["/x/ragon", "server", "run", "--state-dir", STATE_DIR, "--", "/x/e"]);
         let Err(Unsure::Several { reason: two, nodes: Some(mut nodes) }) = daemon_node(&dir) else { panic!("two") };

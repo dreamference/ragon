@@ -11,7 +11,12 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::beside::{Held, Manager, waits};
+use crate::core::Engine;
+use crate::job_service::{Work, no_service};
 use crate::json::{self, Value};
 
 /// The hand-over in the queue's folder, and the copy of the node's config beside it.
@@ -105,101 +110,60 @@ pub fn of(args: &[String]) -> Option<(Option<String>, String, PathBuf)> {
     Some((after("--of-service"), after("--host")?, PathBuf::from(after("--jobs-dir")?).with_file_name("night")))
 }
 
+/// The process of the fleet's member `night`, handed over with `args`; `airgapped` is the fleet's
+/// flag. Without `--of-service` it never starts, and says why.
 #[cfg(windows)]
-pub use windows::process;
+pub fn process(args: &[String], airgapped: Arc<AtomicBool>) -> Option<Box<dyn Engine + Send>> {
+    use crate::job_service::{Installed, program};
+    let (service, host, queue) = of(args)?;
+    let held = service.map(|service| Held::new(Work::Night, &service, program(&service), crate::start_guard::rescue()));
+    Some(Box::new(NightService { held, host, queue, airgapped, manager: Installed }))
+}
 
-#[cfg(windows)]
-mod windows {
-    use std::io;
-    use std::path::PathBuf;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
+/// The service of the Night Shift tasks as a process that the node's supervisor starts and stops.
+#[cfg_attr(not(windows), allow(dead_code, reason = "elsewhere only its tests make one"))]
+struct NightService<M> {
+    held: Option<Held>,
+    host: String,
+    queue: PathBuf,
+    airgapped: Arc<AtomicBool>,
+    manager: M,
+}
 
-    use super::{AIRGAPPED, Handed, hand_config, of};
-    use crate::core::Engine;
-    use crate::job_service::{Work, installed, missing, no_service, program};
-    use crate::windows_service as services;
-
-    /// How long a stop may take: the end of the worker ends what it runs.
-    const STOP: Duration = Duration::from_secs(25);
-
-    /// The process of the fleet's member `night`, handed over with `args`; `airgapped` is the fleet's
-    /// flag. Without `--of-service` it never starts, and says why.
-    pub fn process(args: &[String], airgapped: Arc<AtomicBool>) -> Option<Box<dyn Engine + Send>> {
-        let (service, host, queue) = of(args)?;
-        Some(Box::new(NightService { service, host, queue, airgapped }))
-    }
-
-    struct NightService {
-        service: Option<String>,
-        host: String,
-        queue: PathBuf,
-        airgapped: Arc<AtomicBool>,
-    }
-
-    /// A start that waits for an administrator or for the end of the air gap: held with its reason and tried again, no crash.
-    fn waits(why: String) -> io::Error {
-        io::Error::new(io::ErrorKind::WouldBlock, why)
-    }
-
-    impl NightService {
-        fn own(&self) -> io::Result<String> {
-            let service = self.service.as_deref().ok_or_else(|| waits(no_service(Work::Night, crate::cli::DEFAULT_SERVICE_NAME)))?;
-            match installed(Work::Night, service, &program(service)) {
-                Ok(Some(_)) => Ok(Work::Night.name(service)),
-                Ok(None) => Err(waits(missing(Work::Night, service))),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(waits(format!("{}: {e}", Work::Night.undone()))),
-                Err(e) => Err(e),
-            }
-        }
-    }
-
-    impl Engine for NightService {
-        fn start(&mut self) -> io::Result<u32> {
-            let own = self.own()?;
-            // One that an earlier supervisor left running was started with what that one knew.
-            if services::query(&own)?.is_some_and(|found| found.state != "stopped") {
-                services::stop(&own, STOP)?;
-            }
-            if self.airgapped.load(Ordering::SeqCst) {
+impl<M: Manager> Engine for NightService<M> {
+    fn start(&mut self) -> io::Result<u32> {
+        let held = self.held.as_mut().ok_or_else(|| waits(no_service(Work::Night, crate::cli::DEFAULT_SERVICE_NAME)))?;
+        let (host, queue, airgapped) = (&self.host, &self.queue, &self.airgapped);
+        let started = held.start(&self.manager, || {
+            if airgapped.load(Ordering::SeqCst) {
                 return Err(waits(AIRGAPPED.to_string()));
             }
-            Handed { host: self.host.clone(), airgapped: false }.write(&self.queue)?;
-            hand_config(&self.queue)?;
-            services::start(&own)?;
-            Ok(services::query(&own)?.map_or(0, |found| found.pid))
-        }
+            Handed { host: host.clone(), airgapped: false }.write(queue)?;
+            hand_config(queue)
+        });
+        started.map_err(|e| if e.kind() == io::ErrorKind::AlreadyExists { waits(format!("{}: {e}", Work::Night.undone())) } else { e })
+    }
 
-        fn try_wait(&mut self) -> io::Result<Option<i32>> {
-            // Taken away while it ran: the start that follows says so.
-            let Ok(own) = self.own() else { return Ok(Some(-1)) };
-            if services::query(&own)?.is_none_or(|found| found.state == "stopped") {
-                return Ok(Some(-1));
-            }
-            if self.airgapped.load(Ordering::SeqCst) {
-                services::stop(&own, STOP)?;
-                return Ok(Some(-1));
-            }
-            // A config that cannot be read leaves the window as it was.
-            let _ = hand_config(&self.queue);
-            Ok(None)
+    fn try_wait(&mut self) -> io::Result<Option<i32>> {
+        let Some(held) = &mut self.held else { return Ok(Some(-1)) };
+        // Taken away while it ran: the start that follows says so.
+        if !held.runs(&self.manager, self.airgapped.load(Ordering::SeqCst))? {
+            return Ok(Some(-1));
         }
+        // A config that cannot be read leaves the window as it was.
+        let _ = hand_config(&self.queue);
+        Ok(None)
+    }
 
-        fn kill(&mut self) -> io::Result<()> {
-            match self.own() {
-                Ok(own) => services::stop(&own, STOP),
-                // Not there, or not ours: nothing of this node runs.
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
-                Err(e) => Err(e),
-            }
-        }
+    fn kill(&mut self) -> io::Result<()> {
+        self.held.as_mut().map_or(Ok(()), |held| held.stop(&self.manager))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::beside::tests::{Stand, State, held, set};
 
     fn queue(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("night-service-{name}-{}", std::process::id()));
@@ -271,5 +235,61 @@ mod tests {
         let (service, host, queue) = of(&words("night node --host http://h --jobs-dir state/jobs --of-service ragon-node")).unwrap();
         assert_eq!((service.as_deref(), host.as_str(), queue), (Some("ragon-node"), "http://h", PathBuf::from("state/night")));
         assert_eq!(of(&words("night node --host http://h --jobs-dir state/jobs")).unwrap().0, None);
+    }
+
+    fn night(queue: &Path, airgapped: &Arc<AtomicBool>) -> NightService<Stand> {
+        let manager = Stand::default();
+        set(&manager, Work::Night, State::Guarded);
+        let held = Some(held(Work::Night));
+        NightService { held, host: "http://h".into(), queue: queue.into(), airgapped: airgapped.clone(), manager }
+    }
+
+    /// Trackers #1441 and #3882: also where the service starts through the guard of update rollback.
+    #[test]
+    fn the_air_gap_stops_the_running_night_service_and_its_end_brings_it_back() {
+        let queue = queue("gap");
+        let airgapped = Arc::new(AtomicBool::new(false));
+        let mut night = night(&queue, &airgapped);
+        night.start().unwrap();
+        assert_eq!(Handed::read(&queue).unwrap(), Handed { host: "http://h".into(), airgapped: false });
+        assert_eq!(night.try_wait().unwrap(), None);
+        airgapped.store(true, Ordering::SeqCst);
+        // It does not stop yet: it is not gone, and the next look tries again.
+        night.manager.no_stop.set(true);
+        assert!(night.try_wait().is_err());
+        night.manager.no_stop.set(false);
+        assert_eq!(night.try_wait().unwrap(), Some(-1));
+        assert!(night.manager.running.borrow().is_empty());
+        let refused = night.start().unwrap_err();
+        assert_eq!((refused.kind(), refused.to_string()), (io::ErrorKind::WouldBlock, AIRGAPPED.to_string()));
+        assert!(night.manager.running.borrow().is_empty());
+        airgapped.store(false, Ordering::SeqCst);
+        night.start().unwrap();
+        assert_eq!(night.try_wait().unwrap(), None);
+        night.kill().unwrap();
+        assert!(night.manager.running.borrow().is_empty());
+        let _ = std::fs::remove_dir_all(queue.parent().unwrap());
+    }
+
+    #[test]
+    fn a_missing_or_foreign_night_service_waits_and_says_what_to_do() {
+        let queue = queue("foreign");
+        let mut night = night(&queue, &Arc::new(AtomicBool::new(false)));
+        for (state, why) in [
+            (State::None, crate::job_service::missing(Work::Night, "ragon-node")),
+            (State::Foreign, format!("{}: {}", Work::Night.undone(), crate::job_service::foreign(Work::Night, "ragon-node"))),
+        ] {
+            set(&night.manager, Work::Night, State::Plain);
+            night.start().unwrap();
+            night.manager.take();
+            set(&night.manager, Work::Night, state);
+            assert_eq!(night.try_wait().unwrap(), Some(-1), "{state:?}");
+            assert_eq!(night.manager.take(), ["stop ragon-node-night"], "{state:?}: its own worker does not go on unseen");
+            let refused = night.start().unwrap_err();
+            assert_eq!((refused.kind(), refused.to_string()), (io::ErrorKind::WouldBlock, why));
+        }
+        night.held = None;
+        assert_eq!(night.start().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        let _ = std::fs::remove_dir_all(queue.parent().unwrap());
     }
 }

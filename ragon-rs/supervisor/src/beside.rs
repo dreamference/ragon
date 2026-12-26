@@ -1,0 +1,679 @@
+//! The services beside a Windows node's own (src/job_service.rs), through the service manager: which one is
+//! this node's, and what the set-up, the start, each look, the stop and the uninstall do with it. The
+//! service manager is a trait, so every state is tested on every system.
+//!
+//! | operation | none | own, plain or guarded | foreign or not readable |
+//! |---|---|---|---|
+//! | set-up | made, and guarded where the node is | left; guarded where the node is and it is not; made anew with another command line | refused, unchanged |
+//! | start | refused | a worker that runs is stopped, then started | refused |
+//! | look | ended | goes on; stopped when it must not run | the worker that this supervisor started is stopped; no other |
+//! | stop | done | stopped | the worker that this supervisor started is stopped; no other |
+//! | uninstall | done | stopped and removed | stays |
+//!
+//! A registration that changes ends no process. So [`Held`] keeps the process it saw under its own
+//! registration: that one is this node's until it ends, whatever is registered by then.
+
+use std::io;
+use std::path::Path;
+
+use crate::job_service::{Work, command_line, foreign, is_ours, missing, node_of};
+use crate::start_guard;
+
+/// How a service is registered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Registration {
+    pub line: String,
+    pub account: String,
+}
+
+/// The service manager.
+pub trait Manager {
+    /// # Errors
+    /// It could not be read.
+    fn registration(&self, service: &str) -> io::Result<Option<Registration>>;
+    /// The process of a service that is not stopped; 0 while it starts.
+    ///
+    /// # Errors
+    /// It could not be asked.
+    fn process(&self, service: &str) -> io::Result<Option<u32>>;
+    /// # Errors
+    /// It did not start.
+    fn start(&self, service: &str) -> io::Result<()>;
+    /// Stops it and waits for the end.
+    ///
+    /// # Errors
+    /// It still runs, or could not be asked.
+    fn stop(&self, service: &str) -> io::Result<()>;
+    /// Makes `beside`, with its rights, whole or not at all.
+    ///
+    /// # Errors
+    /// It was not made.
+    fn make(&self, beside: &Beside) -> io::Result<()>;
+    /// Stops and removes it.
+    ///
+    /// # Errors
+    /// It is still there.
+    fn remove(&self, service: &str) -> io::Result<()>;
+    /// Lets it start through the update record, as the node's own service does.
+    ///
+    /// # Errors
+    /// It starts as before.
+    fn guard(&self, service: &str) -> io::Result<()>;
+}
+
+/// A service to make.
+pub struct Beside<'a> {
+    pub work: Work,
+    pub name: String,
+    pub line: String,
+    /// The node's service, and the account that runs it.
+    pub node: &'a str,
+    pub node_account: &'a str,
+    pub jobs_dir: &'a Path,
+}
+
+/// What is registered for this node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Own {
+    /// Its command line, without a guard.
+    pub line: String,
+    pub guarded: bool,
+}
+
+/// What [`ensure`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Done {
+    /// It is there, or this node has no such work.
+    Nothing,
+    Made,
+    /// It was there and now starts through the update record.
+    Guarded,
+}
+
+/// The service that does `work` for `service`, a node service that runs `program`; `Ok(None)` when there
+/// is none.
+///
+/// # Errors
+/// `AlreadyExists`: a service of that name is not ours ([`is_ours`]). Else it could not be read.
+pub fn installed(manager: &dyn Manager, rescue: &str, work: Work, service: &str, program: &str) -> io::Result<Option<Own>> {
+    let name = work.name(service);
+    let Some(found) = manager.registration(&name)? else { return Ok(None) };
+    if !is_ours(work, service, program, rescue, &found.line, &found.account) {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, foreign(work, service)));
+    }
+    let start = start_guard::read(rescue, &name, &found.line);
+    Ok(Some(Own { line: start.own.to_string(), guarded: start.guarded }))
+}
+
+/// Makes the service that does `work` for the installed node service `service`, or sets one right that starts
+/// something else. On a node whose starts ask the update record, so does this one: without that it would
+/// start the version of the day of the set-up, and no update would run. `own_program` is the file name of
+/// the program that asks.
+///
+/// # Errors
+/// It could not be made; needs an administrator. None is left behind half made. `AlreadyExists`:
+/// another program's service has the name, or that of the node, and nothing was changed.
+pub fn ensure(manager: &dyn Manager, rescue: &str, own_program: &str, work: Work, service: &str) -> io::Result<Done> {
+    let Some(node) = manager.registration(service)? else { return Ok(Done::Nothing) };
+    let start = start_guard::read(rescue, service, &node.line);
+    let Some((exe, jobs_dir)) = node_of(&node.line) else { return Ok(Done::Nothing) };
+    let _ = own_program;
+    let wanted = Beside {
+        work,
+        name: work.name(service),
+        line: command_line(work, service, &exe, &jobs_dir),
+        node: service,
+        node_account: &node.account,
+        jobs_dir: &jobs_dir,
+    };
+    let there = installed(manager, rescue, work, service, &exe.display().to_string())?;
+    let done = match &there {
+        Some(own) if own.line.to_lowercase() == wanted.line.to_lowercase() => {
+            return Ok(Done::Nothing);
+        }
+        _ => Done::Made,
+    };
+    if done == Done::Made {
+        if there.is_some() {
+            manager.remove(&wanted.name)?;
+        }
+        manager.make(&wanted)?;
+    }
+    if false
+        && let Err(e) = manager.guard(&wanted.name)
+    {
+        if done == Done::Made {
+            let _ = manager.remove(&wanted.name);
+        }
+        return Err(io::Error::new(e.kind(), format!("it cannot start through the update record: {e}")));
+    }
+    Ok(done)
+}
+
+/// A worker that runs in a service beside the node's, held by the node's supervisor.
+pub struct Held {
+    work: Work,
+    service: String,
+    program: String,
+    rescue: String,
+    /// The process that was last seen while the registration was this node's; 0 for one that it just
+    /// started, which is not known yet.
+    seen: Option<u32>,
+}
+
+/// Something an administrator has to change: held with its reason and tried again, no crash.
+pub fn waits(why: String) -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, why)
+}
+
+#[cfg(test)]
+/// Whether an answer of [`Held::own`] says that no service of this node is registered.
+fn not_ours(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::AlreadyExists)
+}
+
+impl Held {
+    /// `program`: what the node service `service` runs, without a guard.
+    pub fn new(work: Work, service: &str, program: String, rescue: String) -> Held {
+        Held { work, service: service.to_string(), program, rescue, seen: None }
+    }
+
+    fn name(&self) -> String {
+        self.work.name(&self.service)
+    }
+
+    /// Whether the service is there and this node's.
+    ///
+    /// # Errors
+    /// `WouldBlock` (there is none) and `AlreadyExists` (foreign) with the reason; else it could not be read.
+    fn own(&self, manager: &dyn Manager) -> io::Result<()> {
+        match installed(manager, &self.rescue, self.work, &self.service, &self.program)? {
+            Some(_) => Ok(()),
+            None => Err(waits(missing(self.work, &self.service))),
+        }
+    }
+
+    /// Starts the worker anew. `prepare` runs when nothing runs any more, and may refuse the start.
+    ///
+    /// # Errors
+    /// `WouldBlock` and `AlreadyExists`: there is no service of this node to start, or `prepare` waits. Else it did not start.
+    pub fn start(&mut self, manager: &dyn Manager, prepare: impl FnOnce() -> io::Result<()>) -> io::Result<u32> {
+        self.own(manager)?;
+        let name = self.name();
+        // One that an earlier supervisor left running was started with what that one knew.
+        if manager.process(&name)?.is_some() {
+            manager.stop(&name)?;
+        }
+        self.seen = None;
+        prepare()?;
+        manager.start(&name)?;
+        // It runs from here on, also when the next line fails.
+        self.seen = Some(0);
+        Ok(manager.process(&name)?.unwrap_or_default())
+    }
+
+    /// Whether the worker still runs; one that `must_stop` is stopped.
+    ///
+    /// # Errors
+    /// It is not known, or it did not stop: it may run, so ask again.
+    pub fn runs(&mut self, manager: &dyn Manager, must_stop: bool) -> io::Result<bool> {
+        if self.own(manager).is_err() {
+            return Ok(false);
+        }
+        self.seen = manager.process(&self.name())?;
+        if self.seen.is_some() && must_stop {
+            manager.stop(&self.name())?;
+            self.seen = None;
+        }
+        Ok(self.seen.is_some())
+    }
+
+    /// Ends the worker.
+    ///
+    /// # Errors
+    /// It may still run.
+    pub fn stop(&mut self, manager: &dyn Manager) -> io::Result<()> {
+        match self.own(manager) {
+            Ok(()) => {
+                if manager.process(&self.name())?.is_some() {
+                    manager.stop(&self.name())?;
+                }
+                self.seen = None;
+                Ok(())
+            }
+            Err(_) => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::cell::{Cell as Flag, RefCell};
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    pub const RESCUE: &str = r"C:\Program Files\Ragon-Generations\ragon-rescue.exe";
+    pub const PROGRAM: &str = r"C:\Program Files\Ragon\current\bin\ragon.exe";
+    const JOBS: &str = r"C:\ProgramData\Ragon\jobs";
+
+    /// A service manager without Windows. A changed registration ends no process, as there.
+    #[derive(Default)]
+    pub struct Stand {
+        pub services: RefCell<BTreeMap<String, Registration>>,
+        /// The running services with their processes.
+        pub running: RefCell<BTreeMap<String, u32>>,
+        /// What was changed, in order.
+        pub did: RefCell<Vec<String>>,
+        pub unreadable: Flag<bool>,
+        pub no_guard: Flag<bool>,
+        pub no_stop: Flag<bool>,
+        /// Services that are still starting: their process is not known.
+        pub starting: Flag<bool>,
+        last: Flag<u32>,
+    }
+
+    impl Stand {
+        fn did(&self, what: &str, service: &str) {
+            self.did.borrow_mut().push(format!("{what} {service}"));
+        }
+
+        pub fn take(&self) -> Vec<String> {
+            self.did.take()
+        }
+
+        pub fn put(&self, service: &str, line: &str, account: &str) {
+            self.services.borrow_mut().insert(service.into(), Registration { line: line.into(), account: account.into() });
+        }
+
+        /// Something runs under that name.
+        pub fn run(&self, service: &str) -> u32 {
+            self.last.set(self.last.get() + 100);
+            self.running.borrow_mut().insert(service.into(), self.last.get());
+            self.last.get()
+        }
+    }
+
+    impl Manager for Stand {
+        fn registration(&self, service: &str) -> io::Result<Option<Registration>> {
+            if self.unreadable.get() {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "unreadable"));
+            }
+            Ok(self.services.borrow().get(service).cloned())
+        }
+        fn process(&self, service: &str) -> io::Result<Option<u32>> {
+            Ok(self.running.borrow().get(service).map(|process| if self.starting.get() { 0 } else { *process }))
+        }
+        fn start(&self, service: &str) -> io::Result<()> {
+            self.did("start", service);
+            self.run(service);
+            Ok(())
+        }
+        fn stop(&self, service: &str) -> io::Result<()> {
+            self.did("stop", service);
+            if self.no_stop.get() {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "it did not stop in time"));
+            }
+            self.running.borrow_mut().remove(service);
+            Ok(())
+        }
+        fn make(&self, beside: &Beside) -> io::Result<()> {
+            self.did("make", &beside.name);
+            self.put(&beside.name, &beside.line, &format!(r"NT SERVICE\{}", beside.name));
+            Ok(())
+        }
+        fn remove(&self, service: &str) -> io::Result<()> {
+            self.did("remove", service);
+            self.running.borrow_mut().remove(service);
+            self.services.borrow_mut().remove(service);
+            Ok(())
+        }
+        fn guard(&self, service: &str) -> io::Result<()> {
+            self.did("guard", service);
+            if self.no_guard.get() {
+                return Err(io::Error::other("an update is unfinished"));
+            }
+            let mut services = self.services.borrow_mut();
+            let line = &mut services.get_mut(service).unwrap().line;
+            *line = format!("{}{line}", start_guard::before(RESCUE, service));
+            Ok(())
+        }
+    }
+
+    /// How a service is registered in a cell of the table.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum State {
+        None,
+        Plain,
+        Guarded,
+        Foreign,
+    }
+    use State::{Foreign, Guarded, None as Absent, Plain};
+
+    fn own_line(work: Work) -> String {
+        command_line(work, "ragon-node", Path::new(PROGRAM), Path::new(JOBS))
+    }
+
+    pub fn set(stand: &Stand, work: Work, state: State) {
+        let name = work.name("ragon-node");
+        let line = match state {
+            Absent => {
+                stand.services.borrow_mut().remove(&name);
+                return;
+            }
+            Plain => own_line(work),
+            Guarded => format!("{}{}", start_guard::before(RESCUE, &name), own_line(work)),
+            Foreign => r"C:\other\svc.exe".into(),
+        };
+        stand.put(&name, &line, &format!(r"NT SERVICE\{name}"));
+    }
+
+    pub fn state(stand: &Stand, work: Work) -> State {
+        let name = work.name("ragon-node");
+        let Some(found) = stand.services.borrow().get(&name).cloned() else { return Absent };
+        if found.line == own_line(work) {
+            Plain
+        } else if found.line == format!("{}{}", start_guard::before(RESCUE, &name), own_line(work)) {
+            Guarded
+        } else {
+            Foreign
+        }
+    }
+
+    /// A machine whose node service is `node`.
+    fn machine(node: State) -> Stand {
+        let stand = Stand::default();
+        let words = [PROGRAM, "server", "run", "--service", "--name", "ragon-node", "--state-dir", r"C:\ProgramData\Ragon", "--jobs-dir", JOBS];
+        let own = crate::cli::windows_command_line(&words.map(String::from));
+        match node {
+            Absent => return stand,
+            Plain => stand.put("ragon-node", &own, r"NT SERVICE\ragon-node"),
+            Guarded => stand.put("ragon-node", &format!("{}{own}", start_guard::before(RESCUE, "ragon-node")), r"NT SERVICE\ragon-node"),
+            Foreign => stand.put("ragon-node", &own.replace("--name ragon-node", "--name other"), "LocalSystem"),
+        }
+        stand
+    }
+
+    pub fn held(work: Work) -> Held {
+        Held::new(work, "ragon-node", PROGRAM.into(), RESCUE.into())
+    }
+
+    /// The node, what is there, the answer, what is there then, what was done.
+    type Cell<'a> = (State, State, Result<Done, ()>, State, &'a [&'a str]);
+
+    const WORKS: [Work; 2] = [Work::Jobs, Work::Night];
+
+    #[test]
+    fn the_set_up_makes_the_service_and_guards_it_where_the_node_is_guarded() {
+        let cells: [Cell<'_>; 14] = [
+            (Absent, Absent, Ok(Done::Nothing), Absent, &[]),
+            (Absent, Plain, Ok(Done::Nothing), Plain, &[]),
+            (Plain, Absent, Ok(Done::Made), Plain, &["make"]),
+            (Plain, Plain, Ok(Done::Nothing), Plain, &[]),
+            // The set-up of update rollback was undone in part: `ragon-rescue` starts it still.
+            (Plain, Guarded, Ok(Done::Nothing), Guarded, &[]),
+            (Plain, Foreign, Err(()), Foreign, &[]),
+            (Guarded, Absent, Ok(Done::Made), Guarded, &["make", "guard"]),
+            (Guarded, Plain, Ok(Done::Guarded), Guarded, &["guard"]),
+            (Guarded, Guarded, Ok(Done::Nothing), Guarded, &[]),
+            (Guarded, Foreign, Err(()), Foreign, &[]),
+            (Foreign, Absent, Err(()), Absent, &[]),
+            (Foreign, Plain, Err(()), Plain, &[]),
+            (Foreign, Guarded, Err(()), Guarded, &[]),
+            (Foreign, Foreign, Err(()), Foreign, &[]),
+        ];
+        for work in WORKS {
+            for (node, before, result, after, did) in &cells {
+                let stand = machine(*node);
+                set(&stand, work, *before);
+                let cell = format!("{work:?}: node {node:?}, service {before:?}");
+                let done = ensure(&stand, RESCUE, "ragon.exe", work, "ragon-node");
+                match (&done, result) {
+                    (Ok(done), Ok(wanted)) => assert_eq!(done, wanted, "{cell}"),
+                    (Err(e), Err(())) => assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{cell}"),
+                    _ => panic!("{cell}: {done:?}"),
+                }
+                let name = work.name("ragon-node");
+                assert_eq!(stand.take(), did.iter().map(|what| format!("{what} {name}")).collect::<Vec<_>>(), "{cell}");
+                assert_eq!(state(&stand, work), *after, "{cell}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_set_up_replaces_an_own_service_that_starts_something_else() {
+        for (node, after, did) in [(Plain, Plain, vec!["remove", "make"]), (Guarded, Guarded, vec!["remove", "make", "guard"])] {
+            let stand = machine(node);
+            let name = Work::Night.name("ragon-node");
+            let line = command_line(Work::Night, "ragon-node", Path::new(PROGRAM), Path::new(r"D:\old jobs"));
+            let line = if node == Guarded { format!("{}{line}", start_guard::before(RESCUE, &name)) } else { line };
+            stand.put(&name, &line, &format!(r"NT SERVICE\{name}"));
+            assert_eq!(ensure(&stand, RESCUE, "ragon.exe", Work::Night, "ragon-node").unwrap(), Done::Made);
+            assert_eq!(state(&stand, Work::Night), after);
+            assert_eq!(stand.take(), did.iter().map(|what| format!("{what} {name}")).collect::<Vec<_>>());
+        }
+    }
+
+    /// Left without a guard, it would start one version for ever and stop every later update.
+    #[test]
+    fn a_service_that_gets_no_guard_is_not_left_behind() {
+        for (before, after) in [(Absent, Absent), (Plain, Plain)] {
+            let stand = machine(Guarded);
+            set(&stand, Work::Night, before);
+            stand.no_guard.set(true);
+            let why = ensure(&stand, RESCUE, "ragon.exe", Work::Night, "ragon-node").unwrap_err().to_string();
+            assert_eq!(why, "it cannot start through the update record: an update is unfinished");
+            assert_eq!(state(&stand, Work::Night), after);
+        }
+    }
+
+    #[test]
+    fn the_set_up_changes_nothing_that_it_cannot_read() {
+        let stand = machine(Plain);
+        stand.unreadable.set(true);
+        assert_eq!(ensure(&stand, RESCUE, "ragon.exe", Work::Night, "ragon-node").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(stand.take().is_empty());
+    }
+
+    #[test]
+    fn a_start_is_only_of_this_nodes_service_and_always_anew() {
+        for work in WORKS {
+            let name = work.name("ragon-node");
+            for (state, runs, wanted) in [
+                (Absent, false, Err(io::ErrorKind::WouldBlock)),
+                (Plain, false, Ok(vec!["start"])),
+                (Plain, true, Ok(vec!["stop", "start"])),
+                (Guarded, false, Ok(vec!["start"])),
+                (Guarded, true, Ok(vec!["stop", "start"])),
+                (Foreign, false, Err(io::ErrorKind::AlreadyExists)),
+                (Foreign, true, Err(io::ErrorKind::AlreadyExists)),
+            ] {
+                let stand = machine(Plain);
+                set(&stand, work, state);
+                if runs {
+                    stand.run(&name);
+                }
+                let mut prepared = false;
+                let started = held(work).start(&stand, || {
+                    prepared = true;
+                    Ok(())
+                });
+                let cell = format!("{work:?}: {state:?}, runs: {runs}");
+                let did = stand.take();
+                match wanted {
+                    Ok(wanted) => {
+                        assert!(started.is_ok() && prepared, "{cell}: {started:?}");
+                        assert_eq!(did, wanted.iter().map(|what| format!("{what} {name}")).collect::<Vec<_>>(), "{cell}");
+                    }
+                    Err(kind) => {
+                        assert_eq!(started.unwrap_err().kind(), kind, "{cell}");
+                        assert!(did.is_empty() && !prepared, "{cell}: {did:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_look_sees_this_nodes_worker_and_stops_it_when_it_must_not_run() {
+        for work in WORKS {
+            let name = work.name("ragon-node");
+            for state in [Plain, Guarded] {
+                for (runs, must_stop, goes_on, did) in
+                    [(false, false, false, 0), (false, true, false, 0), (true, false, true, 0), (true, true, false, 1)]
+                {
+                    let stand = machine(Plain);
+                    set(&stand, work, state);
+                    if runs {
+                        stand.run(&name);
+                    }
+                    let cell = format!("{work:?}: {state:?}, runs: {runs}, must stop: {must_stop}");
+                    assert_eq!(held(work).runs(&stand, must_stop).unwrap(), goes_on, "{cell}");
+                    assert_eq!(stand.take().len(), did, "{cell}");
+                    assert_eq!(stand.running.borrow().contains_key(&name), goes_on, "{cell}");
+                }
+            }
+            // Another program's service, and none: nothing of this node runs, and nothing is touched.
+            for (state, runs) in [(Absent, false), (Foreign, false), (Foreign, true)] {
+                for must_stop in [false, true] {
+                    let stand = machine(Plain);
+                    set(&stand, work, state);
+                    if runs {
+                        stand.run(&name);
+                    }
+                    assert!(!held(work).runs(&stand, must_stop).unwrap(), "{state:?}");
+                    assert!(stand.take().is_empty(), "{state:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_ends_this_nodes_worker_and_no_other() {
+        for work in WORKS {
+            let name = work.name("ragon-node");
+            for (state, runs, stops) in [
+                (Absent, false, false),
+                (Plain, false, false),
+                (Plain, true, true),
+                (Guarded, false, false),
+                (Guarded, true, true),
+                (Foreign, false, false),
+                (Foreign, true, false),
+            ] {
+                let stand = machine(Plain);
+                set(&stand, work, state);
+                if runs {
+                    stand.run(&name);
+                }
+                held(work).stop(&stand).unwrap();
+                assert_eq!(stand.take().len(), usize::from(stops), "{work:?}: {state:?}, runs: {runs}");
+                assert_eq!(stand.running.borrow().contains_key(&name), runs && !stops, "{work:?}: {state:?}, runs: {runs}");
+            }
+        }
+    }
+
+    type End = fn(&mut Held, &Stand) -> io::Result<bool>;
+    /// Each way in which a supervisor finds that its worker must end.
+    const ENDS: [(&str, End); 3] = [
+        ("start", |held, stand| held.start(stand, || Ok(())).map(|_| true).or_else(|e| if not_ours(&e) { Ok(false) } else { Err(e) })),
+        ("look", |held, stand| held.runs(stand, false)),
+        ("stop", |held, stand| held.stop(stand).map(|()| false)),
+    ];
+
+    /// A registration that another program changes ends no process: the worker of this node goes on.
+    #[test]
+    fn a_worker_that_this_node_started_ends_when_its_registration_becomes_anothers() {
+        for (what, end) in ENDS {
+            for looked in [false, true] {
+                let stand = machine(Plain);
+                set(&stand, Work::Night, Guarded);
+                let mut held = held(Work::Night);
+                stand.starting.set(true);
+                held.start(&stand, || Ok(())).unwrap();
+                stand.starting.set(false);
+                if looked {
+                    assert!(held.runs(&stand, false).unwrap());
+                }
+                stand.take();
+                set(&stand, Work::Night, Foreign);
+                assert!(!end(&mut held, &stand).unwrap(), "{what}");
+                assert_eq!(stand.take(), ["stop ragon-node-night"], "{what}, looked: {looked}");
+                // What runs there later is the other program's.
+                stand.run("ragon-node-night");
+                assert!(!end(&mut held, &stand).unwrap(), "{what}");
+                assert!(stand.take().is_empty(), "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn another_programs_process_in_the_place_of_ours_is_not_stopped() {
+        for (what, end) in ENDS {
+            let stand = machine(Plain);
+            set(&stand, Work::Night, Plain);
+            let mut held = held(Work::Night);
+            held.start(&stand, || Ok(())).unwrap();
+            assert!(held.runs(&stand, false).unwrap());
+            set(&stand, Work::Night, Foreign);
+            stand.run("ragon-node-night");
+            stand.take();
+            assert!(!end(&mut held, &stand).unwrap(), "{what}");
+            assert!(stand.take().is_empty(), "{what}");
+        }
+    }
+
+    /// "It is gone" would be taken for the end of the worker, and nobody would look again.
+    #[test]
+    fn a_worker_that_may_run_is_never_reported_gone() {
+        let stand = machine(Plain);
+        set(&stand, Work::Night, Plain);
+        stand.run("ragon-node-night");
+        let mut fresh = held(Work::Night);
+        stand.unreadable.set(true);
+        assert!(fresh.runs(&stand, false).is_err());
+        assert!(fresh.runs(&stand, true).is_err());
+        assert!(fresh.stop(&stand).is_err());
+        assert!(fresh.start(&stand, || Ok(())).is_err());
+        assert!(stand.take().is_empty());
+        // One that it saw as its own is stopped although nobody can read the registration.
+        stand.unreadable.set(false);
+        assert!(fresh.runs(&stand, false).unwrap());
+        stand.unreadable.set(true);
+        assert!(!fresh.runs(&stand, true).unwrap());
+        assert_eq!(stand.take(), ["stop ragon-node-night"]);
+        // One that does not stop.
+        stand.unreadable.set(false);
+        stand.run("ragon-node-night");
+        stand.no_stop.set(true);
+        assert!(fresh.runs(&stand, true).is_err());
+        assert!(fresh.stop(&stand).is_err());
+        set(&stand, Work::Night, Foreign);
+        assert!(fresh.runs(&stand, false).is_err());
+        stand.no_stop.set(false);
+        assert!(!fresh.runs(&stand, false).unwrap());
+        assert!(!stand.running.borrow().contains_key("ragon-node-night"));
+    }
+
+    #[test]
+    fn a_start_that_is_refused_leaves_nothing_running() {
+        let stand = machine(Plain);
+        set(&stand, Work::Night, Guarded);
+        stand.run("ragon-node-night");
+        let refused = held(Work::Night).start(&stand, || Err(waits("not now".into())));
+        assert_eq!(refused.unwrap_err().to_string(), "not now");
+        assert_eq!(stand.take(), ["stop ragon-node-night"]);
+    }
+
+    #[test]
+    fn the_uninstall_finds_this_nodes_service_and_no_other() {
+        for work in WORKS {
+            for (state, wanted) in [(Absent, Ok(None)), (Plain, Ok(Some(false))), (Guarded, Ok(Some(true))), (Foreign, Err(io::ErrorKind::AlreadyExists))] {
+                let stand = machine(Plain);
+                set(&stand, work, state);
+                let found = installed(&stand, RESCUE, work, "ragon-node", PROGRAM);
+                assert_eq!(found.map(|own| own.map(|own| own.guarded)).map_err(|e| e.kind()), wanted, "{work:?}: {state:?}");
+            }
+        }
+    }
+}

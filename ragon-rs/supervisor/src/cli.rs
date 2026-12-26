@@ -1475,8 +1475,7 @@ fn uninstall(opts: &Options) -> i32 {
                 return 1;
             }
         };
-        let own_program = std::env::current_exe().ok().and_then(|exe| Some(exe.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
-        let found = registered(&opts.name, &own_program, line.as_deref(), account.as_deref());
+        let found = registered(&opts.name, &crate::installed_node::own_program(), &crate::start_guard::rescue(), line.as_deref(), account.as_deref());
         if found == Registered::Foreign {
             eprintln!("server uninstall: the service {} was not made by `ragon server install`; it and its account's profile are left as they are, nothing was changed", opts.name);
             return 1;

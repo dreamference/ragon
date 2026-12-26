@@ -14,15 +14,19 @@
 //!   ([`refuse_queued`]). The node's service never runs a job under its own account, and neither does
 //!   a supervisor started without the service manager ([`refuse_all`]).
 //! - A service of that name that another program made is not started, stopped or removed ([`is_ours`]).
+//! - Where update rollback is set up, each service starts through its guard (src/start_guard.rs), and
+//!   one made there gets it too. src/beside.rs has what is done in each state.
 //!
 //! The Night Shift tasks of other machines have a third service, `<service>-night` ([`Work::Night`],
 //! tracker #1441), made, started and removed the same way: a task's files are closed to the jobs'
 //! account, so the two do not share one. src/night_service.rs starts and stops it.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::beside::{Held, Manager};
 use crate::cli::windows_command_line;
 use crate::job_exec;
 use crate::jobs::{self, Store};
@@ -71,7 +75,7 @@ pub fn command_line(work: Work, service: &str, exe: &Path, jobs_dir: &Path) -> S
     windows_command_line(&words)
 }
 
-/// The program and the jobs folder in the command line of an installed node service; `None` for one
+/// The program and the jobs folder in the own command line of an installed node service; `None` for one
 /// without jobs. The job service runs that program, not the one that makes it: this may be a user's
 /// own copy, in a folder the user can write.
 pub fn node_of(command_line: &str) -> Option<(PathBuf, PathBuf)> {
@@ -117,10 +121,11 @@ fn split_command_line(line: &str) -> Vec<String> {
 /// Whether an installed service does `work` for `service`, whose own program is `program`:
 /// exactly the command line [`command_line`] writes, with that program, and the virtual account. For
 /// a program in `current\bin` of an install folder, one of its name anywhere below that folder is
-/// ours too (an older version). Any other folder, the root of a drive or of a share may hold other
+/// ours too (an older version). The guard of update rollback before it, whose program is `rescue`
+/// (src/start_guard.rs), changes nothing. Any other folder, the root of a drive or of a share may hold other
 /// programs. Capitals make no difference to Windows, in a path or in a service's name. install.ps1
 /// (`Test-NodeJobService`) has the same rule; tests/job-service-cases.json holds the cases of both.
-pub fn is_ours(work: Work, service: &str, program: &str, line: &str, account: &str) -> bool {
+pub fn is_ours(work: Work, service: &str, program: &str, _rescue: &str, line: &str, account: &str) -> bool {
     let line = line.trim_start().to_lowercase();
     let words = split_command_line(&line);
     let [exe, fixed @ .., _] = words.as_slice() else { return false };
@@ -144,6 +149,11 @@ pub fn is_ours(work: Work, service: &str, program: &str, line: &str, account: &s
 /// What is said of a service of that name which is not [`is_ours`].
 pub fn foreign(work: Work, service: &str) -> String {
     format!("the service {} was not made by this node and is left as it is", work.name(service))
+}
+
+/// What is said when the name of the node's own service is another program's.
+pub fn foreign_node(service: &str) -> String {
+    format!("the service {service} was not made by `ragon server install`; nothing is made beside it")
 }
 
 /// Why a supervisor that is not the installed service does no such work on Windows.
@@ -211,29 +221,116 @@ pub enum Removal {
     Foreign(String),
 }
 
+/// Keeps the job service running until `stop` is set, then stops it. A change is told to `log`.
+pub fn hold_with(manager: &dyn Manager, held: &mut Held, own: &str, store: &Store, stop: &AtomicBool, log: &dyn Fn(&str)) {
+    let mut said = String::new();
+    while !stop.load(Ordering::SeqCst) {
+        let started = held.runs(manager, false).and_then(|runs| if runs { Ok(false) } else { held.start(manager, || Ok(())).map(|_| true) });
+        let line = match started {
+            Ok(true) => format!("job service {own}: started"),
+            Ok(false) => String::new(),
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::AlreadyExists) => {
+                let why = if e.kind() == io::ErrorKind::WouldBlock { e.to_string() } else { format!("{}: {e}", Work::Jobs.undone()) };
+                refuse_queued(store, &why);
+                why
+            }
+            Err(e) => format!("job service {own}: {e}"),
+        };
+        if !line.is_empty() && line != said {
+            log(&line);
+            said = line;
+        }
+        pause(stop);
+    }
+    if let Err(e) = held.stop(manager) {
+        log(&format!("job service {own}: {e}"));
+    }
+}
+
 #[cfg(windows)]
-pub use windows::{ensure, hold, installed, program, remove};
+pub use windows::{Installed, ensure, hold, program, remove};
 
 #[cfg(windows)]
 mod windows {
     use std::io;
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
-    use super::{Removal, Work, command_line, foreign, is_ours, missing, name, node_of, pause, refuse_queued, split_command_line};
+    use super::{Removal, Work, hold_with, name, split_command_line};
+    use crate::beside::{Beside, Done, Held, Manager, Registration};
     use crate::jobs::Store;
     use crate::model_inbox::service_sid;
     use crate::night_service::refuse_link;
+    use crate::start_guard;
     use crate::windows_service as services;
 
     /// How long a stop may take: the runner kills what runs and records it.
     const STOP: Duration = Duration::from_secs(25);
 
+    /// The service manager of this machine.
+    pub struct Installed;
+
+    impl Manager for Installed {
+        fn registration(&self, service: &str) -> io::Result<Option<Registration>> {
+            let Some(line) = services::command_line(service)? else { return Ok(None) };
+            Ok(Some(Registration { line, account: services::account(service)?.unwrap_or_default() }))
+        }
+
+        fn process(&self, service: &str) -> io::Result<Option<u32>> {
+            // Until a guarded one runs, its process is that of `ragon-rescue`.
+            let found = services::query(service)?.filter(|found| found.state != "stopped");
+            Ok(found.map(|found| if found.state == "start_pending" { 0 } else { found.pid }))
+        }
+
+        fn start(&self, service: &str) -> io::Result<()> {
+            services::start(service)
+        }
+
+        fn stop(&self, service: &str) -> io::Result<()> {
+            services::stop(service, STOP)
+        }
+
+        fn make(&self, beside: &Beside) -> io::Result<()> {
+            let own = &beside.name;
+            let account = format!(r"NT SERVICE\{own}");
+            let node = if beside.node_account.eq_ignore_ascii_case(&format!(r"NT SERVICE\{}", beside.node)) {
+                service_sid(beside.node)
+            } else {
+                crate::sidecar_run::account_sid(&crate::sidecar_run::service_account_name(beside.node_account)).map_err(io::Error::other)?
+            };
+            services::install_beside(beside.work, own, &account, &beside.line, &node)?;
+            let (sid, jobs_dir) = (service_sid(own), beside.jobs_dir);
+            let granted = match beside.work {
+                Work::Jobs => std::fs::create_dir_all(jobs_dir).and_then(|()| icacls(jobs_dir, &["/grant", &format!("*{sid}:(OI)(CI)M")])),
+                Work::Night => grant_night(jobs_dir, &sid, &node),
+            };
+            let id = jobs_dir.with_file_name("node-id");
+            let granted = granted.and_then(|()| if id.is_file() { icacls(&id, &["/grant", &format!("*{sid}:R")]) } else { Ok(()) });
+            granted.inspect_err(|_| {
+                let _ = services::uninstall(own);
+            })
+        }
+
+        fn remove(&self, service: &str) -> io::Result<()> {
+            services::uninstall(service)
+        }
+
+        /// Asks `ragon-rescue` itself: it alone writes what its guard, an update and its undo read.
+        fn guard(&self, service: &str) -> io::Result<()> {
+            let out = std::process::Command::new(start_guard::rescue()).arg(format!("--guard={service}")).output()?;
+            if out.status.success() {
+                return Ok(());
+            }
+            Err(io::Error::other(String::from_utf8_lossy(&out.stdout).trim().to_string()))
+        }
+    }
+
     /// The program of the installed node service `service`; this one when it is not installed (an
     /// uninstall that comes back after a half-done one). Asked before the node's service is removed.
     pub fn program(service: &str) -> String {
-        let installed = services::command_line(service).ok().flatten().and_then(|line| split_command_line(&line).into_iter().next());
+        let line = services::command_line(service).ok().flatten();
+        let installed = line.and_then(|line| split_command_line(start_guard::read(&start_guard::rescue(), service, &line).own).into_iter().next());
         installed.unwrap_or_else(|| {
             // The folder on PATH is a link to the install folder.
             let exe = std::env::current_exe().and_then(|exe| exe.canonicalize()).unwrap_or_default().display().to_string();
@@ -241,60 +338,20 @@ mod windows {
         })
     }
 
-    /// The command line of the installed service that does `work` for `service`, a node service that runs
-    /// `program`; `Ok(None)` when there is none.
+    /// [`crate::beside::ensure`] on this machine. `Ok(None)` when there was nothing to do; the text says
+    /// what was made.
     ///
     /// # Errors
-    /// `AlreadyExists`: a service of that name is not ours ([`is_ours`]). Else it could not be read.
-    pub fn installed(work: Work, service: &str, program: &str) -> io::Result<Option<String>> {
-        let own = work.name(service);
-        let account = services::account(&own)?.unwrap_or_default();
-        match services::command_line(&own)? {
-            Some(line) if !is_ours(work, service, program, &line, &account) => Err(io::Error::new(io::ErrorKind::AlreadyExists, foreign(work, service))),
-            line => Ok(line),
-        }
-    }
-
-    /// Makes the service that does `work` for the installed node service `service`, or sets one right that starts
-    /// something else. `Ok(None)` when there was nothing to do; the text says what was made.
-    ///
-    /// # Errors
-    /// It could not be made; needs an administrator. None is left behind half made. `AlreadyExists`:
-    /// another program's service has the name, and nothing was changed.
+    /// As there.
     pub fn ensure(work: Work, service: &str) -> io::Result<Option<String>> {
-        let Some((exe, jobs_dir)) = services::command_line(service)?.as_deref().and_then(node_of) else { return Ok(None) };
         let own = work.name(service);
-        let wanted = command_line(work, service, &exe, &jobs_dir);
-        let account = format!(r"NT SERVICE\{own}");
-        let there = installed(work, service, &exe.display().to_string())?;
-        if there.as_ref().is_some_and(|line| line.to_lowercase() == wanted.to_lowercase()) {
-            return Ok(None);
-        }
-        let node = services::account(service)?.unwrap_or_default();
-        let node = if node.eq_ignore_ascii_case(&format!(r"NT SERVICE\{service}")) {
-            service_sid(service)
-        } else {
-            crate::sidecar_run::account_sid(&crate::sidecar_run::service_account_name(&node)).map_err(io::Error::other)?
-        };
-        if there.is_some() {
-            services::uninstall(&own)?;
-        }
-        services::install_beside(work, &own, &account, &wanted, &node)?;
-        let sid = service_sid(&own);
-        let granted = match work {
-            Work::Jobs => std::fs::create_dir_all(&jobs_dir).and_then(|()| icacls(&jobs_dir, &["/grant", &format!("*{sid}:(OI)(CI)M")])),
-            Work::Night => grant_night(&jobs_dir, &sid, &node),
-        };
-        let id = jobs_dir.with_file_name("node-id");
-        let granted = granted.and_then(|()| if id.is_file() { icacls(&id, &["/grant", &format!("*{sid}:R")]) } else { Ok(()) });
-        if let Err(e) = granted {
-            let _ = services::uninstall(&own);
-            return Err(e);
-        }
-        Ok(Some(match work {
-            Work::Jobs => format!("jobs: service {own} as {account}, which may change {} and nothing else of the node", jobs_dir.display()),
-            Work::Night => format!("Night Shift: service {own} as {account}, which may change the tasks' folders and nothing else of the node"),
-        }))
+        let done = crate::beside::ensure(&Installed, &start_guard::rescue(), &crate::installed_node::own_program(), work, service)?;
+        Ok(match (done, work) {
+            (Done::Nothing, _) => None,
+            (Done::Guarded, _) => Some(format!("service {own} starts through the update record")),
+            (Done::Made, Work::Jobs) => Some(format!(r"jobs: service {own} as NT SERVICE\{own}, which may change the jobs folder and nothing else of the node")),
+            (Done::Made, Work::Night) => Some(format!(r"Night Shift: service {own} as NT SERVICE\{own}, which may change the tasks' folders and nothing else of the node")),
+        })
     }
 
     /// The folders of the Night Shift tasks for the account `sid`: the queue, with what one task
@@ -338,51 +395,18 @@ mod windows {
     /// # Errors
     /// It is still there.
     pub fn remove(work: Work, service: &str, program: &str) -> io::Result<Removal> {
-        match installed(work, service, program) {
+        match crate::beside::installed(&Installed, &start_guard::rescue(), work, service, program) {
             Ok(None) => Ok(Removal::Absent),
-            Ok(Some(_)) => services::uninstall(&work.name(service)).map(|()| Removal::Removed),
+            Ok(Some(_)) => Installed.remove(&work.name(service)).map(|()| Removal::Removed),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(Removal::Foreign(e.to_string())),
             Err(e) => Err(e),
         }
     }
 
-    /// Keeps the job service running until `stop` is set, then stops it. A change is told to `log`.
+    /// [`hold_with`] on this machine.
     pub fn hold(service: &str, jobs_dir: &Path, stop: &AtomicBool, log: &dyn Fn(&str)) {
-        let (own, program) = (name(service), program(service));
-        let store = Store::new(jobs_dir);
-        let mut said = String::new();
-        while !stop.load(Ordering::SeqCst) {
-            let line = match installed(Work::Jobs, service, &program).and_then(|line| line.map_or(Ok(None), |_| services::query(&own))) {
-                Ok(Some(found)) if found.state == "stopped" => match services::start(&own) {
-                    Ok(()) => format!("job service {own}: started"),
-                    Err(e) => format!("job service {own}: {e}"),
-                },
-                Ok(Some(_)) => String::new(),
-                Ok(None) => {
-                    let why = missing(Work::Jobs, service);
-                    refuse_queued(&store, &why);
-                    why
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    let why = format!("this node runs no jobs: {e}");
-                    refuse_queued(&store, &why);
-                    why
-                }
-                Err(e) => format!("job service {own}: {e}"),
-            };
-            if !line.is_empty() && line != said {
-                log(&line);
-                said = line;
-            }
-            pause(stop);
-        }
-        if let Ok(Some(_)) = installed(Work::Jobs, service, &program)
-            && let Ok(Some(found)) = services::query(&own)
-            && found.state != "stopped"
-            && let Err(e) = services::stop(&own, STOP)
-        {
-            log(&format!("job service {own}: {e}"));
-        }
+        let mut held = Held::new(Work::Jobs, service, program(service), start_guard::rescue());
+        hold_with(&Installed, &mut held, &name(service), &Store::new(jobs_dir), stop, log);
     }
 }
 
@@ -416,6 +440,7 @@ mod tests {
         let text = |case: &Value, key: &str| case.get(key).and_then(Value::as_str).map(str::to_string);
         let made = text(&cases[0], "line").unwrap();
         let program = r"C:\Program Files\Ragon\current\bin\ragon.exe";
+        let rescue = r"C:\Program Files\Ragon-Generations\ragon-rescue.exe";
         assert_eq!(made, command_line(Work::Jobs, "ragon-node", Path::new(program), Path::new(r"C:\ProgramData\Ragon\jobs")));
         let mut wrong = Vec::new();
         for case in cases {
@@ -425,15 +450,15 @@ mod tests {
             let line = text(case, "line").unwrap_or(made.clone());
             let account = text(case, "account").unwrap_or(r"NT SERVICE\ragon-node-jobs".into());
             let ours = case.get("ours").is_some_and(|ours| matches!(ours, Value::Bool(true)));
-            if is_ours(work, &service, &program, &line, &account) != ours {
+            if is_ours(work, &service, &program, rescue, &line, &account) != ours {
                 wrong.push(case.to_json());
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         // A program outside an installed tree: its own folder.
         let line = command_line(Work::Jobs, "n", Path::new(r"C:\drill\ragon.exe"), Path::new("jobs"));
-        assert!(is_ours(Work::Jobs, "n", r"C:\drill\ragon.exe", &line, r"NT SERVICE\n-jobs"));
-        assert!(!is_ours(Work::Jobs, "n", r"C:\other\ragon.exe", &line, r"NT SERVICE\n-jobs"));
+        assert!(is_ours(Work::Jobs, "n", r"C:\drill\ragon.exe", rescue, &line, r"NT SERVICE\n-jobs"));
+        assert!(!is_ours(Work::Jobs, "n", r"C:\other\ragon.exe", rescue, &line, r"NT SERVICE\n-jobs"));
     }
 
     #[test]
@@ -474,5 +499,29 @@ mod tests {
         assert!(no_service(Work::Jobs, "ragon-node").contains("/install.ps1))) -Role node`"), "{}", no_service(Work::Jobs, "ragon-node"));
         assert!(no_service(Work::Jobs, "my-node").contains("`ragon server install --name my-node -- <engine> [args...]`"), "{}", no_service(Work::Jobs, "my-node"));
         assert!(!no_service(Work::Jobs, "ragon-node").contains("ragon server install"), "{}", no_service(Work::Jobs, "ragon-node"));
+    }
+
+    /// Trackers #1463 and #3882: also through the guard of update rollback, and never another program's.
+    #[test]
+    fn the_job_service_is_held_until_its_name_is_anothers() {
+        use crate::beside::tests::{Stand, State, held, set};
+        let root = std::env::temp_dir().join(format!("ragon-job-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for state in [State::Plain, State::Guarded] {
+            let stand = Stand::default();
+            set(&stand, Work::Jobs, state);
+            let (stop, said) = (AtomicBool::new(false), std::cell::RefCell::new(Vec::new()));
+            hold_with(&stand, &mut held(Work::Jobs), "ragon-node-jobs", &Store::new(root.clone()), &stop, &|line| {
+                said.borrow_mut().push(line.to_string());
+                match said.borrow().len() {
+                    1 => set(&stand, Work::Jobs, State::Foreign),
+                    _ => stop.store(true, Ordering::SeqCst),
+                }
+            });
+            assert_eq!(stand.take(), ["start ragon-node-jobs", "stop ragon-node-jobs"], "{state:?}");
+            let foreign = format!("{}: {}", Work::Jobs.undone(), foreign(Work::Jobs, "ragon-node"));
+            assert_eq!(said.take(), ["job service ragon-node-jobs: started".to_string(), foreign], "{state:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
