@@ -238,9 +238,10 @@ pub fn firewall_command(dirs: &[PathBuf]) -> String {
 }
 
 /// The PowerShell that removes what install.ps1's Administrator step left under Program Files: a folder for
-/// each run, with its log. One of the last hour may be another user's that still runs, so it stays.
+/// each run, with its log. One of the last hour may be another user's that still runs, so it stays. Logs that
+/// cannot be removed fail nothing: the next install.ps1 tries again.
 pub fn raised_step_command() -> String {
-    "$Steps = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Ragon Setup'; if (Test-Path -LiteralPath $Steps) { Get-ChildItem -LiteralPath $Steps -Directory | Where-Object { $_.Name -match '^[0-9a-f]{32}$' -and $_.CreationTime -lt (Get-Date).AddHours(-1) } | Remove-Item -Recurse -Force; if (-not (Get-ChildItem -LiteralPath $Steps -Force)) { Remove-Item -LiteralPath $Steps } }".to_string()
+    "$Steps = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Ragon Setup'; if (Test-Path -LiteralPath $Steps) { Get-ChildItem -LiteralPath $Steps -Directory | Where-Object { $_.Name -match '^[0-9a-f]{32}$' -and $_.CreationTime -lt (Get-Date).AddHours(-1) } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue; if (-not (Get-ChildItem -LiteralPath $Steps -Force)) { Remove-Item -LiteralPath $Steps -ErrorAction SilentlyContinue } }".to_string()
 }
 
 /// The PowerShell with which the primary's watchdog removes its own service and this program of it, which
@@ -1333,7 +1334,7 @@ mod platform {
                 Err(why) => left.push(format!("the primary's watchdog: {why}; an administrator removes it with, in PowerShell: {command}")),
             }
         }
-        let command = format!("{}; {}", raised_step_command(), firewall_command(&rule_dirs));
+        let command = format!("{}; {}", firewall_command(&rule_dirs), raised_step_command());
         match run_elevated(&command) {
             Ok(()) => println!("✅ Firewall: this install's mDNS rules removed."),
             Err(why) => {
@@ -1671,6 +1672,7 @@ mod tests {
         let command = raised_step_command();
         assert!(command.starts_with("$Steps = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Ragon Setup'; "), "{command}");
         assert!(command.contains("$_.Name -match '^[0-9a-f]{32}$'"));
+        assert_eq!(command.matches("Remove-Item").count(), command.matches("-ErrorAction SilentlyContinue").count());
         assert!(!command.contains('\n') && !command.contains('"'), "one line, to paste");
     }
 
