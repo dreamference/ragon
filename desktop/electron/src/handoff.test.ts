@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { gitEnv } from "./git";
-import { enabled, interrupted, receive, send } from "./handoff";
+import { dismiss, enabled, interrupted, receive, send } from "./handoff";
 
 const cleanup: string[] = [];
 const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: gitEnv() }).trim();
@@ -112,7 +112,7 @@ function appServer(root: string, name: string, cwd: string, active = false) {
 describe("a handoff the app was closed in", () => {
   const never = () => new Promise<never>(() => undefined);
 
-  it("tells the next start, once, where the local and the incoming changes are", async () => {
+  it("tells the next start, until it is dismissed, where the local and the incoming changes are", async () => {
     const { root, a, b, subA, subB, file } = setup();
     const source = appServer(root, "home-a", subA);
     const destination = appServer(root, "home-b", subB);
@@ -126,8 +126,12 @@ describe("a handoff the app was closed in", () => {
     await vi.waitFor(() => expect(asked).toHaveBeenCalledOnce(), 4000);
     const told = await interrupted(destination.home);
     expect(told).toHaveLength(1);
-    for (const part of ["Ragon closed in the middle of a chat handoff", b, run(a, "rev-parse", "HEAD").slice(0, 12), "(main)", file]) expect(told[0]).toContain(part);
+    for (const part of ["Ragon closed in the middle of a chat handoff", b, run(a, "rev-parse", "HEAD").slice(0, 12), "(main)", file]) expect(told[0].text).toContain(part);
+    // The window is closed and opened again before Dismiss, and after it.
+    expect(await interrupted(destination.home)).toEqual(told);
+    await dismiss(destination.home, told[0].id);
     expect(await interrupted(destination.home)).toEqual([]);
+    expect(fs.existsSync(path.join(destination.home, told[0].id))).toBe(false);
     expect(fs.readdirSync(destination.home).filter((name) => name.startsWith("handoff-"))).toEqual([]);
   });
 
@@ -142,7 +146,7 @@ describe("a handoff the app was closed in", () => {
     } finally {
       rename.mockRestore();
     }
-    const [told] = await interrupted(source.home);
+    const [{ text: told }] = await interrupted(source.home);
     const stash = /Ragon handoff [0-9a-f-]{36}/.exec(told)![0];
     expect(run(a, "stash", "list")).toContain(stash);
     expect(run(a, "status", "--porcelain")).toBe("");
@@ -171,6 +175,25 @@ describe("a handoff the app was closed in", () => {
     destination.refuseResume();
     await expect(receive(destination.home, destination.request, subB, file)).rejects.toThrow("Synthetic resume failure");
     for (const { home } of [source, destination]) expect(await interrupted(home)).toEqual([]);
+  });
+
+  it("dismisses one notice at a time, any of them twice, and takes away nothing else", async () => {
+    const { root } = setup();
+    const home = path.join(root, "home");
+    for (const name of ["handoff-a", "handoff-b", "handoff-c", "sessions", "other/handoff-d"]) fs.mkdirSync(path.join(home, name), { recursive: true });
+    for (const name of ["handoff-a", "handoff-b", "sessions", "other/handoff-d"]) write(home, name + "/interrupted.txt", name);
+    const told = [{ id: "handoff-a", text: "handoff-a" }, { id: "handoff-b", text: "handoff-b" }];
+    const sorted = async () => (await interrupted(home)).sort((x, y) => x.id.localeCompare(y.id));
+    expect(await sorted()).toEqual(told);
+    await dismiss(home, "handoff-a");
+    await dismiss(home, "handoff-a");
+    expect(await sorted()).toEqual([told[1]]);
+    for (const id of ["sessions", "", ".", "..", "other/handoff-d", "handoff-c/../sessions", "handoff-c\\..\\sessions", "handoff-", undefined]) {
+      await expect(dismiss(home, id as string)).rejects.toThrow("not a handoff notice");
+    }
+    // A folder without a notice is not one's to dismiss.
+    await dismiss(home, "handoff-c");
+    expect(fs.readdirSync(home).sort()).toEqual(["handoff-b", "handoff-c", "other", "sessions"]);
   });
 });
 
@@ -349,6 +372,72 @@ describe("cross-computer chat handoff", () => {
     run(b, "rebase", "--abort");
     await receive(destination.home, destination.request, subB, file);
     expect(fs.readFileSync(path.join(subB, "code.txt"), "utf8")).toBe("incoming\n");
+  });
+
+  /** The file system cannot say whether `marker` is there: a disk error, or a folder it may not look into. */
+  const unreadable = (marker: string) => {
+    const failing = (real: (...args: any[]) => Promise<any>) => async (...args: any[]) => {
+      if (path.basename(String(args[0])) === marker) throw Object.assign(new Error("Synthetic read error"), { code: "EIO" });
+      return real(...args);
+    };
+    for (const method of ["stat", "lstat"] as const) {
+      const real = fsPromises[method] as (...args: any[]) => Promise<any>;
+      vi.spyOn(fsPromises, method).mockImplementation(failing(real) as never);
+    }
+  };
+
+  it.each(["MERGE_HEAD", "BISECT_LOG"])("refuses to send, before it stops a running turn, when it cannot tell whether %s is there", async (marker) => {
+    const { root, a, subA, file } = setup();
+    const source = appServer(root, "home-a", subA, true);
+    write(subA, "code.txt", "pending\n");
+    unreadable(marker);
+    try {
+      await expect(send(source.home, source.request, source.id(), subA, file)).rejects.toThrow("Synthetic read error");
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(source.calls).toEqual([]);
+    expect(source.history()).toEqual(["First prompt"]);
+    expect(run(a, "status", "--porcelain")).toBe("M app/code.txt");
+    expect(run(a, "stash", "list")).toBe("");
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it.each(["MERGE_HEAD", "BISECT_LOG"])("refuses to receive, and changes nothing, when it cannot tell whether %s is there", async (marker) => {
+    const { root, a, b, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    run(a, "switch", "-qc", "topic");
+    write(subA, "code.txt", "incoming\n");
+    await send(source.home, source.request, source.id(), subA, file);
+    const look = () => [run(b, "rev-parse", "HEAD"), run(b, "status", "--porcelain=v2", "--branch"), run(b, "for-each-ref")];
+    const before = look();
+    unreadable(marker);
+    try {
+      await expect(receive(destination.home, destination.request, subB, file)).rejects.toThrow("Synthetic read error");
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(look()).toEqual(before);
+    expect(destination.calls).toEqual([]);
+    expect(fs.readdirSync(destination.home).filter((name) => name.startsWith("handoff-"))).toEqual([]);
+  });
+
+  it("refuses a chat that is not saved any more once its running turn stopped, though it names a history file", async () => {
+    const { root, a, subA, file } = setup();
+    const source = appServer(root, "home-a", subA, true);
+    write(subA, "code.txt", "pending\n");
+    let reads = 0;
+    const request = async (method: string, params: unknown) => {
+      const reply = await source.request(method, params);
+      if (method === "thread/read" && ++reads === 2) (reply.result as { thread: { ephemeral: boolean } }).thread.ephemeral = true;
+      return reply;
+    };
+    await expect(send(source.home, request, source.id(), subA, file)).rejects.toThrow("This chat has no saved history to hand off.");
+    expect(reads).toBe(2);
+    expect(source.archived()).toBe(false);
+    expect(run(a, "stash", "list")).toBe("");
+    expect(fs.existsSync(file)).toBe(false);
   });
 
   it("restores the original branch and checkout if resuming the imported history fails", async () => {
