@@ -292,6 +292,12 @@ impl Spec {
         self.body.as_mut().unwrap()["confirm"] = json!({ "action": action, "nodeId": N1, "target": N1 });
         self
     }
+    /// `confirmed`, of an action whose target is a person.
+    fn confirmed_for(self, name: &str) -> Spec {
+        let mut spec = self.confirmed();
+        spec.body.as_mut().unwrap()["confirm"]["target"] = json!(name);
+        spec
+    }
     fn with_step_up(mut self) -> Spec {
         self.body.as_mut().unwrap()["stepUp"] = json!("good");
         self
@@ -432,7 +438,7 @@ fn links(env: &Env) {
 fn invite_and_reset(nonce: u32) -> [Spec; 2] {
     [
         Spec::run("node.user.invite", json!({ "role": "user", "expires": "1d" }), nonce, ADMIN_TOKEN),
-        Spec::run("node.user.reset", json!({ "name": "member", "handOver": true }), nonce + 1, ADMIN_TOKEN).confirmed().with_step_up(),
+        Spec::run("node.user.reset", json!({ "name": "member", "handOver": true }), nonce + 1, ADMIN_TOKEN).confirmed_for("member").with_step_up(),
     ]
 }
 
@@ -492,7 +498,7 @@ async fn admin_makes_no_link_when_the_node_has_no_address_to_give() {
     }
     assert_eq!(runs(&env), 0, "an invite that no one can get was made");
     // A reset that goes to the person's chat shows the admin no link, so no address is needed.
-    let chat = Spec::run("node.user.reset", json!({ "name": "member", "channel": "0123456789abcdef" }), 21, ADMIN_TOKEN).confirmed().with_step_up();
+    let chat = Spec::run("node.user.reset", json!({ "name": "member", "channel": "0123456789abcdef" }), 21, ADMIN_TOKEN).confirmed_for("member").with_step_up();
     assert_eq!(send_waiting(&env, Side::Lan, &chat).await.0, StatusCode::OK);
 }
 
