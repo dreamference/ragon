@@ -2765,7 +2765,9 @@ class TestNightlyEgressAuditWiring:
         assert "apt-get update" in run_script
         assert "bubblewrap" in run_script
         assert "strace" in run_script
-        assert "kernel.apparmor_restrict_unprivileged_userns" not in run_script
+        # Read, never set: the name stands in the read and in its error message, nowhere else.
+        assert "sysctl -n kernel.apparmor_restrict_unprivileged_userns" in run_script
+        assert run_script.count("apparmor_restrict_unprivileged_userns") == 2
         assert "profile ragon-bwrap /usr/bin/bwrap" in run_script
         assert "pexpect" in run_script and "pyte" in run_script
         assert "scripts/ci_egress_audit.sh" in run_script

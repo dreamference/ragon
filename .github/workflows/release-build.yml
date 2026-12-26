@@ -849,6 +849,9 @@ jobs:
           printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
           sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
           bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
+          # The profile and bwrap also work with the rule off: read it, and go on only if it is on.
+          rule="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" && [ "$rule" = 1 ] ||
+            { echo "::error::kernel.apparmor_restrict_unprivileged_userns is not 1 on this runner, or cannot be read"; exit 1; }
           pip install pexpect pyte
           scripts/ci_egress_audit.sh
       # The compaction audit reads what the built `ragon ledger` hook writes. The `test` job has no
@@ -901,6 +904,9 @@ jobs:
           printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
           sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
           bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
+          # The profile and bwrap also work with the rule off: read it, and go on only if it is on.
+          rule="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" && [ "$rule" = 1 ] ||
+            { echo "::error::kernel.apparmor_restrict_unprivileged_userns is not 1 on this runner, or cannot be read"; exit 1; }
           export RAGON_TEST_BINARY="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_TEST_BINARY"
           python -m pytest -q tests/test_node_uninstall.py
@@ -947,8 +953,8 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends bubblewrap systemd dbus-user-session
           # Ubuntu 24.04 refuses bwrap a user namespace without a profile: the one `ragon-admin host setup`
-          # installs, for bwrap alone (tracker #4131). Earlier steps of this job turn the restriction
-          # off for the machine; it goes back on, so the index tests below run under it.
+          # installs, for bwrap alone (tracker #4131). The restriction is set on here, so the index
+          # tests below run under it.
           printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
           sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
@@ -1017,6 +1023,9 @@ jobs:
           printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
           sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
           bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
+          # The profile and bwrap also work with the rule off: read it, and go on only if it is on.
+          rule="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" && [ "$rule" = 1 ] ||
+            { echo "::error::kernel.apparmor_restrict_unprivileged_userns is not 1 on this runner, or cannot be read"; exit 1; }
           sudo loginctl enable-linger "$(id -un)"
           sudo systemctl start "user@$(id -u).service"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"

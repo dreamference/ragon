@@ -42,7 +42,9 @@ def test_build_clients_runs_linux_workspace_write_sandbox_test_before_packaging(
     assert 'test -x "$RAGON_SANDBOX_TEST"' in run
     assert "bubblewrap" in run
     # Bubblewrap's profile, not the runner-wide rule (tests/test_ci_bubblewrap_permission.py).
-    assert "apparmor_restrict_unprivileged_userns" not in run
+    # Read, never set: the name stands in the read and in its error message, nowhere else.
+    assert "sysctl -n kernel.apparmor_restrict_unprivileged_userns" in run
+    assert run.count("apparmor_restrict_unprivileged_userns") == 2
     assert "profile ragon-bwrap /usr/bin/bwrap" in run
     assert "RAGON_RELEASE_GATE=1" in run
     assert "cargo test --release -p ragon-launcher --test sandbox_workspace_write" in run
