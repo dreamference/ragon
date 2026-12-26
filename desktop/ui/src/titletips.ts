@@ -7,8 +7,8 @@ const WAIT_MS = 400;
 const GAP = 6;
 const EDGE = 4;
 
-/** `text` is empty once the app took the title away: nothing is shown, and nothing goes back. `again`: its tooltip was up then. */
-interface Held { element: Element; text: string; again?: boolean; added: "aria-label" | "aria-description" | null; watch: MutationObserver }
+/** `text` is empty once the app took the title away: nothing is shown, and nothing goes back. `again`: its tooltip was up then, or still to come. */
+interface Held { element: Element; text: string; again?: "up" | "due"; added: "aria-label" | "aria-description" | null; watch: MutationObserver }
 
 export function installTitleTips(document: Document): () => void {
   let held: Held | null = null;
@@ -18,7 +18,9 @@ export function installTitleTips(document: Document): () => void {
   let clicked: Element | null = null;
   let tabbed = false;
 
-  const hide = () => { clearTimeout(timer); tip?.remove(); tip = null; };
+  const hide = () => { clearTimeout(timer); timer = undefined; tip?.remove(); tip = null; };
+  /** A click, a key or a scroll: it stays away until the pointer comes again, whatever the title does. */
+  const dismiss = () => { hide(); if (held) held.again = undefined; };
   /** Gives an element whose title is held the name or description the title was. */
   const name = (element: Element, text: string): Held["added"] => {
     const named = element.hasAttribute("aria-label") || element.hasAttribute("aria-labelledby") || Boolean(element.textContent?.trim());
@@ -32,8 +34,8 @@ export function installTitleTips(document: Document): () => void {
     if (added && element.getAttribute(added) === text) element.removeAttribute(added);
   };
   /** Takes in what the app did to the held title since: a new one ("Hide sidebar" becomes "Show sidebar"), or none. */
-  const follow = (changes: MutationRecord[] = []) => {
-    if (!held || changes.length + held.watch.takeRecords().length === 0) return;
+  const take = (changes: MutationRecord[] = []): boolean => {
+    if (!held || changes.length + held.watch.takeRecords().length === 0) return false;
     const next = held.element.getAttribute("title") ?? "";
     unname(held);
     held.text = next;
@@ -41,18 +43,28 @@ export function installTitleTips(document: Document): () => void {
     if (next) {
       held.element.setAttribute("title", "");
       held.watch.takeRecords(); // This write is not the app's.
-      if (tip || held.again) show();
-      held.again = false;
+    }
+    return true;
+  };
+  /** The same for the tooltip: it goes with the title, and comes with a new one as far as it was. */
+  const follow = (changes: MutationRecord[]) => {
+    const had = held?.text;
+    if (!take(changes) || !held) return;
+    if (held.text) {
+      const { again } = held;
+      held.again = undefined;
+      if (tip || again === "up") show();
+      else if (again === "due") timer = setTimeout(show, WAIT_MS);
     } else {
-      held.again = Boolean(tip);
+      if (had) held.again = tip ? "up" : timer !== undefined ? "due" : undefined;
       hide();
     }
   };
   const release = () => {
     hide();
     if (!held) return;
-    // What the app did to the title in this same moment counts too.
-    follow();
+    // What the app did to the title in this same moment counts too, but shows nothing any more.
+    take();
     const { element, text, watch } = held;
     unname(held);
     held = null;
@@ -60,6 +72,7 @@ export function installTitleTips(document: Document): () => void {
     if (text) element.setAttribute("title", text);
   };
   const show = () => {
+    timer = undefined;
     if (!held?.text || !held.element.isConnected) return;
     hide();
     tip = document.createElement("span");
@@ -100,11 +113,11 @@ export function installTitleTips(document: Document): () => void {
   };
   const down = (event: Event) => {
     tabbed = false;
-    hide();
+    dismiss();
     const button = event.target instanceof Element ? event.target.closest(".tip-button, .rail-button") : null;
     if (button) { clicked?.removeAttribute("data-tip-off"); clicked = button; button.setAttribute("data-tip-off", ""); }
   };
-  const key = (event: Event) => { tabbed = (event as KeyboardEvent).key === "Tab"; hide(); };
+  const key = (event: Event) => { tabbed = (event as KeyboardEvent).key === "Tab"; dismiss(); };
   const focus = (event: Event) => {
     const element = event.target instanceof Element ? event.target : null;
     if (tabbed && element?.getAttribute("title")) hold(element);
@@ -112,7 +125,7 @@ export function installTitleTips(document: Document): () => void {
   const blur = (event: Event) => { if (held && event.target === held.element) release(); };
   const leave = () => { if (clicked) { clicked.removeAttribute("data-tip-off"); clicked = null; } release(); };
 
-  const heard: [string, (event: Event) => void][] = [["pointerover", over], ["pointerdown", down], ["keydown", key], ["focusin", focus], ["focusout", blur], ["scroll", hide], ["wheel", hide]];
+  const heard: [string, (event: Event) => void][] = [["pointerover", over], ["pointerdown", down], ["keydown", key], ["focusin", focus], ["focusout", blur], ["scroll", dismiss], ["wheel", dismiss]];
   for (const [name, listener] of heard) document.addEventListener(name, listener, { capture: true, passive: true });
   document.documentElement.addEventListener("pointerleave", leave);
   return () => {
