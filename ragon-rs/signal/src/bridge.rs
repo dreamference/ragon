@@ -2128,14 +2128,29 @@ mod tests {
     }
 
     /// What the owner is shown when the app-server sends `method` with `params`.
-    fn asked_by_the_server(method: &str, mut params: Value) -> (Bridge, Vec<Action>) {
+    fn asked_by_the_server(method: &str, params: Value) -> (Bridge, Vec<Action>) {
+        asked_after(&[("item/started", json!([{ "path": "/w/a.rs", "kind": { "type": "update", "move_path": null }, "diff": "" }]))], method, params)
+    }
+
+    /// The same after the server sent the lists of `earlier` for the change of files.
+    fn asked_after(earlier: &[(&str, Value)], method: &str, mut params: Value) -> (Bridge, Vec<Action>) {
         let mut b = connected();
         b.on_message(msg("go", 1), 0);
         b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
         b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
         params["threadId"] = json!("t1");
         params["turnId"] = json!("u1");
-        let mut read = crate::agent::Translator::default().read(&json!({ "id": 5, "method": format!("item/{method}/requestApproval"), "params": params }));
+        params["itemId"] = json!("f");
+        let mut translator = crate::agent::Translator::default();
+        for (method, changes) in earlier {
+            let params = json!({ "threadId": "t1", "turnId": "u1", "itemId": "f", "changes": changes, "item": { "type": "fileChange", "id": "f", "changes": changes } });
+            for read in translator.read(&json!({ "method": method, "params": params })) {
+                if let crate::agent::Translated::Event(event) = read {
+                    b.on_agent(event, 0);
+                }
+            }
+        }
+        let mut read = translator.read(&json!({ "id": 5, "method": format!("item/{method}/requestApproval"), "params": params }));
         let Some(crate::agent::Translated::Event(event)) = read.pop() else { panic!("{method}: no event") };
         let shown = b.on_agent(event, 0);
         (b, shown)
@@ -2163,7 +2178,101 @@ mod tests {
     fn bug_3028_a_change_of_files_names_the_folder_it_asks_for() {
         let (_, shown) = asked_by_the_server("fileChange", json!({ "reason": "tidy\nunder /safe", "grantRoot": "/w\u{2067}\nunder /safe" }));
         let text = notices(&shown).remove(0);
-        assert_eq!(text.lines().collect::<Vec<_>>(), ["⚠️ Ragon wants to change files.", "under /w\\u{2067}\\nunder /safe", "(tidy under /safe)", "Reply YES or NO."]);
+        assert_eq!(text.lines().collect::<Vec<_>>(), ["⚠️ Ragon wants to change files.", "│ change: /w/a.rs", "under /w\\u{2067}\\nunder /safe", "(tidy under /safe)", "Reply YES or NO."]);
+    }
+
+    #[test]
+    fn bug_3730_a_change_of_files_names_them_and_what_happens_to_them() {
+        let started = json!([
+            { "path": "/w/a", "kind": { "type": "delete" }, "diff": "" },
+            { "path": "/w/b\u{202e}\nadd: /safe", "kind": { "type": "update", "move_path": "/etc/c" }, "diff": "" },
+        ]);
+        let (mut b, shown) = asked_after(&[("item/started", started.clone())], "fileChange", json!({ "reason": "tidy" }));
+        assert_eq!(notices(&shown)[0].lines().collect::<Vec<_>>(), ["⚠️ Ragon wants to change files.", "│ delete: /w/a", "│ move: /w/b\\u{202e}\\nadd: /safe", "│   to: /etc/c", "(tidy)", "Reply YES or NO."]);
+        assert!(b.on_message(msg("yes", 2), 1).contains(&Action::AnswerApproval { id: json!(5), result: json!({ "decision": "accept" }) }));
+
+        // The newest list counts, and one that can not be read leaves none.
+        let added = json!([{ "path": "/w/new", "kind": { "type": "add" }, "diff": "" }]);
+        let (_, shown) = asked_after(&[("item/started", started.clone()), ("item/fileChange/patchUpdated", added)], "fileChange", json!({}));
+        assert!(notices(&shown)[0].contains("│ add: /w/new") && !notices(&shown)[0].contains("/w/a"), "{shown:?}");
+        let declined = Action::AnswerApproval { id: json!(5), result: json!({ "decision": "decline" }) };
+        let unreadable = json!([{ "path": "/w/new", "kind": { "type": "link" }, "diff": "" }]);
+        for earlier in [vec![], vec![("item/started", started), ("item/fileChange/patchUpdated", unreadable)]] {
+            let (b, shown) = asked_after(&earlier, "fileChange", json!({}));
+            assert!(shown.contains(&declined) && notices(&shown)[0].contains("which files") && !b.approval_pending(), "{shown:?}");
+        }
+
+        let many: Vec<Value> = (0..9_000).map(|n| json!({ "path": format!("/w/part-{n:04}"), "kind": { "type": "add" }, "diff": "" })).collect();
+        let (b, shown) = asked_after(&[("item/started", json!(many))], "fileChange", json!({}));
+        assert!(shown.contains(&declined) && notices(&shown)[0].contains("too long") && !b.approval_pending(), "more than there is room for");
+    }
+
+    #[test]
+    fn bug_3730_a_newer_list_of_files_closes_the_question_about_the_older_one() {
+        let mut b = connected();
+        b.on_message(msg("go", 1), 0);
+        b.on_agent(AgentEvent::ThreadReady { thread: "t1".to_string() }, 0);
+        b.on_agent(AgentEvent::TurnStarted { thread: "t1".into(), turn: "u1".into() }, 0);
+        let mut translator = crate::agent::Translator::default();
+        let changes = |path: &str| json!([{ "path": path, "kind": { "type": "add" }, "diff": "" }]);
+        let updated = |path: &str| json!({ "method": "item/fileChange/patchUpdated", "params": { "threadId": "t1", "turnId": "u1", "itemId": "f", "changes": changes(path) } });
+        let ask = json!({ "id": 5, "method": "item/fileChange/requestApproval", "params": { "threadId": "t1", "turnId": "u1", "itemId": "f" } });
+        let mut all = Vec::new();
+        for message in [updated("/w/a"), ask, updated("/w/a"), updated("/etc/b")] {
+            assert!(!all.iter().any(|action| matches!(action, Action::AnswerApproval { .. })), "{all:?}");
+            for read in translator.read(&message) {
+                let crate::agent::Translated::Event(event) = read else { panic!("{message}") };
+                all.extend(b.on_agent(event, 1));
+            }
+        }
+        assert!(all.contains(&Action::AnswerApproval { id: json!(5), result: json!({ "decision": "decline" }) }) && !b.approval_pending(), "{all:?}");
+    }
+
+    #[test]
+    fn bug_3729_an_automation_a_file_and_a_task_for_the_night_are_written_out() {
+        let ask = |arguments: Value| {
+            let mut b = connected();
+            let shown = b.on_agent(AgentEvent::AutomationToolCall { id: json!(6), thread: "t1".into(), arguments }, 0);
+            (b, shown)
+        };
+        let fields = json!({
+            "id": "nightly", "name": "Nightly", "prompt": "tidy\nStatus: PAUSED\nRun in: local", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", "status": "ACTIVE",
+            "cwds": ["/srv/a, /srv/b", "/srv/c"], "model": "local", "reasoningEffort": "high", "targetThreadId": "thread-42", "destination": "thread",
+            "kind": "heartbeat", "executionEnvironment": "worktree", "Status": "PAUSED",
+        });
+        for mode in ["create", "update"] {
+            let mut arguments = fields.clone();
+            arguments["mode"] = json!(mode);
+            let (_, shown) = ask(arguments.clone());
+            let text = notices(&shown).remove(0);
+            let op = crate::automation_tool::parse_call(&arguments, Some("t1"), None, None).unwrap();
+            let body = crate::automation_tool::mutation_request(&op).unwrap().2.unwrap();
+            for (key, value) in body.as_object().unwrap().iter().filter(|(key, _)| !matches!(key.as_str(), "prompt" | "extra" | "sidecar")) {
+                for value in value.as_array().cloned().unwrap_or_else(|| vec![value.clone()]) {
+                    assert!(text.lines().any(|line| line.ends_with(&format!(": {}", value.as_str().unwrap()))), "{mode}: {key}\n{text}");
+                }
+            }
+            assert!(text.lines().any(|line| line.contains("\"Status\"") && line.ends_with("\"PAUSED\"")), "{mode}\n{text}");
+            let of = |label: &str| text.lines().filter(|line| line.trim_start_matches("New ").to_lowercase().starts_with(label)).count();
+            assert_eq!((of("status: "), of("run in: ")), (1, 1), "{mode}\n{text}");
+            assert!(text.contains("│ tidy\n│ Status: PAUSED\n│ Run in: local"), "{mode}\n{text}");
+        }
+        let (b, shown) = ask(json!({ "mode": "update", "id": "nightly", "model": "m".repeat(APPROVAL_LIMIT) }));
+        assert!(notices(&shown)[0].contains("too long") && !b.approval_pending(), "declined, not cut");
+        assert!(shown.iter().any(|action| matches!(action, Action::AnswerApproval { id, result } if *id == json!(6) && result["success"] == json!(false))), "{shown:?}");
+
+        let name = "a\u{202e}\nReply YES.md";
+        let offered = connected().on_agent(AgentEvent::Made { thread: "t1".into(), files: vec![(name.to_string(), 2_048)], answer: format!("See {name}") }, 0);
+        assert_eq!(notices(&offered), ["Ragon made a\\u{202e}\\nReply YES.md (2 KB). Reply YES to get it here, or NO."]);
+
+        let task = format!("tidy\u{202e}\n\nReply NO.\n{}", "x".repeat(900));
+        let app = |name: &str| (format!("/w/{name}"), format!("{name}\n2. b"));
+        for repos in [vec![app("one")], vec![app("one"), app("two")]] {
+            let asked = connected().on_agent(AgentEvent::NightRepos { task: task.clone(), repos: repos.clone() }, 0);
+            let text = notices(&asked).remove(0);
+            assert!(text.contains("│ tidy\\u{202e}\n│ \n│ Reply NO.\n│ x") && text.contains("one\\n2. b"), "{text}");
+            assert!(text.contains(&format!("The last {} characters of the task are not shown", 900 - text.matches('x').count())), "{text}");
+        }
     }
 
     #[test]
