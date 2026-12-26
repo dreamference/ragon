@@ -1,7 +1,7 @@
 {
   "faq.title": "Частые вопросы",
   "faq.q1": "Нужна ли мне DGX Spark?",
-  "faq.a1": "Модель запускает DGX Spark. Ragon также запускает модель под Linux с AMD Ryzen AI Max (64 GB или 128 GB); физические машины на 32 GB отклоняются с сообщением в GiB. Mac с Apple silicon (M3 или новее с памятью от 48 GB; полная скорость на M5) и Windows 11 с AMD Ryzen AI Max (Strix Halo, 64 GB или 128 GB) поддерживаются. Любой компьютер с Linux, macOS или Windows 11 подключается как клиент (для Windows есть <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">скрипт установки PowerShell</a>).",
+  "faq.a1": "Модель запускает DGX Spark. Ragon также запускает модель под Linux с AMD Ryzen AI Max (64 GB или 128 GB); физические машины на 32 GB отклоняются с сообщением в GiB. Mac с Apple silicon (M3 или новее с памятью от 48 GB; на M5 вручную от 32 GB; полная скорость на M5) и Windows 11 с AMD Ryzen AI Max (Strix Halo, 64 GB или 128 GB) поддерживаются. Любой компьютер с Linux, macOS или Windows 11 подключается как клиент (для Windows есть <a href=\"https://github.com/dreamference/ragon/blob/main/install.ps1\">скрипт установки PowerShell</a>).",
   "faq.q2": "Это правда ничего не стоит?",
   "faq.a2": "Ничего за программу и модель. Ragon — открытый код под AGPL (<a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">читайте LICENSE на GitHub</a>), а веса модели свободны для использования. Вы платите за машину и электричество, которое она потребляет.",
   "faq.q3": "Что нужно, кроме машины?",

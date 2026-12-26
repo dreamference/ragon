@@ -8,7 +8,7 @@
   "platforms.any_heading": "4 つのノードプラットフォーム",
   "platforms.any_note": "64 GB 統合メモリでエントリーノード、128 GB でフルノードが動作します。Linux と Windows では、物理 32 GB のマシンは起動時に GiB 単位の平易な案内を出して拒否されます（クライアントモードを利用してください）。32 GB の Apple M5 Mac は、手動でなら（install.sh --role node）短い会話を一度に 1 つ扱う用途でインストールでき、メモリ不足の警告付きで起動します。ただし、macOS がメモリ容量を報告しない場合や、短いセッション 1 つすら空きメモリに収まらない場合を除きます。AMD と Apple silicon のノードはテキストとコードのみを扱い画像入力を拒否します。",
   "platforms.type0": "NVIDIA DGX Spark（128 GB 統合メモリ、Linux、テキスト・画像入力）",
-  "platforms.type1": "Apple silicon Mac（M3 以降で 48 GB 以上、M5 でフルスピード、macOS 27.2+）",
+  "platforms.type1": "Apple silicon Mac（M3 以降で 48 GB 以上、M5 は 32 GB から手動で可、M5 でフルスピード、macOS 27.2+）",
   "platforms.type2": "AMD Ryzen AI Max 上の Windows 11（Strix Halo、64 GB または 128 GB）",
   "platforms.type3": "AMD Ryzen AI Max 上の Linux（Strix Halo、64 GB または 128 GB、Ubuntu 24.04）",
   "platforms.hardware": "DGX Spark と互換マシン",
