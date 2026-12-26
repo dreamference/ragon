@@ -332,7 +332,7 @@ class AdvisorServeOnly:
         servers = [name for name in running if name.startswith(MODEL_SERVER) and name not in failed]
         if servers:
             self._advertise_stopped()
-        off = [*self._labels(servers), *self._off(failed)]
+        off = dict.fromkeys([*self._labels(servers), *self._off(failed)])
         self.say(f"💡 {ONLY} Off here: {', '.join(off)}. {BACK}")
         return True
 
@@ -345,6 +345,8 @@ class AdvisorServeOnly:
             if sys.platform == MACOS and NATIVE_SERVER not in state.stopping:
                 state.stopping.append(NATIVE_SERVER)
             state.write(self.root)
+            if sys.platform == MACOS:
+                self.say("Stopping the model server before loading the Advisor model.")
             NativeModelServer.stop()
             if sys.platform == MACOS:
                 NativeModelServer.wait_stopped()
@@ -357,6 +359,10 @@ class AdvisorServeOnly:
 
         optional = {sidecar.container for sidecar in SIDECARS}
         names = [name for name in [*self._services(), FORGE] if name not in optional]
+        if sys.platform == MACOS:
+            with contextlib.suppress(*ERRORS):
+                if not NativeModelServer.running():
+                    names.insert(0, NATIVE_SERVER)
         still = self._labels(running)
         return [label for label in self._labels(names) if label not in still]
 
