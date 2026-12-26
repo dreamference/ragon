@@ -197,6 +197,7 @@
   "access.invite.repeat": "パスワードをもう一度入力",
   "access.invite.save": "パスワードを設定する",
   "access.invite.next": "続ける",
+  "access.invite.notEncrypted": "このアドレスは暗号化されていないため、ここではパスワードを設定できません。管理者に新しいリンクを依頼してください。",
   "access.js.inviteInvalid": "このリンクまたはコードは無効か、使用済みか、期限切れです。新しいものを依頼してください。",
   "access.js.inviteLimited": "試行回数が多すぎます。数分待ってからもう一度お試しください。",
   "access.js.inviteName": "名前には1〜32文字の英字、数字、ピリオド、アンダースコア、ハイフンを使えます。",

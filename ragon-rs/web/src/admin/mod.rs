@@ -277,22 +277,37 @@ fn extract_accounts_pick(list: &str, fields: &Value) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// What an invite or reset link starts with: the address the admin's page is on (the desktop's own
-/// origin is none, so its `Host`). The person opens the link on another machine, so a loopback
-/// address gives way to `lan`, this server's address on its network.
-fn invite_base_origin(headers: &HeaderMap, lan: Option<String>) -> Option<String> {
-    let page = header_str(headers, header::ORIGIN)
-        .map(|origin| origin.trim().trim_end_matches('/'))
-        .and_then(|origin| ["https://", "http://"].iter().find_map(|scheme| Some((*scheme, origin.strip_prefix(scheme)?))));
-    let (scheme, host) = page.or_else(|| {
-        let host = header_str(headers, header::HOST)?.trim().trim_end_matches('/');
-        (!host.is_empty()).then_some((if loopback_host(host) { "http://" } else { "https://" }, host))
-    })?;
-    lan.filter(|_| loopback_host(host)).or_else(|| Some(format!("{scheme}{host}")))
+/// Whether Admin's answer to this action shows a link: a reset that goes to the person's chat does not.
+fn shows_link(action: &str, inputs: &Value) -> bool {
+    let chat = || inputs.get("channel").and_then(Value::as_str).is_some_and(|channel| !channel.is_empty());
+    action == "node.user.invite" || (action == "node.user.reset" && inputs.get("handOver") == Some(&Value::Bool(true)) && !chat())
+}
+
+/// What an invite or reset link starts with; None when no address here is fit for it. The person has
+/// no account yet, is on another machine and types a password behind the link, so it is an HTTPS address
+/// whose pages open without a sign-in: the one the admin's own page is on, or `lan`, this server's on
+/// its network. The internet page asks for a sign-in first, so it always gives way to `lan`. An admin at
+/// a loopback address without `lan` gets a link that is good on this machine only.
+fn invite_base_origin(headers: &HeaderMap, public: bool, front: bool, lan: Option<String>) -> Option<String> {
+    if public {
+        return lan;
+    }
+    let origin = header_str(headers, header::ORIGIN).map(|origin| origin.trim().trim_end_matches('/')).unwrap_or_default();
+    if let Some(host) = origin.strip_prefix("https://").filter(|host| !loopback_host(host)) {
+        return Some(format!("https://{host}"));
+    }
+    if lan.is_some() {
+        return lan;
+    }
+    let page = origin.strip_prefix("https://").map(|host| ("https", host)).or_else(|| origin.strip_prefix("http://").map(|host| ("http", host)));
+    // The desktop app's own origin is no address: what it asks is in `Host`, behind an HTTPS `front` or here.
+    let host = header_str(headers, header::HOST).map(|host| host.trim().trim_end_matches('/')).unwrap_or_default();
+    let (scheme, host) = page.unwrap_or((if front { "https" } else { "http" }, host));
+    (!host.is_empty() && (loopback_host(host) || (page.is_none() && front))).then(|| format!("{scheme}://{host}"))
 }
 
 /// Whether a `Host` (with or without a port) names the machine it is read on.
-fn loopback_host(host: &str) -> bool {
+pub(crate) fn loopback_host(host: &str) -> bool {
     let name = match host.strip_prefix('[') {
         Some(rest) => rest.split(']').next().unwrap_or(rest),
         None => host.split(':').next().unwrap_or(host),
@@ -3066,10 +3081,8 @@ fn scrub(action: &str, inputs: &Value, result: &Value) -> Value {
             other => other.clone(),
         }
     }
-    let hand_over = inputs.get("handOver") == Some(&Value::Bool(true))
-        && !inputs.get("channel").and_then(Value::as_str).is_some_and(|ch| !ch.is_empty());
     let mut cleaned = clean(result);
-    if hand_over
+    if shows_link(action, inputs)
         && let Some(link) = result.pointer("/once/link").and_then(Value::as_str).filter(|s| !s.is_empty())
         && let Some(map) = cleaned.as_object_mut()
     {
@@ -3078,7 +3091,7 @@ fn scrub(action: &str, inputs: &Value, result: &Value) -> Value {
     cleaned
 }
 
-fn decorate_once(action: &str, headers: &HeaderMap, lan: Option<String>, mut once: Value) -> Value {
+fn decorate_once(action: &str, base: Option<&str>, mut once: Value) -> Value {
     if !matches!(action, "node.user.invite" | "node.user.reset") {
         return once;
     }
@@ -3087,7 +3100,7 @@ fn decorate_once(action: &str, headers: &HeaderMap, lan: Option<String>, mut onc
     };
     if let Some(link) = map.get("link").and_then(Value::as_str).map(str::to_string) {
         let full = if link.starts_with('/')
-            && let Some(base) = invite_base_origin(headers, lan)
+            && let Some(base) = base
         {
             format!("{base}{link}")
         } else {
@@ -3564,6 +3577,14 @@ async fn run(
         admin.write_targeted_receipt(caller, selected_audit, receipt_id, Record { node: &target_node, action: &action, inputs: shown.clone(), risk: &risk, step_up: false, result: format!("refused: {why}"), job: None });
         failure(status, key, extra)
     };
+    // Before anything runs: an invite that nobody can be given must not exist. A key's caller is never
+    // shown the link, so there is nothing to refuse for it.
+    let shown_link = shows_link(&action, &inputs) && (submission.is_none() || caller.key.is_none());
+    let front = server.public_host(header_str(headers, header::HOST));
+    let link_base = invite_base_origin(headers, caller.reach == Reach::Public, front, server.lan_https());
+    if shown_link && link_base.is_none() {
+        return refuse(StatusCode::CONFLICT, text::NO_LINK_ADDRESS, "no link address", json!({ "refused": "no_link_address" }));
+    }
     if legacy_checked.is_err() {
         return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "invalid_confirmation", json!({ "code": "invalid_confirmation" }));
     }
@@ -4154,7 +4175,7 @@ async fn run(
                 project_forge_status(server, caller, headers, &node, &mut first);
             }
             if ok && (submission.is_none() || caller.key.is_none()) && let Some(once) = once {
-                first["result"]["once"] = decorate_once(&action, headers, server.lan_web(), once);
+                first["result"]["once"] = decorate_once(&action, link_base.as_deref(), once);
             }
             answer(StatusCode::OK, first)
         }
@@ -4239,25 +4260,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_invite_link_names_an_address_that_another_machine_can_open() {
-        let lan = || Some("https://box.local:3100".to_string());
+    fn an_invite_link_names_an_address_that_another_machine_can_open_over_https() {
+        let lan = "https://box.local:3100";
         let from = |pairs: &[(header::HeaderName, &'static str)]| {
             pairs.iter().map(|(name, value)| (name.clone(), header::HeaderValue::from_static(value))).collect::<HeaderMap>()
         };
-        for (origin, host, with_lan, without) in [
-            ("https://box.example", "box.example", "https://box.example", "https://box.example"),
-            ("http://192.0.2.9:3100", "192.0.2.9:3100", "http://192.0.2.9:3100", "http://192.0.2.9:3100"),
-            ("http://127.0.0.1:3100", "127.0.0.1:3100", "https://box.local:3100", "http://127.0.0.1:3100"),
-            ("http://localhost:3100", "localhost:3100", "https://box.local:3100", "http://localhost:3100"),
-            ("http://[::1]:3100", "[::1]:3100", "https://box.local:3100", "http://[::1]:3100"),
-            ("app://-", "box.local:3100", "https://box.local:3100", "https://box.local:3100"),
-            ("app://-", "127.0.0.1:3100", "https://box.local:3100", "http://127.0.0.1:3100"),
+        for (origin, host, public, front, with_lan, without) in [
+            ("https://box.example", "box.example", false, true, "https://box.example", Some("https://box.example")),
+            ("https://box.local:3100", "box.local:3100", false, false, lan, Some("https://box.local:3100")),
+            ("http://192.0.2.9:3100", "192.0.2.9:3100", false, false, lan, None),
+            ("http://127.0.0.1.example:3100", "127.0.0.1.example:3100", false, false, lan, None),
+            ("http://127.0.0.1:3100", "127.0.0.1:3100", false, false, lan, Some("http://127.0.0.1:3100")),
+            ("http://localhost:3100", "localhost:3100", false, false, lan, Some("http://localhost:3100")),
+            ("https://localhost:3100", "localhost:3100", false, false, lan, Some("https://localhost:3100")),
+            ("http://[::1]:3100", "[::1]:3100", false, false, lan, Some("http://[::1]:3100")),
+            ("app://-", "box.local:3100", false, false, lan, None),
+            ("app://-", "box.example", false, true, lan, Some("https://box.example")),
+            ("app://-", "127.0.0.1:3100", false, false, lan, Some("http://127.0.0.1:3100")),
+            ("https://node.example.org", "node.example.org", true, true, lan, None),
         ] {
             let headers = from(&[(header::ORIGIN, origin), (header::HOST, host)]);
-            assert_eq!(invite_base_origin(&headers, lan()).as_deref(), Some(with_lan), "{origin} {host}");
-            assert_eq!(invite_base_origin(&headers, None).as_deref(), Some(without), "{origin} {host}");
+            assert_eq!(invite_base_origin(&headers, public, front, Some(lan.to_string())).as_deref(), Some(with_lan), "{origin} {host}");
+            assert_eq!(invite_base_origin(&headers, public, front, None).as_deref(), without, "{origin} {host}");
         }
-        assert_eq!(invite_base_origin(&HeaderMap::new(), None), None);
+        assert_eq!(invite_base_origin(&HeaderMap::new(), false, false, None), None);
     }
 
     #[test]

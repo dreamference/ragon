@@ -1,5 +1,5 @@
 // The page behind an invite or reset link (admin UI spec T21). The one-time token comes in the address's
-// fragment, which the browser sends to no server; it is taken out of the address before anything is asked,
+// fragment, which the browser sends to no server (in an old link, in its query); it is taken out of the address before anything is asked,
 // kept in this script alone and sent in a request body.
 (function () {
   "use strict";
@@ -14,6 +14,8 @@
   var $ = function (id) { return document.getElementById(id); };
   var secret = "";
   var busy = false;
+  // The link the page is about: an answer to a request made for an earlier one changes nothing.
+  var turn = 0;
 
   function say(text, bad) {
     $("message").textContent = text;
@@ -39,21 +41,25 @@
     }
   }
 
-  // One request at a time: a second press must not use the link up twice.
+  // One request at a time: a second press must not use the link up twice. `done` says whether it could
+  // use the answer.
   function ask(step, body, done) {
     if (busy) return;
     busy = true;
+    var asked = turn;
     fetch("/api/auth/invite/" + step, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
       .then(function (r) {
         return r.json().catch(function () { return null; }).then(function (answer) {
+          if (asked !== turn) return;
           busy = false;
-          if (r.ok && answer) { done(answer); return; }
+          if (r.ok && done(answer || {})) return;
           say(refusal(r.status, answer), true);
           // What opens nothing any more takes the form away; the code of another invite can be typed.
           if (answer && answer.error && answer.error.code === "invalid_invite") { secret = ""; show("ask"); }
         });
       })
       .catch(function () {
+        if (asked !== turn) return;
         busy = false;
         say(t("access.js.unreachable", "Could not reach Ragon. Check your connection and try again."), true);
       });
@@ -61,6 +67,7 @@
 
   function open(value) {
     ask("open", { secret: value }, function (answer) {
+      if (answer.kind !== "invite" && answer.kind !== "reset") return false;
       var invite = answer.kind === "invite";
       secret = value;
       say("");
@@ -68,13 +75,20 @@
       $("reset-lead").hidden = invite;
       show("set");
       $(invite ? "name" : "password").focus();
+      return true;
     });
   }
 
-  // The link's token, taken out of the address and of the browser's history.
+  // The link's token, taken out of the address and of the browser's history. Links made before 0.9.12
+  // have it in the query. Whatever the page held for an earlier link goes.
   function start() {
-    var found = /^#token=([A-Za-z0-9_-]+)$/.exec(location.hash);
-    if (location.hash) history.replaceState(null, "", location.pathname);
+    var found = /^#token=([A-Za-z0-9_-]+)$/.exec(location.hash) || /^\?token=([A-Za-z0-9_-]+)$/.exec(location.search);
+    if (location.hash || location.search) history.replaceState(null, "", location.pathname);
+    turn += 1;
+    busy = false;
+    secret = "";
+    ["code", "name", "password", "repeat"].forEach(function (id) { $(id).value = ""; });
+    say("");
     show(found ? "" : "ask");
     if (found) open(found[1]);
   }
@@ -93,6 +107,7 @@
       return;
     }
     ask("redeem", { secret: secret, username: $("name").value.trim(), password: password }, function (answer) {
+      if (typeof answer.username !== "string") return false;
       var name = { name: answer.username };
       secret = $("password").value = $("repeat").value = "";
       say(answer.sign_in
@@ -100,6 +115,7 @@
         : t("access.js.inviteElsewhere", "Your password is set. Sign in as {name} in the Ragon app or with ragon login on your own device.", name));
       $("sign-in-row").hidden = !answer.sign_in;
       show("done");
+      return true;
     });
   });
 

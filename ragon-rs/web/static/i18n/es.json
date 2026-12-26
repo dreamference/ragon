@@ -197,6 +197,7 @@
   "access.invite.repeat": "Repite la contraseña",
   "access.invite.save": "Guardar contraseña",
   "access.invite.next": "Continuar",
+  "access.invite.notEncrypted": "Esta dirección no está cifrada, así que aquí no se puede establecer una contraseña. Pide un enlace nuevo a un administrador.",
   "access.js.inviteInvalid": "Este enlace o código no es válido, ya se usó o ha caducado. Pide uno nuevo.",
   "access.js.inviteLimited": "Demasiados intentos. Espera unos minutos e inténtalo de nuevo.",
   "access.js.inviteName": "Un nombre tiene de 1 a 32 letras, dígitos, puntos, guiones bajos o guiones.",

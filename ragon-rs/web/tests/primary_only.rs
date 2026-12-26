@@ -325,10 +325,15 @@ fn a_secondary_hands_an_invite_page_on_over_https_only() {
         let dir = scratch(&format!("invite-{tag}"));
         let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"advertise": true, "primary": "{PRIMARY_ID}"}}"#)));
         secondary.serve(&format!("{PRIMARY_ID}={url}"));
-        let answer = request(secondary.port, "GET", "/invite?token=one-time");
+        let answer = request(secondary.port, "GET", "/invite");
         let to = format!("{url}/invite");
         assert_eq!((answer.status, answer.header("location")), if sent { (307, Some(to.as_str())) } else { (403, None) }, "{url}: {}", answer.body);
-        assert!(!answer.body.contains("one-time") && (sent || answer.body.contains("new link")), "{url}: {}", answer.body);
+        assert!(sent || answer.body.contains("new link"), "{url}: {}", answer.body);
+        // The token of a link of before the fragment is never handed on, so the primary's page could
+        // only ask for a code that a reset does not have (#3677).
+        let old = request(secondary.port, "GET", "/invite?token=one-time");
+        assert_eq!((old.status, old.header("location")), (403, None), "{url}: {}", old.body);
+        assert!(old.body.contains("new link") && !old.body.contains("one-time"), "{url}: {}", old.body);
         assert_eq!(request(secondary.port, "GET", "/signin").status, 307, "{url}: the other pages are handed on as before");
         drop(secondary);
         let _ = std::fs::remove_dir_all(&dir);

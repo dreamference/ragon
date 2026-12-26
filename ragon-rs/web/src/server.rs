@@ -861,6 +861,30 @@ impl Server {
             .map_or_else(unknown, |client| client.to_string())
     }
 
+    /// Whether nobody between the browser and this server could read the request: it came over TLS,
+    /// from this machine itself, or through an HTTPS front on this machine (one of the names set for
+    /// it, or a proxy that says so). What another machine writes into its headers counts for nothing.
+    pub(crate) fn private_way(&self, extensions: &axum::http::Extensions, headers: &HeaderMap) -> bool {
+        if extensions.get::<crate::public::FromPublic>().is_some() || extensions.get::<crate::tls::Encrypted>().is_some_and(|connection| connection.0) {
+            return true;
+        }
+        let peer = extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip().to_canonical());
+        if !peer.is_some_and(|peer| peer.is_loopback()) {
+            return false;
+        }
+        let proto = headers.get_all("x-forwarded-proto").iter().next_back().and_then(|value| value.to_str().ok()).and_then(|value| value.rsplit(',').next()).map(str::trim);
+        match proto {
+            Some(proto) => proto.eq_ignore_ascii_case("https"),
+            None => !self.through_proxy(headers) || self.public_host(header_str(headers, header::HOST)),
+        }
+    }
+
+    /// The HTTPS address of this server for the other machines of its network; None when it serves
+    /// only its own machine or holds no certificate.
+    pub(crate) fn lan_https(&self) -> Option<String> {
+        self.node_ca_dir.get().and_then(|_| self.lan_web())
+    }
+
     /// This server's address for the other machines of its network; None when it serves only its own.
     pub(crate) fn lan_web(&self) -> Option<String> {
         lan_origin(&crate::cli::node_label(), !self.config.lan_names.is_empty(), self.config.port)

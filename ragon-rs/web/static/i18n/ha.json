@@ -197,6 +197,7 @@
   "access.invite.repeat": "Maimaita kalmar sirri",
   "access.invite.save": "Saita kalmar sirri",
   "access.invite.next": "Ci gaba",
+  "access.invite.notEncrypted": "Wannan adireshin ba a ɓoye shi ba, don haka ba za a iya saita kalmar sirri a nan ba. Nemi sabuwar hanya daga mai gudanarwa.",
   "access.js.inviteInvalid": "Wannan hanyar haɗi ko lamba ba ta aiki, an riga an yi amfani da ita ko lokacinta ya ƙare. Nemi sabuwa.",
   "access.js.inviteLimited": "An yi ƙoƙari da yawa. Jira ƴan mintuna ka sake gwadawa.",
   "access.js.inviteName": "Suna yana da haruffa, lambobi, ɗigo, layin ƙasa ko karan ɗori 1 zuwa 32.",
