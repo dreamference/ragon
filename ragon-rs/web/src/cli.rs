@@ -414,17 +414,27 @@ fn remove_server_file_if_ours(state: &Path, pid: u32) {
     remove_server_file_if_ours_after_read(state, pid, || {});
 }
 
-/// [`remove_server_file_if_ours`], with `between` run after the file is read and before it goes
-/// (a test's stand-in for a server that starts then).
+/// [`remove_server_file_if_ours`], with `between` run once the file is taken up and before
+/// it is judged (a test's stand-in for a server that starts then).
 fn remove_server_file_if_ours_after_read(state: &Path, pid: u32, between: impl FnOnce()) {
-    let writer = std::fs::read_to_string(server_file(state))
+    // Move the file aside, compare, put it back: a server that starts meanwhile writes a new
+    // record at the old name, which is never touched (as the public page's does).
+    let file = server_file(state);
+    let aside = file.with_extension(format!("json.{}.aside", std::process::id()));
+    let moved = std::fs::rename(&file, &aside).is_ok();
+    between();
+    if !moved {
+        return;
+    }
+    let writer = std::fs::read_to_string(&aside)
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|value| value.get("pid")?.as_u64());
-    between();
-    if writer == Some(u64::from(pid)) {
-        let _ = std::fs::remove_file(server_file(state));
+    if writer != Some(u64::from(pid)) {
+        // Not ours: back in place, unless a newer record took the name first.
+        let _ = std::fs::hard_link(&aside, &file);
     }
+    let _ = std::fs::remove_file(&aside);
 }
 
 /// The process of the server that wrote this file last.

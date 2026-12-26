@@ -331,7 +331,7 @@ impl Server {
         auth::private_dir(&config.state_dir)?;
         let owner_token = auth::owner_token(&config.state_dir)?;
         let addresses = Addresses::new(config.port, &Self::served_names(&config.lan_names, ipv6)).with_public(&config.public_names);
-        let app_server = AppServer::new(config.socket.clone(), config.launch.clone());
+        let app_server = AppServer::new(config.socket.clone(), config.launch.clone()).with_config(config.codex_home.join("config.toml"));
         Ok(Arc::new(Server {
             policy: Policy::embedded(),
             addresses,

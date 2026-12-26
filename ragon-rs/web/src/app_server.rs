@@ -362,8 +362,9 @@ pub async fn keep_stderr_for<R: tokio::io::AsyncRead + Unpin>(
     sender: broadcast::Sender<String>,
     config: Option<PathBuf>,
 ) -> Option<String> {
-    let _ = &config;
-    let content_free = ragon_log::telemetry::default_config().is_some_and(|config| ragon_log::telemetry::enabled_in(&config));
+    let content_free = config
+        .or_else(ragon_log::telemetry::default_config)
+        .is_some_and(|config| ragon_log::telemetry::enabled_in(&config));
     keep_stderr_as(stderr, log, sender, content_free).await
 }
 
