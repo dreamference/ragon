@@ -1,6 +1,6 @@
 {
   "privacy.title": "गोपनीयता | Ragon",
-  "privacy.description": "Ragon क्या भेजता है (कुछ नहीं) और Ragon की वेबसाइट क्या सेट करती है।",
+  "privacy.description": "Ragon क्या भेजता है और क्या नहीं, और Ragon की वेबसाइट क्या सेट करती है।",
   "privacy.home": "होम",
   "privacy.heading": "गोपनीयता",
   "privacy.intro": "दो अलग बातें: आपकी मशीन पर चलने वाला प्रोग्राम, और यह वेबसाइट।",
@@ -12,8 +12,8 @@
   "privacy.entity_heading": "इस वेबसाइट के लिए ज़िम्मेदार",
   "privacy.entity_label": "ज़िम्मेदार:",
   "privacy.entity": "The Ragon project",
-  "privacy.sent_heading": "Ragon क्या भेजता है: कुछ नहीं",
-  "privacy.sent": "Ragon, आपकी मशीन का प्रोग्राम, हमें या किसी और को कुछ नहीं भेजता: न टेलीमेट्री, न एनालिटिक्स, न क्रैश रिपोर्ट। आप ragon-admin audit egress कमांड से खुद जाँच सकते हैं।",
+  "privacy.sent_heading": "Ragon क्या नहीं भेजता",
+  "privacy.sent": "Ragon, आपकी मशीन पर चलने वाला प्रोग्राम, हमें या किसी और को कोई टेलीमेट्री, एनालिटिक्स या क्रैश रिपोर्ट नहीं भेजता। जो वह भेजता है, जैसे मॉडल अनुरोध, खोजें, डाउनलोड और अपडेट, उसकी सूची <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when\">नेटवर्क तक क्या पहुँचता है, और कब</a> में है। किसी एजेंट सेशन की जाँच के लिए Linux पर <code>ragon-admin audit egress</code> और Windows पर <code>ragon audit egress</code> उसे ट्रेस करके बताते हैं कि वह किससे संपर्क करता है; ऊपर की सूची में ऐसे सेशन से अधिक बातें शामिल हैं। Mac नोड में ऐसा ऑडिट नहीं है।",
   "privacy.set_heading": "यह वेबसाइट क्या सेट करती है",
   "privacy.set_intro": "वेबसाइट प्रोग्राम नहीं है। योजना है कि वेबसाइट के हर पेज (मुख्य पेज, दस्तावेज़ और ब्लॉग) पर दो नेटवर्कों की विज्ञापन कुकी सेट की जाएँ, ताकि बाद में आगंतुकों को Ragon के विज्ञापन दिखाए जा सकें। कोई भी विज्ञापन चलने से पहले ऑडियंस जुटाई जाती है।",
   "privacy.set_reddit": "Reddit विज्ञापन: Reddit के विज्ञापन पिक्सेल से कुकी _rdt_uuid और _rdt_cid (नेटवर्क की सूची के अनुसार लगभग 90 दिन)। Reddit को पेज का पता और एक आगंतुक पहचानकर्ता मिलता है।",

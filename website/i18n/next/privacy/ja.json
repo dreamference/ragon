@@ -1,6 +1,6 @@
 {
   "privacy.title": "プライバシー | Ragon",
-  "privacy.description": "Ragon が送信するもの（何もなし）と、Ragon の Web サイトが設定するもの。",
+  "privacy.description": "Ragon が送信するものと送信しないもの、および Ragon の Web サイトが設定するもの。",
   "privacy.home": "ホーム",
   "privacy.heading": "プライバシー",
   "privacy.intro": "2 つの別のものです。お使いのマシンで動くプログラムと、この Web サイトです。",
@@ -12,8 +12,8 @@
   "privacy.entity_heading": "このウェブサイトの責任者",
   "privacy.entity_label": "責任者:",
   "privacy.entity": "The Ragon project",
-  "privacy.sent_heading": "Ragon が送信するもの：何もなし",
-  "privacy.sent": "お使いのマシン上のプログラムである Ragon は、私たちにも他の誰にも何も送信しません。テレメトリも、分析も、クラッシュレポートもありません。ragon-admin audit egress コマンドでご自身で確認できます。",
+  "privacy.sent_heading": "Ragon が送信しないもの",
+  "privacy.sent": "お使いのマシン上のプログラムである Ragon は、テレメトリ、アナリティクス、クラッシュレポートを当社にも他の誰にも送信しません。モデルへのリクエスト、検索、ダウンロード、更新など、実際に送信されるものは<a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when\">ネットワークに届くもの、とそのタイミング</a>に一覧があります。エージェントのセッションは、Linux では <code>ragon-admin audit egress</code>、Windows では <code>ragon audit egress</code> で追跡して、接続先を確認できます。上の一覧には、そうしたセッション以外の通信も含まれます。Mac ノードにはこの監査はありません。",
   "privacy.set_heading": "この Web サイトが設定するもの",
   "privacy.set_intro": "Web サイトはプログラムではありません。サイトのすべてのページ（トップページ、ドキュメント、ブログ）で、2 つのネットワークの広告 Cookie を設定する予定です。後で訪問者に Ragon の広告を表示できるようにするためです。オーディエンスは、広告が配信される前に収集されます。",
   "privacy.set_reddit": "Reddit の広告：Reddit の広告ピクセルによる Cookie _rdt_uuid と _rdt_cid（ネットワークの記載で約 90 日）。Reddit はページのアドレスと訪問者の識別子を受け取ります。",

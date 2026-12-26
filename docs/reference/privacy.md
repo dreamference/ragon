@@ -19,6 +19,7 @@ Ragon sends model requests to your selected node. If the node is on another comp
 |---|---|
 | Install, update or download a model | The release host or package and model registries needed for that download. |
 | Ask Ragon to search the web or find images | Your node's search service queries public search engines. Fetching a page or image contacts the site that hosts it. |
+| Let the agent run a command with air gap off, such as a package install or a `git fetch` | Whatever the command contacts. Commands in the agent's sandbox have the network unless [air gap](#air-gapped-sessions) is on. |
 | Connect Google services and ask Ragon to use them | Google receives read-only requests for the mail, files or events you asked Ragon to use. |
 | Add a plugin from an online marketplace | The marketplace or repository host. An installed plugin can also make its own requests. |
 | Use a paired messenger | The service that carries the chat. Telegram, Discord, KakaoTalk and WeChat can read your messages and Ragon's answers. Signal's Note to Self is end-to-end encrypted. See [Phone messengers](../apps/messengers/overview.md). |
