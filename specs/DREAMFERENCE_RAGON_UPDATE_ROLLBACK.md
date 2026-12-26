@@ -172,14 +172,14 @@ Some programs are started by a person and not by a service: `ragon-admin`, whose
 The same service starts containers by the launch record (§3), so that a version that comes back has its own images and arguments:
 
 - Before a version is left, every container above is written to `containers.json` in the folder of its saved copies: the ID of its image, its arguments, environment, folders and networks, whether it ran, and the models that its arguments name, each with its revision. The arguments can hold a token, so only root may read the file. The image gets the tag `ragon-kept/<container>:<generation>`, which the clean-up of unused images leaves alone. The tag goes with the generation.
-- A model is named by a snapshot folder, or by a repository name with `--revision`. Without that option the revision is the one that `refs/main` of the model cache names. A repository name stays in the arguments, because it can also be the name under which the model is served. `HF_HUB_OFFLINE=1` is set for every container that names a model.
+- A model is named by a snapshot folder, or by a repository name with `--revision`. Without that option the revision is the one that `refs/main` of the model cache names. The cache itself can be a link to another disk. Below it no link is followed, so nothing outside it is read, and no message repeats what the file says. A repository name stays in the arguments, because it can also be the name under which the model is served. `HF_HUB_OFFLINE=1` is set for every container that names a model. If a container that runs needs a model whose snapshot is in no cache here, the version is not left, and the message names both. A cache in a volume of Docker cannot be looked into; there the volume is what is checked.
 - The check of a rollback looks for these images and models, and not for those that the release names.
 - When the version is back, the service compares by container ID. A container that is still there is only started. One that was replaced is stopped, removed and made again by the ID of its image, through Docker's socket, which never pulls. The new one has the label `ragon.generation` with the version whose list asked for it. The service removes only the container whose ID the list names. Any other one under that name stays as it is, also if it was never started: the service names it and gives the entry up.
 - `containers.wanted` is the one list of what is still to be put back. Whoever reads and writes it, an update or the service, holds `containers.lock` for the whole step, and the service asks the record before each container. An entry goes when its container is in place and its start was done or is not wanted any more; the file goes with the last entry.
 - Before anything is removed, the image, the folders, the volumes and the revisions must be there. A volume without a name of its own comes back by the name that Docker gave it. What is missing is named, that container stays down, and the others start. The next start of the service tries again.
 - A container that only the other version made is not removed. It stays down as if a person had stopped it.
-- An update stops containers, which afterwards looks like the stop of a person. So what was written down when the version was left decides which ones run again, also for a new version, which has no containers of its own yet, and for a version whose rollback failed. What was decided later wins: a stop by the guard against a full memory or by a person, and a restart policy that a person took away. Between the note and the return of the version a stop by a person cannot be told from the one of the update.
-- Such a start counts for `on-failure:<number>` as any other one. A container that ran is started once more even if the number is used up, because it had not crashed.
+- An update stops containers, which afterwards looks like the stop of a person. So what was written down when the version was left decides which ones run again, also for a new version, which has no containers of its own yet, and for a version whose rollback failed. What was decided later wins: a stop by the guard against a full memory or by a person, and a restart policy that a person took away. That is looked up again right before each container is started, because the ones before it can take minutes. Between the note and the return of the version a stop by a person cannot be told from the one of the update.
+- Such a start counts for `on-failure:<number>` as any other one. It is written to `containers.tries` before Docker is asked, and settled afterwards or by the next run, so it also counts when the run is cut off in between. A container that ran is started once more even if the number is used up, because it had not crashed.
 - An undo of the set-up puts back what is still on the list before it gives the restart policies back. In its last run, in a later boot, an entry that still cannot be put back goes if the container that it would replace is there: that one stays, and the service says so. If that one is gone, or the entry's own container does not start, the entry stays, and the undo ends only when it is served. The message names the file to remove for whoever wants to do without the container.
 - Docker makes what a list says with every right. So `containers.wanted`, and the `containers.json` of a version, are read only if nobody but an administrator can write them. Otherwise the run ends with an error that names the file, and touches no container.
 - A container that was made again shows the ID of its image, and not the name, in `docker inspect`.
@@ -205,6 +205,33 @@ The states of an entry of `containers.wanted`, by what has its name when a run l
 | Anything, while another run holds the lock | waits, then refuses | stays | `an_update_waits_for_a_run_that_puts_containers_back` |
 | Anything, when the version is left again | the next list takes the entry over | moves | `a_run_between_the_two_notes_of_an_update_loses_nothing` |
 | Anything, in a list that a user could have written | refuses | stays | `a_list_of_containers_that_a_user_could_have_written_is_refused` |
+
+What is on the disk when the machine stops right after a step, and what its next start does. First the engine, in a rollback; the return after a failure takes the same steps, with the version that was left as its target:
+
+| Step | On the disk | The next start |
+|---|---|---|
+| The record says CLAIMED | both versions, nothing else changed | drops the claim |
+| The files outside the versions and the list of the containers are saved | the same, and what the version that is left needs | drops the claim |
+| The record says HELD, the services stop, the files of the target are put back | both versions with their saved files and lists | begins the rollback again, once |
+| The record says CHECKING | the same | the same |
+| `containers.wanted` is written | the list of the target; both saved lists are still there | writes it again |
+| The lines for the containers that the target does not know are written and flushed | the same, and what stays down | the same; a line that is there twice changes nothing |
+| This handing over fails | what was there before | nothing of the target was started, so the rollback does not end on it: the version that was left comes back. If that cannot be handed over either, the record stays HELD, both versions stay, and every start of the machine tries again |
+| The services start and are checked | as after CHECKING | begins again once, then returns, or stays on the target if the version that was left was broken |
+| The record says STABLE | the target is installed, its list is in `containers.wanted` | opens the services, cleans up, and the service of the containers does the rest |
+| The clean-up | the version that was left goes, with its list | goes on with it |
+
+Then the service, for each entry of `containers.wanted`:
+
+| Step | On the disk | The next run |
+|---|---|---|
+| The replacement is stopped | the entry, with the ID of the replacement | removes it and goes on |
+| The replacement is removed | the entry | makes the container |
+| The container is made | the entry; the container has the label of the version | knows it by the label and starts it |
+| The start is noted in `containers.tries` | the entry, and a start that was only begun | Docker shows no new start, so it counts for nothing, and the container is started |
+| Docker has started it | the entry, and the note | Docker shows another start, so it counts; the container is not started again |
+| The start is settled | the entry, and the count | does not start it again |
+| The entry goes, and the file with the last one | nothing is left to do | starts it only by its policy |
 
 **Open:** a node that gets Docker only after the set-up, whose next update refuses and names the missing service.
 
