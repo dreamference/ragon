@@ -126,7 +126,8 @@ function resolveFile(root: string, cwd: string, raw: string): string | null {
   // Reject traversal and editor/Windows aliases before path.resolve can erase them.
   const parts = raw.split(/[\\/]/);
   if (parts.some((part) => part === ".." || /^\.git[. ]*$/i.test(part))) return null;
-  if (WINDOWS && raw.startsWith("\\\\")) return null;
+  // Its diffs take neither a share nor a step in place, which an approval may.
+  if (WINDOWS && (raw.startsWith("\\\\") || parts.includes("."))) return null;
   const named = fileNamed(raw, cwd, WINDOWS);
   if (named === null) return null;
   const file = diffPathKey(named);

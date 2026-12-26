@@ -48,7 +48,7 @@ export type Refused = "approvalReplaced" | "approvalUnshown" | "approvalNotOffer
 
 // A path of a Windows request, whole. What does not match names no file that is known, whatever is wrong with it:
 //
-//   path    = start [parts]               one that says itself where it starts
+//   path    = start {sep} [parts]         one that says itself where it starts
 //           | parts | sep [parts]         from the folder of the thread, or the root that folder is under
 //           | drive ":" parts             the same, only when that folder is on the same drive
 //   start   = drive ":" sep | sep sep server sep share (sep | end)
