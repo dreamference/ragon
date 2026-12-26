@@ -600,3 +600,31 @@ def test_a_client_beside_another_packages_record_can_be_uninstalled(home, releas
     assert done.returncode == 0, done.stdout + done.stderr
     assert files_left(shared) == {shared / "install-record"}
     assert (shared / "install-record").read_text(encoding="utf-8") == "another package's\n"
+
+
+def _run_put(record, text):
+    import subprocess
+
+    rust = (ROOT / "ragon-rs/src/install_record.rs").read_text(encoding="utf-8")
+    put = re.search(r'^pub const PUT: &str = r#"(.*)"#;$', rust, re.M).group(1)
+    subprocess.run(["sh", "-c", put, "sh", str(record)], input=text.encode(), check=True)
+
+
+def test_putting_a_record_in_place_keeps_the_mode_of_the_record_it_replaces(tmp_path):
+    """Tracker #4327: a private record stayed 0600; a new one is 0644."""
+    import os
+
+    old = tmp_path / "install-record"
+    old.write_text("old\n", encoding="utf-8")
+    old.chmod(0o600)
+    _run_put(old, "new\n")
+    assert old.read_text(encoding="utf-8") == "new\n"
+    assert (old.stat().st_mode & 0o7777) == 0o600
+    fresh = tmp_path / "fresh-record"
+    previous = os.umask(0o077)
+    try:
+        _run_put(fresh, "x\n")
+    finally:
+        os.umask(previous)
+    assert (fresh.stat().st_mode & 0o7777) == 0o644
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["fresh-record", "install-record"]
