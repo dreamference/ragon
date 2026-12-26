@@ -321,11 +321,10 @@ fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: 
     // tree that is removed afterwards.
     #[cfg(windows)]
     let step_job = match crate::windows_job::Job::new().and_then(|job| job.adopt_suspended(&child).map(|()| job)) {
-        Ok(job) => Some(job),
+        Ok(job) => job,
         Err(e) => {
-            let _ = writeln!(&*log, "--- note: the step has no Job Object of its own ({e}); a stop ends only its first process");
-            let _ = crate::windows_job::resume_threads(child.id());
-            None
+            end(&mut child);
+            return Ended::Stopped(format!("cannot contain the command: {e}"));
         }
     };
     // At once, before it is looked whether the command ended: the level may have changed while it was
@@ -355,9 +354,7 @@ fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: 
         }
         if let Some(note) = lost.or_else(|| stop_requested(stop_file)) {
             #[cfg(windows)]
-            if let Some(job) = &step_job {
-                let _ = job.terminate(1);
-            }
+            let _ = step_job.terminate(1);
             end(&mut child);
             return Ended::Stopped(note);
         }
