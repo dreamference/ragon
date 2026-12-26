@@ -20,6 +20,7 @@ from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link_binding import KEY_NAME, NEXT_NAME, PEERS_NAME
 from dreamference.advisor.mac_processes import MACOS, MacProcesses
 from dreamference.advisor.stage_hello import StageHello
+from dreamference.advisor.stage_log import IN_LOG, StageLog
 from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.start_memory import StartMemory
 from dreamference.advisor.state import AdvisorState
@@ -34,9 +35,8 @@ GIVE_UP_S: Final[float] = 60.0
 # The line with which a stage says that its load is over; its wait for the next one starts there.
 LOADED: Final[re.Pattern[bytes]] = re.compile(rb"^stage \d+: .* loaded in ", re.MULTILINE)
 POLL_S: Final[float] = 0.1
-LOG_LINE_CHARS: Final[int] = 200
-LOG_TAIL_BYTES: Final[int] = 64 * 1024  # the last message is in there; the log only ever grows
 ZOMBIE: Final[str] = "Z"
+PEER: Final[str] = "--peer"  # the option with the next stage's address
 PID_NAME: Final[str] = "engine.pid"
 LOG_NAME: Final[str] = "engine.log"
 IDENTITY_FIELD: Final[int] = 19  # starttime, counted from the field after the command name
@@ -218,7 +218,7 @@ class ProcessAdvisorEngine:
             address = self.peer_address()
             if not address:
                 raise RuntimeError("the peer is not on the network")
-            argv += ["--peer", f"{address}:{self.link_port}"]
+            argv += [PEER, f"{address}:{self.link_port}"]
             argv += ["--up-wait", str(NEXT_WAIT_S)] if last > 1 else []
         argv += ["--link-key", str(key), "--link-peers", str(peers)]
         return [*argv, "--next-link-peers", str(behind)] if 0 < half < last else argv
@@ -296,19 +296,21 @@ class ProcessAdvisorEngine:
         log = self.root / LOG_NAME
         # Half 0 starts its stage for each question; its front does the same step there.
         held_back = self.memory.give_back(partial(self._note, log)) if half != 0 else ""
-        logged = log.stat().st_size if log.exists() else 0
+        peer = argv[argv.index(PEER) + 1].rpartition(":")[0] if PEER in argv else ""
+        logged = StageLog(log, peer)
         pid, late = self._spawn(self.command(argv, model_dir, half), log), ""
         try:
             self._register(pid)
             self._release()
-            late = self._wait_listening(pid, argv, half, log, logged)
+            late = self._wait_listening(pid, argv, half, logged)
             if late:
                 raise RuntimeError(late)
         except BaseException as error:
             self._abandon(pid)
             # Read after the stop: a late process may give its reason up to its end.
-            said = self._said(log, logged) if late else ""
-            more = [f"Its last message: {said}"] if said else []
+            said = logged.said() if late else ""
+            shown = "The reason is in the log" if said == IN_LOG else f"Its last message: {said}"
+            more = [shown] if said else []
             more += [held_back] if held_back else []
             if more and isinstance(error, RuntimeError):
                 raise RuntimeError(". ".join([str(error), *more])) from error
@@ -322,7 +324,7 @@ class ProcessAdvisorEngine:
     def _port(self, half: int) -> int:
         return self.port if half == 0 else self.link_port
 
-    def _wait_listening(self, pid: int, argv: list[str], half: int, log: Path, logged: int) -> str:
+    def _wait_listening(self, pid: int, argv: list[str], half: int, log: StageLog) -> str:
         """Waits for the process's own socket on its port; another process there does not count.
 
         A stage between two others listens only once the next one is there, and waits for it after its
@@ -343,44 +345,25 @@ class ProcessAdvisorEngine:
             with suppress(OSError):
                 if self._serves(pid, port):
                     return ""
-            if loading and LOADED.search(self._tail(log, logged)):
+            if loading and LOADED.search(log.tail()):
                 loading, limit, began = False, NEXT_WAIT_S + GIVE_UP_S, time.monotonic()
                 doing = f" after its load: it listens only once stage {half + 1} is there"
             if time.monotonic() - began > limit:
-                missing = self._missing(argv, half) if between else ""
+                behind = self._behind(argv, half) if between else ""
                 return (
                     f"the engine did not listen on port {port} within {limit:.0f} s"
-                    f"{doing}{missing}; see {log}"
+                    f"{doing}{behind}; see {log.name}"
                 )
             time.sleep(POLL_S)
-        said = self._said(log, logged) or "no message"
-        raise RuntimeError(f"the engine stopped at start: {said}; see {log}")
+        said = log.said() or "no message"
+        raise RuntimeError(f"the engine stopped at start: {said}; see {log.name}")
 
-    def _missing(self, argv: list[str], half: int) -> str:
-        """Says that the stage behind `half` does not answer, or "" when it does."""
-        address = argv[argv.index("--peer") + 1]
-        host, _, port = address.rpartition(":")
+    def _behind(self, argv: list[str], half: int) -> str:
+        """Says whether the stage behind `half` answers; by its number, as its address is private."""
+        host, _, port = argv[argv.index(PEER) + 1].rpartition(":")
         hello = StageHello((host, int(port)), self.root / KEY_NAME, self.root / NEXT_NAME)
-        if hello.answered(PROBE_TIMEOUT_S):
-            return ""
-        return f", and stage {half + 1} ({address}) does not answer"
-
-    @classmethod
-    def _said(cls, log: Path, start: int) -> str:
-        """The last line that was logged after byte `start`, or ""."""
-        lines = cls._tail(log, start).decode("utf-8", "replace").split("\n")
-        said = next((line.strip() for line in reversed(lines) if line.strip()), "")
-        return said[:LOG_LINE_CHARS]
-
-    @staticmethod
-    def _tail(log: Path, start: int) -> bytes:
-        """The end of what was logged after byte `start`, at most `LOG_TAIL_BYTES`."""
-        try:
-            with log.open("rb") as handle:
-                handle.seek(max(start, handle.seek(0, os.SEEK_END) - LOG_TAIL_BYTES))
-                return handle.read(LOG_TAIL_BYTES)
-        except FileNotFoundError:
-            return b""
+        answered = hello.answered(PROBE_TIMEOUT_S)
+        return f", and stage {half + 1} {'answered' if answered else 'does not answer'}"
 
     def running(self) -> int | None:
         """The process group of a stage that setup started here and that still runs, or None."""
