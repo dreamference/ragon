@@ -19,5 +19,21 @@
     "most dedicated GPU memory, bytes",
     "most committed memory, bytes",
     "least available memory, MiB"
-  ]
+  ],
+  "spark": {
+    "hold_s": 3480,
+    "restore_s": 900,
+    "pause_s": 150,
+    "lock_s": [
+      600,
+      1800
+    ],
+    "listen_s": 600,
+    "load_s": 90,
+    "last_question_s": 60,
+    "silent_s": 90,
+    "available_mb": 102400,
+    "disk_mb": 1024,
+    "idle_s": 240
+  }
 }
