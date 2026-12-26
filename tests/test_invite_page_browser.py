@@ -12,7 +12,6 @@ import os
 import socket
 import ssl
 import subprocess
-import sys
 import time
 import urllib.error
 import urllib.request
@@ -225,11 +224,8 @@ def test_another_machine_sets_a_password_over_https_only(lan_web):
     # The address that Admin gives out, checked against the node's own authority.
     headers = lan_web.answer(f"{lan_web.base}/ragon/v1/ca.pem")[1]
     secure = headers["x-ragon-lan-web"]
-    if sys.platform != "win32" and not Path("/etc/hostname").is_file():
-        # The web server reads the machine's name only from that file (on Windows, from the system).
-        # Without it there is no such address, and Admin makes no link (tracker #4025).
-        assert secure is None
-        return
+    # Its name is the certificate's, with or without a file that holds the machine's name (#4025).
+    assert secure, "the node gives no address for the network"
     host = secure.removeprefix("https://").rsplit(":", 1)[0]
     context = ssl.create_default_context(cafile=lan_web.home / TLS_DIR / "ca.pem")
     with (
