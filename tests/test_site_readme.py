@@ -658,3 +658,24 @@ def test_the_site_builders_docs_require_changing_the_readme_in_the_same_landing(
     site_quality_doc = (ROOT / "docs" / "dev" / "site-quality.md").read_text(encoding="utf-8")
     assert "README.md" in builder_doc and "same landing" in builder_doc
     assert "site_readme_check.py" in site_quality_doc and "same landing" in site_quality_doc
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("ragon-admin night pause\n", "ragon-admin night stop\n"),
+        ("\nragon-admin init\n", "\n"),
+        ("\nragon-admin init\n", "\nragon-admin init --yes\n"),
+    ],
+)
+def test_a_changed_terminal_agent_command_fails(before: str, after: str) -> None:
+    """The front page's terminal panels hold its commands in ``<code>``, not ``<pre>`` (#3013)."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert readme.count(before) == 1
+    front_html, site_url = CHECK.render_english_front_page(ROOT)
+
+    problems = CHECK.check(
+        readme.replace(before, after), front_html, repo_root=ROOT, site_url=site_url
+    )
+
+    assert [item for item in problems if item.startswith("surfaces: commands differ")], problems
