@@ -7,6 +7,7 @@ out. A new switch belongs in the list, or below when it is read only from the ot
 import os
 import re
 import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -66,17 +67,50 @@ def _listed() -> list[str]:
     )
 
 
+def _files_under_sources() -> list[str]:
+    """Every file under SOURCES, for a tree without `.git` (tracker #3735).
+
+    Installed and built folders are left out, as git would not list them.
+    """
+
+    def refuse(error: OSError) -> None:
+        raise error
+
+    found = [name for name in SOURCES if (ROOT / name).is_file()]
+    for source in SOURCES:
+        if not (ROOT / source).is_dir():
+            continue
+        for folder, names, files in os.walk(ROOT / source, onerror=refuse):
+            names[:] = sorted(set(names) - {".venv", "node_modules", "target", "__pycache__"})
+            paths = (Path(folder) / name for name in sorted(files))
+            found += [p.relative_to(ROOT).as_posix() for p in paths if p.is_file()]
+    return found
+
+
 def _switches() -> dict[str, str]:
     """Each switch the tree names, with a file that names it."""
-    command = ["git", "grep", "-lE", r'\[features\]|"features"', "--", *SOURCES]
-    names = subprocess.run(
-        command, cwd=ROOT, check=True, capture_output=True, text=True
-    ).stdout.split("\n")
+    if (ROOT / ".git").exists():
+        command = ["git", "grep", "-lE", r'\[features\]|"features"', "--", *SOURCES]
+        names = subprocess.run(
+            command, cwd=ROOT, check=True, capture_output=True, text=True
+        ).stdout.split("\n")
+    else:
+        names = _files_under_sources()
     found = {}
     for name in filter(None, names):
         text = (ROOT / name).read_text(encoding="utf-8", errors="replace")
         found |= {match[1] or match[2]: name for match in SWITCH.finditer(text)}
     return found
+
+
+def test_the_switches_are_found_in_a_tree_without_git(tmp_path, monkeypatch):
+    (tmp_path / "docs" / "node_modules").mkdir(parents=True)
+    (tmp_path / "docs" / "a.md").write_text("[features]\nfound_switch = true\n")
+    (tmp_path / "docs" / "node_modules" / "b.md").write_text("[features]\nvendored = true\n")
+    (tmp_path / "install.sh").write_text("[features]\nfrom_a_file = true\n")
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+
+    assert _switches() == {"found_switch": "docs/a.md", "from_a_file": "install.sh"}
 
 
 def test_every_switch_is_sorted_into_the_file_it_is_read_from():
