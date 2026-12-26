@@ -328,6 +328,7 @@ def test_a_release_wheel_carries_the_pins_and_code_setup_reads_them_from_it(tmp_
     names = zipfile.ZipFile(wheel).namelist()
     for name in PIN_FILES:
         assert f"dreamference/cli/code_index_pins/{name}" in names
+    assert "dreamference/advisor/data/windows_pair_manifest.json" in names
     installed = tmp_path / "site-packages"
     zipfile.ZipFile(wheel).extractall(installed)
     probe = (
