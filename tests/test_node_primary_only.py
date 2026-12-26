@@ -6,6 +6,7 @@ machines: the gate reads the client's address there as from its own port.
 
 import asyncio
 import base64
+import contextlib
 import io
 import json
 import os
@@ -529,7 +530,7 @@ def added(machine, monkeypatch, capsys):
     The steps are the primary's own, in its order: the key with its pin, the first request over that
     key, and the certificate, whose content other tests check.
     """
-    monkeypatch.setattr(AccountsService, "follow_role", classmethod(lambda cls: False))
+    monkeypatch.setattr(AccountsService, "systemctl", lambda *_: 0)
     NodeSettings._write({"advertise": True})
     own = NodeIdentity.ensure()
     key = member_key("AAAA", PRIMARY, own)
@@ -981,7 +982,7 @@ def test_unsuccessful_or_repeated_primary_change_keeps_the_pairing(
             AccountsMigrate.pin(entry, lambda *_: b"bad certificate")
     else:
 
-        def fail(*args):
+        def fail(*args, **kwargs):
             raise OSError("could not save the role")
 
         monkeypatch.setattr(NodeSettings, "set_pinned_primary", fail)
@@ -1015,11 +1016,63 @@ def test_primary_change_registers_even_when_the_old_certificate_was_withdrawn(
     assert not (ClusterTls.directory() / TRUST_FILE).exists()
 
 
+@contextlib.contextmanager
+def full_disk_after(monkeypatch, cut):
+    """Refuse each new data write after the cutoff, including writes during recovery."""
+    import builtins
+    import errno
+
+    real_open, real_os_open, real_replace = io.open, os.open, os.replace
+    attempts = 0
+
+    def write():
+        nonlocal attempts
+        attempts += 1
+        if attempts > cut:
+            raise OSError(errno.ENOSPC, "disk full")
+
+    def open_file(path, mode="r", *args, **kwargs):
+        if "w" in mode or "x" in mode:
+            write()
+        return real_open(path, mode, *args, **kwargs)
+
+    def open_fd(path, flags, *args, **kwargs):
+        if flags & (os.O_WRONLY | os.O_RDWR) and not flags & os.O_APPEND:
+            write()
+        return real_os_open(path, flags, *args, **kwargs)
+
+    def replace(src, dst, *args, **kwargs):
+        write()
+        return real_replace(src, dst, *args, **kwargs)
+
+    with monkeypatch.context() as disk:
+        disk.setattr(os, "replace", replace)
+        disk.setattr(io, "open", open_file)
+        disk.setattr(builtins, "open", open_file)
+        disk.setattr(os, "open", open_fd)
+        yield lambda: attempts > cut
+
+
+def old_role_files(added, monkeypatch):
+    from pathlib import Path
+
+    from dreamference.accounts.accounts_service import UNIT
+
+    unit = AccountsService.unit_dir() / UNIT
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text("previous unit")
+    advert = Path.home() / "node.service"
+    monkeypatch.setattr(NodeServiceFile, "service_path", advert)
+    advert.write_text(
+        NodeServiceFile.render(8000, added.own, "1", state="ready", role="node", primary=PRIMARY)
+    )
+    return unit, advert
+
+
 def test_primary_change_with_a_persistently_full_disk(
     machine, added, monkeypatch, primary_ca, tmp_path, capsys
 ):
     """Start with the same pairing at every cut in the sequence of disk writes."""
-    import errno
     import shutil
     from pathlib import Path
 
@@ -1035,6 +1088,7 @@ def test_primary_change_with_a_persistently_full_disk(
     old_ca.parent.mkdir(parents=True, exist_ok=True)
     old_ca.write_bytes(primary_ca)
     paths = [
+        *old_role_files(added, monkeypatch),
         *NodeLeave.files(PRIMARY),
         NodeAdminHop.primary_key_path(),
         NodeServe.authorized_keys(),
@@ -1044,6 +1098,7 @@ def test_primary_change_with_a_persistently_full_disk(
     ]
     before = {p: p.read_bytes() for p in paths if p.is_file()}
     home = Path.home()
+    assert home.parent == tmp_path.parent and home.name.startswith("home")
     shutil.copytree(home, tmp_path / "saved")
     monkeypatch.setattr(AccountsSecondary, "ask", lambda *_: (200, {"key": "sk-ragon-new"}))
     calls = []
@@ -1060,7 +1115,6 @@ def test_primary_change_with_a_persistently_full_disk(
 
         monkeypatch.setattr(owner, name, staticmethod(observed))
 
-    real_open, real_os_open = io.open, os.open
     cut = 0
     while True:
         shutil.rmtree(home)
@@ -1068,33 +1122,15 @@ def test_primary_change_with_a_persistently_full_disk(
         (machine.state / "node.json").write_bytes(before[machine.state / "node.json"])
         machine.published = LOOPBACK
         calls.clear()
-        attempts = 0
-
-        def write():
-            nonlocal attempts
-            attempts += 1
-            if attempts > cut:
-                raise OSError(errno.ENOSPC, "disk full")
-
-        def open_file(path, mode="r", *args, **kwargs):
-            if "w" in mode or "x" in mode:
-                write()
-            return real_open(path, mode, *args, **kwargs)
-
-        def open_fd(path, flags, *args, **kwargs):
-            if flags & (os.O_WRONLY | os.O_RDWR) and not flags & os.O_APPEND:
-                write()
-            return real_os_open(path, flags, *args, **kwargs)
-
-        with monkeypatch.context() as disk:
-            disk.setattr(io, "open", open_file)
-            disk.setattr(os, "open", open_fd)
+        with full_disk_after(monkeypatch, cut) as failed:
             result = AccountsMigrate.pin_named(
                 new, added.own, lambda: [entry], lambda *_: primary_ca
             )
         out = capsys.readouterr().out
-        if attempts <= cut:
+        if not failed():
             assert result == 0 and ServiceKey.read() == "sk-ragon-new"
+            assert (NodeServiceFile.read() or {}).get("primary") == new
+            assert json.loads((machine.state / "node.json").read_text())["follows"] == new
             break
         if NodeSettings.pinned_primary() == PRIMARY:
             assert result == 1 and "old pairing" in out.lower()
@@ -1102,6 +1138,7 @@ def test_primary_change_with_a_persistently_full_disk(
         else:
             assert NodeSettings.pinned_primary() == new
             assert ServiceKey.read() != "sk-ragon-old"
+            assert not ServiceKey.path().with_suffix(".tmp").exists()
             assert not (ClusterTls.directory() / TRUST_FILE).exists()
             assert {"advertise", "follow_role", "write_node_info"} <= set(calls)
             assert result == 1 and "ragon-admin" in out

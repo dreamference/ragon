@@ -21,7 +21,7 @@ from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.config.file_lock import FileLock
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NODE_ID, PAIRING_NOTE_PREFIX, PAIRING_PREFIX, NodePairing
-from dreamference.node.node_settings import NodeSettings
+from dreamference.node.node_settings import NODE_ID_PATTERN, NodeSettings
 
 # An OpenSSH public-key comment. Older receivers ignore it and still pair normally.
 PIN_COMMENT: Final[str] = "ragon-admin-primary-v1"
@@ -125,9 +125,19 @@ class NodeAdminRuntime:
                 same = True
             cleared = not same or bool(primary and bound and bound != primary)
         certified = NodePrimaryOnly.on() or NodeSettings.read_value(CLOSED) is True
-        previous = cleared or follows or certified or NodeSettings.auth_primary()
+        waiting = NodeSettings.unpaired()
+        remembered = NodeSettings.read_value("former_primary") if waiting else None
+        former = (
+            remembered
+            if isinstance(remembered, str) and NODE_ID_PATTERN.fullmatch(remembered)
+            else ""
+        )
+        # Older settings did not record the issuer when an expired request cleared the pin.
+        orphaned = waiting and (former or any(file.is_file() for file in NodeLeave.files("")))
+        previous = cleared or follows or certified or NodeSettings.auth_primary() or orphaned
         if primary and previous and (cleared or not same):
-            former = bound or follows or (cls._primary_from_pairing_keys() if certified else "")
+            former = bound or follows or former
+            former = former or (cls._primary_from_pairing_keys() if certified else "")
             if former != primary:
                 NodeLeave.change_primary(path, former, primary, certified=certified)
                 return True
@@ -219,7 +229,7 @@ class NodeAdminRuntime:
             NodeCertificateReceiver.remove()  # its port closes with the trust, as in choose_primary
             NodeSettings.set_pairing("")
             if follows:
-                NodeSettings.clear_pinned_primary()
+                NodeSettings.clear_pinned_primary(former=primary)
                 AccountsMigrate.follow_role()
             path.unlink(missing_ok=True)
             return True

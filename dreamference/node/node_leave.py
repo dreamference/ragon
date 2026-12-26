@@ -89,31 +89,34 @@ class NodeLeave:
 
     @classmethod
     def change_primary(cls, pin: Path, former: str, primary: str, *, certified: bool) -> None:
-        """Ends the previous membership under the pin lock, restoring it if the change fails."""
-        from dreamference.node.move_primary import MovePrimary
+        """Commits the new choice before retiring any credentials of the previous membership."""
         from dreamference.node.node_serve import NodeServe
-        from dreamference.node.service_key import is_private_path
 
-        paths = [*cls.files(former), pin, NodeSettings.path()]
+        waited = NodeSettings.unpaired()
+        NodeSettings.set_pinned_primary(primary, replacing=True)
+        pending: list[str] = []
+        for path in (*cls.files(former), pin):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as error:
+                pending.append(f"remove {path} ({error})")
         if certified:
-            paths.extend((NodeServe.authorized_keys(), NodeServe.wipe_tokens()))
-        before = {
-            path: (path.read_bytes(), path.stat().st_mode & 0o777, is_private_path(path))
-            for path in paths
-            if path.is_file()
-        }
-        try:
-            # An SSH setup that never certified (or whose certificate was withdrawn)
-            # hands over its SSH keys only when the replacement pairing confirms.
-            cls.end_for_primary(pin, former, revoke_keys=certified)
-            NodeSettings.set_pairing("")
-            NodeSettings.set_pinned_primary(primary)
-        except BaseException:
-            for path, (data, mode, private) in before.items():
-                if not path.is_file() or path.read_bytes() != data:
-                    MovePrimary.write(path, data, mode, private=private)
-            NodeSettings.put_back()
-            raise
+            # Provisional SSH keys hand over only when the replacement pairing confirms.
+            try:
+                NodeServe.revoke_all()
+            except OSError as error:
+                tags = ", ".join(NodeServe.paired_keys())
+                pending.append(
+                    f"old SSH pairing cleanup ({error}); run `ragon-admin node authorize"
+                    f" --revoke-push TAG` for each remaining tag ({tags})"
+                )
+        if waited:
+            try:
+                NodeSettings.waiting_changed()
+            except OSError as error:
+                pending.append(f"restart this node's web service ({error})")
+        if pending:
+            raise OSError(", ".join(pending))
 
     @classmethod
     def leave(cls, pin: Path, key_tag: str) -> None:

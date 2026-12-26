@@ -119,17 +119,7 @@ class NodeSettings:
     def _write(cls, changes: dict[str, Any]) -> None:
         """Merges `changes` into the file (a None value drops the key) and replaces it atomically."""
         waited, followed = cls.unpaired(), cls.pinned_primary()
-        data = cls._raw()
-        for key, value in changes.items():
-            if value is None:
-                data.pop(key, None)
-            else:
-                data[key] = value
-        path = cls.path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text(json.dumps(data, indent=2) + "\n")
-        Path(staging).replace(path)
+        data = cls._replace(changes)
         if (ADVERTISED_SETTINGS | {UNPAIRED}) & changes.keys():
             cls.advertise()
             if data.get(UNPAIRED) is True:
@@ -141,6 +131,22 @@ class NodeSettings:
             from dreamference.node.node_advertiser import NodeAdvertiser
 
             NodeAdvertiser.restart_running_web()
+
+    @classmethod
+    def _replace(cls, changes: dict[str, Any]) -> dict[str, Any]:
+        """Commits the settings before callers reconcile the running services."""
+        data = cls._raw()
+        for key, value in changes.items():
+            if value is None:
+                data.pop(key, None)
+            else:
+                data[key] = value
+        path = cls.path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        staging.write_text(json.dumps(data, indent=2) + "\n")
+        Path(staging).replace(path)
+        return data
 
     @classmethod
     def put_back(cls) -> None:
@@ -342,9 +348,14 @@ class NodeSettings:
         cls._write({"auth": AUTH_PRIMARY, "primary": None, PAIRING_ID: None, UNPAIRED: None})
 
     @classmethod
-    def set_pinned_primary(cls, node_id: str) -> None:
+    def set_pinned_primary(cls, node_id: str, replacing: bool = False) -> None:
         """Makes this node a secondary of the primary with `node_id`."""
-        cls._write({"auth": None, "primary": node_id})
+        changes: dict[str, Any] = {"auth": None, "primary": node_id, "former_primary": None}
+        if replacing:
+            # One rename commits the choice and ends the old pairing. Advertise after cleanup.
+            cls._replace({**changes, PAIRING_ID: None})
+        else:
+            cls._write(changes)
 
     @classmethod
     def pairing(cls) -> str:
@@ -358,9 +369,9 @@ class NodeSettings:
         cls.write_value(PAIRING_ID, pairing or None)
 
     @classmethod
-    def clear_pinned_primary(cls) -> None:
+    def clear_pinned_primary(cls, *, former: str | None = None) -> None:
         """Ends following a primary, without making this machine one: it is a node that is not paired."""
-        cls._write({"primary": None, UNPAIRED: True})
+        cls._write({"primary": None, UNPAIRED: True, "former_primary": former})
 
     @classmethod
     def features(cls) -> dict[str, bool]:
