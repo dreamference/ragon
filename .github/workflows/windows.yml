@@ -1389,7 +1389,7 @@ jobs:
           # The examples are the programs that the tests start.
           cargo build --examples
           cargo test --test services -- --include-ignored --nocapture | tee services.log
-          grep -q "^test result: ok. 9 passed" services.log
+          grep -q "^test result: ok. 11 passed" services.log
           cargo test --test windows_rollback -- --include-ignored --nocapture | tee rollback.log
           grep -q "^test result: ok. 8 passed" rollback.log
           cargo test --test typed | tee typed.log
