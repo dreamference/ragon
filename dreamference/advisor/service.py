@@ -71,7 +71,8 @@ WAITING: Final = (
 )
 LOST: Final = (
     "The record of the earlier setup cannot be read, so what it stopped is not known. Once this machine "
-    "has no half of the advisor model, `ragon-admin server start` starts the model server."
+    "has no half of the advisor model, `ragon-admin server start` starts the model server and "
+    "`ragon-admin forge on` the code forge, if it had one."
 )
 LOST_DESKTOP: Final = (
     "A desktop that it turned off comes back with `sudo systemctl set-default graphical.target`."

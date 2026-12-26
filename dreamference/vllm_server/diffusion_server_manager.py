@@ -360,11 +360,14 @@ class DiffusionServerManager:
                 self.remove_leftover(port)
             raise
         container_name = f"dreamference-diffusion-{port}"
-        subprocess.run(
-            ["docker", "rm", "-f", container_name],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        from dreamference.advisor.serve_only import AdvisorServeOnly
+
+        with AdvisorServeOnly.admission():  # a setup may have stopped it, to start it again later
+            subprocess.run(
+                ["docker", "rm", "-f", container_name],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
         if not self.image_is_here(image) and not (
             image == main_image and VLLMServerManager().ensure_docker_image(image)
         ):
@@ -377,8 +380,6 @@ class DiffusionServerManager:
             return False
         cmd = self.build_launch_command(model, main_model, port=port, hf_token=hf_token)
         env = {**os.environ, "HF_TOKEN": hf_token} if hf_token else None
-        from dreamference.advisor.serve_only import AdvisorServeOnly
-
         with AdvisorServeOnly.admission():  # never beside a half of the advisor model
             result = subprocess.run(cmd, capture_output=True, text=True, env=env)
         if result.returncode != 0:
