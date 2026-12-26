@@ -3,7 +3,7 @@
 //! touches a lock file; the values are a few dozen keys, so speed does not matter.
 //!
 //! Objects keep their key order (a `Vec` of pairs), numbers are `f64` (job sizes stay far below
-//! 2^53), and the writer escapes control characters and leaves other characters as they are.
+//! 2^53; one an `f64` cannot hold keeps its text, so a rewrite never changes it), and the writer escapes control characters and leaves other characters as they are.
 
 use std::fmt::Write as _;
 
@@ -12,6 +12,9 @@ pub enum Value {
     Null,
     Bool(bool),
     Number(f64),
+    /// A number whose value an `f64` changes (2^53 + 1, 1e400), as it was written. Only [`parse`]
+    /// makes it.
+    Precise(String),
     String(String),
     Array(Vec<Value>),
     Object(Vec<(String, Value)>),
@@ -45,6 +48,7 @@ impl Value {
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             Value::Number(n) => Some(*n),
+            Value::Precise(text) => text.parse().ok(),
             _ => None,
         }
     }
@@ -70,6 +74,7 @@ impl Value {
             Value::Null => false,
             Value::Bool(b) => *b,
             Value::Number(n) => *n != 0.0,
+            Value::Precise(_) => true, // zero is a plain number
             Value::String(s) => !s.is_empty(),
             Value::Array(items) => !items.is_empty(),
             Value::Object(pairs) => !pairs.is_empty(),
@@ -123,6 +128,7 @@ fn write_value(value: &Value, out: &mut String, indent: Option<usize>, depth: us
                 out.push_str("null");
             }
         }
+        Value::Precise(text) => out.push_str(text),
         Value::String(s) => write_string(s, out),
         Value::Array(items) => {
             if items.is_empty() {
@@ -183,6 +189,37 @@ fn write_string(s: &str, out: &mut String) {
         }
     }
     out.push('"');
+}
+
+/// A number's exact value: its sign, its digits without zeros at either end, and the power of ten
+/// they stand at. None for text that is no number (`null`) or an exponent past an `i64`.
+fn decimal(text: &str) -> Option<(bool, String, i64)> {
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
+        None => (text, 0),
+    };
+    let (negative, mantissa) = mantissa.strip_prefix('-').map_or((false, mantissa), |rest| (true, rest));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits = format!("{whole}{fraction}");
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let digits = digits.trim_start_matches('0');
+    let kept = digits.trim_end_matches('0');
+    if kept.is_empty() {
+        return Some((false, String::new(), 0));
+    }
+    let power = exponent.checked_sub(fraction.len() as i64)?.checked_add((digits.len() - kept.len()) as i64)?;
+    Some((negative, kept.to_string(), power))
+}
+
+/// Whether text that parsed as an `f64` is also a JSON number: no zero before the whole part, and
+/// digits on both sides of a point.
+fn is_json_number(text: &str) -> bool {
+    let mantissa = text.split(['e', 'E']).next().unwrap_or_default();
+    let mantissa = mantissa.strip_prefix('-').unwrap_or(mantissa);
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, "0"));
+    !whole.is_empty() && !fraction.is_empty() && (whole == "0" || !whole.starts_with('0'))
 }
 
 /// Parses one JSON value (surrounding whitespace allowed, nothing else after it).
@@ -381,7 +418,16 @@ impl Parser<'_> {
             self.pos += 1;
         }
         let text = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|e| e.to_string())?;
-        text.parse::<f64>().map(Value::Number).map_err(|_| format!("bad number {text:?} at byte {start}"))
+        let bad = || format!("bad number {text:?} at byte {start}");
+        let number = Value::Number(text.parse::<f64>().map_err(|_| bad())?);
+        let exact = decimal(text);
+        if exact.is_some() && exact == decimal(&number.to_json()) {
+            Ok(number)
+        } else if is_json_number(text) {
+            Ok(Value::Precise(text.to_string()))
+        } else {
+            Err(bad())
+        }
     }
 }
 
@@ -475,6 +521,36 @@ mod tests {
         assert_eq!(Value::num(-0.0).to_json(), "0");
         assert_eq!(Value::num(1.5).to_json(), "1.5");
         assert_eq!(Value::num(1e16).to_json(), "10000000000000000");
+    }
+
+    #[test]
+    fn a_number_an_f64_cannot_hold_is_written_back_as_it_was_read() {
+        for text in [
+            "9007199254740993", "-9007199254740993", "18446744073709551616", "123456789012345678901234567890",
+            "0.1234567890123456789", "3.00000000000000000001", "1e400", "-1E+400", "1e-400", "1.23456789e-320", "1e99999999999999999999",
+        ] {
+            let value = parse(text).unwrap();
+            assert_eq!(value.to_json(), text);
+            assert_eq!(parse(&format!("{{\"a\": [{text}]}}")).unwrap().to_json(), format!("{{\"a\": [{text}]}}"));
+            assert_eq!(value.as_f64(), text.parse().ok(), "still read as the nearest f64");
+            assert!(value.truthy(), "{text}");
+        }
+        assert_ne!(parse("9007199254740993").unwrap(), parse("9007199254740992").unwrap());
+        // Text that is no JSON number cannot be copied, and is refused rather than changed.
+        for bad in ["09007199254740993", "9007199254740993.", "-.12345678901234567890"] {
+            assert!(parse(bad).is_err(), "{bad} parsed");
+        }
+    }
+
+    #[test]
+    fn a_number_an_f64_holds_stays_a_plain_number() {
+        for (text, number, written) in [
+            ("1e3", 1000.0, "1000"), ("1.0", 1.0, "1"), ("0.1", 0.1, "0.1"), ("-0", 0.0, "0"), ("0.000", 0.0, "0"), ("2.50E-1", 0.25, "0.25"),
+            ("9007199254740992", 9007199254740992.0, "9007199254740992"), ("1700000000.123456", 1700000000.123456, "1700000000.123456"),
+        ] {
+            assert_eq!(parse(text).unwrap(), Value::num(number), "{text}");
+            assert_eq!(parse(text).unwrap().to_json(), written);
+        }
     }
 
     #[test]

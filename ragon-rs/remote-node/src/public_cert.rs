@@ -527,6 +527,7 @@ pub fn zone_id(dns_name: &str, cloudflare: &mut dyn Cloudflare) -> Option<String
             return match first.get("id") {
                 Some(Value::String(id)) => Some(id.clone()),
                 Some(Value::Number(n)) => Some(format!("{n}")),
+                Some(Value::Precise(n)) => Some(n.clone()),
                 _ => None,
             };
         }

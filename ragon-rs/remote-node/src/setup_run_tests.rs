@@ -202,6 +202,29 @@ fn a_rerun_on_the_same_box_keeps_the_fields_it_does_not_write() {
 }
 
 #[test]
+fn a_rerun_writes_the_numbers_it_does_not_know_digit_for_digit() {
+    let (home, dirs) = scratch("unknown-numbers");
+    // Compared as text, not through the parser under test: an `f64` holds none of them.
+    let numbers = ["9007199254740993", "-9007199254740993", "18446744073709551617", "0.12345678901234567890123", "1e400", "1E-400"];
+    let fields: String = numbers.iter().enumerate().map(|(i, n)| format!(r#", "future_{i}": {n}"#)).collect();
+    let text = format!(r#"{{"dns_name": "remote.example.org"{fields}, "nested": {{"ids": [{}]}}}}"#, numbers.join(", "));
+    std::fs::create_dir_all(&dirs.state).unwrap();
+    std::fs::write(dirs.record(), text).unwrap();
+    for run in 1..=2 {
+        let existing = json::parse(&std::fs::read_to_string(dirs.record()).unwrap()).unwrap();
+        let inputs = ok(&dirs, "remote.example.org", None, Some(&existing));
+        write_record(&dirs, &record(Some(&existing), &inputs, &PeerOutcome::NotJoined, "now")).unwrap();
+        let written = std::fs::read_to_string(dirs.record()).unwrap();
+        for (i, number) in numbers.iter().enumerate() {
+            assert!(written.contains(&format!("\"future_{i}\": {number},\n")), "{number} after run {run}: {written}");
+        }
+        let nested: Vec<&str> = written.split_once("\"ids\": [").unwrap().1.split_once(']').unwrap().0.split(',').map(str::trim).collect();
+        assert_eq!(nested, numbers, "after run {run}");
+    }
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
 fn the_control_plane_serves_the_node_ca_leaf_unless_it_serves_the_public_certificate() {
     let (home, dirs) = scratch("serve");
     let leaf = (home.join("leaf.crt"), home.join("leaf.key"));

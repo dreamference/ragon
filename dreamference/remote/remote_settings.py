@@ -171,7 +171,7 @@ class RemoteSettings:
             Optional[Dict[str, Any]]: `remote.json`, or None when remote access is not set up.
         """
         try:
-            value = json.loads(cls.path("remote.json").read_text())
+            value = json.loads(cls.path("remote.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         return value if isinstance(value, dict) and value.get("dns_name") else None
