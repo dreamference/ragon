@@ -11,6 +11,7 @@ vi.hoisted(() => {
 });
 import vectors from "../../../ragon-rs/web/vectors/approval-scope.json";
 import { App } from "./App";
+import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -50,6 +51,7 @@ async function openTask(features: Record<string, unknown> = {}, folderViews: Rec
   };
   window.electronBridge = {
     sendMessageFromView: async (message: { type: string; message?: unknown }) => {
+      if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
       if (message.type === "work/target") return { cwd: FOLDER };
       if (message.type === "prefs/read") return { welcomed: true, folderViews };
