@@ -368,6 +368,73 @@ fn a_secondary_takes_no_invite_secret_and_sends_it_nowhere() {
     }
 }
 
+/// Tracker #4306: a redirect keeps the method and the body, so a secondary that still serves its clients
+/// takes no sign-in and sends it nowhere, whatever it knows of its primary. Anything else that is more than
+/// a read is handed on to HTTPS or to this machine only.
+#[test]
+fn a_secondary_sends_no_sign_in_on_and_nothing_with_a_body_in_the_clear() {
+    let known = |url: &str| format!("{PRIMARY_ID}={url}");
+    for (tag, url, private) in [
+        ("s-plain", "http://192.0.2.7:3100", false),
+        ("s-https", "https://primary.local:3100", true),
+        ("s-own", "http://127.0.0.1:3100", true),
+        ("s-lost", "", false),
+    ] {
+        let dir = scratch(tag);
+        let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"advertise": true, "primary": "{PRIMARY_ID}"}}"#)));
+        secondary.serve(&if url.is_empty() { String::new() } else { known(url) });
+        let refused = |method: &str, path: &str, more: &str| {
+            let answer = request_with(secondary.port, method, path, more);
+            assert_eq!((answer.status, answer.header("location")), (403, None), "{tag} {method} {path} {more:?}: {}", answer.body);
+            let error = serde_json::from_str::<serde_json::Value>(&answer.body).unwrap()["error"].clone();
+            assert_eq!(error["code"], "primary_only", "{tag} {method} {path}");
+            let name = if url.is_empty() { "node-7c1e0c7a" } else { url };
+            assert!(error["message"].as_str().unwrap().contains(name), "{tag} {method} {path} names the primary: {}", answer.body);
+        };
+        for (method, path) in [
+            ("POST", "/api/auth/login"),
+            ("POST", "/api/auth/refresh"),
+            ("POST", "/api/auth/session"),
+            ("DELETE", "/api/auth/session"),
+            ("POST", "/api/auth/device"),
+            ("POST", "/api/auth/authorize"),
+            ("POST", "/auth/enterprise/start"),
+            ("POST", "/auth/enterprise/session"),
+            ("POST", "/auth/enterprise/first"),
+            ("POST", "/auth/enterprise/home/session"),
+            ("POST", "/oauth/token"),
+            ("POST", "/oauth/revoke"),
+            ("POST", "/login"),
+            ("POST", "/signin"),
+            ("POST", "/api/sync/pair"),
+        ] {
+            for more in ["", "Accept: text/html\r\n", "X-Forwarded-For: 192.0.2.9\r\nX-Forwarded-Proto: https\r\n"] {
+                refused(method, path, more);
+            }
+        }
+        // The rest, an address that only looks like none of the above included.
+        for (method, path) in [("POST", "/api/threads"), ("PUT", "/ragon/v1/users/me"), ("POST", "/api/emergency/promote"), ("POST", "/api/%61uth/login"), ("DELETE", "/api/x")] {
+            if private {
+                let answer = request(secondary.port, method, path);
+                assert_eq!((answer.status, answer.header("location")), (307, Some(format!("{url}{path}").as_str())), "{tag} {method} {path}: {}", answer.body);
+            } else if !url.is_empty() {
+                refused(method, path, "");
+            } else {
+                let answer = request(secondary.port, method, path);
+                assert_eq!((answer.status, answer.header("location")), (503, None), "{tag} {method} {path}: {}", answer.body);
+            }
+        }
+        // The pages where a person signs in are the primary's, as before.
+        for path in ["/", "/login", "/signin", "/device", "/oauth/authorize"] {
+            let answer = request(secondary.port, "GET", path);
+            let to = format!("{url}{path}");
+            assert_eq!((answer.status, answer.header("location")), if url.is_empty() { (503, None) } else { (307, Some(to.as_str())) }, "{tag} {path}: {}", answer.body);
+        }
+        drop(secondary);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn a_secondary_whose_primary_cannot_be_found_says_so_in_one_plain_line() {
     let dir = scratch("lost");

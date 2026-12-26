@@ -14,6 +14,9 @@
 //! answer is reused in memory for a few seconds only. A primary that cannot be found gets one plain
 //! line. A single node (neither key) is its own primary and is unchanged.
 //!
+//! A redirect keeps the method and the body, so a sign-in is refused here and sent nowhere, and any
+//! other request that is more than a read is handed on over HTTPS only (tracker #4306).
+//!
 //! A secondary that also holds its cluster's certificate accepts only its primary
 //! (specs/DREAMFERENCE_FRONTDOOR.md R36, R58, R59), and the primary reaches it over the link port,
 //! never here. A browser that asks for a page is still sent to the primary's, everything else is
@@ -408,7 +411,22 @@ fn asks_for_a_page(request: &Request<Body>) -> bool {
     html && !program && matches!(*request.method(), Method::GET | Method::HEAD)
 }
 
-/// Refuses a program's call on a node that accepts only its primary (R59), naming the primary.
+/// Whether a request is more than a read. A redirect keeps its method and its body, whatever is in it.
+fn sends(request: &Request<Body>) -> bool {
+    !matches!(*request.method(), Method::GET | Method::HEAD)
+}
+
+/// Whether a request signs somebody in or out: it carries a password, a code or a token. The pages where
+/// a person does that are reads, and are the primary's like every other page.
+fn signs_in(request: &Request<Body>) -> bool {
+    let path = request.uri().path();
+    path.starts_with("/api/auth/")
+        || sends(request)
+            && (["/login", "/signin", "/device", "/pair", "/api/sync/pair"].contains(&path) || ["/auth/", "/oauth/"].iter().any(|routes| path.starts_with(routes)))
+}
+
+/// Refuses a call that this node neither serves nor hands on, naming the primary: a program's on a node
+/// that accepts only its primary (R59), a sign-in, and what would cross the network in the clear.
 async fn refuse(primary: &Primary, id: &str) -> Response {
     let name = primary.page(id).await.map_or_else(|| short_id(id), |page| page.url);
     let message = format!(
@@ -421,7 +439,7 @@ async fn refuse(primary: &Primary, id: &str) -> Response {
 }
 
 /// In front of every route of the server. A node that is not paired says so and serves nothing, the
-/// public page included. A secondary serves the [`kept`] paths alone and sends the
+/// public page included. A secondary serves the [`kept`] paths alone, refuses a sign-in and sends the
 /// rest to its primary. Once it holds the cluster's certificate it serves nothing to another machine,
 /// signed in or not, and the kept paths to its own programs only. A machine that `node add` paired
 /// has no role: it serves its own person as before, and nobody else.
@@ -451,7 +469,10 @@ pub(crate) async fn before_routes(State(server): State<Arc<crate::server::Server
     if path == "/api/auth/invite" || path.starts_with("/api/auth/invite/") {
         return plain(StatusCode::FORBIDDEN, NEW_LINK);
     }
-    if closed && !asks_for_a_page(&request) { refuse(primary, &id).await } else { answer(primary, &id, path, request.uri().query()).await }
+    if signs_in(&request) || (closed && !asks_for_a_page(&request)) {
+        return refuse(primary, &id).await;
+    }
+    answer(primary, &id, path, request.uri().query(), sends(&request)).await
 }
 
 /// The same in front of the whole public page, its sign-in included. That page ends with the restart;
@@ -465,7 +486,7 @@ pub(crate) async fn before_public(State(server): State<Arc<crate::server::Server
     }
 }
 
-async fn answer(primary: &Primary, id: &str, path: &str, query: Option<&str>) -> Response {
+async fn answer(primary: &Primary, id: &str, path: &str, query: Option<&str>, sends: bool) -> Response {
     let Some(page) = primary.page(id).await else {
         return plain(StatusCode::SERVICE_UNAVAILABLE, &not_found_line(id));
     };
@@ -473,6 +494,9 @@ async fn answer(primary: &Primary, id: &str, path: &str, query: Option<&str>) ->
     // the clear; and the secret of an old link is in its query, which is not handed on.
     if path == "/invite" && (query.is_some() || !private_origin(&page.url)) {
         return plain(StatusCode::FORBIDDEN, NEW_LINK);
+    }
+    if sends && !private_origin(&page.url) {
+        return refuse(primary, id).await;
     }
     let target = location(&page, path);
     let Ok(value) = HeaderValue::from_str(&target) else {
