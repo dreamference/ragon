@@ -463,16 +463,23 @@ def test_every_text_on_which_macs_can_be_a_node_says_what_the_installer_accepts(
         texts[page] = " ".join((ROOT / page).read_text(encoding="utf-8").split())
 
     for name, text in texts.items():
-        found = [part for part in re.findall(r"[(（]([^()（）]*)[)）]", text) if oldest in part]
+        found = [
+            part
+            for part in re.findall(r"[(\uff08]([^()\uff08\uff09]*)[)\uff09]", text)
+            if oldest in part
+        ]
         assert found, name
         for part in found:
-            clauses = re.split(r"[;؛；、]", part)
+            clauses = re.split(r"[;\u061b\uff1b\u3001]", part)
             tier = [clause for clause in clauses if entry in clause]
             manual = [clause for clause in clauses if by_hand in clause]
             assert len(tier) == 1 and oldest in tier[0], (name, part)
             assert len(manual) == 1 and full_speed in manual[0], (name, part)
             assert oldest not in manual[0] and entry not in manual[0], (name, part)
-            assert any(full_speed in clause for clause in clauses if clause not in manual), (name, part)
+            assert any(full_speed in clause for clause in clauses if clause not in manual), (
+                name,
+                part,
+            )
 
 
 def test_the_installer_guides_give_the_macs_and_memory_the_installer_takes() -> None:
@@ -484,7 +491,9 @@ def test_the_installer_guides_give_the_macs_and_memory_the_installer_takes() -> 
     assert "from 32 GB to below 48 GB" in guide
     assert "an Apple M5 or later (" not in guide and "less refused" not in guide
     page = (ROOT / "docs/get-started/installation.md").read_text(encoding="utf-8")
-    node = next(line for line in page.splitlines() if line.startswith("- **Apple silicon Mac node**"))
+    node = next(
+        line for line in page.splitlines() if line.startswith("- **Apple silicon Mac node**")
+    )
     assert "**Apple M3 or later** chip" in node and "**48 GB or more" in node
     assert "M5 Max or M5 Pro** chip" not in node
 
