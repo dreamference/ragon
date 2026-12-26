@@ -774,6 +774,7 @@ class FakeWindowsSCM:
         self.opened: dict[str, list[str]] = {}
         self.port: str | None = None
         self.says: str | None = None  # the stage's health instead of the one that serves
+        self.process = 4000  # of the service's last start
 
     def run(self, args, *, check, capture_output, encoding, errors, timeout):
         assert check and capture_output and encoding == "utf-8" and errors == "replace"
@@ -831,12 +832,17 @@ class FakeWindowsSCM:
             self.grants.discard(model)
         return ""
 
-    @staticmethod
-    def tell(state: str, why: str = "") -> None:
-        """What the service leaves for `status` and the other box."""
-        path = WindowsServiceManager.machine_path() / "pair" / "state.json"
+    def tell(self, state: str, why: str = "", **other: object) -> None:
+        """What the service leaves for `status` and the other box; `other` is what it says otherwise."""
+        machine = WindowsServiceManager.machine_path()
+        path = machine / "pair" / "state.json"
         assert path.exists(), "the service may make no file there"
-        path.write_text(json.dumps({"state": state, "why": why}))
+        assert self.image is not None
+        started = json.loads((machine / "link" / "stage.json").read_text("utf-8"))
+        said = {name: started[name] for name in ("build", "manifest", "split")}
+        said |= {"half": int("--stage 1" in self.image), "state": state, "why": why}
+        said |= {"process": self.process, "at": int(time.time())}
+        path.write_text(json.dumps(said | other))
 
     def _folder_access(self, folder, operation, *grants):
         """Who may open a folder of the pair, set while the folder has no secret yet."""
@@ -862,7 +868,10 @@ class FakeWindowsSCM:
         if "Get-ItemProperty" in script:  # one line for each property that was asked for
             asked = {"-Name ImagePath": self.image, ").DisplayName": self.name}
             return "".join(f"{value}\r\n" for name, value in asked.items() if name in script)
+        if "Win32_Service" in script:
+            return f"{self.process if self.running else 0}\r\n"
         if "Start-Service" in script:
+            self.process += not self.running
             self.running = True
             self.tell(self.says or ("up" if "--stage 0" in self.image else "listening"))
         if "Stop-Service" in script:
@@ -1320,14 +1329,83 @@ def test_windows_status_has_a_line_for_each_stage(env, windows_scm, case, capsys
     assert ("Sessions can continue without advice." in lines) == (code == 1)
 
 
-def test_windows_status_believes_no_health_that_nobody_renews(
-    env, windows_scm, windows_setup, capsys
+SERVING = {0: "up", 1: "down"}
+# What a heartbeat says otherwise than the one of the installed half, from this start of its service.
+FOREIGN = {
+    "too old": lambda scm: {"at": int(time.time()) - 12},
+    "from a clock that was set back": lambda scm: {"at": int(time.time()) + 12},
+    "without a time": lambda scm: {"at": None},
+    "of an earlier start": lambda scm: {"process": scm.process - 1},
+    "without a process": lambda scm: {"process": None},
+    "of another program": lambda scm: {"build": "0" * 64},
+    "of another model": lambda scm: {"manifest": "0" * 64},
+    "of another split": lambda scm: {"split": "7"},
+}
+
+
+def _own_line(half: int, out: str) -> str:
+    (line,) = [each for each in out.splitlines() if each.startswith(f"Stage {half} on this box: ")]
+    return line
+
+
+@pytest.fixture(params=[0, 1])
+def half(request, env, windows_scm, capsys):
+    """An installed half whose stage serves."""
+    assert run(env, "setup", "--half", str(request.param), "--peer", "stage-peer") == 0
+    windows_scm.tell(SERVING[request.param])
+    assert run(env, "status") == 0
+    capsys.readouterr()
+    return request.param
+
+
+@pytest.mark.parametrize("kind", FOREIGN)
+def test_windows_status_believes_only_this_start_of_the_installed_half(
+    env, windows_scm, half, kind, capsys
 ):
-    assert run(env, *windows_setup) == 0
-    state = WindowsServiceManager.machine_folder() / "pair" / "state.json"
-    os.utime(state, (time.time() - 60, time.time() - 60))
+    windows_scm.tell(SERVING[half], **FOREIGN[kind](windows_scm))
     assert run(env, "status") == 1
-    assert "Stage 0 on this box: not running." in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert _own_line(half, out) == f"Stage {half} on this box: not running."
+    assert "Sessions can continue without advice." in out
+
+
+@pytest.mark.parametrize("typed", [int, bool])
+def test_windows_status_believes_no_health_of_the_other_half(env, windows_scm, half, typed, capsys):
+    """`true` equals 1 in Python and names no half."""
+    windows_scm.tell(SERVING[half], half=1 - half if typed is int else bool(half))
+    assert run(env, "status") == 1
+    assert _own_line(half, capsys.readouterr().out) == f"Stage {half} on this box: not running."
+
+
+def test_windows_status_believes_no_health_from_before_a_restart(env, windows_scm, half, capsys):
+    """The service runs again and has said nothing yet: what is there is seconds old and complete."""
+    path = WindowsServiceManager.machine_path() / "pair" / "state.json"
+    before = path.read_text("utf-8")
+    assert run(env, "restart") == 0
+    path.write_text(before)
+    assert run(env, "status") == 1
+    windows_scm.tell(SERVING[half])
+    assert run(env, "status") == 0
+
+
+@pytest.mark.parametrize("text", ["", "{", "[]", "1", '{"state": "up", "why": ""}', b"\xff", None])
+def test_windows_status_believes_no_health_it_cannot_read(env, windows_scm, half, text, capsys):
+    path = WindowsServiceManager.machine_path() / "pair" / "state.json"
+    if text is None:
+        path.unlink()
+    else:
+        path.write_bytes(text if isinstance(text, bytes) else text.encode())
+    assert run(env, "status") == 1
+    assert _own_line(half, capsys.readouterr().out) == f"Stage {half} on this box: not running."
+
+
+def test_windows_status_reads_a_half_written_health_again(env, windows_scm, half, monkeypatch):
+    """The service writes over the file, so a reading may meet two of its texts in one."""
+    path = WindowsServiceManager.machine_path() / "pair" / "state.json"
+    whole = path.read_text("utf-8")
+    path.write_text(whole + '"}')
+    monkeypatch.setattr(time, "sleep", lambda _s: path.write_text(whole))
+    assert run(env, "status") == 0
 
 
 @pytest.mark.parametrize("owner", ["link", "other"])
@@ -3423,12 +3501,15 @@ class Box:
     def __init__(self, env, scm, saved: Path) -> None:
         self.root, self.scm, self.saved, self.home = env.root, scm, saved, Path.home()
         self.copy, self.clear = shutil.copytree, shutil.rmtree
-        self.copy(self.home, saved)
+        self.machine = WindowsServiceManager.machine_path()
+        self.copy(self.home, saved / "home")
+        self.copy(self.machine, saved / "machine")
         self.service = (scm.image, scm.name, scm.running, set(scm.grants))
 
     def restore(self) -> None:
-        self.clear(self.home)
-        self.copy(self.saved, self.home)
+        for folder, saved in ((self.home, "home"), (self.machine, "machine")):
+            self.clear(folder)
+            self.copy(self.saved / saved, folder)
         self.scm.image, self.scm.name, self.scm.running = self.service[:3]
         self.scm.grants = set(self.service[3])
 
