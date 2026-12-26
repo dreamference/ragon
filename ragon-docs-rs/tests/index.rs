@@ -2995,7 +2995,6 @@ fn docs_bm25_weight_changes_the_weight_of_keywords() {
     assert_eq!(order("1"), (keyword_first.clone(), keyword_first));
 }
 
-
 /// `ragon-docs <args>` in a scratch home, its workers as plain children and OCR as the stand-in,
 /// with `<home>/config.toml` as the user's settings file. Its standard output.
 ///
