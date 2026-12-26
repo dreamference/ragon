@@ -56,7 +56,7 @@ def test_the_distribution_and_its_build_are_gone() -> None:
         "ragon-rs/supervisor/src/distribution.rs",
     ):
         assert not (ROOT / path).exists(), path
-    for workflow in (ROOT / ".github" / "workflows").glob("*.yml"):
+    for workflow in (ROOT / ".github" / "workflows").glob("*.y*ml"):
         assert "wsl" not in workflow.read_text(encoding="utf-8").lower(), workflow.name
 
 

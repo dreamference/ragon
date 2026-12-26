@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -152,7 +153,7 @@ def test_every_step_that_reads_an_apple_secret_is_the_gate_or_runs_only_when_sig
 
 
 def test_no_other_workflow_reads_the_apple_secrets() -> None:
-    for path in WORKFLOWS.glob("*.yml"):
+    for path in WORKFLOWS.glob("*.y*ml"):
         if path.name not in {
             "mac-preview.yml",
             "build-clients.yml",
@@ -255,9 +256,39 @@ def test_the_windows_certificate_comes_from_the_release_environment_only() -> No
     assert signing == {"ragon", "desktop"}
     for name in signing:
         assert jobs[name]["environment"] == "${{ inputs.sign && 'release' || '' }}"
-    for path in WORKFLOWS.glob("*.yml"):
+    for path in WORKFLOWS.glob("*.y*ml"):
         if path.name != "windows.yml":
             assert "secrets.WINDOWS_SIGNING_" not in path.read_text(encoding="utf-8"), path.name
+
+
+@pytest.mark.parametrize("ending", ["yml", "yaml"])
+@pytest.mark.parametrize(
+    ("check", "secret"),
+    [
+        (test_no_other_workflow_reads_the_apple_secrets, "APPLE_TEAM_ID"),
+        (
+            test_the_windows_certificate_comes_from_the_release_environment_only,
+            "WINDOWS_SIGNING_TOKEN",
+        ),
+    ],
+)
+def test_a_workflow_of_either_ending_that_reads_a_signing_secret_is_found(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    check: Callable[[], None],
+    secret: str,
+    ending: str,
+) -> None:
+    """GitHub runs `.yaml` workflows too (tracker #3961)."""
+    copy = tmp_path / "workflows"
+    shutil.copytree(WORKFLOWS, copy)
+    monkeypatch.setitem(globals(), "WORKFLOWS", copy)
+    check()
+    (copy / f"extra.{ending}").write_text(
+        f"env:\n  TAKEN: ${{{{ secrets.{secret} }}}}\n", encoding="utf-8"
+    )
+    with pytest.raises(AssertionError, match=f"extra.{ending}"):
+        check()
 
 
 def run_gate(tmp_path: Path, sign: str, secrets: tuple[str, ...]) -> tuple[int, str, str]:
