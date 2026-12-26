@@ -39,7 +39,7 @@ import time
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import IO, ClassVar, Final
+from typing import IO, Final
 
 from dreamference.config.file_lock import FileLock
 from dreamference.link_or_copy import is_link
@@ -56,9 +56,6 @@ DOCKER_WAIT_S: Final[float] = 10.0
 
 class AdapterGenerations:
     """The locks, the leases and the removal of the libraries starts have made."""
-
-    # The leases of this process's starts, by generation.
-    leases: ClassVar[dict[Path, IO[str]]] = {}
 
     @classmethod
     @contextmanager
@@ -134,12 +131,15 @@ class AdapterGenerations:
         return False
 
     @classmethod
-    def lease(cls, gate_dir: Path, token: str) -> None:
-        """Marks a generation as this start's, until `release` or the end of the process.
+    def lease(cls, gate_dir: Path, token: str) -> IO[str]:
+        """Marks a generation as this start's, for as long as it keeps the answer open.
 
         Args:
             gate_dir: The gate's state folder.
             token: The generation's name.
+
+        Returns:
+            IO[str]: The lease; `release` ends it, and so does the end of the process.
 
         Raises:
             OSError: The lease cannot be written, or another start has it.
@@ -152,22 +152,21 @@ class AdapterGenerations:
         except BaseException:
             handle.close()
             raise
-        cls.leases[gate_dir / LIBRARY_DIR / token] = handle
+        return handle
 
-    @classmethod
-    def release(cls, generation: object) -> None:
+    @staticmethod
+    def release(lease: IO[str] | None) -> None:
         """Ends a start's lease: its container has the generation now, or it never will.
 
         Args:
-            generation: The generation's folder; anything else has no lease.
+            lease: `lease()`'s answer; None, or one that has ended, is left alone.
         """
-        handle = cls.leases.pop(generation, None) if isinstance(generation, Path) else None
-        if handle is None:
+        if lease is None or lease.closed:
             return
-        with handle, suppress(OSError):
-            FileLock.unlock(handle)
+        with lease, suppress(OSError):
+            FileLock.unlock(lease)
         with suppress(OSError):
-            Path(handle.name).unlink()
+            Path(lease.name).unlink()
 
     @classmethod
     def leased(cls, gate_dir: Path, token: str) -> bool:
