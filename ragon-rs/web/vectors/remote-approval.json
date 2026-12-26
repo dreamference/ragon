@@ -1,0 +1,382 @@
+{
+ "about": "Whether an answer from another device may be given to a waiting request: `cases` for ragon-rs/web/src/sync_live.rs (`may_answer`, asked by the hub and the agent) and desktop/ui/src/approval-scope.ts (`mayAnswerFrom`, asked by the desktop app's host). `recorded` holds messages in the form release 0.9.11.1 sends them, taken from its own code with the ids of thread, host and device replaced: that release does not say whether a request came whole or was shown whole.",
+ "cases": [
+  {
+   "name": "a whole request, shown whole",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make"
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": true
+  },
+  {
+   "name": "a request that lists accept",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": [
+     "accept",
+     "cancel"
+    ]
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": true
+  },
+  {
+   "name": "a request whose list is null",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": null
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": true
+  },
+  {
+   "name": "a host that does not say it sent all",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make"
+   },
+   "decision": "accept",
+   "whole": false,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "a page that does not say it showed all",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make"
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": false,
+   "allowed": false
+  },
+  {
+   "name": "neither side says so",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make"
+   },
+   "decision": "accept",
+   "whole": false,
+   "shown": false,
+   "allowed": false
+  },
+  {
+   "name": "a request whose list has no accept",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": [
+     "decline",
+     "cancel"
+    ]
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "a request whose list has only a wider answer",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": [
+     "acceptForSession"
+    ]
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "a request whose list is empty",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": []
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "a list that is no list",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": "accept"
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "a list that is an object",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": {
+     "accept": true
+    }
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "a refusal needs nothing",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": [
+     "accept"
+    ]
+   },
+   "decision": "decline",
+   "whole": false,
+   "shown": false,
+   "allowed": true
+  },
+  {
+   "name": "a wider answer",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": [
+     "acceptForSession"
+    ]
+   },
+   "decision": "acceptForSession",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "no answer",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make"
+   },
+   "decision": "",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  }
+ ],
+ "recorded": {
+  "page_accept": {
+   "kind": "approve",
+   "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+   "request": 41,
+   "decision": "accept"
+  },
+  "page_decline": {
+   "kind": "approve",
+   "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+   "request": 41,
+   "decision": "decline"
+  },
+  "desktop_post": {
+   "host": "app-1",
+   "kind": "desktop",
+   "holding": [
+    "01501d9e-35a4-7942-99ae-c3151dc137cc"
+   ],
+   "models": [
+    "m-1"
+   ],
+   "projects": [
+    "/home/user/app"
+   ],
+   "events": [
+    {
+     "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+     "message": {
+      "method": "turn/started",
+      "params": {
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+       "turn": {
+        "id": "turn-1"
+       }
+      }
+     }
+    },
+    {
+     "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+     "message": {
+      "method": "item/agentMessage/delta",
+      "params": {
+       "delta": "Cleaning up",
+       "itemId": "m1",
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+      }
+     }
+    },
+    {
+     "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+     "message": {
+      "id": 41,
+      "method": "item/commandExecution/requestApproval",
+      "params": {
+       "command": "rm -rf build",
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+      }
+     }
+    }
+   ],
+   "acks": []
+  },
+  "agent_post": {
+   "acks": [],
+   "events": [
+    {
+     "message": {
+      "method": "turn/started",
+      "params": {
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+       "turn": {
+        "id": "turn-1"
+       }
+      }
+     },
+     "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+    },
+    {
+     "message": {
+      "method": "item/agentMessage/delta",
+      "params": {
+       "delta": "Cleaning up",
+       "itemId": "m1",
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+      }
+     },
+     "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+    },
+    {
+     "message": {
+      "id": 41,
+      "method": "item/commandExecution/requestApproval",
+      "params": {
+       "command": "rm -rf build",
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+      }
+     },
+     "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+    }
+   ],
+   "holding": [
+    "01501d9e-35a4-7942-99ae-c3151dc137cc"
+   ],
+   "host": "agent-1",
+   "kind": "agent",
+   "models": [],
+   "projects": [
+    "/home/user/app"
+   ]
+  },
+  "hub_answer": {
+   "events": [
+    {
+     "message": {
+      "method": "turn/started",
+      "params": {
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+       "turn": {
+        "id": "turn-1"
+       }
+      }
+     },
+     "seq": 1
+    },
+    {
+     "message": {
+      "method": "item/agentMessage/delta",
+      "params": {
+       "delta": "Cleaning up",
+       "itemId": "m1",
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+      }
+     },
+     "seq": 2
+    },
+    {
+     "message": {
+      "id": 41,
+      "method": "item/commandExecution/requestApproval",
+      "params": {
+       "command": "rm -rf build",
+       "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+      }
+     },
+     "seq": 3
+    }
+   ],
+   "last_seen": 1798244716,
+   "models": [],
+   "next": 4,
+   "online": true,
+   "owner": "lap",
+   "owner_name": "laptop",
+   "pending": [
+    {
+     "id": 41,
+     "method": "item/commandExecution/requestApproval",
+     "params": {
+      "command": "rm -rf build",
+      "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+     }
+    }
+   ],
+   "queued": [],
+   "reset": false,
+   "running": true,
+   "turn": "turn-1"
+  },
+  "hub_accept": {
+   "commands": [
+    {
+     "at": 1798244716,
+     "by": "signal-phone",
+     "decision": "accept",
+     "device": "lap",
+     "id": 1,
+     "kind": "approve",
+     "request": 41,
+     "state": "delivered",
+     "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+    }
+   ]
+  },
+  "hub_decline": {
+   "commands": [
+    {
+     "at": 1798244716,
+     "by": "signal-phone",
+     "decision": "decline",
+     "device": "lap",
+     "id": 1,
+     "kind": "approve",
+     "request": 41,
+     "state": "delivered",
+     "thread": "01501d9e-35a4-7942-99ae-c3151dc137cc"
+    }
+   ]
+  }
+ }
+}

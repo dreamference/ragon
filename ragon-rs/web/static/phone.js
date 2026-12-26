@@ -33,6 +33,7 @@
   // What an approval asks for, as lines of text: the same list as the app's (desktop/ui/src/
   // approval-scope.ts), both held to vectors/approval-scope.json. A field that is not known here, or
   // that cannot be put into words, is named in `unshown`; with anything there the card has no Approve.
+  // `mayAnswer` is the one decision made from it, asked by the buttons and by what sends the answer.
   const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
   const absent = (v) => v === null || v === undefined;
   const COMMON = ["threadId", "turnId", "itemId", "startedAtMs", "reason", "availableDecisions"];
@@ -100,11 +101,14 @@
   }
   const CHANGE = { add: "Create", delete: "Delete", update: "Change" };
   function changeLines(changes) {
+    // One entry that is not understood, in its path or any part of its operation, and the list says nothing.
     const lines = (Array.isArray(changes) ? changes : []).map((c) => {
-      if (!isObject(c) || typeof c.path !== "string" || !c.path) return "";
-      const kind = isObject(c.kind) ? c.kind : {};
-      return typeof kind.move_path === "string" && kind.move_path ? "Move " + plainLine(c.path) + " to " + plainLine(kind.move_path)
-        : (CHANGE[kind.type] || "Change") + " " + plainLine(c.path);
+      if (!isObject(c) || !onlyKeys(c, ["path", "kind", "diff"]) || typeof c.path !== "string" || !c.path.trim()) return "";
+      const kind = c.kind;
+      if (!isObject(kind) || typeof kind.type !== "string" || !Object.hasOwn(CHANGE, kind.type)) return "";
+      if (!onlyKeys(kind, kind.type === "update" ? ["type", "move_path"] : ["type"])) return "";
+      if (absent(kind.move_path)) return CHANGE[kind.type] + " " + plainLine(c.path);
+      return typeof kind.move_path === "string" && kind.move_path.trim() ? "Move " + plainLine(c.path) + " to " + plainLine(kind.move_path) : "";
     });
     return lines.includes("") ? [] : lines;
   }
@@ -118,6 +122,7 @@
     };
     const line = (label, value) => { if (value) lines.push([label, plainLine(value)]); };
     const reason = plainText(read("reason"));
+    if (!absent(p.availableDecisions) && !Array.isArray(p.availableDecisions)) unshown.push("availableDecisions");
     let command = "";
     if (method === "item/commandExecution/requestApproval") {
       command = read("command") || item.command || "";
@@ -141,6 +146,13 @@
       if (!item.files.length) unshown.push("files");
     }
     return { command: plainText(command), reason, lines, unshown };
+  }
+  // The one decision about an answer: a refusal is always possible; an approval needs a request that is
+  // shown whole and, where it lists its answers, one that lists this. No list is an older server's: each.
+  function mayAnswer(method, params, item, decision) {
+    if (decision === "decline") return true;
+    const listed = isObject(params) ? params.availableDecisions : null;
+    return decision === "accept" && !approvalScope(method, params, item).unshown.length && (absent(listed) || listed.includes("accept"));
   }
   // The items the approvals are about: a request names its item and leaves the files out.
   const items = new Map();
@@ -389,8 +401,9 @@
       return;
     }
     const p = message.params || {}, file = message.method === "item/fileChange/requestApproval";
-    const item = items.get(JSON.stringify([t, p.itemId])) || { files: [] };
-    const scope = approvalScope(message.method, p, item), whole = !scope.unshown.length;
+    const asked = () => items.get(JSON.stringify([t, p.itemId])) || { files: [] };
+    const may = (decision) => mayAnswer(message.method, p, asked(), decision);
+    const item = asked(), scope = approvalScope(message.method, p, item);
     what.className = "ask";
     say(what, scope.command || (file ? "Change these files?" : isObject(p.networkApprovalContext) ? "Reach this host?" : "Run a command?"));
     const lines = [...(file && item.files.length ? [["Files", item.files.join("\n")]] : []), ...(scope.reason ? [["Why", scope.reason]] : []), ...scope.lines];
@@ -398,9 +411,10 @@
       const row = document.createElement("div");
       say(row, label + ": " + value); what.append(row);
     }
-    if (!whole) {
+    if (!may("accept")) {
       const row = document.createElement("div");
-      say(row, "This request asks for something this page cannot show (" + scope.unshown.join(", ") + "). Answer it in the Ragon app or the terminal.");
+      say(row, (scope.unshown.length ? "This request asks for something this page cannot show (" + scope.unshown.join(", ") + ")." : "This request cannot be approved from this page.") +
+        " Answer it in the Ragon app or the terminal.");
       what.append(row);
     }
     const yes = document.createElement("button"); say(yes, "Approve");
@@ -410,7 +424,7 @@
     yes.disabled = no.disabled = entry.sending;
     say(note, entry.note);
     const answer = async (decision) => {
-      if (thread !== t || approvals.get(t)?.get(message.id) !== entry || entry.sending) return;
+      if (thread !== t || approvals.get(t)?.get(message.id) !== entry || entry.sending || !may(decision)) return;
       entry.sending = true; entry.note = "Sending...";
       renderApprovals();
       try {
@@ -428,7 +442,7 @@
       if (thread === t) renderApprovals();
     };
     yes.onclick = () => answer("accept"); no.onclick = () => answer("decline");
-    box.append(what, ...(whole ? [yes] : []), no, note); $("approvals").append(box);
+    box.append(what, ...(may("accept") ? [yes] : []), no, note); $("approvals").append(box);
   }
 
   async function sessions() {
