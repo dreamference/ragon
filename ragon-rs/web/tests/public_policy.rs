@@ -454,11 +454,16 @@ async fn a_link_made_in_admin_is_one_a_person_without_an_account_can_open_over_h
     let env = env("links", &[NAME]).await;
     links(&env);
     let label = ragon_web_server::cli::node_label();
-    assert_ne!(label, "ragon-node", "this machine needs a host name");
+    // A machine without a name has no address to give out: there, no link is made at all.
+    let named = label != "ragon-node";
     let expected = format!("https://{label}.local:3100/invite#token=one-time");
     for (nonce, side) in [(1, Side::Lan), (11, Side::Public)] {
         for spec in invite_and_reset(nonce) {
             let (status, body) = send_waiting(&env, side, &spec).await;
+            if !named {
+                assert_eq!((status, &json_of(&body)["refused"]), (StatusCode::CONFLICT, &json!("no_link_address")), "{side:?} {body}");
+                continue;
+            }
             assert_eq!(status, StatusCode::OK, "{side:?} {body}");
             assert_eq!(json_of(&body)["result"]["once"]["link"], expected.as_str(), "{side:?} {body}");
         }
