@@ -172,7 +172,7 @@ fn settings_role(home: &Path) -> Role {
 }
 
 /// The primary's node id on a node that accepts only its primary: the settings or the key pinned at
-/// pairing name one, and the cluster's certificate is here. The same rule as `NodePrimaryOnly.primary`
+/// pairing name one, and the certificate or the persistent pairing record is here. The same rule as `NodePrimaryOnly.primary`
 /// (dreamference/node/node_primary_only.py). A Linux machine that `ragon-admin node add` paired has the
 /// key and no role: it is closed to other machines, and its own person keeps the page.
 /// A node paired before 0.9.12 has no certificate and stays as it was until it gets one (R57).
@@ -185,7 +185,7 @@ fn only_primary_beside(node: Option<String>, home: &Path) -> Option<String> {
         return node;
     }
     match settings_role(home) {
-        Role::Secondary(primary) => certified(home).then_some(primary),
+        Role::Secondary(primary) => (primary_only::pairing_kept(home) || certified(home)).then_some(primary),
         Role::Single | Role::Unpaired if cfg!(target_os = "linux") => {
             let primary = primary_only::primary(home)?;
             say_unread(primary.as_ref().err());
@@ -429,7 +429,7 @@ pub(crate) async fn before_routes(State(server): State<Arc<crate::server::Server
         Role::Secondary(id) => id,
         Role::Unpaired => return primary.waits(),
         Role::Single | Role::Primary => match primary.closed() {
-            Some(id) if !here => id,
+            Some(id) if !here => return refuse(primary, &id).await,
             _ => return next.run(request).await,
         },
     };
@@ -447,7 +447,7 @@ pub(crate) async fn before_public(State(server): State<Arc<crate::server::Server
     match server.primary.role() {
         Role::Secondary(_) => plain(StatusCode::SERVICE_UNAVAILABLE, "Ragon's web UI is not served here."),
         Role::Unpaired => server.primary.waits(),
-        Role::Single | Role::Primary if server.primary.closed().is_some() => plain(StatusCode::SERVICE_UNAVAILABLE, "Ragon's web UI is not served here."),
+        Role::Single | Role::Primary if server.primary.closed().is_some() => plain(StatusCode::FORBIDDEN, "Ragon's web UI is not served here."),
         Role::Single | Role::Primary => next.run(request).await,
     }
 }
