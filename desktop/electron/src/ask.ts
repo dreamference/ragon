@@ -346,15 +346,22 @@ function requirementTables(file: string): Record<string, unknown>[] {
   });
 }
 
+/** Why one requirements file cannot be read; null when it can, or when there is none. */
+export function requirementsFileFault(file: string): { file: string; why: string } | null {
+  try {
+    requirementTables(file);
+    return null;
+  } catch (error) {
+    // The first line only: a parser's message goes on to quote the file.
+    return { file, why: (error instanceof Error ? error.message : String(error)).split("\n")[0] };
+  }
+}
+
 /** The first requirements file (`requirementsFiles`) that cannot be read, and why; null when all can. */
 export function requirementsFault(codexHome: string, platform: NodeJS.Platform = process.platform, programData?: string): { file: string; why: string } | null {
   for (const file of requirementsFiles(codexHome, platform, programData)) {
-    try {
-      requirementTables(file);
-    } catch (error) {
-      // The first line only: a parser's message goes on to quote the file.
-      return { file, why: (error instanceof Error ? error.message : String(error)).split("\n")[0] };
-    }
+    const fault = requirementsFileFault(file);
+    if (fault) return fault;
   }
   return null;
 }
