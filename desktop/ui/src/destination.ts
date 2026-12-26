@@ -56,6 +56,11 @@ export class Destination {
     this.put({ ...NOWHERE, ...place, turn: ++this.turns, held: null, picked: false, before: null });
   }
 
+  /** Whether `folder` is the project whose permanent worktree is being made: choosing it again is still that choice, not a newer one. */
+  isMaking(folder: string): boolean {
+    return this.current.held !== null && this.current.checkout && this.current.folder === folder;
+  }
+
   /** A place that is asked for now and known later: until then nothing is sent, and `shown` is what the page says. */
   begin(why: string, shown: Partial<Place> = {}, link = false): Claim {
     const turn = ++this.turns;

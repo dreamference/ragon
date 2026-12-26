@@ -810,7 +810,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
       whenFailed: null,
     },
     "the default task folder": {
-      type: "app/home", prepare: () => { homeIs = folderNamed("home"); }, place: () => ({ cwd: `${homeIs}/Documents/Ragon`, projectId: null }),
+      type: "app/home", prepare: () => { homeIs = folderNamed("home"); }, place: () => ({ cwd: path.join(folderNamed("home"), "Documents", "Ragon"), projectId: null }),
       go: async () => {
         await click(host.querySelector(".new-thread-button"));
         await click(host.querySelector(".project-chip"));
@@ -936,6 +936,20 @@ describe("worktrees", { timeout: 120_000 }, () => {
       await firstMessage();
       expect(startedWith()).toEqual([{ cwd: folderNamed("newer link"), projectId: null }]);
     });
+  });
+
+  it.each(["Local", "Worktree"] as const)("the project's own header clicked while its permanent worktree is being made still waits for it, with %s chosen (#3795)", async (mode) => {
+    await open(4);
+    await modeInRepo(mode);
+    const creation = holdCreate();
+    await click(gitFork());
+    await click(folderHeader());
+    await sendNow("too early");
+    await settle();
+    nothingSent();
+    const made = await finish(creation);
+    expect(await firstMessage()).toBe(made);
+    expect(asksForCheckout()).toBe(1);
   });
 
   /** The ways to a place that is known at once, each taken with a slower link still under way. */

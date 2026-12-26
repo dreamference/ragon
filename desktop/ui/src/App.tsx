@@ -1603,7 +1603,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** A folder chosen as where to work: a new chat there, so nothing goes on to a chat or a project left behind (#3874). */
   const newChatIn = (folder: string, checkout = false) => {
     newThread();
-    destination.choose({ folder, checkout });
+    if (!destination.isMaking(folder)) destination.choose({ folder, checkout });
   };
 
   /** A named project chosen as where to work or ask. One with no folder has none in Work; Ask keeps the folder that was chosen for Work. */
