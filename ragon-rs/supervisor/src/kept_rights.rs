@@ -58,7 +58,7 @@ pub fn plain(mask: u32) -> u32 {
 }
 
 /// What the node's own accounts have in the folder and in all below it.
-fn the_nodes(service: &str) -> Vec<Entry> {
+pub fn the_nodes(service: &str) -> Vec<Entry> {
     let mut own = vec![(SID_SYSTEM, ALL), (SID_ADMINISTRATORS, ALL)];
     if !own.iter().any(|(sid, _)| *sid == service) {
         own.push((service, MODIFY));

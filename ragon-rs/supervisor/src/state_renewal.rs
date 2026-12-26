@@ -59,11 +59,11 @@ pub fn none_was_cut_off(state_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Renames, and for two seconds tries again: a virus scanner opens what was just written and is gone
+/// Renames, and for five seconds tries again: a virus scanner opens what was just written and is gone
 /// in a moment, while a program that stays is refused.
-fn rename(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
     const ERROR_SHARING_VIOLATION: i32 = 32;
-    let mut tries = 10;
+    let mut tries = 25;
     loop {
         match fs::rename(from, to) {
             Err(e) if tries > 0 && (e.kind() == io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)) => {
@@ -130,6 +130,18 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
     let mut new = OpenOptions::new().write(true).create_new(true).open(to)?;
     io::copy(&mut old, &mut new)?;
     new.set_modified(old.metadata()?.modified()?)
+}
+
+/// [`copy_file`] of a file that nobody may change or delete meanwhile, and that stays read-only if it is.
+pub(crate) fn copy_alone(from: &Path, to: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    let flags = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+    let mut old = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).custom_flags(flags).open(from)?;
+    let mut new = OpenOptions::new().write(true).create_new(true).open(to)?;
+    io::copy(&mut old, &mut new)?;
+    let data = old.metadata()?;
+    new.set_modified(data.modified()?)?;
+    if data.permissions().readonly() { new.set_permissions(data.permissions()) } else { Ok(()) }
 }
 
 /// Makes everything in `from` anew in the folder `to`.

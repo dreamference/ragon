@@ -1058,7 +1058,8 @@ fn what_the_private_folders_kept_is_shut_to_other_readers_by_an_install_and_an_u
 
 #[test]
 #[ignore = "makes services and accounts: for a machine that is thrown away"]
-fn an_update_beside_a_running_service_closes_the_folder_itself_alone() {
+fn an_update_beside_a_running_service_is_refused_and_changes_nothing() {
+    const PREPARE: [&str; 2] = ["sidecar", "prepare"];
     let claims = Claims::of("running");
     let node = Node::new("runs");
     let user = node.person("reads", false);
@@ -1066,34 +1067,181 @@ fn an_update_beside_a_running_service_closes_the_folder_itself_alone() {
     node.ok(&["install"]);
     node.ok(&["start"]);
     let places = leave_open(&sidecar, &user);
-    icacls(&places[0], &["/setowner", &format!("*{}", user.sid)]);
-    // Open again to what the folder above lets in, as before a node was closed.
-    icacls(&sidecar, &["/inheritance:e"]);
-    assert!(user.reads(&sidecar), "not open: the folder itself");
-    // What is cut off from the folder: the others take the entries that it has now.
     let kept = || {
-        [&places[0], &places[2]].map(|place| {
+        let all = places.iter().chain([&sidecar]).map(|place| {
             let listed = Listed::of(place);
             (listed.owner, listed.entries)
-        })
+        });
+        all.collect::<Vec<_>>()
     };
     let before = kept();
     node.ok(&["status"]);
-    let out = node.run(&["sidecar", "prepare"]);
-    claims.that("it is accepted", out.status.success(), &said(&out));
+    let out = node.run(&PREPARE);
     claims.that(
-        "an ordinary account does not read the folder afterwards",
-        !user.reads(&sidecar),
-        "it does",
+        "an update beside a running service is refused",
+        !out.status.success(),
+        "it was accepted",
+    );
+    claims.that(
+        "the refusal says to stop the service",
+        said(&out).contains("ragon server stop"),
+        &said(&out),
     );
     let now = kept();
     claims.that(
-        "what is in the folder stays as it is",
+        "nothing is changed beside a running service",
         now == before,
         &format!("{now:?}"),
     );
     let out = node.run(&["status"]);
     claims.that("the node still runs", out.status.success(), &said(&out));
+    node.ok(&["stop"]);
+    let out = node.run(&PREPARE);
+    claims.that(
+        "an update is accepted once the service is stopped",
+        out.status.success(),
+        &said(&out),
+    );
+    claims.end(node);
+}
+
+/// Uses a handle that may change the access list of what it was opened on. Whether that still goes says
+/// nothing: what counts is what somebody reaches afterwards under the name.
+fn sets_by_handle(open: &std::fs::File, sddl: &str) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, SetKernelObjectSecurity};
+    let mut sd = std::ptr::null_mut();
+    // SAFETY: a NUL-terminated string and an open handle; the descriptor is freed after its one use.
+    unsafe {
+        assert_ne!(
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                wide(sddl).as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                std::ptr::null_mut()
+            ),
+            0
+        );
+        let set = SetKernelObjectSecurity(open.as_raw_handle() as _, DACL_SECURITY_INFORMATION, sd);
+        println!("the kept handle changed a list: {}", set != 0);
+        LocalFree(sd as _);
+    }
+}
+
+/// An account was let in, opened something so that it may only change who is let in, and was shut out
+/// again: no list and no question to Windows tells of it. Either what it opened is not in use afterwards,
+/// or nothing is said to be closed and the refusal asks for a restart.
+#[test]
+#[ignore = "makes services and accounts: for a machine that is thrown away"]
+fn a_right_kept_from_before_opens_nothing_that_an_update_or_an_install_closed() {
+    const CHANGES_THE_LIST: u32 = 0x0004_0000;
+    let claims = Claims::of("retained");
+    let node = Node::new("late");
+    let user = node.person("reads", false);
+    node.ok(&["install"]);
+    let (web, sidecar) = (node.root().join("web"), node.root().join("standin"));
+    let settings = node.root().join("sidecars.json");
+    std::fs::write(&settings, "{}").unwrap();
+    for home in [&web, &sidecar] {
+        std::fs::create_dir(home.join("folder")).unwrap();
+        std::fs::write(home.join("folder").join("inside"), "kept").unwrap();
+    }
+    let run = |what: &[&str]| {
+        // An install is refused over a service that is there.
+        if what == ["install"] && is_service(&node.name).unwrap() {
+            node.ok(&["uninstall"]);
+        }
+        node.run(what)
+    };
+    let round = |how: &str, what: &[&str], place: &Path, readers: &str| {
+        let name = match named(&node, place) {
+            name if name.is_empty() => "the node's folder".to_string(),
+            name => name,
+        };
+        let pass = if place.is_dir() { "OICI" } else { "" };
+        let list = |more: &str| format!("D:P(A;{pass};FA;;;SY)(A;{pass};FA;;;BA){more}");
+        let theirs = list(&format!("(A;{pass};FA;;;{})", user.sid));
+        let shut = list(readers);
+        set_list(place, &theirs);
+        let open = user.opens(place, CHANGES_THE_LIST);
+        set_list(place, &shut);
+        assert!(!user.changes(place), "it is not shut: {name}");
+        let out = run(what);
+        let (done, text) = (out.status.success(), said(&out));
+        println!(
+            "outcome {how}, {name}: {}",
+            if done { "accepted" } else { "refused" }
+        );
+        claims.that(
+            &format!("{how} beside a right kept on {name} is accepted or asks for a restart"),
+            done || text.contains("restart the computer"),
+            &text,
+        );
+        if done {
+            sets_by_handle(&open, &theirs);
+        }
+        claims.that(
+            &format!("{how} does not say {name} is closed while a kept right opens it"),
+            !done || !user.changes(place) && (!readers.is_empty() || !user.reads(place)),
+            "the account that was shut out is in again",
+        );
+        drop(open);
+        set_list(place, &shut);
+        let again = run(what);
+        claims.that(
+            &format!("{how} is accepted once nobody holds {name}"),
+            again.status.success(),
+            &said(&again),
+        );
+        for (file, holds) in [
+            (&settings, "{}"),
+            (&web.join("folder").join("inside"), "kept"),
+            (&sidecar.join("folder").join("inside"), "kept"),
+        ] {
+            claims.that(
+                &format!("{} is kept", named(&node, file)),
+                std::fs::read_to_string(file).is_ok_and(|now| now == holds),
+                "it is not",
+            );
+        }
+        let names = std::fs::read_dir(node.root()).unwrap();
+        let names = names.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        let left: Vec<String> = names
+            .filter(|name| name.contains(".new-") || name.contains(".old-"))
+            .collect();
+        claims.that(
+            &format!("{how} leaves nothing beside {name}"),
+            left.is_empty(),
+            &left.join(", "),
+        );
+    };
+    let within = |home: &Path| {
+        let folder = home.join("folder");
+        [home.to_path_buf(), folder.join("inside"), folder]
+    };
+    for place in within(&sidecar) {
+        round("an update", &["sidecar", "prepare"], &place, "");
+    }
+    for place in [&web, &sidecar].into_iter().flat_map(|home| within(home)) {
+        round("an install", &["install"], &place, "");
+    }
+    // Everybody may read these two.
+    let readers = format!("(A;OICI;0x1200a9;;;{USERS})");
+    round("an install", &["install"], node.root(), &readers);
+    let readers = format!("(A;;0x1200a9;;;{USERS})");
+    round("an install", &["install"], &settings, &readers);
+    for verb in ["start", "status", "stop"] {
+        let out = node.run(&[verb]);
+        claims.that(
+            &format!("the node does {verb} afterwards"),
+            out.status.success(),
+            &said(&out),
+        );
+    }
     claims.end(node);
 }
 

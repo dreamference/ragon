@@ -1,13 +1,18 @@
 //! What the service of a Windows node believes beside its state folder: the folder they lie in, the web
 //! home, the sidecars' settings and their own folders. `server install` looks at them, closes them and
-//! looks again, before the service runs. install.ps1 does the same to the whole tree. Closing takes
+//! looks again, before the service runs. install.ps1 closes the whole tree before it. Closing takes
 //! rights and gives none (`kept_rights`): who could not read something before cannot afterwards.
+//!
+//! Windows asks an access list when something is opened, and never again: closing a thing ends no handle
+//! on it, and no question tells of one that may only change the list or the owner. So a thing that was
+//! there before is not judged by what may still have it open. It is made anew, closed from its first
+//! moment, and takes the old one's place; the old one is deleted and never used again.
 //!
 //! Another administrator of the same computer may have installed the node: what belongs to an account
 //! that is one now is taken over, and said. Every other owner is refused, with the way to go on.
 //!
 //! The rule for a private folder, the web home or a sidecar's own, and for all that is in it
-//! (`close_private`; one test for each line of it below):
+//! (`close_private`; a test `rule_...` for each line of it below):
 //!
 //! | | |
 //! |---|---|
@@ -15,22 +20,26 @@
 //! | who may change or read it | the service, SYSTEM, the Administrators, as far as its list lets them: nobody is let in anew |
 //! | the folder itself | what it takes from the folder above goes; an entry of its own that lets another account in is refused |
 //! | an install | the owners of all of it; what somebody else may change is refused, who else may only read it is shut out |
-//! | an update, the service stopped | the owners of all of it; everybody else is shut out, from reading and from changing |
-//! | an update beside a running service | the folder itself alone: the service could put another file in the place of one just looked at |
+//! | an update | the owners of all of it; everybody else is shut out, from reading and from changing |
 //! | an owner or a list that cannot be read, or a link | refused, on an install and on an update |
-//! | what a program has open | the access list is asked when something is opened, and never again. With the service stopped, or before it ever ran: what a program has open to change or delete is refused, and so is what it has open to read where another account could read it. Asked before the closing and once more after it |
-//! | who may change the list or the owner | an account that is no administrator is refused: it may have it open to do just that, and Windows shows nobody such a handle |
-//! | an update while the service is absent, or in a state that is not known or cannot be read | refused before any folder and any rule of the firewall (`sidecar_run::prepare_step`) |
+//! | what somebody opened before | is not in use afterwards: the folder and all in it are made anew. Where Windows does not let the old one go, because a program has something in it open, that is refused with the advice to restart, and the old one stays as it was |
+//! | what a program is seen to have open | to change or delete it, or to read it where another account could: refused before the copying and once more after it, as what is copied could change meanwhile |
+//! | who may change the list or the owner | an account that is no administrator is refused: what is in the folder may be its work |
+//! | an update while the service is at work, is absent, or in a state that is not known or cannot be read | refused before any folder and any rule of the firewall (`sidecar_run::prepare_step`): what the service has open cannot be made anew beside it |
+//! | what is said | that a folder is closed, and what was taken over or shut for it, only once the last look was through |
+//! | `<folder>.new-<number>`, `<folder>.old-<number>` | left by a run that was cut off: refused until somebody looked at it, as what the node kept may be in there. One of an account that is no administrator is passed over and never used |
 //!
-//! Beside a running service nothing is said of what is open: its own programs have it open.
+//! The node's own folder is made anew too (`renew_root`), with what is in it moved over, and so are the
+//! settings (`renew_file`). What else lies in the node's own folder is moved and not copied, and a folder
+//! that is not the node's own is not replaced: it is refused when others may change it.
 //!
-//! Whatever is refused at the first look is refused before anything in that folder was changed. A second
-//! look after the closing asks the same again of what is there then.
+//! What a look refuses is refused before anything in that folder was changed.
 
 use std::path::{Path, PathBuf};
 
 use crate::kept_rights::{
-    CHANGES_IT, Entry, INHERIT_ONLY, INHERITED, List, below, closed, plain, private, readable, sddl,
+    CHANGES_IT, Entry, INHERIT_ONLY, INHERITED, List, below, closed, plain, private, readable,
+    sddl, the_nodes,
 };
 use crate::sidecar_run::{
     Access, SID_ADMINISTRATORS, SID_SYSTEM, dacl_is_private, is_there, no_link_in,
@@ -73,14 +82,12 @@ pub struct Trust<'a> {
     pub readers: &'a [&'a str],
 }
 
-/// How far the closing of a private folder goes.
+/// What becomes of the entries by which others change what is in a private folder.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Reach {
-    /// The folder itself: the service may be at work in it.
-    Itself,
-    /// All in it, whose it is too, and everybody else is shut out: the service is stopped.
+    /// They go, as all others that let somebody else in: an update, with the service stopped.
     Kept,
-    /// All in it; what somebody else may change is refused: the service never ran.
+    /// What somebody else may change is refused: an install, before the service ever ran.
     All,
 }
 
@@ -305,46 +312,6 @@ pub fn close_tree(
     Ok(owners)
 }
 
-/// Takes from all that is in the private `folder` the entries that let another account in, and reads
-/// back what is left. Closing the folder does not reach them: a file that is cut off from it, or has an
-/// entry of its own, keeps its list, and opens by its full path. With `all` every such entry goes. Else
-/// one stays by which an account changes it that is neither in `trusted` nor its owner in `theirs`, for
-/// the look afterwards to refuse. Links are passed over. Tells what was changed.
-pub fn shut_out(
-    folder: &Path,
-    all: bool,
-    service: &str,
-    trusted: &[&str],
-    theirs: &Theirs,
-    listed: impl Fn(&Path) -> Result<(String, List), String>,
-    set: impl Fn(&Path, &str) -> Result<(), String>,
-) -> Result<Vec<PathBuf>, String> {
-    let (mut changed, mut next) = (Vec::new(), vec![folder.to_path_buf()]);
-    while let Some(folder) = next.pop() {
-        for (place, is_folder) in within(&folder)? {
-            let its_owners = |sid: &str| theirs.iter().any(|(p, o)| *p == place && o == sid);
-            let goes = |entry: &Entry| {
-                all || plain(entry.mask) & CHANGES_IT == 0
-                    || trusted.contains(&entry.sid.as_str())
-                    || its_owners(&entry.sid)
-            };
-            let list = listed(&place)?.1;
-            let left = private(&list.entries, service, goes).map_err(|why| told(&place, why))?;
-            if left != list.entries {
-                set(&place, &sddl(list.protected, &left))?;
-                if sorted(&listed(&place)?.1.entries) != sorted(&left) {
-                    return Err(told(&place, "its access list is not the one just set"));
-                }
-                changed.push(place.clone());
-            }
-            if is_folder {
-                next.push(place);
-            }
-        }
-    }
-    Ok(changed)
-}
-
 /// The accounts of this node: the service's and the one that installs or updates it.
 pub struct Accounts {
     pub service: String,
@@ -361,52 +328,68 @@ impl Accounts {
         ]
     }
 
-    /// Has `give` give the Administrators what an administrator's own account has: whoever stops being
-    /// one could otherwise still open it to others.
-    fn take(
-        &self,
-        theirs: &Theirs,
-        give: impl Fn(&Path) -> Result<(), String>,
-    ) -> Result<(), String> {
-        for (place, owner) in theirs.iter().filter(|(_, owner)| *owner != self.service) {
-            give(place)?;
-            if *owner != self.installer {
-                println!(
+    /// Whose a place is once it is taken over: what an administrator's own account has goes to the
+    /// Administrators, as whoever stops being one could otherwise still open it to others.
+    fn owner_of<'a>(&self, before: &'a str) -> &'a str {
+        if before == SID_SYSTEM || before == self.service {
+            before
+        } else {
+            SID_ADMINISTRATORS
+        }
+    }
+
+    /// What to say of `theirs` once it is taken over.
+    fn taken(&self, theirs: &Theirs) -> Vec<String> {
+        theirs
+            .iter()
+            .filter(|(_, owner)| *owner != self.service && *owner != self.installer)
+            .map(|(place, owner)| {
+                format!(
                     "{}: it belonged to {owner}, an administrator of this computer, and belongs to the Administrators now",
                     place.display()
-                );
-            }
-        }
-        Ok(())
+                )
+            })
+            .collect()
     }
 }
 
-/// What [`close_private`] asks of the computer, and has it do to one place.
+/// Which file or folder something is, whatever its name.
+pub type Which = (u64, u64);
+
+/// What [`close_private`] and [`renew_root`] ask of the computer, and have it do to one place.
 pub trait Computer {
     /// Whose a place is, and its access list.
     fn listed(&self, place: &Path) -> Result<(String, List), String>;
-    /// Sets the list of one place, and of nothing below it.
-    fn set_list(&self, place: &Path, sddl: &str) -> Result<(), String>;
+    /// Which file or folder is there now.
+    fn which(&self, place: &Path) -> Result<Which, String>;
     /// Whether an account is an administrator of this computer.
     fn administrator(&self, sid: &str) -> Result<bool, String>;
-    /// Gives a place to the Administrators.
-    fn give(&self, place: &Path) -> Result<(), String>;
-    /// Makes the folder itself, where there is none, and has it be the Administrators' and private.
-    fn close(&self, folder: &Path) -> Result<(), String>;
     /// Refuses a place that another program has open so that it could still change or delete it, and with
     /// `readers` one that a program has open to read. Closing a place ends no such handle.
     fn nobody_has_open(&self, place: &Path, readers: bool) -> Result<(), String>;
+    /// Makes a folder that admits nobody but the node's own accounts and the installer from its first
+    /// moment. Refuses a name that is there.
+    fn make(&self, folder: &Path) -> Result<(), String>;
+    /// Makes a folder in one that [`Computer::make`] made, whose list it takes over.
+    fn make_in(&self, folder: &Path) -> Result<(), String>;
+    /// Makes `to` a new file with what `from` holds, while nobody else can change that. Refuses a name
+    /// that is there.
+    fn copy(&self, from: &Path, to: &Path) -> Result<(), String>;
+    /// Gives something that was just made its owner and its list, and nothing below it.
+    fn admit(&self, place: &Path, owner: &str, sddl: &str) -> Result<(), String>;
+    /// Gives a file or folder another name on the same disk. Refused where Windows does not do it, as
+    /// for a folder in which something is open.
+    fn rename(&self, from: &Path, to: &Path) -> Result<(), String>;
+    /// Deletes a file, or a folder and all in it.
+    fn remove(&self, place: &Path) -> Result<(), String>;
+    /// Deletes a folder that is empty, and no other.
+    fn remove_empty(&self, folder: &Path) -> Result<(), String>;
 }
 
 /// Refuses, before anything is changed, what the closing leaves as it is and the look afterwards refuses:
-/// an entry of the private `folder`'s own that lets another account in, and with `deep` an entry of its own
-/// that the rules do not read on something in the folder. An inherited one goes with the folder's.
-fn none_stays(
-    folder: &Path,
-    deep: bool,
-    readers: &[&str],
-    on: &impl Computer,
-) -> Result<(), String> {
+/// an entry of the private `folder`'s own that lets another account in, and an entry of its own that the
+/// rules do not read on something in the folder. An inherited one goes with the folder's.
+fn none_stays(folder: &Path, readers: &[&str], on: &impl Computer) -> Result<(), String> {
     if !is_there(folder)? {
         return Ok(());
     }
@@ -419,9 +402,6 @@ fn none_stays(
             folder,
             format!("another account ({sid}) may read it, by an entry of its own. {BELIEVED}"),
         ));
-    }
-    if !deep {
-        return Ok(());
     }
     for place in places(folder, true)?.iter().skip(1) {
         let list = on.listed(place)?.1;
@@ -492,15 +472,192 @@ fn nothing_is_open(folder: &Path, shut: &[PathBuf], on: &impl Computer) -> Resul
         .try_for_each(|place| on.nobody_has_open(place, !shut.contains(place)))
 }
 
-/// Makes one folder private to the service, SYSTEM and the Administrators, who own it from then on, and
-/// reads back what it has. `reach` tells how much of what is in it is looked at and closed too: the rule
-/// at the top of this file.
+/// The names beside `place` that a making anew uses. The process's number keeps two runs apart, and a
+/// name that somebody else took is passed over: whatever is there is never used.
+fn beside(place: &Path, what: &str) -> Result<PathBuf, String> {
+    let first = std::process::id();
+    for number in first..first.saturating_add(1000) {
+        let mut name = place.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".{what}-{number}"));
+        let free = place.with_file_name(name);
+        if matches!(free.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+            return Ok(free);
+        }
+    }
+    Err(told(place, "no name beside it is free"))
+}
+
+/// Refuses while a run that was cut off left something of `place` beside it: what the node kept may be in
+/// there. What an account that `trust` does not know put there under such a name is none of it.
+fn none_was_cut_off(place: &Path, trust: &Trust, on: &impl Computer) -> Result<(), String> {
+    let Some(above) = place.parent().filter(|above| above.is_dir()) else {
+        return Ok(());
+    };
+    let name = place.file_name().unwrap_or_default().to_string_lossy();
+    let name = name.to_lowercase();
+    for entry in std::fs::read_dir(above).map_err(|e| told(above, e))? {
+        let entry = entry.map_err(|e| told(above, e))?;
+        let other = entry.file_name().to_string_lossy().to_lowercase();
+        let number = [".new-", ".old-"]
+            .iter()
+            .find_map(|what| other.strip_prefix(&name)?.strip_prefix(what));
+        if !number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+            continue;
+        }
+        let left = entry.path();
+        let owner = on.listed(&left)?.0;
+        if trust.sids.contains(&owner.as_str()) || (trust.administrator)(&owner)? {
+            return Err(told(
+                &left,
+                format!(
+                    "it was left by an install or an update that did not finish. If {} lacks something that is in there, copy it from there; then delete it, and install or update again",
+                    place.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The advice for what Windows does not let go.
+const LET_GO: &str =
+    "Close the programs that use it, or restart the computer, then install or update again";
+
+/// One place of a folder as it is.
+#[derive(PartialEq)]
+struct Kept {
+    place: PathBuf,
+    owner: String,
+    list: List,
+    which: Which,
+    folder: bool,
+}
+
+fn kept_in(folder: &Path, on: &impl Computer) -> Result<Vec<Kept>, String> {
+    let kept = |place: PathBuf| {
+        let (owner, list) = on.listed(&place)?;
+        let (which, folder) = (on.which(&place)?, place.is_dir());
+        Ok(Kept {
+            place,
+            owner,
+            list,
+            which,
+            folder,
+        })
+    };
+    places(folder, true)?.into_iter().map(kept).collect()
+}
+
+/// Gives something that was just made its owner and list, and reads back what it has.
+fn admit(place: &Path, owner: &str, list: &List, on: &impl Computer) -> Result<(), String> {
+    on.admit(place, owner, &sddl(list.protected, &list.entries))?;
+    let (has, now) = on.listed(place)?;
+    if has != owner {
+        return Err(told(place, format!("it belongs to {has}, not to {owner}")));
+    }
+    if now.protected != list.protected || sorted(&now.entries) != sorted(&list.entries) {
+        return Err(told(place, "its access list is not the one just set"));
+    }
+    Ok(())
+}
+
+/// Makes the private folder `new` from what the old one `kept` (first the folder itself), everything in it
+/// anew, each with its old owner and the entries of its old list that do not go. Nobody else gets in on the
+/// way: until each has its list, `new` admits the node's own accounts and the installer only. Tells what
+/// had let others in.
+fn make_anew(
+    kept: &[Kept],
+    new: &Path,
+    accounts: &Accounts,
+    goes: impl Fn(&Kept, &Entry) -> bool,
+    on: &impl Computer,
+) -> Result<Vec<PathBuf>, String> {
+    let service = &accounts.service;
+    // The folder's own list: what was denied stays denied.
+    let mut own: Vec<Entry> = Vec::new();
+    if let Some(old) = kept.first() {
+        let denied = |e: &&Entry| e.kind == 1 && e.flags & INHERITED == 0;
+        own.extend(old.list.entries.iter().filter(denied).cloned());
+    }
+    own.extend(the_nodes(service));
+    let top = List {
+        protected: true,
+        entries: own,
+    };
+    let old_top = kept.first().map_or(new, |old| old.place.as_path());
+    let mut lists = std::collections::HashMap::from([(PathBuf::new(), top.entries.clone())]);
+    let (mut made, mut let_in) = (Vec::new(), Vec::new());
+    for one in kept.iter().skip(1) {
+        let inside = one.place.strip_prefix(old_top);
+        let inside = inside.map_err(|e| told(&one.place, e))?;
+        let to = new.join(inside);
+        if one.folder {
+            on.make_in(&to)?;
+        } else {
+            on.copy(&one.place, &to)?;
+        }
+        let left = private(&one.list.entries, service, |entry| goes(one, entry));
+        let left = left.map_err(|why| told(&one.place, why))?;
+        if left != one.list.entries {
+            let_in.push(one.place.clone());
+        }
+        let entries = if one.list.protected {
+            left
+        } else {
+            let above = lists.get(inside.parent().unwrap_or(Path::new("")));
+            let above = above.ok_or_else(|| told(&one.place, "what it lies in was not made"))?;
+            below(above, &left, service, one.folder)
+        };
+        lists.insert(inside.to_path_buf(), entries.clone());
+        let protected = one.list.protected;
+        made.push((
+            to,
+            accounts.owner_of(&one.owner),
+            List { protected, entries },
+        ));
+    }
+    // From the inside out: a folder's own list may shut out who fills it.
+    for (place, owner, list) in made.iter().rev() {
+        admit(place, owner, list, on)?;
+    }
+    admit(new, SID_ADMINISTRATORS, &top, on)?;
+    Ok(let_in)
+}
+
+/// Puts the new folder in the place of `folder`, which goes to `old` if there is one. When that cannot be
+/// done the old one is where it was.
+fn put_in_place(
+    new: &Path,
+    folder: &Path,
+    old: Option<&Path>,
+    on: &impl Computer,
+) -> Result<(), String> {
+    if let Some(old) = old {
+        on.rename(folder, old)
+            .map_err(|why| format!("{why}. It was left as it is. {LET_GO}"))?;
+    }
+    on.rename(new, folder).map_err(|why| {
+        let back = old.map_or(Ok(()), |old| on.rename(old, folder));
+        match back {
+            Ok(()) => format!("{why}. {LET_GO}"),
+            Err(e) => format!("{why}; what was there could not be put back either: {e}"),
+        }
+    })
+}
+
+/// Makes one folder private to the service, SYSTEM and the Administrators. Closing one ends nothing that
+/// somebody opened in it before, and Windows does not tell of all that is open, also not of who had a right
+/// that was taken away since. So the folder is made anew with a copy of all in it, and nothing that was
+/// there before is in use afterwards. What the first looks refuse (the rule at the top of this file) is
+/// refused before anything is made, and until the new folder is whole the old one stays as it is.
+///
+/// Returns what there is to say about it, once the last look was through.
 pub fn close_private(
     folder: &Path,
     accounts: &Accounts,
     reach: Reach,
     on: &impl Computer,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let service = &accounts.service;
     no_link_in(folder)?;
     let trusted = accounts.trusted();
@@ -509,10 +666,10 @@ pub fn close_private(
         administrator: &|sid| on.administrator(sid),
         readers: &[SID_SYSTEM, SID_ADMINISTRATORS, service],
     };
-    let first = if reach == Reach::All {
-        Look::Before
-    } else {
-        Look::Owner
+    none_was_cut_off(folder, &trust, on)?;
+    let first = match reach {
+        Reach::All => Look::Before,
+        Reach::Kept => Look::Owner,
     };
     let rights = |place: &Path| {
         let (owner, list) = on.listed(place)?;
@@ -527,64 +684,180 @@ pub fn close_private(
             content: None,
         })
     };
-    close_after(
-        first,
-        folder,
-        reach != Reach::Itself,
-        &trust,
-        rights,
-        |theirs| {
-            none_stays(folder, reach != Reach::Itself, trust.readers, on)?;
-            let mut shut = Vec::new();
-            if reach != Reach::Itself {
-                let kept = places(folder, true)?;
-                none_changes_the_list(&kept, &trust, on)?;
-                shut = shut_already(&kept, trust.readers, on)?;
-                nothing_is_open(folder, &shut, on)?;
+    let (mut old, mut anew, mut say) = (None, None, Vec::new());
+    close_after(first, folder, true, &trust, rights, |theirs| {
+        none_stays(folder, trust.readers, on)?;
+        let kept = places(folder, true)?;
+        none_changes_the_list(&kept, &trust, on)?;
+        let shut = shut_already(&kept, trust.readers, on)?;
+        nothing_is_open(folder, &shut, on)?;
+        let kept = kept_in(folder, on)?;
+        let goes = |one: &Kept, entry: &Entry| {
+            reach == Reach::Kept
+                || plain(entry.mask) & CHANGES_IT == 0
+                || trusted.contains(&entry.sid.as_str())
+                || theirs.contains(&(one.place.clone(), entry.sid.clone()))
+        };
+        let new = beside(folder, "new")?;
+        on.make(&new)?;
+        let filled = make_anew(&kept, &new, accounts, goes, on).and_then(|let_in| {
+            // What somebody opened or changed while it was copied shows here.
+            nothing_is_open(folder, &shut, on)?;
+            if kept_in(folder, on)? != kept {
+                return Err(told(
+                    folder,
+                    "something in it was changed while it was copied. Find out by whom, then install or update again",
+                ));
             }
-            accounts.take(theirs, |place| on.give(place))?;
-            on.close(folder)?;
-            if reach == Reach::Itself {
-                return Ok(());
+            look(&places(&new, true)?, Look::Closed, &trust, rights)?;
+            if !kept.is_empty() {
+                old = Some(beside(folder, "old")?);
             }
-            let let_in = shut_out(
-                folder,
-                reach == Reach::Kept,
-                service,
-                &trusted,
-                theirs,
-                |place| on.listed(place),
-                |place, sddl| on.set_list(place, sddl),
-            )?;
-            if let Some(first) = let_in.first() {
-                println!(
-                    "{}: other accounts were let in here, as in {} more below {}; now only the service, SYSTEM and the Administrators are",
-                    first.display(),
-                    let_in.len() - 1,
-                    folder.display()
-                );
-            }
-            // Nobody else opens anything any more: who did so until now shows here.
-            nothing_is_open(folder, &shut, on)
-        },
-    )?;
+            anew = Some(on.which(&new)?);
+            put_in_place(&new, folder, old.as_deref(), on)?;
+            Ok(let_in)
+        });
+        let let_in = filled.map_err(|why| match is_there(&new) {
+            Ok(false) => why,
+            _ => match on.remove(&new) {
+                Ok(()) => why,
+                Err(e) => format!("{why}; and the copy that was made cannot be deleted: {e}"),
+            },
+        })?;
+        say = accounts.taken(theirs);
+        if let Some(first) = let_in.first() {
+            say.push(format!(
+                "{}: other accounts were let in here, as in {} more below {}; now only the service, SYSTEM and the Administrators are",
+                first.display(),
+                let_in.len() - 1,
+                folder.display()
+            ));
+        }
+        Ok(())
+    })?;
+    if anew != Some(on.which(folder)?) {
+        return Err(told(
+            folder,
+            format!("another folder is there than the one just made. {BELIEVED}"),
+        ));
+    }
     let List { protected, entries } = on.listed(folder)?.1;
     let aces: Vec<_> = entries.into_iter().map(|e| (e.kind, e.sid)).collect();
     dacl_is_private(protected, &aces, service)
-        .map_err(|why| format!("{}: not private: {why}", folder.display()))
+        .map_err(|why| format!("{}: not private: {why}", folder.display()))?;
+    old.map_or(Ok(()), |old| gone(&old, folder, on.remove(&old)))?;
+    Ok(say)
+}
+
+/// Whether the `old` folder is `deleted`: what was private in it is not to lie about.
+fn gone(old: &Path, place: &Path, deleted: Result<(), String>) -> Result<(), String> {
+    deleted.map_err(|why| {
+        format!(
+            "{}: it was made anew, but the old one cannot be deleted: {why}. Restart the computer, delete {}, then install or update again",
+            place.display(),
+            old.display()
+        )
+    })
+}
+
+/// All that is directly in `folder`, links too.
+fn all_in(folder: &Path) -> Result<Vec<PathBuf>, String> {
+    std::fs::read_dir(folder)
+        .and_then(|found| found.map(|entry| Ok(entry?.path())).collect())
+        .map_err(|e| told(folder, e))
+}
+
+/// Makes the node's own folder anew, with the owner and the list that it was closed with, and moves over
+/// what is in it: whoever could once open the folder to themselves has the old one, which is empty and
+/// goes. The things in it are not made anew here.
+pub fn renew_root(root: &Path, on: &impl Computer) -> Result<(), String> {
+    let (owner, list) = on.listed(root)?;
+    let (new, old) = (beside(root, "new")?, beside(root, "old")?);
+    on.make(&new)?;
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let done = (|| {
+        let anew = on.which(&new)?;
+        for place in all_in(root)? {
+            let to = new.join(place.file_name().unwrap_or_default());
+            on.rename(&place, &to)?;
+            moved.push((place, to));
+        }
+        if let Some(late) = all_in(root)?.first() {
+            return Err(told(
+                late,
+                "it was put there while the folder was made anew",
+            ));
+        }
+        admit(&new, &owner, &list, on)?;
+        on.rename(root, &old)?;
+        if let Err(why) = on.rename(&new, root) {
+            return Err(match on.rename(&old, root) {
+                Ok(()) => why,
+                Err(e) => format!("{why}; the old one could not be put back either: {e}"),
+            });
+        }
+        Ok(anew)
+    })();
+    let anew = done.map_err(|why| {
+        let back = moved.iter().rev().try_for_each(|(from, to)| on.rename(to, from));
+        match back.and_then(|()| on.remove_empty(&new)) {
+            Ok(()) => format!("{why}. {LET_GO}"),
+            Err(e) => format!(
+                "{why}; and what was moved to {} could not all be put back: {e}. Move it back, then install again",
+                new.display()
+            ),
+        }
+    })?;
+    if on.which(root)? != anew || on.listed(root)? != (owner, list) {
+        return Err(told(
+            root,
+            format!(
+                "another folder is there than the one just made, or with other rights. {BELIEVED}"
+            ),
+        ));
+    }
+    gone(&old, root, on.remove_empty(&old))
+}
+
+/// Makes the file `place` anew, with the owner and the list it has: whoever had the old one open has
+/// nothing that is in use. The copy lies in a folder that is closed to others until it has its list.
+fn renew_file(place: &Path, accounts: &Accounts, on: &impl Computer) -> Result<(), String> {
+    let before = (on.listed(place)?, on.which(place)?);
+    let apart = beside(place, "new")?;
+    let new = apart.join(place.file_name().unwrap_or_default());
+    on.make(&apart)?;
+    let ((owner, list), _) = &before;
+    let done = (|| {
+        on.copy(place, &new)?;
+        admit(&new, accounts.owner_of(owner), list, on)?;
+        on.nobody_has_open(place, false)?;
+        if (on.listed(place)?, on.which(place)?) != before {
+            return Err(told(place, "it was changed while it was copied"));
+        }
+        let anew = on.which(&new)?;
+        on.rename(&new, place)?;
+        if on.which(place)? != anew {
+            return Err(told(place, "another file is there than the one just made"));
+        }
+        Ok(())
+    })();
+    let done = done.map_err(|why: String| format!("{why}. {LET_GO}"));
+    match (done, on.remove(&apart)) {
+        (done, Ok(())) => done,
+        (Ok(()), Err(e)) => Err(format!("{e}. It is of no use any more: delete it")),
+        (Err(why), Err(e)) => Err(format!("{why}; and the copy cannot be deleted: {e}")),
+    }
 }
 
 #[cfg(windows)]
 mod on_windows {
     use super::{
-        Accounts, Computer, List, Look, Reach, Trust, close_private, close_root, close_tree, look,
-        places, same, strangers,
+        Accounts, Computer, List, Look, Reach, Trust, Which, close_private, close_root, close_tree,
+        look, none_was_cut_off, places, renew_file, renew_root, same, strangers, told,
     };
     use crate::kept_rights::{judged, passed_on};
     use crate::sidecar::SETTINGS_FILE;
-    use crate::sidecar_run::{
-        Access, SID_ADMINISTRATORS, SID_SYSTEM, no_link_in, private_dir_args, win,
-    };
+    use crate::sidecar_run::{Access, SID_ADMINISTRATORS, no_link_in, win};
     use std::path::{Path, PathBuf};
 
     /// Windows' own account for its files: it owns `Program Files`, and may change all there.
@@ -634,17 +907,23 @@ mod on_windows {
         }
         crate::state_renewal::make_closed(folder)
             .map(|()| true)
-            .map_err(|e| format!("{}: {e}", folder.display()))
+            .map_err(|e| told(folder, e))
     }
 
     /// Closes the folder that `state_dir` lies in, and what the service reads there whatever sidecars are
     /// installed. Run before the state folder itself is closed. `sidecars` are the sidecars' own folders,
-    /// which are left as they are: the install looks at each before it closes it.
-    pub fn close(state_dir: &Path, account: &str, sidecars: &[PathBuf]) -> Result<(), String> {
+    /// which are left as they are: the install looks at each before it closes it. The folder and what
+    /// the service reads there are made anew ([`renew_root`], [`renew_file`], [`close_private`]), but
+    /// for a folder that is not the node's own. Returns what there is to say.
+    pub fn close(
+        state_dir: &Path,
+        account: &str,
+        sidecars: &[PathBuf],
+    ) -> Result<Vec<String>, String> {
         let state_dir =
             std::path::absolute(state_dir).map_err(|e| format!("{}: {e}", state_dir.display()))?;
         let Some(root) = state_dir.parent() else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let accounts = Accounts::of(account)?;
         let trusted = accounts.trusted();
@@ -655,6 +934,8 @@ mod on_windows {
         };
         win::enable_backup();
         no_link_in(&state_dir)?;
+        let here = &Here;
+        none_was_cut_off(root, &trust, here)?;
         let made = make(root)?;
         let ours = made
             || crate::cli::default_state_dir()
@@ -691,6 +972,7 @@ mod on_windows {
                 ..access
             })
         };
+        let mut say = Vec::new();
         close_root(root, ours, &above, on_it, |theirs| {
             let mut apart = vec![state_dir.clone(), web.clone(), settings.clone()];
             apart.extend_from_slice(sidecars);
@@ -702,69 +984,103 @@ mod on_windows {
                 listed,
                 win::set_list,
             )?;
-            strangers(&kept, &trust)
-                .iter()
-                .for_each(|line| println!("{line}"));
-            accounts.take(theirs, give)
+            say = strangers(&kept, &trust);
+            say.extend(accounts.taken(theirs));
+            if theirs.iter().any(|(_, owner)| *owner != accounts.service) {
+                give(root)?;
+            }
+            Ok(())
         })?;
-        // Closing ends no handle: with one, the folder could still be taken away, or the settings written.
         if ours {
             win::nobody_has_open(root, false)?;
+            // Closing ends no handle, and one that may only change the list shows nowhere. A folder that
+            // was made here just now has none.
+            if !made {
+                renew_root(root, here)?;
+            }
         }
-        accounts.take(&theirs, give)?;
-        of_the_settings()?;
         for settings in places(&settings, false)? {
             win::nobody_has_open(&settings, false)?;
+            renew_file(&settings, &accounts, here)?;
         }
+        of_the_settings()?;
+        say.extend(accounts.taken(&theirs));
         // It never takes over who may read the folder it lies in.
         make(&state_dir)?;
-        close_folder(&web, account, Reach::All)
+        say.extend(close_folder(&web, account, Reach::All)?);
+        Ok(say)
     }
 
-    /// This computer, for the folder of one service.
-    struct Here<'a> {
-        account: &'a str,
-        accounts: &'a Accounts,
-    }
+    /// This computer.
+    struct Here;
 
-    impl Computer for Here<'_> {
+    impl Computer for Here {
         fn listed(&self, place: &Path) -> Result<(String, List), String> {
             listed(place)
         }
 
-        fn set_list(&self, place: &Path, sddl: &str) -> Result<(), String> {
-            win::set_list(place, sddl)
+        fn which(&self, place: &Path) -> Result<Which, String> {
+            win::rights(place).map(|access| access.file)
         }
 
         fn administrator(&self, sid: &str) -> Result<bool, String> {
             win::is_administrator(sid)
         }
 
-        fn give(&self, place: &Path) -> Result<(), String> {
-            give(place)
-        }
-
-        fn close(&self, folder: &Path) -> Result<(), String> {
-            let installer = self.accounts.installer.as_str();
-            let made = make(folder)?;
-            let args = private_dir_args(folder, self.account).split_off(1);
-            icacls(folder, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
-            if made && ![SID_SYSTEM, &self.accounts.service].contains(&installer) {
-                icacls(folder, &["/remove:g", &format!("*{installer}")])?;
-            }
-            give(folder)
-        }
-
         fn nobody_has_open(&self, place: &Path, readers: bool) -> Result<(), String> {
             win::nobody_has_open(place, readers)
+        }
+
+        fn make(&self, folder: &Path) -> Result<(), String> {
+            if make(folder)? {
+                return Ok(());
+            }
+            Err(told(folder, "it is there already"))
+        }
+
+        fn make_in(&self, folder: &Path) -> Result<(), String> {
+            std::fs::create_dir(folder).map_err(|e| told(folder, e))
+        }
+
+        fn copy(&self, from: &Path, to: &Path) -> Result<(), String> {
+            crate::state_renewal::copy_alone(from, to).map_err(|e| told(from, e))
+        }
+
+        fn admit(&self, place: &Path, owner: &str, sddl: &str) -> Result<(), String> {
+            win::set_owner_and_list(place, owner, sddl)
+        }
+
+        fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
+            crate::state_renewal::rename(from, to).map_err(|e| {
+                told(
+                    from,
+                    format!(
+                        "it cannot be moved to {}, as when a program has something in it open: {e}",
+                        to.display()
+                    ),
+                )
+            })
+        }
+
+        fn remove(&self, place: &Path) -> Result<(), String> {
+            let done = if place.is_dir() {
+                std::fs::remove_dir_all(place)
+            } else {
+                std::fs::remove_file(place)
+            };
+            done.map_err(|e| told(place, e))
+        }
+
+        fn remove_empty(&self, folder: &Path) -> Result<(), String> {
+            std::fs::remove_dir(folder).map_err(|e| told(folder, e))
         }
     }
 
     /// [`close_private`] on this computer, for the service that runs as `account`.
-    pub fn close_folder(folder: &Path, account: &str, reach: Reach) -> Result<(), String> {
+    pub fn close_folder(folder: &Path, account: &str, reach: Reach) -> Result<Vec<String>, String> {
         let accounts = &Accounts::of(account)?;
         win::enable_backup();
-        close_private(folder, accounts, reach, &Here { account, accounts })
+        close_private(folder, accounts, reach, &Here)
     }
 }
 #[cfg(windows)]
@@ -979,32 +1295,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Access lists by place, as Windows would keep them.
-    struct Lists(std::cell::RefCell<std::collections::HashMap<PathBuf, List>>);
-
-    impl Lists {
-        fn read(&self, place: &Path) -> Result<(String, List), String> {
-            let none = format!("{}: its access list cannot be read", place.display());
-            let list = self.0.borrow().get(place).cloned().ok_or(none)?;
-            Ok((SID_SYSTEM.into(), list))
-        }
-
-        /// Takes the entries that `sddl` spells: it names each account and mask once.
-        fn set(&self, place: &Path, sddl: &str) -> Result<(), String> {
-            let mut lists = self.0.borrow_mut();
-            let list = lists.get_mut(place).unwrap();
-            list.entries
-                .retain(|e| sddl.contains(&format!("{:#x};;;{})", e.mask, e.sid)));
-            Ok(())
-        }
-
-        fn rights(&self, place: &Path) -> Result<Access, String> {
-            let (owner, list) = self.read(place)?;
-            let aces: Vec<_> = list.entries.iter().map(|e| (&*e.sid, e.mask)).collect();
-            access(&owner, &aces)
-        }
-    }
-
     fn entry(flags: u8, sid: &str, mask: u32) -> Entry {
         Entry {
             kind: 0,
@@ -1012,111 +1302,6 @@ mod tests {
             sid: sid.into(),
             mask,
         }
-    }
-
-    #[test]
-    fn what_is_kept_in_a_private_folder_is_closed_to_other_readers_too() {
-        const READERS: Trust = Trust {
-            readers: TRUSTED.sids,
-            ..TRUSTED
-        };
-        let dir = folder("kept");
-        let web = dir.join("web");
-        let (config, below) = (
-            web.join(".config"),
-            web.join(".config").join("dreamference"),
-        );
-        let (file, tight) = (below.join("config.toml"), below.join("tight"));
-        std::fs::write(&tight, "").unwrap();
-        let own = |sid: &str| entry(3, sid, 0x001F_01FF);
-        let list = |protected: bool, entries: &[Entry]| List {
-            protected,
-            entries: entries.to_vec(),
-        };
-        // A folder with an entry of its own, a file cut off from it, and one that is tight already.
-        let start = |mask: u32| {
-            Lists(std::cell::RefCell::new(
-                [
-                    (web.clone(), list(true, &[own(SERVICE)])),
-                    (
-                        config.clone(),
-                        list(false, &[own(SERVICE), entry(3, USERS, READ)]),
-                    ),
-                    (below.clone(), list(false, &[own(SERVICE)])),
-                    (
-                        file.clone(),
-                        list(true, &[own(SID_SYSTEM), entry(0, SOMEBODY, mask)]),
-                    ),
-                    (tight.clone(), list(true, &[own(SID_SYSTEM)])),
-                ]
-                .into(),
-            ))
-        };
-        let run = |lists: &Lists, all: bool, theirs: &Theirs| {
-            let changed = std::cell::RefCell::new(Vec::new());
-            let done = close_between(
-                &web,
-                true,
-                &READERS,
-                |p| lists.rights(p),
-                |_| {
-                    *changed.borrow_mut() = shut_out(
-                        &web,
-                        all,
-                        SERVICE,
-                        TRUSTED.sids,
-                        theirs,
-                        |p| lists.read(p),
-                        |p, text| lists.set(p, text),
-                    )?;
-                    Ok(())
-                },
-            );
-            (done, changed.into_inner())
-        };
-        let lists = start(READ);
-        let kept = lists.read(&tight).unwrap();
-        assert_eq!(
-            run(&lists, false, &Vec::new()),
-            (Ok(()), vec![config.clone(), file.clone()])
-        );
-        assert_eq!(lists.read(&tight).unwrap(), kept, "nobody is let in anew");
-        assert_eq!(lists.read(&file).unwrap().1, list(true, &[own(SID_SYSTEM)]));
-        assert_eq!(run(&lists, false, &Vec::new()), (Ok(()), Vec::new()));
-        // Left open, by a closing that does not reach it, it is refused.
-        let lists = start(READ);
-        let done = close_between(&web, true, &READERS, |p| lists.rights(p), |_| Ok(()));
-        let why = done.unwrap_err();
-        assert!(why.contains(USERS) && why.contains("may read it"), "{why}");
-        // Whoever could change it: refused before a first install, shut out by an update.
-        let shut = |lists: &Lists, all: bool, theirs: &Theirs| {
-            shut_out(
-                &web,
-                all,
-                SERVICE,
-                TRUSTED.sids,
-                theirs,
-                |p| lists.read(p),
-                |p, text| lists.set(p, text),
-            )
-            .unwrap()
-            .contains(&file)
-        };
-        assert!(!shut(&start(MODIFY), false, &Vec::new()));
-        assert!(shut(&start(MODIFY), true, &Vec::new()));
-        assert!(shut(
-            &start(MODIFY),
-            false,
-            &vec![(file.clone(), SOMEBODY.into())]
-        ));
-        assert!(run(&start(MODIFY), false, &Vec::new()).0.is_err());
-        // A list that Windows did not take is no success.
-        let lists = start(READ);
-        let nothing = |_: &Path, _: &str| Ok(());
-        let read = |p: &Path| lists.read(p);
-        let done = shut_out(&web, true, SERVICE, &[], &Vec::new(), read, nothing);
-        assert!(done.unwrap_err().contains("not the one just set"));
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1247,7 +1432,7 @@ mod tests {
                 .contains("it is a link")
         );
         assert!(
-            close_folder(&web, &me, Reach::Itself)
+            close_folder(&web, &me, Reach::Kept)
                 .unwrap_err()
                 .contains("it is a link")
         );
@@ -1319,8 +1504,12 @@ mod tests {
         /// What a program holds open, whether to change it (else to read it), and whether it did so only
         /// while the folder was being closed.
         held: Vec<(PathBuf, bool, bool)>,
-        /// Every change that was made to a place.
-        done: std::cell::RefCell<Vec<PathBuf>>,
+        /// Whether the copying began: what was opened late shows from then on.
+        began: Cell<bool>,
+        /// A list that is set on what is made under this name is not taken.
+        deaf: Option<&'static str>,
+        /// What somebody does once the new folder has its place.
+        after: Option<fn(&Drawn)>,
     }
 
     impl Drawn {
@@ -1357,7 +1546,9 @@ mod tests {
                 kept: std::cell::RefCell::new(kept),
                 unread: None,
                 held: Vec::new(),
-                done: Default::default(),
+                began: Cell::new(false),
+                deaf: None,
+                after: None,
             }
         }
 
@@ -1408,7 +1599,6 @@ mod tests {
         fn prepare(&self, reach: Reach) -> Result<Vec<String>, String> {
             let state = match reach {
                 Reach::Kept => "stopped",
-                Reach::Itself => "running",
                 Reach::All => return self.steps(1, |_| Ok(Some("stopped")), |_, _| Ok(()), true),
             };
             self.prepare_by(1, |_| Ok(Some(state)), |_, _| Ok(()))
@@ -1466,11 +1656,36 @@ mod tests {
             )
         }
 
-        /// Refused for each of `by`, and nothing in the folder was changed.
+        /// All there is: which file or folder, whose, with which list, and what it holds.
+        fn all(&self) -> std::collections::BTreeMap<PathBuf, (Which, (String, List), String)> {
+            let one = |place: PathBuf| {
+                let kept = self.kept.borrow().get(&place).cloned();
+                let kept = kept.unwrap_or((String::new(), Self::private()));
+                let holds = std::fs::read_to_string(&place).unwrap_or_default();
+                (place.clone(), (self.which(&place).unwrap(), kept, holds))
+            };
+            // A link that a test put there is not read.
+            let mut found = vec![self.base.clone()];
+            let mut next = 0;
+            while next < found.len() {
+                if !found[next].is_symlink() && found[next].is_dir() {
+                    found.extend(all_in(&found[next]).unwrap());
+                }
+                next += 1;
+            }
+            found
+                .into_iter()
+                .filter(|p| !p.is_symlink())
+                .map(one)
+                .collect()
+        }
+
+        /// Refused for each of `by`, with everything as it was and nothing beside it.
         fn refuses(&self, reach: Reach, by: &[&str]) {
+            let before = self.all();
             let why = self.prepare(reach).expect_err("accepted");
             assert!(by.iter().all(|word| why.contains(word)), "{why}");
-            assert_eq!(*self.done.borrow(), Vec::<PathBuf>::new(), "{why}");
+            assert_eq!(self.all(), before, "{why}");
         }
     }
 
@@ -1485,11 +1700,25 @@ mod tests {
             if self.unread.as_deref() == Some(place) {
                 return Err(told(place, "it or its access list cannot be read"));
             }
-            Ok(self.kept.borrow()[place].clone())
+            let kept = self.kept.borrow().get(place).cloned();
+            kept.ok_or_else(|| told(place, "nothing is known of it"))
         }
 
-        fn set_list(&self, place: &Path, sddl: &str) -> Result<(), String> {
-            self.done.borrow_mut().push(place.into());
+        fn which(&self, place: &Path) -> Result<Which, String> {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let data = place.symlink_metadata().map_err(|e| told(place, e))?;
+                Ok((data.dev(), data.ino()))
+            }
+            #[cfg(windows)]
+            crate::sidecar_run::win::rights(place).map(|access| access.file)
+        }
+
+        fn admit(&self, place: &Path, owner: &str, sddl: &str) -> Result<(), String> {
+            if self.deaf.is_some_and(|name| place.ends_with(name)) {
+                return Ok(());
+            }
             let (head, entries) = sddl.split_once('(').unwrap_or((sddl, ")"));
             // Whatever the text names is let in, as on Windows: also somebody who was not before.
             let entries = entries.trim_end_matches(')').split(")(");
@@ -1512,10 +1741,12 @@ mod tests {
                     mask: u32::from_str_radix(field[2].trim_start_matches("0x"), 16).unwrap(),
                 }
             });
-            self.kept.borrow_mut().get_mut(place).unwrap().1 = List {
+            let list = List {
                 protected: head.starts_with("D:P"),
                 entries: entries.collect(),
             };
+            let mut kept = self.kept.borrow_mut();
+            kept.insert(place.into(), (owner.into(), list));
             Ok(())
         }
 
@@ -1527,31 +1758,72 @@ mod tests {
             }
         }
 
-        fn give(&self, place: &Path) -> Result<(), String> {
-            self.done.borrow_mut().push(place.into());
-            self.kept.borrow_mut().get_mut(place).unwrap().0 = SID_ADMINISTRATORS.into();
+        fn make(&self, folder: &Path) -> Result<(), String> {
+            self.began.set(true);
+            std::fs::create_dir(folder).map_err(|e| told(folder, e))?;
+            let made = (UPDATING.to_string(), Self::private());
+            self.kept.borrow_mut().insert(folder.into(), made);
             Ok(())
         }
 
-        fn close(&self, folder: &Path) -> Result<(), String> {
-            self.done.borrow_mut().push(folder.into());
+        fn make_in(&self, folder: &Path) -> Result<(), String> {
+            self.make(folder)
+        }
+
+        fn copy(&self, from: &Path, to: &Path) -> Result<(), String> {
+            assert!(!to.exists(), "{}", to.display());
+            std::fs::copy(from, to).map_err(|e| told(from, e))?;
+            let made = (UPDATING.to_string(), Self::private());
+            self.kept.borrow_mut().insert(to.into(), made);
+            Ok(())
+        }
+
+        /// Windows moves no folder in which something is open, be it only to read.
+        fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
+            if self.held.iter().any(|(held, ..)| held.starts_with(from)) {
+                return Err(told(from, "it cannot be moved"));
+            }
+            std::fs::rename(from, to).map_err(|e| told(from, e))?;
             let mut kept = self.kept.borrow_mut();
-            // As `icacls /inheritance:r /grant:r` does: an entry of somebody else's own stays, and what
-            // is in the folder loses what it took from there.
-            let mut list = Self::private();
-            let (_, before) = &kept[folder];
-            let stays = |e: &&Entry| {
-                e.flags & INHERITED == 0 && !list.entries.iter().any(|own| own.sid == e.sid)
+            let moved: Vec<PathBuf> = kept
+                .keys()
+                .filter(|p| p.starts_with(from))
+                .cloned()
+                .collect();
+            for place in moved {
+                let has = kept.remove(&place).unwrap();
+                let inside = place.strip_prefix(from).unwrap();
+                let now = inside
+                    .iter()
+                    .fold(to.to_path_buf(), |at, part| at.join(part));
+                kept.insert(now, has);
+            }
+            drop(kept);
+            if let (true, Some(after)) = (to == self.home, self.after) {
+                after(self);
+            }
+            Ok(())
+        }
+
+        fn remove(&self, place: &Path) -> Result<(), String> {
+            self.kept.borrow_mut().retain(|p, _| !p.starts_with(place));
+            let done = if place.is_dir() {
+                std::fs::remove_dir_all(place)
+            } else {
+                std::fs::remove_file(place)
             };
-            let own: Vec<Entry> = before.entries.iter().filter(stays).cloned().collect();
-            list.entries.extend(own);
-            kept.insert(folder.into(), (SID_ADMINISTRATORS.to_string(), list));
+            done.map_err(|e| told(place, e))
+        }
+
+        fn remove_empty(&self, folder: &Path) -> Result<(), String> {
+            std::fs::remove_dir(folder).map_err(|e| told(folder, e))?;
+            self.kept.borrow_mut().remove(folder);
             Ok(())
         }
 
         /// As Windows has it: the handle stays whatever is done to the list, and shows to who asks.
         fn nobody_has_open(&self, place: &Path, readers: bool) -> Result<(), String> {
-            let closing = !self.done.borrow().is_empty();
+            let closing = self.began.get();
             let shows = |(held, changes, late): &&(PathBuf, bool, bool)| {
                 held == place && (*changes || readers) && (closing || !late)
             };
@@ -1764,6 +2036,169 @@ mod tests {
     }
 
     #[test]
+    fn rule_a_reader_in_a_folder_that_was_shut_already_only_stops_its_replacement() {
+        // Windows moves no folder in which something is open: refused with the way on, and as it was.
+        for reach in BOTH {
+            let mut node = Drawn::new("rule-moved");
+            node.held.push((node.deep(), false, false));
+            node.refuses(reach(), &["cannot be moved", "restart the computer"]);
+        }
+    }
+
+    #[test]
+    fn rule_a_list_that_windows_did_not_take_is_no_success() {
+        for reach in BOTH {
+            for place in ["file", "sub", "deep"] {
+                let mut node = Drawn::new("rule-deaf");
+                node.deaf = Some(place);
+                node.refuses(reach(), &["it belongs to"]);
+            }
+        }
+    }
+
+    #[test]
+    fn rule_the_last_look_is_at_the_folder_under_its_own_name_and_success_comes_after_it() {
+        for reach in BOTH {
+            // Another folder with the same rights in its place, and a file of somebody else in it.
+            let swapped = |node: &Drawn| {
+                let list = node.kept.borrow()[&node.home].clone();
+                // Made while the other is there, so that it cannot get its number.
+                let other = node.base.join("other");
+                std::fs::create_dir(&other).unwrap();
+                node.remove(&node.home).unwrap();
+                std::fs::rename(&other, &node.home).unwrap();
+                node.kept.borrow_mut().insert(node.home.clone(), list);
+            };
+            let added = |node: &Drawn| {
+                let late = node.home.join("late");
+                std::fs::write(&late, "").unwrap();
+                let theirs = (SOMEBODY.to_string(), Drawn::private());
+                node.kept.borrow_mut().insert(late, theirs);
+            };
+            type After = fn(&Drawn);
+            let swapped: (After, &str) = (swapped, "another folder is there");
+            for (after, says) in [swapped, (added, SOMEBODY)] {
+                let mut node = Drawn::new("rule-last");
+                node.after = Some(after);
+                let why = node.prepare(reach()).expect_err("accepted");
+                assert!(why.contains(says), "{why}");
+            }
+        }
+    }
+
+    #[test]
+    fn rule_what_a_cut_off_run_left_is_named_and_what_somebody_else_put_there_is_passed_over() {
+        for reach in BOTH {
+            for what in ["new", "old"] {
+                let node = Drawn::new("rule-cut");
+                let left = node.base.join(format!("standin.{what}-7"));
+                node.make(&left).unwrap();
+                node.refuses(reach(), &[&left.display().to_string(), "did not finish"]);
+                // The names that this run would take, by somebody who is no administrator.
+                let node = Drawn::new("rule-cut");
+                let taken = format!("standin.{what}-{}", std::process::id());
+                let taken = node.base.join(taken);
+                node.make(&taken).unwrap();
+                let node = node.owned(&taken, SOMEBODY);
+                node.prepare(reach()).unwrap();
+                assert!(taken.is_dir() && node.owner(&taken) == SOMEBODY);
+            }
+        }
+    }
+
+    #[test]
+    fn rule_a_folder_that_is_not_there_is_made_and_nothing_is_said_of_it() {
+        for reach in BOTH {
+            let node = Drawn::new("rule-first");
+            node.remove(&node.home).unwrap();
+            assert_eq!(node.prepare(reach()).unwrap().len(), 1);
+            let kept = (SID_ADMINISTRATORS.to_string(), Drawn::private());
+            assert_eq!(node.kept.borrow()[&node.home], kept);
+            assert_eq!(all_in(&node.base).unwrap().len(), 2);
+        }
+    }
+
+    /// The node's own folder as an install finds it: closed by now, with folders and a link in it.
+    fn a_root(name: &str) -> (Drawn, PathBuf) {
+        let node = Drawn::new(name);
+        let root = node.base.join("web");
+        let list = List {
+            entries: [Drawn::private().entries, vec![entry(3, USERS, READ)]].concat(),
+            ..Drawn::private()
+        };
+        let known = (SID_ADMINISTRATORS.to_string(), list);
+        for place in [
+            ".config",
+            ".config/dreamference",
+            ".config/dreamference/config.toml",
+        ] {
+            let place = place
+                .split('/')
+                .fold(root.clone(), |at, part| at.join(part));
+            node.kept.borrow_mut().insert(place, known.clone());
+        }
+        std::fs::write(root.join("node-id"), "id").unwrap();
+        node.kept
+            .borrow_mut()
+            .insert(root.join("node-id"), known.clone());
+        node.kept.borrow_mut().insert(root.clone(), known);
+        (node, root)
+    }
+
+    #[test]
+    fn the_nodes_own_folder_is_made_anew_and_what_is_in_it_moves_over_as_it_is() {
+        let (node, root) = a_root("root-anew");
+        let before = node.all();
+        renew_root(&root, &node).unwrap();
+        let after = node.all();
+        assert!(before.keys().eq(after.keys()), "{:?}", after.keys());
+        for (place, now) in &after {
+            // The new one has the owner and the list of the old one; the rest are the same things.
+            let is_new = now.0 != before[place].0;
+            assert_eq!(is_new, *place == root, "{}", place.display());
+            assert_eq!((&now.1, &now.2), (&before[place].1, &before[place].2));
+        }
+    }
+
+    #[test]
+    fn a_folder_of_the_node_that_cannot_be_made_anew_is_whole_and_the_way_on_is_told() {
+        let deep = ["", ".config", ".config/dreamference/config.toml", "node-id"];
+        for held in deep {
+            let (mut node, root) = a_root("root-held");
+            let place = held.split('/').filter(|part| !part.is_empty());
+            let place = place.fold(root.clone(), |at, part| at.join(part));
+            node.held.push((place, false, false));
+            let before = node.all();
+            let why = renew_root(&root, &node).unwrap_err();
+            assert!(why.contains("restart the computer"), "{why}");
+            assert_eq!(node.all(), before, "{why}");
+        }
+    }
+
+    #[test]
+    fn the_settings_are_made_anew_with_the_rights_they_had_or_stay() {
+        let accounts = Accounts {
+            service: SERVICE.into(),
+            installer: UPDATING.into(),
+        };
+        let node = Drawn::new("settings");
+        let node = node.owned(&node.home.join("file"), PRIOR);
+        let place = node.home.join("file");
+        let (which, list) = (node.which(&place), node.listed(&place).unwrap().1);
+        renew_file(&place, &accounts, node).unwrap();
+        assert_ne!(node.which(&place), which);
+        assert_eq!(node.listed(&place), Ok((SID_ADMINISTRATORS.into(), list)));
+        assert_eq!(std::fs::read_to_string(&place).unwrap(), "kept");
+        let mut node = Drawn::new("settings");
+        let place = node.home.join("file");
+        node.held.push((place.clone(), true, true));
+        let before = node.all();
+        let why = renew_file(&place, &accounts, &node).unwrap_err();
+        assert!(why.contains("has it open"), "{why}");
+        assert_eq!(node.all(), before);
+    }
+
+    #[test]
     fn rule_what_was_shut_or_taken_over_is_said_with_the_success_and_not_before() {
         for reach in BOTH {
             let node = Drawn::new("rule-said");
@@ -1832,7 +2267,7 @@ mod tests {
 
     #[test]
     fn rule_the_folder_itself_is_refused_with_an_entry_of_its_own_for_another_account() {
-        for reach in [Reach::All, stopped(), Reach::Itself] {
+        for reach in BOTH.map(|reach| reach()) {
             let node = Drawn::new("rule-itself");
             let node = node.lets(&node.home, true, entry(3, USERS, READ));
             node.refuses(reach, &[USERS, "may read it"]);
@@ -1891,9 +2326,9 @@ mod tests {
                 let mut node = Drawn::new("rule-reader");
                 let place = at(&node, place);
                 node.held.push((place.clone(), false, false));
-                // Nobody else could read it: that is a virus scanner's or an administrator's own.
-                node.prepare(reach()).unwrap();
-                node.done.borrow_mut().clear();
+                // Nobody else could read it: that is a virus scanner's or an administrator's own. The
+                // folder is not replaced while it lasts.
+                node.refuses(reach(), &["cannot be moved", "restart the computer"]);
                 let flags = if place == node.home { INHERITED } else { 0 };
                 node.lets(&place, false, entry(flags, SOMEBODY, READ));
                 node.refuses(reach(), &["has it open", &place.display().to_string()]);
@@ -1929,23 +2364,15 @@ mod tests {
         assert_eq!(node.who(&sub), [SID_SYSTEM, SID_ADMINISTRATORS, SERVICE]);
     }
 
-    #[test]
-    fn rule_beside_a_running_service_nothing_is_said_of_what_is_open() {
-        let mut node = Drawn::new("rule-beside");
-        for place in EACH {
-            node.held.push((at(&node, place), true, false));
-        }
-        node.prepare(Reach::Itself).unwrap();
-    }
-
     /// The preparation with a service of whose state `state` tells: what was done to the folders and
     /// whether the firewall's rules were made.
     fn by_state(
         name: &str,
         plans: usize,
         state: impl Fn() -> Result<Option<&'static str>, String>,
-    ) -> (Result<Vec<String>, String>, Vec<PathBuf>, bool) {
+    ) -> (Result<Vec<String>, String>, bool, bool) {
         let node = Drawn::new(name);
+        let before = node.all();
         let ruled = Cell::new(false);
         let done = node.prepare_by(
             plans,
@@ -1955,7 +2382,7 @@ mod tests {
                 Ok(())
             },
         );
-        let changed = node.done.borrow().clone();
+        let changed = node.all() != before;
         (done, changed, ruled.get())
     }
 
@@ -1973,7 +2400,7 @@ mod tests {
                 let (done, changed, ruled) = by_state("rule-state", plans, || state.clone());
                 let why = done.expect_err("accepted");
                 assert!(why.contains(says) && why.contains("ragon-node"), "{why}");
-                assert!(changed.is_empty() && !ruled, "{why}");
+                assert!(!changed && !ruled, "{why}");
             }
         }
     }
@@ -1987,6 +2414,6 @@ mod tests {
         };
         let (done, changed, ruled) = by_state("rule-lost", 1, state);
         assert!(done.unwrap_err().contains("is not installed"));
-        assert!(changed.is_empty() && !ruled);
+        assert!(!changed && !ruled);
     }
 }

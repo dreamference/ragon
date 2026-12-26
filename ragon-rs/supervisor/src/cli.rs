@@ -1485,7 +1485,8 @@ fn install(opts: &Options) -> i32 {
             // removed again before it ever runs, so no sidecar writes a key into an open folder.
             match plans.as_ref().map_err(String::clone).and_then(|p| crate::sidecar_run::make_first_private_dirs(&opts.state_dir, p, &account)) {
                 Ok(dirs) => {
-                    for d in &dirs {
+                    for (d, said) in &dirs {
+                        said.iter().for_each(|line| println!("{line}"));
                         println!("sidecar folder: {} (SYSTEM, Administrators, {account}; checked)", d.display());
                     }
                 }
