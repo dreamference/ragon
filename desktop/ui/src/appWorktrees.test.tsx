@@ -3074,6 +3074,566 @@ describe("worktrees", { timeout: 120_000 }, () => {
     });
   });
 
+  describe("a kept message belongs to one account and one incognito question (#3795)", () => {
+    const words = "for this account only";
+    const picture = "own.png";
+    const signedOut = { lang: "en", text: {}, reachable: true, accounts: true, passwordLogin: true, setup: false, local: true, node: "node-1", primary: "node-1", signedIn: false, user: null, role: null, apiKey: false, error: null, replaced: null };
+    const as = (user: string) => ({ ...signedOut, signedIn: true, user, role: "user" });
+    const noAccounts = { ...signedOut, accounts: false };
+    /** What `ragon login status --json` says; an error when it cannot be read. */
+    let state: unknown;
+    const account = (first: unknown) => {
+      state = first;
+      storedPrefs = { welcomed: true };
+      mainAnswers["account/state"] = () => { if (state instanceof Error) throw state; return state; };
+      mainAnswers["account/signOut"] = () => { state = signedOut; return { ok: true, message: null }; };
+      mainAnswers["account/signIn"] = (message) => { state = as(String(message.username)); return { ok: true, username: message.username, role: "user", mustChangePassword: false }; };
+      mainAnswers["ask/upload"] = (message) => ({ path: `/written/${String(message.name)}` });
+    };
+    /** The account is another one by now, as the agent's server tells every window. */
+    const accountIs = async (next: unknown) => {
+      state = next;
+      await act(async () => say({ method: "account/updated", params: { authMode: null, planType: null } }));
+      await settle();
+    };
+    const logOut = async () => {
+      await click(host.querySelector(".avatar-button"), "the account menu");
+      await click(button("Log out"), "Log out");
+      await until(() => host.querySelector(".account-gate"), "the sign-in is shown");
+      await settle();
+    };
+    const signIn = async (user: string) => {
+      const field = host.querySelector<HTMLInputElement>('.account-gate input[name="username"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, user);
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await click(host.querySelector('.account-gate button[type="submit"]'), "Sign in");
+      await until(() => !host.querySelector(".account-gate"), "the account is signed in");
+      await settle();
+    };
+    /** Every way from one account to another. */
+    const changes: Record<string, () => Promise<void>> = {
+      "signs in after Log out": async () => { await logOut(); await signIn("bob"); },
+      "signs in from somewhere else": () => accountIs(as("bob")),
+      "is replaced by a node without accounts": () => accountIs(noAccounts),
+    };
+    const rows = () => [...host.querySelectorAll('[aria-label="Messages that were not sent"] .queued')];
+    const newChat = () => click(host.querySelector(".new-thread-button"), "New chat");
+    const newQuestion = async () => { await follow({ page: "ask" }); await press("n"); };
+    const send = () => click(host.querySelector('.composer button[aria-label="Send"]'), "Send");
+    const recall = () => act(async () => { composer().focus(); composer().setSelectionRange(0, 0); composer().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true })); });
+    const empty = (where: string) => {
+      expect(rows().map((row) => row.textContent), where).toEqual([]);
+      expect(composer().value, where).toBe("");
+      expect(attached(), where).toEqual([]);
+      expect(host.textContent, where).not.toContain(words);
+      expect(host.innerHTML, where).not.toContain(picture);
+    };
+    const openChatNamed = async (id: string) => { await follow({ thread: id }); await settle(); };
+    /** Looks everywhere a kept message is shown, recall included, and sends one of the user's own from each place. */
+    async function onlyOwn(chats: string[] = ["thread-0"]) {
+      const before = told().length;
+      // A saved chat's own messages may come back in it.
+      const look = async (where: string) => {
+        empty(where);
+        await recall();
+        expect(composer().value, `${where}, recalled`).not.toContain(words);
+        await act(async () => type(composer(), ""));
+      };
+      await newQuestion();
+      await look("a new question");
+      for (const id of chats) { await openChatNamed(id); await look(id); }
+      await openChatNamed("thread-0");
+      await click(folderHeader());
+      await look("a new chat");
+      expect((await goesTo("my own")).files).toEqual([]);
+      expect(told().slice(before).map((entry) => entry.text)).toEqual(["my own"]);
+    }
+    const write = async () => { await attach(picture); await act(async () => type(composer(), words)); };
+    const failed = async (answer: ReturnType<typeof later>) => { await answer.fail("not today"); await settle(); };
+
+    /** Where a message is kept: how it comes there, and how it is found again. `late` settles what is still asked for. */
+    const kept: Record<string, () => Promise<{ late?: (how: "fails" | "succeeds") => Promise<void>; found: () => Promise<void> }>> = {
+      "written in a new chat": async () => { await click(folderHeader()); await write(); return { found: newChat }; },
+      "written in an open chat": async () => { await openChatNamed("thread-0"); await write(); return { found: () => openChatNamed("thread-0") }; },
+      "written as a new question": async () => { await newQuestion(); await write(); return { found: newQuestion }; },
+      "listed as not sent": async () => {
+        await click(folderHeader());
+        await write();
+        const start = heldAnswer("thread/start");
+        await send();
+        await start.asked();
+        await openChatNamed("thread-0");
+        await failed(start);
+        expect(rows()).toHaveLength(1);
+        return { found: async () => { await click(button("Put back"), "Put back"); } };
+      },
+      "in the composer again after it was not sent": async () => {
+        await click(folderHeader());
+        await write();
+        const start = heldAnswer("thread/start");
+        await send();
+        await start.asked();
+        await failed(start);
+        expect(composer().value).toBe(words);
+        return { found: async () => { await click(button("Put back"), "Put back"); } };
+      },
+    };
+    describe.each(Object.keys(kept))("a message %s", (where) => {
+      it.each(Object.keys(changes))("is not another account's, who %s", async (change) => {
+        account(as("ann"));
+        await open(4);
+        await settle();
+        await kept[where]();
+        await changes[change]();
+        const said = host.textContent;
+        await onlyOwn();
+        expect(said).toContain("were thrown away");
+        // It was thrown away, not only put out of sight.
+        await accountIs(as("ann"));
+        await newChat();
+        empty("the first account again");
+      });
+
+      it("is there again, whole, when the same account signs in again", async () => {
+        account(as("ann"));
+        await open(4);
+        await settle();
+        const { found } = await kept[where]();
+        await logOut();
+        empty("signed out");
+        await signIn("ann");
+        await found();
+        expect(composer().value).toBe(words);
+        expect(attached()).toEqual([picture]);
+        await send();
+        await until(() => told().length === 1, "it is sent");
+        expect(told()[0].text).toBe(words);
+        expect(told()[0].files).toHaveLength(1);
+      });
+
+      it("stays while the account is read again, and waits when it cannot be read", async () => {
+        account(as("ann"));
+        await open(4);
+        await settle();
+        const { found } = await kept[where]();
+        await accountIs(as("ann"));
+        expect(host.textContent).not.toContain("were thrown away");
+        await accountIs(new Error("no answer"));
+        empty("not known who is signed in");
+        await accountIs(as("ann"));
+        await found();
+        expect(composer().value).toBe(words);
+        expect(attached()).toEqual([picture]);
+      });
+    });
+
+    /** What a message waits for on its way, per request; each is answered only after the account is another one. */
+    const onTheWay: Record<string, { ask: boolean; open: boolean; hold: () => { asked: () => Promise<void>; make: () => Promise<void>; fail: () => Promise<void> } }> = (() => {
+      const server = (method: string) => () => { const answer = heldAnswer(method); return { asked: answer.asked, make: () => answer.make(), fail: () => answer.fail("not today") }; };
+      const main = (type: string) => () => {
+        const answer = holdCreate(type);
+        return { asked: () => settle(), make: () => act(async () => answer.make()), fail: () => act(async () => answer.fail("not today")) };
+      };
+      return {
+        "the start of its chat": { ask: false, open: false, hold: server("thread/start") },
+        "the start of its question": { ask: true, open: false, hold: server("thread/start") },
+        "the picture of its question": { ask: true, open: true, hold: main("ask/upload") },
+        "the turn of its open chat": { ask: false, open: true, hold: server("turn/start") },
+        "the turn of its question": { ask: true, open: true, hold: server("turn/start") },
+      };
+    })();
+    describe.each(Object.keys(onTheWay))("a message that waits for %s", (what) => {
+      const { ask, open: inOpen, hold } = onTheWay[what];
+      const begun = async () => {
+        account(as("ann"));
+        if (ask && inOpen) { await openQuestion(); } else { await open(4); }
+        await settle();
+        if (ask && !inOpen) await newQuestion();
+        if (!ask && inOpen) await openChatNamed("thread-0");
+        if (!ask && !inOpen) await click(folderHeader());
+        await write();
+        const held = hold();
+        await send();
+        await held.asked();
+        return held;
+      };
+      describe.each(["fails", "is answered"] as const)("which %s", (how) => {
+        const settled = async (held: Awaited<ReturnType<typeof begun>>) => { await (how === "fails" ? held.fail() : held.make()); await settle(); };
+        const before = what.startsWith("the turn") ? 1 : 0;
+
+        it.each(Object.keys(changes))("after another account %s, is not that one's and is not sent", async (change) => {
+          const held = await begun();
+          await changes[change]();
+          await settled(held);
+          expect(told()).toHaveLength(before);
+          await onlyOwn(ask && inOpen ? ["thread-0", "question-0"] : ["thread-0", ...started.map((chat) => chat.id)]);
+        });
+
+        it("while nobody is signed in, waits for its own account", async () => {
+          const held = await begun();
+          await logOut();
+          await settled(held);
+          empty("signed out");
+          expect(told()).toHaveLength(before);
+          await signIn("ann");
+          if (what.startsWith("the turn") && how === "is answered") return;
+          const again = button("Put back");
+          if (again) await click(again);
+          else await openChatNamed(ask && inOpen ? "question-0" : inOpen ? "thread-0" : started[0].id);
+          expect(composer().value).toBe(words);
+          expect(attached()).toEqual([picture]);
+        });
+      });
+    });
+
+    it.each(["fails", "is answered"] as const)("a picture that is written for a chat when another account signs in, which %s, is not sent", async (how) => {
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await click(folderHeader());
+      await write();
+      window.electronBridge!.pathForFile = () => "";
+      const event = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "clipboardData", { value: { files: [new File(["x"], "pasted.png", { type: "image/png" })], getData: () => "" } });
+      await act(async () => { composer().dispatchEvent(event); });
+      mainAnswers["work/attach"] = () => "/written/pasted.png";
+      const written = holdCreate("work/attach");
+      await send();
+      await settle();
+      expect(sent.some((message) => message.type === "work/attach")).toBe(false);
+      await accountIs(as("bob"));
+      await act(async () => (how === "fails" ? written.fail("the disk is full") : written.make()));
+      await settle();
+      expect(told()).toEqual([]);
+      await onlyOwn(["thread-0", "thread-1"]);
+    });
+
+    /** The other ways to send, each held until the account is another one: what is asked for, and what must not follow it. */
+    const otherSends: Record<string, { go: () => Promise<void>; waits: string; carries: string }> = {
+      "a command": { go: async () => { await click(folderHeader()); await sendNow(`!${words}`); }, waits: "thread/start", carries: "thread/shellCommand" },
+      "/init": { go: async () => { await click(folderHeader()); await sendNow(`/init ${words}`); }, waits: "thread/start", carries: "turn/start" },
+      "a question from Quick Entry": { go: () => follow({ page: "ask", prompt: words, send: true }), waits: "thread/start", carries: "turn/start" },
+      "an edit in a new chat": {
+        go: async () => {
+          appServer["thread/read"] = () => ({ thread: { ...thread("thread-0", repo), turns: [{ ...userTurn, items: [{ type: "userMessage", id: "item-1", content: [{ type: "text", text: words, text_elements: [] }] }] }] } });
+          appServer["thread/fork"] = () => ({ thread: thread("fork-0", repo) });
+          await openChatNamed("thread-0");
+          await sendNow("/edit");
+          appServer["thread/read"] = (params) => ({ thread: thread(String(params.threadId), repo) });
+        },
+        waits: "thread/fork", carries: "turn/start",
+      },
+    };
+    describe.each(Object.keys(otherSends))("%s that waits", (what) => {
+      it.each(["fails", "is answered"] as const)("and then %s is not another account's", async (how) => {
+        account(as("ann"));
+        await open(4);
+        await settle();
+        const { go, waits, carries } = otherSends[what];
+        const held = heldAnswer(waits);
+        await go();
+        await held.asked();
+        await accountIs(as("bob"));
+        await (how === "fails" ? held.fail("not today") : held.make());
+        await settle();
+        expect(requests.filter((request) => request.method === carries)).toEqual([]);
+        if (what !== "an edit in a new chat") return onlyOwn();
+        // The first chat's own messages are the server's; the new one's composer is the window's.
+        await openChatNamed("fork-0");
+        expect(composer().value).toBe("");
+      });
+    });
+
+    it("a cloud task that cannot be made is not another account's", async () => {
+      cloud = [{ id: "env-1", label: "Spark" }];
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await click(folderHeader());
+      await click(host.querySelector(".location-chip"));
+      await click(await vi.waitFor(() => {
+        const found = [...host.querySelectorAll('[role="menuitemradio"]')].find((candidate) => candidate.textContent?.includes("Cloud: Spark"));
+        expect(found).toBeDefined();
+        return found!;
+      }));
+      const create = holdCreate("cloud/create");
+      await sendNow(words);
+      await settle();
+      await accountIs(as("bob"));
+      await act(async () => create.fail("no room in the cloud"));
+      await settle();
+      const said = host.textContent;
+      await click(folderHeader());
+      empty("a new chat");
+      await newQuestion();
+      empty("a new question");
+      expect(said).toContain("were thrown away");
+    });
+
+    it("what the side chat holds is not another account's", async () => {
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await openChatNamed("thread-0");
+      await sendNow("/side");
+      const box = await vi.waitFor(() => { const found = host.querySelector<HTMLTextAreaElement>(".side-chat textarea"); expect(found).not.toBeNull(); return found!; });
+      await act(async () => type(box, words));
+      await accountIs(as("bob"));
+      expect(host.querySelector(".side-chat")).toBeNull();
+      await sendNow("/side");
+      await until(() => host.querySelector(".side-chat textarea"), "a side chat is open");
+      expect(host.querySelector<HTMLTextAreaElement>(".side-chat textarea")!.value).toBe("");
+    });
+
+    it("a side chat that is being kept when another account signs in is not sent", async () => {
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await openChatNamed("thread-0");
+      await sendNow("/side");
+      const box = await vi.waitFor(() => { const found = host.querySelector<HTMLTextAreaElement>(".side-chat textarea"); expect(found).not.toBeNull(); return found!; });
+      await act(async () => type(box, words));
+      await click(host.querySelector('button[aria-label="Send to the side chat"]'));
+      await until(() => told().length === 1, "it is sent to the side chat");
+      const turn = { id: "turn-1", items: [], status: "inProgress", error: null };
+      await act(async () => say({ method: "turn/started", params: { threadId: "thread-1", turn } }));
+      await act(async () => say({ method: "item/completed", params: { threadId: "thread-1", turnId: "turn-1", item: { type: "userMessage", id: "item-1", content: [{ type: "text", text: words, text_elements: [] }] } } }));
+      const start = heldAnswer("thread/start");
+      await click([...host.querySelectorAll(".side-chat button")].find((entry) => /keep/i.test(`${entry.textContent} ${entry.getAttribute("title")}`)), "Keep as a chat");
+      await start.asked();
+      await accountIs(as("bob"));
+      await start.make();
+      await settle();
+      expect(told()).toHaveLength(1);
+      await onlyOwn();
+    });
+
+    it("what was sent is recalled by its own account only", async () => {
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await click(folderHeader());
+      await goesTo(words);
+      await newChat();
+      await recall();
+      expect(composer().value).toBe(words);
+      await act(async () => type(composer(), ""));
+      await changes["signs in after Log out"]();
+      await onlyOwn(["thread-0"]);
+    });
+
+    it("what is dictated while another account signs in is not that one's", async () => {
+      vi.stubGlobal("isSecureContext", true);
+      Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async () => ({ getTracks: () => [] }) } });
+      vi.stubGlobal("MediaRecorder", class {
+        mimeType = "audio/webm";
+        ondataavailable: ((event: { data: Blob }) => void) | null = null;
+        onstop: (() => void) | null = null;
+        start() {}
+        stop() { this.ondataavailable?.({ data: new Blob(["x"]) }); this.onstop?.(); }
+      });
+      account(as("ann"));
+      mainAnswers["voice/transcribe"] = () => ({ text: words });
+      try {
+        await open(4);
+        await settle();
+        await click(folderHeader());
+        const heard = holdCreate("voice/transcribe");
+        const dictate = () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "V", ctrlKey: true, shiftKey: true, bubbles: true })); });
+        await dictate();
+        await settle();
+        await dictate();
+        await accountIs(as("bob"));
+        await act(async () => heard.make());
+        await settle();
+        await onlyOwn();
+      } finally {
+        Reflect.deleteProperty(navigator, "mediaDevices");
+      }
+    });
+
+    it("a listed message waits while the account cannot be read, and nothing is sent", async () => {
+      account(as("ann"));
+      await open(4);
+      await settle();
+      await kept["listed as not sent"]();
+      // Read again by itself, with no word of a change: the message stays in sight.
+      state = new Error("no answer");
+      await act(async () => { window.dispatchEvent(new Event("storage")); });
+      await settle();
+      expect(rows()).toHaveLength(1);
+      const before = requests.length;
+      await click(button("Put back"));
+      expect(rows()).toHaveLength(1);
+      expect(host.textContent).toContain("It is not known right now which account is signed in");
+      expect(requests).toHaveLength(before);
+      state = as("ann");
+      await act(async () => { window.dispatchEvent(new Event("storage")); });
+      await settle();
+      await click(button("Put back"));
+      expect(composer().value).toBe(words);
+    });
+
+    it("what was written before anybody was known goes to the first account that is", async () => {
+      account(signedOut);
+      await open(4);
+      await follow({ prompt: words });
+      await until(() => host.querySelector(".account-gate"), "the sign-in is shown");
+      await signIn("ann");
+      expect(composer().value).toBe(words);
+      await logOut();
+      await signIn("bob");
+      await onlyOwn();
+    });
+
+    it("what was written while the account could not be read is nobody's after a change", async () => {
+      account(new Error("no answer"));
+      await open(4);
+      await settle();
+      await click(folderHeader());
+      await write();
+      await accountIs(as("bob"));
+      await onlyOwn();
+    });
+
+    it("in the browser a message is not another account's either", async () => {
+      inBrowser = true;
+      let user = "ann";
+      await (async () => {
+        localStorage.setItem("ragon.account.token", "token-1");
+        vi.stubGlobal("fetch", async (url: unknown) => (String(url).includes("/users/me") ? new Response(JSON.stringify({ username: user, role: "user" })) : new Response("{}", { status: 404 })));
+        await open(4);
+      })();
+      await settle();
+      await click(folderHeader());
+      await act(async () => type(composer(), words));
+      user = "bob";
+      localStorage.setItem("ragon.account.token", "token-2");
+      await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key: "ragon.account.token" })); });
+      await settle();
+      empty("the other account's new chat");
+    });
+
+    // An incognito question that is open, and left.
+    const incognito = async (first: unknown = null) => {
+      account(first);
+      mainAnswers["ask/forget"] = () => true;
+      await open(4);
+      await follow({ page: "ask" });
+      await click(host.querySelector('.composer button[aria-haspopup="menu"]'), "the add menu");
+      await click([...host.querySelectorAll('[role="menuitemcheckbox"]')].find((entry) => /temporary|incognito/i.test(entry.textContent ?? "")), "the incognito switch");
+      await goesTo("between us");
+      expect(host.querySelector(".incognito-banner")).not.toBeNull();
+      await settle();
+    };
+    const leaves: Record<string, () => Promise<void>> = {
+      "a new question": () => press("n"),
+      "a saved chat": () => openChatNamed("thread-0"),
+      "Work": async () => {
+        await click(host.querySelector(".mode-button"), "the switch between Ask and Work");
+        await click(host.querySelectorAll('.mode-switch [role="menuitemradio"]')[1], "Work");
+      },
+    };
+    const forgotten = () => until(() => sent.some((message) => message.type === "ask/forget"), "the question is deleted");
+
+    describe.each(Object.keys(leaves))("an incognito question that is left for %s", (way) => {
+      it.each([["ask/upload", "fails"], ["ask/upload", "is answered"], ["turn/start", "fails"], ["turn/start", "is answered"]] as const)("takes along the message whose %s %s after that", async (type, how) => {
+        await incognito();
+        await write();
+        const held = type === "ask/upload" ? holdCreate(type) : null;
+        const turn = type === "turn/start" ? heldAnswer(type) : null;
+        await send();
+        await (turn ? turn.asked() : settle());
+        const before = told().length;
+        await leaves[way]();
+        await forgotten();
+        if (turn) await (how === "fails" ? turn.fail("not today") : turn.make());
+        else await act(async () => (how === "fails" ? held!.fail("not today") : held!.make()));
+        await settle();
+        expect(told()).toHaveLength(before);
+        const said = host.textContent;
+        await onlyOwn();
+        if (!(turn && how === "is answered")) expect(said).toContain("was thrown away with it");
+      });
+
+      it("takes along what was written in it", async () => {
+        await incognito();
+        await write();
+        await leaves[way]();
+        await forgotten();
+        await act(async () => { window.dispatchEvent(new MouseEvent("mouseup", { button: 3 })); });
+        await settle();
+        expect(host.querySelector(".incognito-banner")).toBeNull();
+        expect(host.textContent).not.toContain(words);
+        expect(composer().value).toBe("");
+        await onlyOwn();
+      });
+
+      it("leaves nothing for recall, while ordinary messages are recalled", async () => {
+        await incognito();
+        await goesTo(words);
+        await leaves[way]();
+        await forgotten();
+        await onlyOwn();
+        await newChat();
+        await recall();
+        expect(composer().value).toBe("my own");
+        await recall();
+        expect(composer().value).toBe("my own");
+        await act(async () => type(composer(), ""));
+        await newQuestion();
+        await goesTo("an ordinary question");
+        await newQuestion();
+        await recall();
+        expect(composer().value).toBe("an ordinary question");
+      });
+    });
+
+    it("an incognito question that was sent again from the list is not recalled", async () => {
+      account(null);
+      await open(4);
+      await follow({ page: "ask" });
+      await click(host.querySelector('.composer button[aria-haspopup="menu"]'), "the add menu");
+      await click([...host.querySelectorAll('[role="menuitemcheckbox"]')].find((entry) => /temporary|incognito/i.test(entry.textContent ?? "")), "the incognito switch");
+      const start = heldAnswer("thread/start");
+      await sendNow(words);
+      await start.asked();
+      await press("n");
+      await failed(start);
+      await click(button("Put back"));
+      await send();
+      await until(() => told().length === 1, "it is sent");
+      await press("n");
+      await onlyOwn();
+    });
+
+    it("an incognito question that is still open has its message back when it is not sent", async () => {
+      await incognito();
+      await write();
+      const turn = heldAnswer("turn/start");
+      await send();
+      await turn.asked();
+      // A newer choice that leaves the question open.
+      await follow({ page: "night", automationRun: "run-1" });
+      await failed(turn);
+      expect(composer().value).toBe(words);
+      expect(attached()).toEqual([picture]);
+      expect(rows()).toEqual([]);
+    });
+
+    it("an incognito question that is open when the account signs out is deleted", async () => {
+      await incognito(as("ann"));
+      await write();
+      await logOut();
+      await forgotten();
+      expect(host.querySelector(".incognito-banner")).toBeNull();
+      await signIn("bob");
+      await onlyOwn();
+    });
+  });
+
   it("a side chat that opens late is not shown beside a folder chosen meanwhile, and is let go (#3874)", async () => {
     await open(4);
     await openChat();
