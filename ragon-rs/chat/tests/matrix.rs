@@ -1128,3 +1128,33 @@ async fn a_mention_from_before_the_bot_joined_is_not_answered() {
     rig.syncer.handle(&rig.config, &news(ROOM, json!(events)), false).await;
     assert_eq!(rig.heard(), [group(MEMBER, "new")]);
 }
+
+#[tokio::test]
+async fn bug_3729_every_answer_is_named_in_the_text_with_what_it_does() {
+    let cases: [(&[&str], &str); 4] = [
+        (&["Approve once", "Decline"], "\n\nReact ✅ or reply yes: Approve once\nReact ❌ or reply no: Decline"),
+        (&["Queue it", "Cancel"], "\n\nReact ✅ or reply yes: Queue it\nReact ❌ or reply no: Cancel"),
+        (&["Delete it", "Keep **it**", "Decline"], "\n\nReply with a number:\n1. Delete it\n2. `Keep **it**`\n3. Decline"),
+        // The answer is typed, and the question says how to decline.
+        (&["Decline"], ""),
+    ];
+    let (stand, root) = stand_in().await;
+    let (dir, config) = setup("choices", &root);
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (syncer, renderer) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, hub);
+    let _ = inbound.try_recv();
+    for (n, (options, listed)) in cases.into_iter().enumerate() {
+        let chat = "matrix:!dm:x".to_string();
+        renderer.render(Outbound::Approval { chat: chat.clone(), id: format!("c{n}"), text: "Which?".into(), options: options.iter().map(|o| o.to_string()).collect() }).await;
+        let sent = stand.calls("PUT", "/send/m.room.message/");
+        assert_eq!(sent[n].1["body"], format!("Which?{listed}"), "{options:?}");
+        // ✅ is an answer only where the text says what it does.
+        let approve = json!({ "next_batch": "s9", "rooms": { "join": { "!dm:x": {
+            "summary": { "m.joined_member_count": 2 },
+            "timeline": { "events": [{ "type": "m.reaction", "sender": OWNER, "content": { "m.relates_to": { "rel_type": "m.annotation", "event_id": format!("$e{}", stand.calls("PUT", "/send/").len()), "key": "✅" } } }] },
+        } } } });
+        syncer.handle(&config, &approve, false).await;
+        let answer = Inbound::Answer { chat, approval: format!("c{n}"), choice: 0 };
+        assert_eq!(inbound.try_recv().ok(), (options.len() == 2).then_some(answer), "{options:?}");
+    }
+}
