@@ -5,11 +5,13 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
 from dreamference.advisor.registered_stage import RegisteredStage
 from dreamference.advisor.windows_access_list import WindowsAccessList
+from dreamference.advisor.windows_model_access import WindowsModelAccess
 
 SERVICE_NAME: Final = "RagonAdvisor"
 DISPLAY_NAME: Final = "Ragon Advisor stage"
@@ -33,6 +35,7 @@ _WAIT: Final = "[TimeSpan]::FromSeconds(20)"
 _MISSING: Final = 1060
 _MAX_PATH: Final = 260
 _SERVICE_SID: Final = re.compile(r"\bS-1-5-80(?:-[0-9]+){5}\b")
+_SID: Final = re.compile(r"S-1(?:-[0-9]+)+")
 _IMAGE_PATH: Final = r"HKLM:\SYSTEM\CurrentControlSet\Services" + "\\" + SERVICE_NAME
 _STAGE_IMAGE: Final = re.compile(
     r'(?:"(?P<program>[^"]+)"|(?P<bare>[^" ]+)) node advisor-stage --stage [01] '
@@ -84,8 +87,8 @@ class WindowsServiceManager:
         WindowsAccessList.close(folder)
         return folder
 
-    def folder(self, name: str, account: str, rights: str) -> Path:
-        """A folder in the box's Advisor folder, for administrators, the system and `account`.
+    def folder(self, name: str, sid: str, rights: str) -> Path:
+        """A folder in the box's Advisor folder, for administrators, the system and the account `sid`.
 
         Who may open it is set before the caller writes anything in it. The folder above stays closed
         to the account that is granted this one: Windows lets it pass through to what it may open.
@@ -99,9 +102,16 @@ class WindowsServiceManager:
         folder.mkdir(exist_ok=True)
         for each in (above, folder):
             self._own(each)
-        WindowsAccessList.close(folder)  # what an earlier setup granted goes
-        self._grant(folder, f"{account}:(OI)(CI){rights}")
+        self._set_access(folder, lambda: WindowsAccessList.close(folder, sid, rights))
         return folder
+
+    @staticmethod
+    def _set_access(path: Path, change: Callable[[], None]) -> None:
+        """Says of a change that failed which file or folder it was for."""
+        try:
+            change()
+        except OSError as error:
+            raise OSError(f"Could not set who may open the files of {path}: {error}") from error
 
     def _own(self, folder: Path) -> None:
         """Refuses a folder that leads elsewhere, or that no administrator of this box made."""
@@ -202,12 +212,9 @@ class WindowsServiceManager:
             f"{DISPLAY_NAME} {setup_id}",
         )
 
-    def grant(self, path: Path, rights: str) -> None:
-        """Gives the account of the registered service `rights` on one file, beside what it inherits."""
-        self._grant(path, f"{self.account()}:({rights})")
-
-    def _grant(self, path: Path, grant: str) -> None:
-        self._run("set who may open the files of", "icacls.exe", str(path), "/grant:r", grant)
+    def grant(self, path: Path) -> None:
+        """Lets the service's account read and write one file, beside what the file inherits."""
+        self._set_access(path, lambda: WindowsAccessList.grant_file(path, self.sid()))
 
     def open_link_port(self, engine: Path, port: int) -> None:
         """Lets the other half reach this box's stage: that program on that port, never on a public network."""
@@ -231,39 +238,49 @@ class WindowsServiceManager:
     def grant_model_access(self, model_dir: Path) -> None:
         """Lets the service's account read the model folder, beside every entry that is there."""
         try:
-            WindowsAccessList.grant_read(model_dir, self._sid())
+            WindowsModelAccess(self.machine_folder(), self.sid()).give(model_dir)
         except OSError as error:
             raise OSError(f"Could not grant model access to {SERVICE_NAME}: {error}") from error
 
-    def _revoke_model_access(self, model_dir: Path) -> None:
-        """Takes that one entry back, also when the service is gone.
+    def _revoke_model_access(self, model_dir: Path) -> list[Path]:
+        """Takes back what setup granted, also when the service is gone.
 
-        The folder is the user's and stays, and so does what somebody else set there for the same
-        account. Only an entry equal to setup's own cannot be told from it, and goes with it.
+        Returns:
+            list[Path]: The model folders that somebody else's entry still lets the account read.
         """
-        if model_dir.is_dir():
-            try:
-                WindowsAccessList.revoke_read(model_dir, self._sid())
-            except OSError as error:
-                raise OSError(
-                    f"Could not revoke model access from {SERVICE_NAME}: {error}"
-                ) from error
+        try:
+            return WindowsModelAccess(self.machine_path(), self.sid()).take_back(model_dir)
+        except OSError as error:
+            raise OSError(f"Could not revoke model access from {SERVICE_NAME}: {error}") from error
 
-    def account(self) -> str:
-        """The service's own account, as `icacls` takes it while the service is registered.
+    def sid(self) -> str:
+        """The SID of the service's own account; it follows from the service's name, registered or not.
 
         Raises:
             OSError: The service manager did not name it.
         """
-        return f"*{self._sid()}"
-
-    def _sid(self) -> str:
-        """The SID of that account; it follows from the service's name, registered or not."""
         result = self._run("resolve the account SID for", "sc.exe", "showsid", SERVICE_NAME)
         sid = _SERVICE_SID.search(result.stdout)
         if sid is None:
             raise OSError(f"Could not resolve the account SID for {SERVICE_NAME}.")
         return sid[0]
+
+    def sid_of(self, account: str) -> str:
+        """The SID of another account of this box.
+
+        Raises:
+            OSError: The box has no such account.
+        """
+        result = self._powershell(
+            f"find the account {account} for the",
+            "$ErrorActionPreference = 'Stop'; [Console]::WriteLine((New-Object "
+            f"Security.Principal.NTAccount('{account}')).Translate("
+            "[Security.Principal.SecurityIdentifier]).Value)",
+        )
+        sid = result.stdout.strip()
+        if _SID.fullmatch(sid) is None:
+            raise OSError(f"Windows did not name the SID of the account {account}.")
+        return sid
 
     def start(self) -> None:
         """Start the installed stage and wait until SCM reports it running."""
@@ -278,26 +295,30 @@ class WindowsServiceManager:
         self.stop()
         self.start()
 
-    def uninstall(self, setup: RegisteredStage) -> None:
+    def uninstall(self, setup: RegisteredStage) -> list[Path]:
         """Stop the stage, revoke its model grant, and confirm the registration is gone.
 
         Args:
             setup: The registration that ends. One that another setup made since is left alone.
+
+        Returns:
+            list[Path]: The model folders that somebody else's entry still lets the account read.
         """
         if self.exists():
             found = self.configuration()
             own = bool(setup.setup_id) and found.setup_id == setup.setup_id
             if setup.setup_id is not None and not own:
-                return
+                return []
             self.stop()
-            self._revoke_model_access(found.model)
+            readable = self._revoke_model_access(found.model)
             self._run("remove", "sc.exe", "delete", SERVICE_NAME, missing_ok=True)
         else:
-            self._revoke_model_access(setup.model)
+            readable = self._revoke_model_access(setup.model)
         if self.exists():
             raise OSError(f"Windows service {SERVICE_NAME} still exists. Retry removal.")
         self.close_link_port()
         self.withdraw(_FOLDERS)
+        return readable
 
     def withdraw(self, folders: tuple[str, ...] = (PAIR_FOLDER,)) -> None:
         """Deletes the pair's files of this box; without the offer it answers no node about the Advisor.

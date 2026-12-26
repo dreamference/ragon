@@ -20,6 +20,7 @@ from typing import Final
 
 from dreamference.advisor.link_binding import KEY_NAME, PEERS_NAME
 from dreamference.advisor.state import AdvisorState
+from dreamference.advisor.windows_access_list import CHANGES, READS
 from dreamference.advisor.windows_service_manager import (
     LINK_FOLDER,
     PAIR_FOLDER,
@@ -59,7 +60,7 @@ class WindowsPairFiles:
             OSError: The folder is not this box's own, or could not be written.
         """
         try:
-            folder = self._manager.folder(PAIR_FOLDER, PAIRED_ACCOUNT, "RX")
+            folder = self._manager.folder(PAIR_FOLDER, self._manager.sid_of(PAIRED_ACCOUNT), READS)
         except OSError as error:
             raise OSError(f"{error} {NEEDS_NODE}") from error
         path = folder / OFFER_NAME
@@ -77,7 +78,7 @@ class WindowsPairFiles:
         """
         path = self._manager.machine_path() / PAIR_FOLDER / STATE_NAME
         path.touch()
-        self._manager.grant(path, "R,W")
+        self._manager.grant(path)
 
     def stage(self, state: AdvisorState, key: bytes, peer_key: str) -> None:
         """Hands the service, which is registered by now, the pair's key and what it starts.
@@ -85,9 +86,9 @@ class WindowsPairFiles:
         Raises:
             OSError: A folder is not this box's own, or could not be written.
         """
-        account = self._manager.account()
-        folder = self._manager.folder(LINK_FOLDER, account, "RX")
-        self._manager.folder(RUN_FOLDER, account, "M")
+        sid = self._manager.sid()
+        folder = self._manager.folder(LINK_FOLDER, sid, READS)
+        self._manager.folder(RUN_FOLDER, sid, CHANGES)
         for name, content in self._handed(state, key, peer_key).items():
             (folder / name).write_bytes(content)
 
