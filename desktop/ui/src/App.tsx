@@ -140,7 +140,7 @@ import {
 import { PathMenu, pathOf, type PathAction, type PathMenuState } from "./PathMenu";
 import { QuestionCard } from "./QuestionCard";
 import { BrowserFirstRunCard } from "./BrowserFirstRunCard";
-import { decodeFirstRun, firstRunPath, firstRunToShow, parseBrowserComposer, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
+import { firstRunToShow, parseFirstRun, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { InstallQuestionPage } from "./InstallQuestionPage";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
 import { accountConfirmed, windowOwner, accountView, behindTheGate, chipText, dismissible, gateShut, isGate, nodeName, SIGN_IN_FIRST, ACCOUNT_UNREAD, OTHER_ACCOUNT, type AccountState, type AdminState } from "./account";
@@ -1309,24 +1309,23 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [browserNote, setBrowserNote] = useState<BrowserFirstRun | null>(null);
   const [browserComposer, setBrowserComposer] = useState<boolean | null>(null);
   const [browserChats, setBrowserChats] = useState<ReadonlySet<string>>(new Set());
+  // The app's own word, asked again after each chat that names the browser: what it says is what it really sends.
+  const browserAsked = useRef(0);
+  const readBrowserStatus = useCallback(async () => {
+    const asked = ++browserAsked.current;
+    const status = await bridge.browserStatus().catch(() => null);
+    if (asked !== browserAsked.current) return;
+    setBrowserComposer(status?.switchable ?? null);
+    setBrowserNote(parseFirstRun(status?.firstRun));
+    setBrowserChats(new Set(status?.chats));
+  }, []);
   useEffect(() => {
+    browserAsked.current++;
     setBrowserNote(null);
     setBrowserComposer(null);
     setBrowserChats(new Set());
-    if (HOST !== "electron" || state.server !== "ready" || !askRoot) return;
-    let current = true;
-    const codexHome = askRoot.replace(/[\\/]+ask[\\/]*$/, "");
-    const read = (path: string) => client.request("fs/readFile", { path })
-      .then((answer) => decodeFirstRun(answer.dataBase64), () => null);
-    void Promise.all([read(switchablePath(codexHome)), read(firstRunPath(codexHome))]).then(([status, note]) => {
-      if (!current) return;
-      setBrowserComposer(parseBrowserComposer(status));
-      setBrowserNote(parseFirstRun(note));
-    });
-    return () => {
-      current = false;
-    };
-  }, [state.server, askRoot, client]);
+    if (HOST === "electron" && state.server === "ready") void readBrowserStatus();
+  }, [state.server, readBrowserStatus]);
   const browserCard = browserComposer !== null && browserNote ? firstRunToShow(browserNote, prefs.browserFirstRunSeen) : null;
   const browserSwitchable = browserComposer === true && airgap?.level === "off";
   // The folder the composer's `@` and `$` look in: the shown thread's, or the new thread's.
@@ -1517,7 +1516,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const chatRepoFields = HOST === "web" && isChatRepoCwd(cwd) ? { prompt: CHAT_WORK_PROMPT } : {};
       const reviewFields = await commandReviewFields();
       const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews, await sameNames(cwd)), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
-      if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
+      if (browserUse) await readBrowserStatus();
       dispatch({ type: "opened", thread: started.thread });
       setDrawer(false);
       return started.thread;
@@ -1551,7 +1550,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const reviewFields = await commandReviewFields();
     const created = await bridge.worktrees.create(cwd, newChoice.base, newChoice.withChanges && !newChoice.base, wtSettings.root);
     const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
-    if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
+    if (browserUse) await readBrowserStatus();
     await bridge.worktrees.bind(created.root, started.thread.id).catch(notice);
     setLink(started.thread.id, { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd: cwd, location: "worktree", snapshot: null });
     dispatch({ type: "opened", thread: started.thread });

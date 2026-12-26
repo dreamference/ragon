@@ -1,6 +1,7 @@
 // The main process's reads of the user's folders never hold up the main thread (userfs.ts): a
 // folder whose reads never answer (a macOS access prompt nobody has answered yet) leaves the event
 // loop free, so IPC replies keep coming, and the call itself gives up after its time limit.
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -63,5 +64,36 @@ describe("reads of the user's folders", () => {
     expect(await userFs.sameFolders(lower, [path.join(upper, "..", "same")])).toHaveLength(1);
     expect(await userFs.sameFolders(path.join(home, "gone"), [path.join(home, "gone")])).toEqual([]);
     fs.rmSync(home, { recursive: true, force: true });
+  });
+});
+
+describe("a folder by its 8.3 short name (tracker #2561)", () => {
+  // Windows only: the short alias is the volume's, so the disk is asked for it and nothing else can make one.
+  it.skipIf(process.platform !== "win32")("is the same folder as its long name, and no other", async () => {
+    const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-short-")));
+    try {
+      const long = path.join(home, "Documents and Settings", "Ragon Folder");
+      const other = path.join(home, "Documents and Settings", "Ragon Other");
+      fs.mkdirSync(long, { recursive: true });
+      fs.mkdirSync(other);
+      const short = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:RAGON_PROBE).ShortPath"], {
+        env: { ...process.env, RAGON_PROBE: long },
+        encoding: "utf8",
+      }).trim();
+      // The folder two names apart from `long` is never this one, whatever the volume does with short names.
+      expect(await userFs.sameFolders(long, [other])).toEqual([]);
+      if (short.toLowerCase() === long.toLowerCase()) {
+        // 8.3 names are switched off on this volume (fsutil 8dot3name query): there is no short name to follow, which is the other branch.
+        console.warn(`8.3 short names are off on the volume of ${home}: the short-name branch was not run`);
+        expect(await userFs.sameFolders(long, [long])).toEqual([long]);
+        return;
+      }
+      expect(short).toContain("~");
+      expect(await userFs.sameFolders(long, [short, other])).toEqual([short]);
+      expect(await userFs.sameFolders(short, [long, other])).toEqual([long]);
+      expect(await userFs.samePath(short, long)).toBe(true);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });

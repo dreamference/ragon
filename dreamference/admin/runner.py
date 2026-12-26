@@ -5170,9 +5170,12 @@ class AdminRunner:
         if not has_home:
             return ON, False
         user_path = ConfigPathResolver.user_path()
-        if not user_path.exists():
-            return OFF, True
-        if user_path.is_dir():
+        try:
+            if ConfigPathResolver.is_missing(user_path):
+                return OFF, True
+            if not user_path.is_file():
+                return ON, False
+        except OSError:
             return ON, False
         try:
             if user_path.suffix == TOML_SUFFIX:

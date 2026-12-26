@@ -8,7 +8,7 @@
 //!   exits with the job's code;
 //! - `fetched <id>` starts the short keep, `cancel <id>` stops a job;
 //! - `exec [--sandbox none|unelevated] [--ragon P] [--permission-profile N] <id>` runs one job
-//!   (the runner starts it in the job's Job Object);
+//!   (the runner starts it in the job's Job Object, with `--service NAME` when it is that service's);
 //! - `runner [--once]` runs the queue in this process (the supervisor runs it as a thread with
 //!   `server run --jobs-dir D`, not on Windows); `--service NAME` runs it as that Windows service (src/job_service.rs);
 //! - `prune` removes the jobs whose keep is over.
@@ -18,8 +18,10 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use crate::cli::AirgapReader;
 use crate::job_exec::{self, DEFAULT_PERMISSION_PROFILE, Sandbox};
 use crate::job_runner::{self, ProcessSpawner, Runner};
+use crate::job_service;
 use crate::jobs::{self, NodePolicy, Store};
 use crate::json::{self, Value};
 
@@ -124,8 +126,9 @@ fn sandbox_of(opts: &JobOptions) -> Result<Sandbox, String> {
     }
 }
 
-/// Runs `server job <args>` and returns the exit code.
-pub fn run(args: &[String]) -> i32 {
+/// Runs `server job <args>` and returns the exit code. `airgapped` says whether the node is at `on`;
+/// asked when a job is submitted and when it starts. Without it no job starts here.
+pub fn run(args: &[String], airgapped: Option<AirgapReader>) -> i32 {
     let Some((verb, rest)) = args.split_first() else {
         eprintln!("{USAGE}");
         return 2;
@@ -145,7 +148,12 @@ pub fn run(args: &[String]) -> i32 {
         return 2;
     }
     match verb.as_str() {
-        "submit" => submit(&store, opts.xcode_select),
+        "submit" => submit(
+            &store,
+            &mut std::io::stdin(),
+            opts.xcode_select,
+            airgapped.is_some_and(|on| on()),
+        ),
         "list" => {
             let mut records = store.records();
             records.sort_by(|a, b| {
@@ -169,13 +177,16 @@ pub fn run(args: &[String]) -> i32 {
         "fetched" => done(store.mark_fetched(&id, &job_exec::now()), &id, "is not finished"),
         "cancel" => done(store.cancel(&id, &job_exec::now()), &id, "has already finished"),
         "exec" => match sandbox_of(&opts) {
-            Ok(sandbox) => job_exec::execute(&store, &id, &sandbox),
+            Ok(sandbox) => {
+                let mut permit = job_service::Permit::new(level_of(opts.service.clone(), airgapped));
+                job_exec::execute(&store, &id, &sandbox, &mut permit)
+            }
             Err(message) => {
                 eprintln!("{message}");
                 2
             }
         },
-        "runner" => runner(store, &opts),
+        "runner" => runner(store, &opts, airgapped),
         "prune" => {
             for id in job_exec::prune(&store, job_exec::unix_now()) {
                 println!("{id}");
@@ -203,9 +214,14 @@ fn done(result: Result<bool, String>, id: &str, otherwise: &str) -> i32 {
     }
 }
 
-fn submit(store: &Store, xcode_select: Option<PathBuf>) -> i32 {
+fn submit(
+    store: &Store,
+    input: &mut dyn Read,
+    xcode_select: Option<PathBuf>,
+    airgapped: bool,
+) -> i32 {
     let mut text = String::new();
-    if let Err(e) = std::io::stdin().read_to_string(&mut text) {
+    if let Err(e) = input.read_to_string(&mut text) {
         eprintln!("cannot read the request: {e}");
         return 2;
     }
@@ -219,6 +235,9 @@ fn submit(store: &Store, xcode_select: Option<PathBuf>) -> i32 {
     let mut policy = NodePolicy::default();
     if xcode_select.is_some() {
         policy.xcode_select = xcode_select;
+    }
+    if airgapped {
+        policy.airgap = "on".into();
     }
     match store.submit(&request, &policy, &job_exec::now()) {
         Ok(record) => {
@@ -266,7 +285,19 @@ fn logs(store: &Store, id: &str, offset: u64, follow: bool) -> i32 {
     }
 }
 
-fn runner(store: Store, opts: &JobOptions) -> i32 {
+/// Who says the level of the node: to the Windows service `service` and the jobs it starts, whose
+/// account may not read it, the node's service; to everything else its own reader.
+fn level_of(service: Option<String>, airgapped: Option<AirgapReader>) -> Option<job_service::NodeLevel> {
+    #[cfg(windows)]
+    if let Some(own) = service {
+        return Some(Box::new(move || job_service::node_level(&own)));
+    }
+    let _ = service;
+    let on = airgapped?;
+    Some(Box::new(move || Ok(on())))
+}
+
+fn runner(store: Store, opts: &JobOptions, airgapped: Option<AirgapReader>) -> i32 {
     let sandbox = match sandbox_of(opts) {
         Ok(sandbox) => sandbox,
         Err(message) => {
@@ -286,6 +317,9 @@ fn runner(store: Store, opts: &JobOptions) -> i32 {
         }
     };
     let mut runner = Runner::new(store.clone(), ProcessSpawner, job_runner::exec_prefix(exe), sandbox);
+    // Elsewhere `exec` alone asks: it can start the job without the network.
+    runner.level = level_of(opts.service.clone(), airgapped).filter(|_| cfg!(windows));
+    runner.service = opts.service.clone();
     if opts.once {
         runner.start();
         loop {
@@ -488,6 +522,9 @@ fn serve_git(store: &Store, service: &str, path: &str) -> Option<i32> {
     }
 }
 
+/// The sender's account may not read the level of a Windows node (its web home is closed to it), so the
+/// record has the level that was asked for; the job service asks the node's service for the level before
+/// it starts the job, and refuses it at `on` (`job_service::node_level`).
 fn serve_submit(store: &Store, encoded: &str) -> i32 {
     let request = base64_url_decode(encoded)
         .and_then(|bytes| String::from_utf8(bytes).map_err(|_| "the request is not UTF-8".to_string()))
@@ -604,9 +641,15 @@ mod tests {
 
     #[test]
     fn verbs_need_an_id() {
-        assert_eq!(run(&args(&["status", "--jobs-dir", "/nonexistent-ragon-jobs"])), 2);
-        assert_eq!(run(&args(&["bogus"])), 2);
-        assert_eq!(run(&[]), 2);
+        assert_eq!(
+            run(
+                &args(&["status", "--jobs-dir", "/nonexistent-ragon-jobs"]),
+                None
+            ),
+            2
+        );
+        assert_eq!(run(&args(&["bogus"]), None), 2);
+        assert_eq!(run(&[], None), 2);
     }
 
     #[test]
@@ -679,5 +722,140 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// Tracker #3657: the node's own level counts, not only the one the job asks for.
+    #[test]
+    fn a_job_submitted_on_an_air_gapped_node_has_no_network() {
+        let request = r#"{"id": "20261225-2000-001", "repo": "demo", "commit": "COMMIT", "command": ["true"], "memory": "1G", "airgapped": "off"}"#
+            .replace("COMMIT", &"a".repeat(40));
+        for on in [true, false] {
+            let root = std::env::temp_dir().join(format!("ragon-job-level-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let store = Store::new(root.clone());
+            let code = submit(&store, &mut request.as_bytes(), None, on);
+            let level = store.read("20261225-2000-001").map(|r| {
+                r.get("airgapped")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string()
+            });
+            // Windows cannot cut a job's network, so it takes none.
+            let wanted = if !on {
+                (0, Some("off"))
+            } else if cfg!(windows) {
+                (1, None)
+            } else {
+                (0, Some("on"))
+            };
+            assert_eq!((code, level.as_deref()), wanted, "air-gapped {on}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// Tracker #3701: the level counts when the job starts, not only when it was sent. Windows refuses
+    /// it then (`job_exec::execute`).
+    #[cfg(unix)]
+    #[test]
+    fn a_job_that_waited_while_the_node_was_set_airgapped_starts_without_the_network() {
+        let id = "20261225-2000-002";
+        let request = r#"{"id": "ID", "repo": "demo", "commit": "COMMIT", "command": ["true"], "memory": "1G", "airgapped": "off"}"#
+            .replace("ID", id)
+            .replace("COMMIT", &"a".repeat(40));
+        for on in [true, false] {
+            let root =
+                std::env::temp_dir().join(format!("ragon-job-waited-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let store = Store::new(root.clone());
+            assert_eq!(submit(&store, &mut request.as_bytes(), None, false), 0);
+            let args = ["exec", id, "--jobs-dir", &root.display().to_string(), "--sandbox", "seatbelt"].map(String::from);
+            // Without a repository an admitted job reaches worktree setup and fails there.
+            run(&args, Some(std::sync::Arc::new(move || on)));
+            let record = store.read(id).unwrap();
+            let refused = on && !cfg!(target_os = "macos");
+            assert_eq!(jobs::status_of(&record), if refused { "refused" } else { "failed" });
+            if !refused {
+                assert_eq!(record.get("sandbox").and_then(Value::as_str), Some("seatbelt"));
+            }
+            assert_eq!(
+                record.get("airgapped").and_then(Value::as_str),
+                Some(if on { "on" } else { "off" })
+            );
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn job_exec_requires_a_mode_that_can_enforce_the_level() {
+        let root = std::env::temp_dir().join(format!("ragon-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let work = root.join("work");
+        let jobs = root.join("jobs");
+        let repos = jobs.join("repos");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&repos).unwrap();
+        let git = |args: &[&str]| {
+            let out = job_exec::git_command().current_dir(&work)
+                .args(["-c", "user.name=Tests", "-c", "user.email=tests@example.invalid"])
+                .args(args).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "fixture"]);
+        let commit = git(&["rev-parse", "HEAD"]);
+        git(&["clone", "-q", "--bare", ".", repos.join("demo.git").to_str().unwrap()]);
+        let store = Store::new(&jobs);
+        for (row, (requested, on)) in [("off", false), ("off", true), ("on", false)].into_iter().enumerate() {
+            let id = format!("20261226-0200-{row:03}");
+            let request = format!(r#"{{"id":"{id}","repo":"demo","commit":"{commit}","command":["true"],"memory":"1G","airgapped":"{requested}"}}"#);
+            assert_eq!(submit(&store, &mut request.as_bytes(), None, false), 0);
+            let args = ["exec", &id, "--jobs-dir", jobs.to_str().unwrap(), "--sandbox", "none"].map(String::from);
+            let code = run(&args, Some(std::sync::Arc::new(move || on)));
+            let record = store.read(&id).unwrap();
+            let refused = on || requested == "on";
+            assert_eq!(jobs::status_of(&record), if refused { "refused" } else { "done" }, "{record:?}");
+            assert_eq!(code, i32::from(refused));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Tracker #3657: `server job exec`, by hand or by the runner, where a job cannot run without the
+    /// network. What the record says by then gives no permission.
+    #[test]
+    fn a_job_started_directly_needs_a_plain_off() {
+        let root = std::env::temp_dir().join(format!("ragon-job-admit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::new(root.clone());
+        let id = "20261226-0100-001";
+        let request = r#"{"id": "ID", "repo": "demo", "commit": "COMMIT", "command": ["true"], "memory": "1G"}"#
+            .replace("ID", id)
+            .replace("COMMIT", &"a".repeat(40));
+        assert_eq!(submit(&store, &mut request.as_bytes(), None, false), 0);
+        let record = store.read(id).unwrap();
+        for from in ["queued", "running"] {
+            for (answer, starts) in [(Some(Ok(false)), true), (Some(Ok(true)), false), (Some(Err("no answer".to_string())), false), (None, false)] {
+                let mut record = record.clone();
+                record.set("status", Value::str(from));
+                store.write(&record).unwrap();
+                let said = answer.clone();
+                let mut permit = job_service::Permit::new(said.map(|said| -> job_service::NodeLevel { Box::new(move || said.clone()) }));
+                permit.can_cut = false;
+                permit.wait = Duration::ZERO;
+                job_exec::execute(&store, id, &Sandbox::None, &mut permit);
+                let now = store.read(id).unwrap();
+                // There is no such repository: what starts fails at once.
+                assert_eq!(jobs::status_of(&now), if starts { "failed" } else { "refused" }, "{from}, {answer:?}: {}", now.to_json());
+            }
+            // The command itself, where nobody reads the level.
+            let mut record = record.clone();
+            record.set("status", Value::str(from));
+            store.write(&record).unwrap();
+            let args = ["exec", id, "--jobs-dir", &root.display().to_string()].map(String::from);
+            assert_eq!(run(&args, None), 1);
+            assert_eq!(jobs::status_of(&store.read(id).unwrap()), "refused", "{from}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

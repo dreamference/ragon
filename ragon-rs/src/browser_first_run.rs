@@ -8,9 +8,11 @@
 //! (the clean browser) when the user's browser cannot be attached.
 //!
 //! The terminal prints the message once per situation and remembers it in
-//! `$CODEX_HOME/browser/first-run/<key>`. The desktop app reads `$CODEX_HOME/browser/first-run.json`,
-//! which the launcher rewrites at every app start, and keeps its own "seen" note. Unattended runs
-//! (`exec`, Night Shift, automations, SWE-bench) never get here: `browser_session` keeps them out.
+//! `$CODEX_HOME/browser/first-run/<key>`. The desktop app reads it in the record of the app-server it
+//! started, `$CODEX_HOME/browser/app-server.<pid>.<instance>.json`, and keeps its own "seen" note:
+//! several live servers share a home (two windows, the editor, containers), so each has a record of its
+//! own. Unattended runs (`exec`, Night Shift, automations, SWE-bench) never get here: `browser_session`
+//! keeps them out.
 
 use std::path::{Path, PathBuf};
 
@@ -367,18 +369,23 @@ fn private_file(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 /// Writes `contents` to `path` as a 0600 file: a new file next to it, renamed over it, so an
-/// existing symlink at `path` is replaced and never written through.
-fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+/// existing symlink at `path` is replaced and never written through. Returns the file, locked before
+/// anybody can find it at `path`.
+fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<std::fs::File> {
     use std::io::Write;
     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     let staging = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&staging);
-    let written = private_file(&staging).and_then(|mut file| file.write_all(contents));
-    if let Err(error) = written {
-        let _ = std::fs::remove_file(&staging);
-        return Err(error);
-    }
-    std::fs::rename(&staging, path).inspect_err(|_| {
+    let written = private_file(&staging).and_then(|mut file| {
+        file.write_all(contents)?;
+        // A file system without locks keeps the record all the same: `sweep` then leaves it alone too.
+        // On Windows a lock would keep readers out, and no server publishes there (#2857).
+        #[cfg(unix)]
+        let _ = file.try_lock();
+        std::fs::rename(&staging, path)?;
+        Ok(file)
+    });
+    written.inspect_err(|_| {
         let _ = std::fs::remove_file(&staging);
     })
 }
@@ -396,45 +403,139 @@ fn record_shown(codex_home: &Path, key: &str) {
     }
 }
 
-/// The note that browser use is off only in the user's settings, so the desktop app may switch it
-/// on for one thread (`@Browser`, §10.3): written by the launcher, read by the app's host.
-fn switchable(codex_home: &Path) -> PathBuf {
-    codex_home.join("browser").join("switchable.json")
+/// What one live app-server tells the app that started it.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ServerRecord<'a> {
+    /// The server's own process and instance: the app takes only the record that names the one it started.
+    pid: u32,
+    instance: &'a str,
+    /// Browser use is off only in the user's settings, so the desktop app may switch it on for one
+    /// thread (`@Browser`, §10.3).
+    switchable: bool,
+    /// The first-run message, where browser use is on.
+    first_run: Option<&'a FirstRun>,
 }
 
-/// Publishes desktop composer availability and whether browser use can change for one Work chat.
-pub fn mark_composer(codex_home: &Path, can_switch: bool) {
-    let dir = codex_home.join("browser");
-    if private_dir(&dir).is_ok() {
-        let _ = write_private(&switchable(codex_home), format!("{{\"switchable\":{can_switch},\"pid\":{}}}\n", std::process::id()).as_bytes());
+/// The records this process published, open and locked for as long as it lives: the system frees the
+/// lock when the process ends, however it ends, and that is how `sweep` knows.
+static PUBLISHED: std::sync::Mutex<Vec<(PathBuf, std::fs::File)>> = std::sync::Mutex::new(Vec::new());
+
+fn published() -> std::sync::MutexGuard<'static, Vec<(PathBuf, std::fs::File)>> {
+    PUBLISHED.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Carries the name the desktop app gives to the server it starts.
+const INSTANCE_ENV: &str = "CODEX_RAGON_APP_SERVER_INSTANCE";
+
+/// Names this process among all servers that ever run in a home. A process id does not: the system
+/// gives it out again, and two containers that share a home can have the same one alive in both. As no
+/// name comes twice, a record that `sweep` found ended is never replaced by a live server's.
+static INSTANCE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The name becomes part of a file name: 32 lowercase hexadecimal digits and nothing else.
+fn is_instance(name: &str) -> bool {
+    name.len() == 32 && name.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The name in `given`, or a new one for a server that nobody named (the editor's).
+fn instance_from(given: Option<String>) -> String {
+    given.filter(|name| is_instance(name)).unwrap_or_else(|| {
+        let name: [u8; 16] = rand::random();
+        name.iter().map(|byte| format!("{byte:02x}")).collect()
+    })
+}
+
+fn instance() -> &'static str {
+    INSTANCE.get_or_init(|| instance_from(None))
+}
+
+/// Consumes the desktop's one-use identity. The pinned dotenv loader reserves the CODEX_ prefix,
+/// so home settings cannot supply this value to a later child launcher.
+///
+/// # Safety
+/// Call only at process entry, before starting any other threads.
+pub unsafe fn take_instance() {
+    if let Some(name) = std::env::var_os(INSTANCE_ENV) {
+        // SAFETY: the caller guarantees single-threaded startup.
+        unsafe { std::env::remove_var(INSTANCE_ENV) };
+        INSTANCE.get_or_init(|| instance_from(name.into_string().ok()));
     }
 }
 
-/// Removes the previous desktop launch's browser state.
+/// Where the app-server with this process id and instance keeps its record.
+pub fn server_record(codex_home: &Path, pid: u32, instance: &str) -> PathBuf {
+    codex_home.join("browser").join(format!("app-server.{pid}.{instance}.json"))
+}
+
+/// Where this process keeps its record.
+#[cfg(test)]
+pub fn own_record(codex_home: &Path) -> PathBuf {
+    server_record(codex_home, std::process::id(), instance())
+}
+
+/// Publishes this app-server's record: the composer is available, whether browser use can change for
+/// one Work chat, and the first-run message where browser use is on.
+pub fn publish(codex_home: &Path, can_switch: bool, first_run: Option<&FirstRun>) {
+    publish_as(codex_home, std::process::id(), instance(), can_switch, first_run);
+}
+
+fn publish_as(codex_home: &Path, pid: u32, instance: &str, can_switch: bool, first_run: Option<&FirstRun>) {
+    let record = ServerRecord { pid, instance, switchable: can_switch, first_run };
+    let path = server_record(codex_home, pid, instance);
+    if private_dir(&codex_home.join("browser")).is_ok()
+        && let Ok(json) = serde_json::to_vec(&record)
+        && let Ok(file) = write_private(&path, &json)
+    {
+        published().push((path, file));
+    }
+}
+
+/// Removes this process's own record and the records of servers that have ended, whatever their process
+/// id was. A live server's record is never touched.
 pub fn withdraw(codex_home: &Path) {
+    withdraw_as(codex_home, std::process::id(), instance());
+}
+
+fn withdraw_as(codex_home: &Path, pid: u32, instance: &str) {
     let dir = codex_home.join("browser");
-    if std::fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.is_dir()) {
-        let _ = std::fs::remove_file(dir.join("first-run.json"));
-        let _ = std::fs::remove_file(switchable(codex_home));
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|metadata| metadata.is_dir()) {
+        return;
+    }
+    let own = server_record(codex_home, pid, instance);
+    published().retain(|(path, _)| *path != own);
+    let _ = std::fs::remove_file(&own);
+    #[cfg(unix)]
+    sweep(&dir, &|_| {});
+}
+
+/// Removes the records in `dir` whose server has ended: nobody holds their lock any more. What cannot
+/// be opened or locked for another reason stays. `found_ended` hears of each before it is removed.
+#[cfg(unix)]
+fn sweep(dir: &Path, found_ended: &dyn Fn(&Path)) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let server = name.to_str().and_then(|name| name.strip_prefix("app-server.")?.strip_suffix(".json")?.split_once('.'));
+        let named = server.is_some_and(|(pid, instance)| {
+            !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()) && is_instance(instance)
+        });
+        if !named || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let ended = std::fs::OpenOptions::new().read(true).write(true).open(entry.path()).ok().filter(|file| file.try_lock().is_ok());
+        if ended.is_some() {
+            found_ended(&entry.path());
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 
-/// Announces browser use for an attended session. The terminal message is handed to `deliver`
-/// (the launcher's start-up notice, which the TUI shows inside the session) once per situation,
-/// and only after `deliver` returned is it recorded as seen; the desktop app gets
-/// `browser/first-run.json`, which it shows once and remembers itself. Returns what was
-/// delivered, if anything.
-pub fn announce(codex_home: &Path, tui: bool, probe: &Probe, deliver: &dyn Fn(&str)) -> Option<String> {
+/// Announces browser use in the terminal: the message is handed to `deliver` (the launcher's start-up
+/// notice, which the TUI shows inside the session) once per situation, and only after `deliver`
+/// returned is it recorded as seen. Returns what was delivered, if anything.
+pub fn announce(codex_home: &Path, probe: &Probe, deliver: &dyn Fn(&str)) -> Option<String> {
     let message = probe.first_run();
-    if !tui {
-        let dir = codex_home.join("browser");
-        if private_dir(&dir).is_ok() {
-            if let Ok(json) = serde_json::to_string(&message) {
-                let _ = write_private(&dir.join("first-run.json"), json.as_bytes());
-            }
-        }
-        return None;
-    }
     // `symlink_metadata`: whatever sits at the marker's place, a symlink included, counts as seen
     // and is never followed or written through.
     if std::fs::symlink_metadata(marker(codex_home, &message.key)).is_ok() {
@@ -449,6 +550,15 @@ pub fn announce(codex_home: &Path, tui: bool, probe: &Probe, deliver: &dyn Fn(&s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two servers that are told apart by nothing but this.
+    const ONE: &str = "11111111111111111111111111111111";
+    const OTHER: &str = "22222222222222222222222222222222";
+
+    fn switchable(home: &Path, pid: u32, instance: &str) -> Option<bool> {
+        let record = std::fs::read(server_record(home, pid, instance)).ok()?;
+        serde_json::from_slice::<serde_json::Value>(&record).unwrap()["switchable"].as_bool()
+    }
 
     fn text(message: &FirstRun) -> String {
         message.lines.join("\n")
@@ -542,20 +652,22 @@ mod tests {
     fn the_terminal_shows_the_message_once_and_the_app_gets_a_file() {
         let home = tempfile::tempdir().unwrap();
         let probe = Probe { os: Os::Linux, airgapped: true, node: false, home: None, path: Default::default() };
-        let first = announce(home.path(), true, &probe, &crate::notice::say).expect("shown the first time");
+        let first = announce(home.path(), &probe, &crate::notice::say).expect("shown the first time");
         assert!(first.contains("/airgapped is on"));
-        assert!(announce(home.path(), true, &probe, &crate::notice::say).is_none(), "not shown twice");
+        assert!(announce(home.path(), &probe, &crate::notice::say).is_none(), "not shown twice");
         // Another situation is a first run of its own.
         let node = Probe { node: true, airgapped: false, ..probe };
-        assert!(announce(home.path(), true, &node, &crate::notice::say).is_some());
+        assert!(announce(home.path(), &node, &crate::notice::say).is_some());
 
-        assert!(announce(home.path(), false, &node, &crate::notice::say).is_none());
-        let json: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(home.path().join("browser/first-run.json")).unwrap()).unwrap();
-        assert_eq!(json["key"], "clean-node-linux");
+        let record = own_record(home.path());
+        publish(home.path(), false, Some(&node.first_run()));
+        let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+        assert_eq!(json["pid"], std::process::id());
+        assert_eq!(json["switchable"], false);
+        assert_eq!(json["firstRun"]["key"], "clean-node-linux");
+        assert!(json["firstRun"]["lines"].as_array().is_some_and(|lines| !lines.is_empty()));
         withdraw(home.path());
-        assert!(!home.path().join("browser/first-run.json").exists());
-        assert!(json["lines"].as_array().is_some_and(|lines| !lines.is_empty()));
+        assert!(!record.exists());
     }
 
     #[cfg(unix)]
@@ -572,17 +684,17 @@ mod tests {
             order.borrow_mut().push(marker_path.exists());
             crate::notice::say(line);
         };
-        let shown = announce(home.path(), true, &probe, &deliver).expect("shown");
+        let shown = announce(home.path(), &probe, &deliver).expect("shown");
         assert_eq!(*order.borrow(), vec![false]);
         assert!(crate::notice::said().iter().any(|line| line == shown.trim_end()));
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&marker_path), 0o600);
         assert_eq!(mode(marker_path.parent().unwrap()), 0o700);
-        assert!(announce(home.path(), true, &probe, &deliver).is_none());
+        assert!(announce(home.path(), &probe, &deliver).is_none());
         assert_eq!(order.borrow().len(), 1, "not delivered a second time");
-        // The app's note is private too.
-        announce(home.path(), false, &probe, &deliver);
-        assert_eq!(mode(&home.path().join("browser/first-run.json")), 0o600);
+        // The app's record is private too.
+        publish(home.path(), false, Some(&probe.first_run()));
+        assert_eq!(mode(&own_record(home.path())), 0o600);
     }
 
     #[cfg(unix)]
@@ -596,10 +708,115 @@ mod tests {
         let key = probe.first_run().key;
         std::fs::create_dir_all(home.path().join("browser/first-run")).unwrap();
         std::os::unix::fs::symlink(&target, marker(home.path(), &key)).unwrap();
-        std::os::unix::fs::symlink(&target, home.path().join("browser/first-run.json")).unwrap();
-        assert!(announce(home.path(), true, &probe, &|_| {}).is_none());
-        announce(home.path(), false, &probe, &|_| {});
+        std::os::unix::fs::symlink(&target, own_record(home.path())).unwrap();
+        assert!(announce(home.path(), &probe, &|_| {}).is_none());
+        publish(home.path(), false, Some(&probe.first_run()));
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
-        assert!(!std::fs::symlink_metadata(home.path().join("browser/first-run.json")).unwrap().file_type().is_symlink());
+        assert!(!std::fs::symlink_metadata(own_record(home.path())).unwrap().file_type().is_symlink());
+    }
+
+    /// Another server's record: a live one holds its lock, as `publish` does; an ended one does not.
+    #[cfg(unix)]
+    fn record_of(home: &Path, pid: u32, live: bool) -> (PathBuf, std::fs::File) {
+        let path = server_record(home, pid, ONE);
+        let mut file = private_file(&path).unwrap();
+        std::io::Write::write_all(&mut file, format!("{{\"pid\":{pid},\"switchable\":true}}").as_bytes()).unwrap();
+        if live {
+            file.try_lock().unwrap();
+        }
+        (path, file)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_leaves_the_records_of_live_servers_and_clears_those_of_ended_ones() {
+        let home = tempfile::tempdir().unwrap();
+        private_dir(&home.path().join("browser/first-run")).unwrap();
+        let (live, _held) = record_of(home.path(), 4_000_000_001, true);
+        let (ended, _) = record_of(home.path(), 4_000_000_002, false);
+        let others = [
+            "app-server.json".to_string(),
+            "app-server.12.json".to_string(),
+            "app-server.12.x.json".to_string(),
+            format!("app-server.12x.{ONE}.json"),
+            format!("app-server.12.{ONE}.json.bak"),
+            format!("app-server.12.{ONE}.{OTHER}.json"),
+            "first-run/chrome-linux".to_string(),
+        ]
+        .map(|name| home.path().join("browser").join(name));
+        for other in &others {
+            std::fs::write(other, "x").unwrap();
+        }
+        let own = own_record(home.path());
+        let before = std::fs::read(&live).unwrap();
+
+        withdraw(home.path());
+        publish(home.path(), true, None);
+        assert_eq!(std::fs::read(&live).unwrap(), before);
+        assert!(!ended.exists());
+        assert!(others.iter().all(|other| other.exists()), "only records are cleared");
+        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&own).unwrap()).unwrap();
+        assert_eq!(json, serde_json::json!({"pid": std::process::id(), "instance": instance(), "switchable": true, "firstRun": null}));
+
+        // Another server that starts now sees this one as live, until it is gone.
+        sweep(&home.path().join("browser"), &|_| {});
+        assert!(own.exists());
+        published().retain(|(path, _)| *path != own);
+        sweep(&home.path().join("browser"), &|_| {});
+        assert!(!own.exists());
+        assert!(live.exists());
+    }
+
+    #[test]
+    fn a_server_takes_the_name_it_was_given_or_makes_one() {
+        assert_eq!(instance_from(Some(ONE.to_string())), ONE);
+        for bad in [None, Some(""), Some("1111"), Some("../../1111111111111111111111111a"), Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")] {
+            let made = instance_from(bad.map(str::to_string));
+            assert!(is_instance(&made), "{made}");
+            assert_ne!(made, instance_from(None), "no name comes twice");
+        }
+    }
+
+    /// #4383: between finding a server ended and removing its record, a new server with the same
+    /// process id publishes.
+    #[cfg(unix)]
+    #[test]
+    fn clearing_an_ended_server_spares_the_one_that_took_its_process_id() {
+        let home = tempfile::tempdir().unwrap();
+        private_dir(&home.path().join("browser")).unwrap();
+        let pid = 4_000_000_003;
+        drop(record_of(home.path(), pid, false));
+        let cleared = std::cell::Cell::new(0);
+        sweep(&home.path().join("browser"), &|_| {
+            cleared.set(cleared.get() + 1);
+            publish_as(home.path(), pid, OTHER, false, None);
+        });
+        assert_eq!(cleared.get(), 1);
+        assert_eq!(switchable(home.path(), pid, OTHER), Some(false), "the live server's record is gone");
+        assert_eq!(std::fs::read_dir(home.path().join("browser")).unwrap().count(), 1, "the ended server's record stays");
+    }
+
+    /// #4384: in two process namespaces that share a home, two live servers have the same process id.
+    #[cfg(unix)]
+    #[test]
+    fn two_live_servers_with_the_same_process_id_keep_a_record_each() {
+        let home = tempfile::tempdir().unwrap();
+        let pid = 4_000_000_004;
+        let both = || (switchable(home.path(), pid, ONE), switchable(home.path(), pid, OTHER));
+        withdraw_as(home.path(), pid, ONE);
+        publish_as(home.path(), pid, ONE, true, None);
+        withdraw_as(home.path(), pid, OTHER);
+        assert_eq!(both().0, Some(true), "the second server's start takes the first one's record");
+        publish_as(home.path(), pid, OTHER, false, None);
+        assert_eq!(both(), (Some(true), Some(false)));
+        // The second one ends, and a third clears what it left.
+        let left = server_record(home.path(), pid, OTHER);
+        published().retain(|(path, _)| *path != left);
+        withdraw(home.path());
+        assert_eq!(both(), (Some(true), None));
+        // The other way round: the first ends beside a new second.
+        publish_as(home.path(), pid, OTHER, false, None);
+        withdraw_as(home.path(), pid, ONE);
+        assert_eq!(both(), (None, Some(false)));
     }
 }

@@ -75,6 +75,13 @@ fn the_process_environment_is_read_as_the_command_would_see_it() {
     std::fs::create_dir_all(run.join(SEAL_DIR)).unwrap();
     write(&run.join("stray"), "");
     assert!(!sealed(&["../stray"]));
+    // One that cannot be read is a seal: only a missing one is none.
+    let unread = "3e4f5a6b-0000-4000-8000-000000000000";
+    assert!(!sealed(&[unread]));
+    let seal = run.join(SEAL_DIR).join(unread);
+    std::os::unix::fs::symlink(base.join("gone"), &seal).unwrap();
+    assert!(sealed(&[unread]));
+    std::fs::remove_file(&seal).unwrap();
 
     // The first id with a session file decides, as the thread's own comes before its root's.
     let (thread, root) = (
