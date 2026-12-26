@@ -109,13 +109,13 @@ def _verify_kill(
         sample_interval_s=0.1,
         on_trip=lambda *trip: trips.append(trip),
     )
-    for _ in range(
-        2 * STARTUP_TIMEOUT
-    ):  # Healthy samples: one asks for the ID, a later one takes it.
-        watchdog._sample(None)
-        if watchdog._cgroup_procs is not None:
-            break
-        time.sleep(0.5)
+    # Healthy samples find the cgroup.
+    with patch.object(module, "PSI_MEMORY_PATH", str(_own_pressure(module, container_id))):
+        for _ in range(2 * STARTUP_TIMEOUT):
+            watchdog._sample(None)
+            if watchdog._cgroup_procs is not None:
+                break
+            time.sleep(0.5)
     assert watchdog._cgroup_procs is not None, "watchdog could not resolve the container cgroup"
     assert watchdog._direct_kill_ok is direct, "unexpected signal permissions"
     assert watchdog._container_id == container_id
@@ -187,6 +187,15 @@ def _unharmed(*containers: str) -> Callable[[str], None]:
     return check
 
 
+def _own_pressure(module, container_id: str) -> Path:
+    """The container's own pressure file. The host's also shows other work and the case before."""
+    return next(
+        path
+        for template in module.CGROUP_PROCS_CANDIDATES
+        if (path := Path(template.format(id=container_id)).with_name("memory.pressure")).exists()
+    )
+
+
 class _Stage:
     """The target under its name, the bystander, and Docker's first answer held back."""
 
@@ -195,11 +204,7 @@ class _Stage:
         self.client = client
         self.asked, self.answer = threading.Event(), threading.Event()
         self._run = subprocess.run
-        self.pressure = next(
-            path
-            for template in module.CGROUP_PROCS_CANDIDATES
-            if (path := Path(template.format(id=target)).with_name("memory.pressure")).exists()
-        )
+        self.pressure = _own_pressure(module, target)
 
     def run(self, argv, **kwargs):
         """Stands in for `subprocess.run`: Docker's own answer, from before the name moves."""
@@ -324,6 +329,9 @@ def _prepare_backing_file() -> Path:
     # A sparse file: reading it fills the page cache with clean pages and never waits for the disk,
     # which on a busy host kept the load below the limit. Dirty pages could OOM before PSI trips.
     backing = Path(os.environ["HOME"]) / "pressure.bin"
+    # A new file for each case of `all`: the old one's pages stay cached after its container is gone,
+    # and reading them makes no pressure.
+    backing.unlink(missing_ok=True)
     with backing.open("wb") as stream:
         stream.truncate(96 * 1024**2)
     backing.chmod(0o444)
