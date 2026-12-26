@@ -290,7 +290,9 @@ fn status_at_each_level() {
 
     // The user's file says on: the level, the file it came from, and what is not enforced.
     b.write_config("ragon_airgapped = \"on\"\n");
-    let said = text(&b.cli(&[]));
+    let out = b.cli(&[]);
+    let said = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
     let first = said.lines().next().unwrap();
     assert!(
         first.starts_with("Airgapped: on (ragon_airgapped in ") && first.ends_with("config.toml)"),
@@ -312,6 +314,7 @@ fn status_at_each_level() {
         .output()
         .unwrap();
     let said = text(&out);
+    assert_eq!(out.status.code(), Some(0), "{said}");
     assert!(
         said.starts_with("Airgapped: off (DREAMFERENCE_RAGON_AIRGAPPED)\n"),
         "{said}"
