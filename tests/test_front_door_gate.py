@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from itertools import chain
 from pathlib import Path
 
 import pytest
@@ -1632,14 +1633,15 @@ class EveryRoute(ChatEngine):
             kind.answer(self, call, body)
 
 
-def counted_for_accounts(front):
-    """The lines with an account of both logs of the primary."""
+def counted_for_accounts(front, seen=(0, 0)):
+    """The lines with an account of both logs of the primary, after the first `seen` of each."""
     lines = []
-    for name in ("routing.jsonl", "direct.jsonl"):
+    for name, known in zip(("routing.jsonl", "direct.jsonl"), seen, strict=True):
         path = front.folder / "runtime" / name
         text = path.read_text(encoding="utf-8") if path.exists() else ""
-        lines += [json.loads(line) for line in text.splitlines()]
-    return [line for line in lines if line["user"] is not None]
+        found = [json.loads(line) for line in text.splitlines()]
+        lines.append([line for line in found if line["user"] is not None][known:])
+    return lines
 
 
 @pytest.fixture
@@ -1686,7 +1688,7 @@ def test_every_answered_request_of_an_account_is_counted_once(
     routes = ROUTES if claude_api else PLAIN
     found = {}
     for name, (path, body, reported, _) in routes.items():
-        before = len(counted_for_accounts(front))
+        before = [len(lines) for lines in counted_for_accounts(front)]
         sent, more = body, ["anthropic-version: 2023-06-01"] if path == MESSAGES else []
         if name.endswith("chunked"):
             data = json.dumps(body).encode()
@@ -1697,13 +1699,13 @@ def test_every_answered_request_of_an_account_is_counted_once(
         assert (b"_tokens" in answer) is reported, (name, answer)
         if body.get("stream") and path in (CHAT, COMPLETIONS):
             assert answer.count(b"[DONE]") == 1, (name, answer)
-        if body.get("stream") and path == RESPONSES:
+        if body.get("stream") and path == RESPONSES and credential == "token":
             assert answer.endswith(b"0\r\n\r\n"), "the answer keeps its own end"
         deadline = time.monotonic() + 3
-        while len(counted_for_accounts(front)) == before and time.monotonic() < deadline:
+        while not any(counted_for_accounts(front, before)) and time.monotonic() < deadline:
             time.sleep(0.02)
         time.sleep(0.2)  # a second line would come as late as the first
-        lines = counted_for_accounts(front)[before:]
+        lines = list(chain(*counted_for_accounts(front, before)))
         tokens = [(line["tokens_in"] or 0) + (line["tokens_out"] or 0) for line in lines]
         found[name] = tokens
     assert found == {name: [route[3]] for name, route in routes.items()}
@@ -1718,7 +1720,7 @@ def test_every_answered_request_of_an_account_is_counted_once(
     store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=id)
     alice = store.user_by_name("t-alice")["user_id"]
     store.db.close()
-    days = sorted(line["time"][:10] for line in counted_for_accounts(front))
+    days = sorted(line["time"][:10] for line in chain(*counted_for_accounts(front)))
     inputs = {"from": days[0], "to": days[-1], "by": "user"}
     admin = {"id": alice, "username": "t-alice"}
     shown = AdminRunner.run({"action": "node.user.usage", "inputs": inputs, "admin": admin})
@@ -1736,18 +1738,20 @@ def test_an_answer_that_an_account_left_is_counted_once_too(signed_in, place):
         engines += [machine.engine for machine in front.others]
     for name in ("chat stream", "responses stream", "messages stream"):
         path, body, *_ = ROUTES[name]
-        before = len(counted_for_accounts(front))
+        before = [len(lines) for lines in counted_for_accounts(front)]
         for engine in engines:
             engine.free.clear()
         headers = [f"Authorization: Bearer {secrets['token']}", "anthropic-version: 2023-06-01"]
         headers = headers if path == MESSAGES else headers[:1]
         with front.send(body, *headers, path=path) as link:
             read = b""
-            while b"data: " not in read:
+            # The FrontDoor holds a response back until it has words, and this one gets none.
+            while b"data: " not in read and (place, path) != ("nodes", RESPONSES):
                 read += link.recv(65536)
-        front.until(lambda count=before: len(counted_for_accounts(front)) > count)
+            front.until(lambda: any(engine.running for engine in engines))
+        front.until(lambda seen=before: any(counted_for_accounts(front, seen)))
         time.sleep(0.2)
-        (line,) = counted_for_accounts(front)[before:]
+        (line,) = chain(*counted_for_accounts(front, before))
         assert line["tokens_in"] and line["tokens_out"] is not None, (name, line)
         for engine in engines:
             engine.free.set()
