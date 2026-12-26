@@ -54,6 +54,7 @@ from dreamference.admin.local_reads import (
     STORAGE_USAGE,
     AdminLocalReads,
 )
+from dreamference.admin.unread_list_error import UnreadListError
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.labs_registry import SWITCHES, LabsRegistry
 
@@ -77,6 +78,7 @@ TEXT: Final[dict[str, str]] = {
     "argv_secret": "`{field}` would reach the engine's argument list; it comes with a safer hand-over.",
     "no_folder": "The folder picked for `{field}` is no longer on this node.",
     "no_list": "`{field}` has no list this node can check it against yet.",
+    "unread_list": "This node could not read its list `{field}`.",
     "not_choice": "`{field}` is not one of the choices.",
     "unplaceable": "`{field}` cannot be placed on this command.",
     "unknown_action": "This node does not know that action. Update it to use this page.",
@@ -1206,11 +1208,13 @@ class AdminRunner:
             list_name = request.get("list")
             if not isinstance(list_name, str) or not list_name:
                 return cls._refused(cls._text("bad_request"), refused="request")
-            values: list[str] | None = None
-            with contextlib.suppress(Exception), contextlib.redirect_stdout(sys.stderr):
-                values = AdminLocalReads.choices(list_name)
-            if values is None:
-                return cls._refused(cls._text("no_list", field=list_name), refused="unreadable")
+            try:
+                with contextlib.redirect_stdout(sys.stderr):
+                    values = AdminLocalReads.choices(list_name)
+            except UnreadListError as error:
+                return cls._refused(str(error), refused="unreadable")
+            except Exception:  # noqa: BLE001 - a failure is an answer, and names no message
+                return cls._refused(cls._text("unread_list", field=list_name), refused="unreadable")
             items = [{"id": val, "label": val} for val in values]
             return {
                 "ok": True,

@@ -527,8 +527,9 @@ fn default_lists(home: &Path) -> AdminLists {
         "cert.list".into(),
         vec!["web".into(), "forge".into(), "accounts".into()],
     );
-    let models = list_local_models(home);
-    if !models.is_empty() {
+    if let Ok(models) = list_local_models(home)
+        && !models.is_empty()
+    {
         lists.insert("model.list".into(), models);
     }
     let backups = list_backup_files(home);
@@ -824,6 +825,11 @@ fn choices_op(home: &Path, request: &Value) -> Value {
     else {
         return refused(BAD_REQUEST_MSG, "request");
     };
+    if list_name == "model.list"
+        && let Err(why) = list_local_models(home)
+    {
+        return refused(&why, "unreadable");
+    }
     let lists = default_lists(home);
     let key = if list_name == "labs.switches" {
         "labs.list"
@@ -870,28 +876,33 @@ fn configured_model(home: &Path) -> Option<String> {
     None
 }
 
-fn list_local_models(home: &Path) -> Vec<String> {
+/// The models on the disk and in the settings; a folder that is not there has none, and one that
+/// cannot be read is an error for the page.
+fn list_local_models(home: &Path) -> Result<Vec<String>, String> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
     let mut set = BTreeSet::new();
-    for dir in [
-        home.join(".local/share/dreamference/models"),
-        home.join(".cache/huggingface/hub"),
-    ] {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if entry.path().is_dir() && !name.starts_with('.') {
-                    let id = name
-                        .strip_prefix("models--")
-                        .map_or(name.clone(), |rest| rest.replace("--", "/"));
-                    set.insert(id);
-                }
+    for folder in [".local/share/dreamference/models", ".cache/huggingface/hub"] {
+        let unread = |why: std::io::Error| format!("Could not read the model folder ~/{folder}: {why}.");
+        let entries = match std::fs::read_dir(home.join(folder)) {
+            Ok(entries) => entries,
+            Err(why) if matches!(why.kind(), NotFound | NotADirectory) => continue,
+            Err(why) => return Err(unread(why)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(unread)?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if entry.path().is_dir() && !name.starts_with('.') {
+                let id = name
+                    .strip_prefix("models--")
+                    .map_or(name.clone(), |rest| rest.replace("--", "/"));
+                set.insert(id);
             }
         }
     }
     if let Some(cfg_m) = configured_model(home) {
         set.insert(cfg_m);
     }
-    set.into_iter().collect()
+    Ok(set.into_iter().collect())
 }
 
 fn host_disk_bytes(path: &Path) -> (u64, u64) {
@@ -1483,7 +1494,10 @@ fn action_fleet_tag(home: &Path, action: &str, inputs: &Value) -> Value {
 }
 
 fn action_model_list(home: &Path) -> Value {
-    let models = list_local_models(home);
+    let models = match list_local_models(home) {
+        Ok(models) => models,
+        Err(why) => return refused(&why, "unreadable"),
+    };
     let items: Vec<Value> = models
         .iter()
         .map(|m| json!({ "id": m, "name": m }))

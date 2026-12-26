@@ -22,6 +22,7 @@ from typing import Any, Final
 
 from dreamference.admin.accounts import AdminAccounts
 from dreamference.admin.backups import AdminBackups
+from dreamference.admin.unread_list_error import UnreadListError
 from dreamference.audit.admin_audit import AdminAudit, AdminAuditError
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.labs_registry import SWITCHES
@@ -35,6 +36,11 @@ LOGS_ACTION: Final[str] = "logs"
 NODE_USER_USAGE: Final[str] = "node.user.usage"
 NODE_LIST: Final[str] = "node.list"
 MODEL_LIST: Final[str] = "model.list"
+# Below the home: Ragon's own models and the download cache.
+MODEL_FOLDERS: Final[tuple[str, ...]] = (
+    ".local/share/dreamference/models",
+    ".cache/huggingface/hub",
+)
 STORAGE_USAGE: Final[str] = "storage.usage"
 STORAGE_CLEAN: Final[str] = "storage.clean"
 ALERTS_LIST: Final[str] = "alerts.list"
@@ -125,6 +131,26 @@ def _state_dir() -> Path:
 
 def _config_dir() -> Path:
     return Path.home() / ".config" / "dreamference"
+
+
+def _rows(
+    read: Callable[[Mapping[str, Any]], Mapping[str, Any]], key: str, *names: str
+) -> Callable[[], Iterable[object]]:
+    """The first filled one of the named fields, for each row of a read's answer."""
+
+    def values() -> Iterable[object]:
+        answer = read({})
+        if answer.get("ok") is False:
+            raise UnreadListError(str(answer.get("summary") or "The list was not read."))
+        found = (answer.get("fields") or {}).get(key) or []
+        named = (
+            next((row[name] for name in names if row.get(name)), None)
+            for row in found
+            if isinstance(row, Mapping)
+        )
+        return [value for value in named if value is not None]
+
+    return values
 
 
 def _codex_home() -> Path:
@@ -586,14 +612,19 @@ class AdminLocalReads:
         }
 
     @staticmethod
-    def _scan_model_folder(folder: Path, found: dict[str, dict[str, Any]]) -> None:
-        if not folder.is_dir():
-            return
-        with contextlib.suppress(OSError):
-            for entry in sorted(folder.iterdir()):
+    def _scan_model_folder(folder: str, found: dict[str, dict[str, Any]]) -> None:
+        """Adds the models of a folder below the home; a folder that is not there has none."""
+        try:
+            for entry in sorted((Path.home() / folder).iterdir()):
                 if entry.is_dir() and not entry.name.startswith("."):
                     mid = entry.name.removeprefix("models--").replace("--", "/")
                     found[mid] = {"id": mid, "name": mid, "path": entry.name}
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        except OSError as error:
+            raise UnreadListError(
+                f"Could not read the model folder ~/{folder}: {error.strerror or 'read error'}."
+            ) from error
 
     @classmethod
     def model_list(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
@@ -601,8 +632,11 @@ class AdminLocalReads:
         del inputs
         found: dict[str, dict[str, Any]] = {}
         user_cfg = _read_json_dict(ConfigPathResolver.user_path())
-        cls._scan_model_folder(Path.home() / ".local" / "share" / "dreamference" / "models", found)
-        cls._scan_model_folder(Path.home() / ".cache" / "huggingface" / "hub", found)
+        try:
+            for folder in MODEL_FOLDERS:
+                cls._scan_model_folder(folder, found)
+        except UnreadListError as error:
+            return {"ok": False, "summary": str(error), "fields": {}}
         cfg_model = user_cfg.get("model")
         if isinstance(cfg_model, str) and cfg_model and cfg_model not in found:
             found[cfg_model] = {"id": cfg_model, "name": cfg_model}
@@ -863,7 +897,11 @@ class AdminLocalReads:
 
     @classmethod
     def choices(cls, list_name: str) -> list[str]:
-        """Resolves live picker values on this node for `{"op": "choices", "list": ...}`."""
+        """Resolves live picker values on this node for `{"op": "choices", "list": ...}`.
+
+        Raises:
+            UnreadListError: The list could not be read, which is not the same as an empty one.
+        """
         return cls.offered(list_name) or []
 
     @classmethod
@@ -883,6 +921,34 @@ class AdminLocalReads:
         source = cls._list_sources().get(list_name)
         return None if source is None else [str(value) for value in source()]
 
+    @staticmethod
+    def _forge_repositories() -> list[object]:
+        from dreamference.admin.runner import AdminRunner
+        from dreamference.forge.forge_settings import ForgeSettings
+
+        found, readable = AdminRunner._forge_repositories(True)
+        # Before the first setup there is no Forge here, and so nothing that was not read.
+        if not readable and ForgeSettings.state_path().exists():
+            raise UnreadListError("The Forge on this node did not list its repositories.")
+        return [row["name"] for row in found]
+
+    @staticmethod
+    def _certificates(inputs: Mapping[str, Any]) -> Mapping[str, Any]:
+        """`cert.list` as a read that fails when the certificates could not be read."""
+        from dreamference.admin.runner import AdminRunner
+
+        answer = AdminRunner.cert_list(inputs)
+        return {**answer, "ok": not answer["fields"]["certificatesUnavailable"]}
+
+    @staticmethod
+    def _monitor_items() -> Iterable[object]:
+        from dreamference.admin.runner import AdminRunner
+        from dreamference.cli.monitor_command import MonitorCommand
+
+        if MonitorCommand.executable() is None:
+            return []  # not built here, so it checks nothing
+        return _rows(AdminRunner.monitor_status_report, "items", "id")()
+
     @classmethod
     def _list_sources(cls) -> dict[str, Callable[[], Iterable[object]]]:
         """Every list of the catalogue's pickers that this module answers, by its name."""
@@ -891,22 +957,6 @@ class AdminLocalReads:
         from dreamference.hardware.adapter_store import AdapterStore
         from dreamference.hardware.adapter_train_run import AdapterTrainRun
         from dreamference.node.node_job_sender import NodeJobSender
-
-        def rows(
-            read: Callable[[Mapping[str, Any]], Mapping[str, Any]], key: str, *names: str
-        ) -> Callable[[], Iterable[object]]:
-            """The first filled one of the named fields, for each row of a read's answer."""
-
-            def values() -> Iterable[object]:
-                found = (read({}).get("fields") or {}).get(key) or []
-                named = (
-                    next((row[name] for name in names if row.get(name)), None)
-                    for row in found
-                    if isinstance(row, Mapping)
-                )
-                return [value for value in named if value is not None]
-
-            return values
 
         def one_of(
             read: Callable[[], Mapping[str, Iterable[object]]], name: str
@@ -917,27 +967,24 @@ class AdminLocalReads:
         def labs() -> list[str]:
             return [switch.name for switch in SWITCHES]
 
-        def forge_repositories() -> list[object]:
-            return [row["name"] for row in AdminRunner._forge_repositories(True)[0]]
-
         sources: dict[str, Callable[[], Iterable[object]]] = {
             NODE_LIST: cls.known_node_ids,
-            MODEL_LIST: lambda: cls.model_list({})["fields"].get("models") or [],
+            MODEL_LIST: _rows(cls.model_list, "items", "id"),
             LIST_LABS_SWITCHES: labs,
             "labs.list": labs,
             "index.dirs": cls._index_dirs_choices,
-            LIST_CERT: rows(AdminRunner.cert_list, "certificates", "service"),
+            LIST_CERT: _rows(cls._certificates, "certificates", "service"),
             "node.services": cls._node_services_choices,
             "node.jobs": NodeJobSender.sent_ids,
-            "night.every.list": rows(AdminRunner.night_every_list_report, "items", "id"),
-            "monitor.items": rows(AdminRunner.monitor_status_report, "items", "id"),
+            "night.every.list": _rows(AdminRunner.night_every_list_report, "items", "id"),
+            "monitor.items": cls._monitor_items,
             # `remote revoke` finds a peer by its overlay name or its name, never by its id.
-            "remote.peers": rows(AdminRunner.remote_peers_report, "items", "dnsLabel", "name"),
+            "remote.peers": _rows(AdminRunner.remote_peers_report, "items", "dnsLabel", "name"),
             "adapter.list": lambda: sorted(AdapterStore.entries()),
             "adapter.available": lambda: [entry["name"] for entry in AdapterCatalog.available()],
             "adapter.trainers": AdapterTrainRun.trainers,
-            "forge.repos": forge_repositories,
-            "forge.local-repos": forge_repositories,
+            "forge.repos": cls._forge_repositories,
+            "forge.local-repos": cls._forge_repositories,
             # The web server holds the admin keys and revokes them itself: a node knows of none.
             "admin.keys": list,
         }
