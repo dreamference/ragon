@@ -90,12 +90,16 @@ class NodePrimaryOnly:
             return ""
 
     @classmethod
-    def apply(cls) -> str | None:
+    def apply(cls, *, reconcile: bool = False) -> str | None:
         """Closes the ports of a machine that became a paired node, opens those of one that was.
 
         It says once what changed, and does nothing on any other machine. Safe to repeat: a
         renewed certificate changes nothing. A fault is said and never raised, because the pairing
         or its end stands without this step; the next call tries again.
+
+        Args:
+            reconcile: Refresh the actual listeners after a role change or withdrawal, even if the
+                settings lost the record that this machine's ports closed.
 
         Returns:
             str | None: Why a port did not close or open; None when they are as they should be.
@@ -114,7 +118,7 @@ class NodePrimaryOnly:
                 sys.stderr.write((left or PORT_LEFT).format(error=error))
 
         tried(lambda: cls._keep(on))
-        if not on and not closed:
+        if not on and not closed and not reconcile:
             return "; ".join(faults) or None
         from dreamference.vllm_server.model_gate import GATE_DIR, ModelGate
 

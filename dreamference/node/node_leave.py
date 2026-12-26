@@ -166,6 +166,7 @@ class NodeLeave:
                 if (
                     pin.exists()
                     or not NodeSettings.primary_unchosen()
+                    or (NodeSettings.pairing() and not NodeSettings.unpaired())
                     or NodeSettings.read_value(CLOSED) is True
                     or any(path.exists() for path in cls.files(""))
                 ):
