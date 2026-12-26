@@ -239,7 +239,12 @@ pub async fn desk_send_allowed_with_env(
         }
         Some(("app-server", sub)) => {
             // The hidden launches for the remote-control service and the managed daemon are not an attended client (#2562).
+            // The app-server ignores the root `-a`, `-s` and `-C` (#3653): it runs with the config file's
+            // settings, so a root flag asking for no approvals or Full Access is refused here and the
+            // others are not applied to the config that is checked.
             if root_bypass
+                || root_approval == Some(ApprovalModeCliArg::Never)
+                || root_sandbox == Some(SandboxModeCliArg::DangerFullAccess)
                 || root_profile.is_some()
                 || sub.subcommand_name().is_some()
                 || get_bool(sub, "remote_control")
@@ -261,9 +266,9 @@ pub async fn desk_send_allowed_with_env(
             }
             (
                 None,
-                root_cwd,
-                root_approval,
-                root_sandbox,
+                None,
+                None,
+                None,
                 root_strict || get_bool(sub, "strict_config"),
             )
         }
