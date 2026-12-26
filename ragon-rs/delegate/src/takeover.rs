@@ -472,6 +472,8 @@ fn write(
     program: bool,
     old: Option<std::fs::Permissions>,
 ) -> std::io::Result<()> {
+    #[cfg(test)]
+    seam::reach("writing");
     file.write_all(bytes)?;
     let own = file.metadata()?.permissions();
     file.set_permissions(rights(old.unwrap_or(own), program))
@@ -524,6 +526,93 @@ pub mod seam {
         if let Some(mut act) = ACT.take() {
             act(point);
             ACT.set(Some(act));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn interrupted_publication() {
+        const POINT: &str = "RAGON_TEST_PUBLICATION_POINT";
+        const READY: &str = "publication paused";
+        const BYTES: &[u8] = b"the complete accepted contents\n";
+        let target = "out/accepted";
+
+        if let Ok(point) = std::env::var(POINT) {
+            seam::set(move |at| {
+                if at == point {
+                    println!("{READY}");
+                    std::io::stdout().flush().unwrap();
+                    let _ = std::io::stdin().read_exact(&mut [0]);
+                    panic!("the parent should terminate the writer");
+                }
+            });
+            let path = std::env::current_dir().unwrap();
+            let root = Folder::open(&path).unwrap();
+            let change = Change {
+                path: target.into(),
+                code: '?',
+                ignored: false,
+                was: None,
+                now: Some(Now::File {
+                    bytes: BYTES.into(),
+                    program: false,
+                }),
+            };
+            TakeOver::of(&Sums::default(), &path, &root, &[change])
+                .unwrap()
+                .keep()
+                .unwrap();
+            panic!("publication never reached the requested point");
+        }
+
+        for point in ["writing", "put"] {
+            let path = std::env::temp_dir().join(format!(
+                "ragon-publish-{point}-{:016x}",
+                RandomState::new().hash_one(0)
+            ));
+            std::fs::create_dir(&path).unwrap();
+            std::fs::create_dir(path.join("out")).unwrap();
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "takeover::tests::interrupted_publication",
+                    "--nocapture",
+                ])
+                .env(POINT, point)
+                .current_dir(&path)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let output = BufReader::new(child.stdout.take().unwrap());
+            let reached = output.lines().any(|line| line.unwrap().ends_with(READY));
+            if reached {
+                child.kill().unwrap();
+            }
+            let status = child.wait().unwrap();
+            let contents = std::fs::read(path.join(target));
+            let entries = std::fs::read_dir(path.join("out")).unwrap().count();
+            std::fs::remove_dir_all(path).unwrap();
+
+            assert!(reached, "child exited before {point}: {status}");
+            assert!(!status.success());
+            if point == "writing" {
+                assert_eq!(
+                    contents.unwrap_err().kind(),
+                    std::io::ErrorKind::NotFound,
+                    "before the file was filled"
+                );
+                assert_eq!(entries, 0, "unfinished staging file survived the writer");
+            } else {
+                assert_eq!(contents.unwrap(), BYTES, "after publication");
+                assert_eq!(entries, 1, "only the accepted file should remain");
+            }
         }
     }
 }
