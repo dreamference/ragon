@@ -40,6 +40,7 @@ use sha2::Digest;
 use sha2::Sha256;
 
 use crate::release_signature;
+use ragon_update_rollback::{Installed, Release};
 
 /// Where releases are published. `RAGON_RELEASE_REPO` overrides it, e.g. for a fork.
 pub const RELEASE_REPO: &str = "dreamference/ragon";
@@ -1045,6 +1046,140 @@ pub(crate) fn asset_download_url(asset: &serde_json::Value, authenticated: bool)
     } else {
         non_empty("browser_download_url").or_else(|| non_empty("url"))
     }
+}
+
+/// What the installed release puts on this machine, for the set-up of update rollback
+/// (update_rollback.rs). It is downloaded and checked again, because nothing on the machine says of every
+/// program which version it is.
+pub(crate) fn installed_release(installed: &Installed, version: &str) -> anyhow::Result<Release> {
+    let source = ReleaseSource {
+        api: api_base(),
+        install_dir: None,
+        extra_keys: Vec::new(),
+        offer_prerelease: true,
+        running: RAGON_VERSION,
+        here: None,
+        generations: None,
+        app_running: app_is_running,
+        target: None,
+        mac_node: None,
+    };
+    installed_release_from(source, crate::airgapped::resolve(None).level, installed, version)
+}
+
+fn installed_release_from(
+    source: ReleaseSource,
+    level: ragon_airgapped::Level,
+    installed: &Installed,
+    version: &str,
+) -> anyhow::Result<Release> {
+    if level == ragon_airgapped::Level::On {
+        bail!(
+            "this machine is air-gapped, and only the release itself shows whether every installed program is of \
+             version {version}"
+        );
+    }
+    // The caller answers a command and is no async function, but it runs inside the runtime of one.
+    std::thread::scope(|scope| {
+        let fetched = scope.spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+            runtime.block_on(fetch_installed_release(&source, installed, version))
+        });
+        fetched.join().unwrap_or_else(|_| bail!("the download stopped"))
+    })
+    .with_context(|| format!("the release {version} could not be compared with what is installed"))
+}
+
+async fn fetch_installed_release(
+    source: &ReleaseSource,
+    installed: &Installed,
+    version: &str,
+) -> anyhow::Result<Release> {
+    let target = target().context("there are no release builds for this system")?;
+    let repo = std::env::var("RAGON_RELEASE_REPO")
+        .ok()
+        .filter(|repo| !repo.is_empty())
+        .unwrap_or_else(|| RELEASE_REPO.to_string());
+    let token = if source.install_dir.is_none() { github_token(&repo) } else { None };
+    let mut client = reqwest::Client::builder()
+        .user_agent(format!("ragon/{version}"))
+        .connect_timeout(Duration::from_secs(15));
+    if source.install_dir.is_some() {
+        client = client.no_proxy().timeout(Duration::from_secs(15));
+    }
+    let client = client.build()?;
+    let get = |url: &str, accept: &str| {
+        let request = client.get(url).header("Accept", accept);
+        match &token {
+            Some(token) if sends_token(url) => request.bearer_auth(token),
+            _ => request,
+        }
+    };
+    // By its tag: a release candidate is never the latest, and may be installed all the same.
+    let url = format!("{}repos/{repo}/releases/tags/v{version}", source.api);
+    let response = get(&url, "application/vnd.github+json").send().await.context("could not reach GitHub")?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        bail!("no published release v{version} found in {repo}");
+    }
+    let release: serde_json::Value = response.error_for_status()?.json().await?;
+    let tag = release["tag_name"].as_str().unwrap_or_default();
+    if tag.trim_start_matches('v') != version {
+        bail!("GitHub answered with the release {tag:?}");
+    }
+    let assets: HashMap<&str, &str> = release["assets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|asset| Some((asset["name"].as_str()?, asset_download_url(asset, token.is_some())?)))
+        .collect();
+    let download = |name: String| {
+        let request = assets.get(name.as_str()).map(|&url| get(url, "application/octet-stream"));
+        async move {
+            let request = request.with_context(|| format!("release {tag} has no {name}"))?;
+            println!("📥 {name}");
+            let response = request.send().await?.error_for_status()?;
+            anyhow::Ok(response.bytes().await?.to_vec())
+        }
+    };
+    let mut trusted = release_signature::trusted_keys()?;
+    trusted.extend(source.extra_keys.iter().copied());
+    let [ragon_asset, host_asset, sums_asset] = asset_names(&target);
+    let (all_sums, sums, _) =
+        verify_target_manifests(&assets, &download, tag, &sums_asset, &target, &trusted, true).await?;
+    let ragon = (ragon_asset, installed_name("ragon"));
+    let binaries = fetch_binaries(&assets, &download, &sums, &sums_asset, &target, tag, ragon, host_asset).await?;
+
+    let mut found = Release::new(version);
+    for (name, bytes) in &binaries {
+        found.add_bytes(&format!("client/{name}"), bytes);
+    }
+    // A mirror is the asset itself, so its digest is in the signed list.
+    if let Some(sum) = parse_sums(&String::from_utf8_lossy(&all_sums)).get(PLUGIN_MIRROR_ASSET) {
+        found.add(PLUGIN_MIRROR_ASSET, sum);
+        found.add(&format!("node-{PLUGIN_MIRROR_ASSET}"), sum);
+    }
+    if installed.node.is_some() {
+        // As an update puts the release into a copy of the installed node.
+        let work = tempfile::Builder::new().prefix("ragon-release-").tempdir()?;
+        let copy = work.path();
+        std::fs::create_dir(copy.join("node"))?;
+        if cfg!(windows) {
+            let live = crate::node_update::installed().context("the record of this node is missing")?;
+            crate::node_update::put_into_copy(copy, &live, tag, &assets, &download, &all_sums, &binaries).await?;
+        } else {
+            let engine = crate::mac_node_update::fetch_engine(tag, &assets, &download, &all_sums).await?;
+            crate::mac_node_update::put_into_copy(copy, &binaries[0].1, &binaries, &engine)?;
+            // Whoever installs writes this list of the other files, each in its own order; no release has it.
+            std::fs::remove_file(copy.join("engine").join(crate::install_record::ENGINE_NAME))?;
+        }
+        for part in ["node", "engine", ragon_update_rollback::SIDECAR_MODELS] {
+            let folder = copy.join(part);
+            if folder.is_dir() {
+                found.add_folder(part, &folder).map_err(anyhow::Error::msg)?;
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Brings the installation to the latest release and returns that version, or `None` if nothing was due.

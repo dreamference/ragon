@@ -96,6 +96,7 @@ fn publish(
         })).collect::<Vec<_>>(),
     })
     .to_string();
+    let by_tag = format!("/releases/tags/{tag}");
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
@@ -103,7 +104,7 @@ fn publish(
             let read = stream.read(&mut request).unwrap_or(0);
             let line = String::from_utf8_lossy(&request[..read]);
             let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
-            let (code, body) = if path.ends_with("/releases/latest") {
+            let (code, body) = if path.ends_with("/releases/latest") || path.ends_with(&by_tag) {
                 (200, document.clone().into_bytes())
             } else if let Some(index) = path.strip_prefix("/assets/").and_then(|i| i.parse::<usize>().ok()) {
                 (200, assets[index].1.clone())
@@ -216,6 +217,117 @@ fn a_candidate_release_replaces_the_installed_one_with_everything_it_carries() {
     // An old one beside the new `ragon` would be a mixture of two versions.
     let watchdog = std::fs::read_to_string(bin.join(WATCHDOG_COMMAND)).expect("the primary's watchdog came too");
     assert!(watchdog.contains("watchdog from the release"));
+}
+
+/// What the set-up of update rollback fetches (update_rollback.rs) for the client in `bin` and `node`.
+fn installed_release(
+    release: &Served,
+    signer: &SigningKey,
+    level: ragon_airgapped::Level,
+    installed: &Installed,
+    version: &str,
+) -> anyhow::Result<Release> {
+    let source = ReleaseSource {
+        api: release.api.clone(),
+        install_dir: installed.client.clone(),
+        extra_keys: parse_keys_for_test(signer),
+        offer_prerelease: true,
+        running: None,
+        here: None,
+        generations: None,
+        app_running: || false,
+        target: None,
+        mac_node: None,
+    };
+    installed_release_from(source, level, installed, version)
+}
+
+/// Tracker #1858: what `ragon update` installed is the release, and one file of another version is not.
+#[test]
+fn the_installed_release_is_compared_with_every_program() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let content = tempfile::tempdir().unwrap();
+    std::fs::create_dir(content.path().join("bin")).unwrap();
+    std::fs::write(content.path().join("bin/server"), program("server")).unwrap();
+    std::fs::write(content.path().join("model.metallib"), CANDIDATE).unwrap();
+    let tar = std::process::Command::new("tar").args(["-czf", "-", "-C"]).arg(content.path()).arg(".").output().unwrap();
+    let engine = (crate::mac_node_update::engine_asset(CANDIDATE), tar.stdout);
+    // A candidate: it is installed, though it is never the latest release.
+    let release = serve_with(&format!("v{CANDIDATE}"), true, &key, None, Some(engine));
+    let (root, bin) = installed_old();
+    update(&release, &bin, &key, true).expect("the candidate installs");
+    // The node as install.sh leaves it.
+    let node = root.path().join("node");
+    let engine = node.join(format!("engine-{CANDIDATE}"));
+    std::fs::create_dir_all(engine.join("bin")).unwrap();
+    std::fs::create_dir_all(node.join("bin")).unwrap();
+    std::fs::copy(bin.join("ragon"), node.join("bin/ragon")).unwrap();
+    for name in ["bin/server", "model.metallib"] {
+        std::fs::copy(content.path().join(name), engine.join(name)).unwrap();
+    }
+    symlink(engine.file_name().unwrap(), node.join("engine")).unwrap();
+
+    let folders = ragon_update_rollback::Folders {
+        generations: root.path().join("generations"),
+        state: root.path().join("state"),
+    };
+    let alone = Installed { client: Some(bin.clone()), ..Installed::default() };
+    let with_node = Installed { node: Some(node.clone()), ..alone.clone() };
+    for (installed, files) in [
+        (&alone, vec![bin.join("ragon"), bin.join(CODE_MODE_HOST), bin.join(RESCUE_COMMAND)]),
+        (&with_node, vec![node.join("bin/ragon"), engine.join("bin/server"), engine.join("model.metallib")]),
+    ] {
+        let fetched = installed_release(&release, &key, ragon_airgapped::Level::Off, installed, CANDIDATE).unwrap();
+        let layout = ragon_update_rollback::Layout::unix(&folders, installed);
+        fetched.check_old(&layout).expect("one version");
+        for path in files {
+            let was = std::fs::read(&path).unwrap();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            std::fs::write(&path, program("another version")).unwrap();
+            let why = fetched.check_old(&layout).unwrap_err();
+            assert!(why.contains(name) && why.lines().count() == 1, "{why}");
+            std::fs::remove_file(&path).unwrap();
+            let why = fetched.check_old(&layout).unwrap_err();
+            assert!(why.contains(name) && why.lines().count() == 1, "{why}");
+            std::fs::write(&path, was).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fetched.check_old(&layout).expect("one version again");
+    }
+
+    // install.sh lists the folders first and the updater does not; an older installer wrote no record.
+    let record = format!("{}\ndir\t-\tbin\nfile\t0\tbin/server\n", crate::install_record::HEADER);
+    std::fs::write(engine.join(crate::install_record::ENGINE_NAME), record).unwrap();
+    let fetched = installed_release(&release, &key, ragon_airgapped::Level::Off, &with_node, CANDIDATE).unwrap();
+    let layout = ragon_update_rollback::Layout::unix(&folders, &with_node);
+    fetched.check_old(&layout).expect("the record of the installer is no program");
+}
+
+#[test]
+fn a_release_that_cannot_be_trusted_or_reached_is_no_measure_for_what_is_installed() {
+    use ragon_airgapped::Level;
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (_root, bin) = installed_old();
+    let installed = Installed { client: Some(bin), ..Installed::default() };
+    let release = serve(&format!("v{CANDIDATE}"), false, &key, false);
+    let fetch = |release: &Served, key: &SigningKey, level, version: &str| {
+        let why = installed_release(release, key, level, &installed, version).err().expect("no release");
+        format!("{why:#}")
+    };
+    let why = fetch(&release, &key, Level::Off, OLD);
+    assert!(why.contains(&format!("no published release v{OLD}")), "{why}");
+    let why = fetch(&release, &SigningKey::from_bytes(&[8; 32]), Level::Off, CANDIDATE);
+    assert!(why.contains("sign"), "{why}");
+    let tampered = serve(&format!("v{CANDIDATE}"), false, &key, true);
+    let why = fetch(&tampered, &key, Level::Off, CANDIDATE);
+    assert!(why.contains("checksum"), "{why}");
+    let nobody = Served { api: "http://127.0.0.1:9/".into() };
+    let why = fetch(&nobody, &key, Level::Off, CANDIDATE);
+    assert!(why.contains("could not reach GitHub"), "{why}");
+    // Air-gapped, nothing is asked at all.
+    let why = fetch(&nobody, &key, Level::On, CANDIDATE);
+    assert!(why.contains("air-gapped"), "{why}");
 }
 
 #[test]
