@@ -58,6 +58,18 @@ describe("a file shown in the artifacts viewer", () => {
     await act(async () => Array.from(host.querySelectorAll("button")).find((button) => button.textContent === "Mention")!.click());
     expect(onMention.mock.calls).toEqual([[PATH]]);
   });
+
+  it("the header shows a Windows file's path relative to the checkout, as on Linux (#4336)", async () => {
+    const server = new ScriptedServer({
+      "fs/readFile": () => ({ dataBase64: btoa("item,cost\ndesk,10\n") }),
+      "fs/watch": () => ({}),
+      "fs/unwatch": () => ({}),
+    });
+    await act(async () => root.render(<ArtifactView path={"C:\\w\\app\\out\\costs.csv"} line={null} root={"C:\\w\\app"} client={server.client}
+      listen={server.listen} editor={null} notice={() => {}} onMention={() => {}} onOpenFile={() => {}} />));
+    await vi.waitFor(() => expect(cells()).toEqual(["desk", "10"]));
+    expect(host.querySelector(".artifact-tools .file-path")?.textContent).toBe("out\\costs.csv");
+  });
 });
 
 describe("an office file shown as pages", () => {
