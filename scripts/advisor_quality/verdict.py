@@ -87,9 +87,11 @@ def reference(found: Found, first: Path, more: list[Path], stops: list[int]) -> 
     with the same options and repeats ten recorded answers bit for bit.
     """
     known: dict[str, Row] = {}
-    run = records.rows(first)[0]["run"]
+    original = records.rows(first)
+    recorded = {key(row) for row in original}
+    run = original[0]["run"]
     for path in (first, *more):
-        lines = records.rows(path)
+        lines = original if path == first else records.rows(path)
         faults = [f for row in lines for f in records.reference_faults(row, found.jobs, run, stops)]
         found.wrong += [f"{path.name}: {fault}" for fault in faults]
         if faults:
@@ -98,9 +100,10 @@ def reference(found: Found, first: Path, more: list[Path], stops: list[int]) -> 
         if twice := sorted(k for k, n in Counter(map(key, lines)).items() if n > 1):
             found.wrong.append(f"{path.name}: {twice[0]} is there twice")
         common = added.keys() & known.keys()
-        if path != first and len(common) < OVERLAP:
+        overlap = len(added.keys() & recorded)
+        if path != first and overlap < OVERLAP:
             found.wrong.append(
-                f"{path.name}: repeats {len(common)} recorded answers, {OVERLAP} wanted"
+                f"{path.name}: repeats {overlap} recorded answers, {OVERLAP} wanted"
             )
         if other := sorted(k for k in common if any(added[k][f] != known[k][f] for f in SAME)):
             found.wrong.append(f"{path.name}: other answers than recorded: {other[:3]}")
