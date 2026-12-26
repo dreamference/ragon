@@ -289,6 +289,7 @@
 /tests/windows/signed-release.ps1  @dreamference/release
 /tests/windows/public-tunnel-proof.py            @dreamference/release
 /tests/windows/node-proof.ps1                    @dreamference/quality
+/tests/windows/web-page-native.ps1               @dreamference/quality
 /.github/workflows/windows-node-proof.yml       @dreamference/quality
 /tests/test_windows_node_proof_workflow.py      @dreamference/quality
 /setup.py                                       @dreamference/release
@@ -389,6 +390,7 @@
 /ragon-rs/web/src/page_process/tests.rs            @dreamference/web
 /ragon-rs/web/src/page_process/windows.rs          @dreamference/web
 /ragon-rs/src/node_update.rs                      @dreamference/release
+/ragon-rs/src/node_update/native_proof.rs         @dreamference/release
 /ragon-rs/src/mac_node_update.rs                  @dreamference/release
 /ragon-rs/src/install_record.rs                   @dreamference/release
 /ragon-rs/src/uninstall_mac.rs                    @dreamference/release

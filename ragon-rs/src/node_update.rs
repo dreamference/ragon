@@ -1013,6 +1013,9 @@ where
     }
 }
 
+#[cfg(all(test, windows))]
+mod native_proof;
+
 #[cfg(test)]
 mod tests {
     use super::*;
