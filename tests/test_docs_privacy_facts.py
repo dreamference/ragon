@@ -501,3 +501,17 @@ def test_the_front_page_web_ui_card_names_the_other_devices_in_every_language():
         for page in pages:
             assert words["top.d_web"] in page.read_text(encoding="utf-8"), page
     assert not {code: parts for code, parts in wrong.items() if parts}
+
+
+def test_the_companies_page_offers_company_sign_in_on_the_web_page_too():
+    """enterprise.rs `home_session` signs a browser in at the provider (tracker #1289, #3918)."""
+    website = ROOT / "website"
+    for entry in json.loads((website / "src/languages.json").read_text("utf-8")):
+        code = entry["code"]
+        strings = json.loads((website / "i18n/next/companies" / f"{code}.json").read_text("utf-8"))
+        row = strings["companies.page_f_oidc"]
+        # "still asks for a Ragon user name and password" was the only place of the name in the row.
+        assert "OpenID Connect" in row and "Ragon" not in row, (code, row)
+        assert row in (website / code / "companies/index.html").read_text("utf-8"), code
+        if code == "en":
+            assert row.endswith("in the desktop app, the terminal and the web page")
