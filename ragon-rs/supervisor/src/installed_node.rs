@@ -16,9 +16,10 @@ pub struct FoundNode {
 /// Why it is not known which node is installed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unsure {
-    /// This account may not look, so nothing is known.
+    /// This account may not look, so nothing is known, not even whether there is one.
     Unread(String),
-    /// There are several, or one that does not say where its state folder is.
+    /// There are several, or one that does not say where its state folder is or may not be read. Nothing
+    /// that is said elsewhere, as in the usual folder, is known to be about it.
     Several {
         reason: String,
         /// All of them; None when one of them does not say it, or may not be read.
@@ -54,9 +55,6 @@ pub enum Entry {
 /// # Errors
 /// It is not known which one it is.
 pub fn the_one(entries: Vec<Entry>, two: impl Fn(&FoundNode, &FoundNode) -> String) -> Result<Option<FoundNode>, Unsure> {
-    if let [Entry::Unread(reason)] = &entries[..] {
-        return Err(Unsure::Unread(reason.clone()));
-    }
     let (mut nodes, mut unknown) = (Vec::new(), None);
     for entry in entries {
         match entry {
@@ -86,16 +84,30 @@ pub fn find() -> Result<Option<FoundNode>, Unsure> {
     Ok(None)
 }
 
-/// A Windows service: its name, and its command line or why this account cannot read that.
-pub type Service = (String, Result<String, String>);
+/// A Windows service: its name, and its command line or what is known without that.
+pub type Service = (String, Result<String, Closed>);
 
-/// The node among Windows services: the one that `server install` made. One that cannot be read may be
-/// a node when it is named as Ragon's; the others are other programs', which some PCs lock.
+/// A Windows service whose command line this account cannot read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Closed {
+    pub reason: String,
+    /// What `services.msc` calls it, or why that cannot be read. The service manager tells it without
+    /// asking the service's own access list.
+    pub display: Result<String, String>,
+}
+
+/// What `server install` has every node's service called in `services.msc`, whatever its `--name`.
+pub const DISPLAY_NAME: &str = "Ragon node model server";
+
+/// The node among Windows services: the one that `server install` made. One that cannot be read is one
+/// too when it is called as `server install` calls it, and may be one when that cannot be read either.
+/// The others are other programs', which some PCs lock.
 pub fn among(services: &[Service]) -> Result<Option<FoundNode>, Unsure> {
     let entry = |(name, line): &Service| {
         let line = match line {
             Ok(line) => line,
-            Err(reason) => return name.to_lowercase().contains("ragon").then(|| Entry::Unread(format!("the service {name} cannot be read: {reason}"))),
+            Err(Closed { display: Ok(display), .. }) if !display.eq_ignore_ascii_case(DISPLAY_NAME) => return None,
+            Err(Closed { reason, .. }) => return Some(Entry::Unread(format!("the service {name} cannot be read: {reason}"))),
         };
         let words = split_windows(line);
         let at = words.windows(3).position(|three| three == ["server", "run", "--service"])?;
@@ -184,7 +196,8 @@ pub mod services {
     use std::io;
     use std::ptr::{null, null_mut};
 
-    use super::Service;
+    use super::{Closed, Service};
+    use crate::windows_service;
 
     pub(super) type Key = isize;
     const LOCAL_MACHINE: Key = 0x8000_0002_u32 as i32 as Key;
@@ -212,11 +225,25 @@ pub mod services {
 
     /// Each service that has a command line.
     pub fn command_lines() -> Result<Vec<Service>, String> {
-        command_lines_in(LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services", crate::windows_service::command_line)
+        command_lines_in(LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Services", told)
+    }
+
+    /// What the service manager says about the service `name`; None when it has no such service.
+    pub(super) fn told(name: &str) -> Result<Option<String>, Closed> {
+        let error = match windows_service::command_line(name) {
+            Ok(line) => return Ok(line),
+            Err(error) => error,
+        };
+        let display = match windows_service::display_name(name) {
+            Ok(None) => return Ok(None),
+            Ok(Some(display)) => Ok(display),
+            Err(error) => Err(error.to_string()),
+        };
+        Err(Closed { reason: error.to_string(), display })
     }
 
     /// Those under `path`; `manager` says the command line of one that cannot be read there.
-    pub(super) fn command_lines_in(root: Key, path: &str, manager: impl Fn(&str) -> io::Result<Option<String>>) -> Result<Vec<Service>, String> {
+    pub(super) fn command_lines_in(root: Key, path: &str, manager: impl Fn(&str) -> Result<Option<String>, Closed>) -> Result<Vec<Service>, String> {
         let failed = |code: i32| format!("the installed services cannot be read: {}", io::Error::from_raw_os_error(code));
         let (path, value) = (wide(path), wide("ImagePath"));
         let mut services: Key = 0;
@@ -242,7 +269,7 @@ pub mod services {
             let said = match read {
                 DONE => Some(Ok(String::from_utf16_lossy(&line[..size as usize / 2]).trim_end_matches('\0').to_string())),
                 NOT_THERE => None,
-                _ => manager(&name).map_err(|error| error.to_string()).transpose(),
+                _ => manager(&name).transpose(),
             };
             lines.extend(said.map(|said| (name, said)));
             None
@@ -268,11 +295,11 @@ mod tests {
         let (unread, unclear) = (|| Entry::Unread("closed".into()), || Entry::Unclear("damaged".into()));
         assert_eq!(one(vec![]), Ok(None));
         assert_eq!(one(vec![a()]), Ok(Some(node("a"))));
-        assert_eq!(one(vec![unread()]), Err(Unsure::Unread("closed".into())), "nothing is known");
         let all = Some(vec![node("a"), node("b"), node("c")]);
         assert_eq!(one(vec![a(), b(), c()]), Err(Unsure::Several { reason: "a and b".into(), nodes: all }));
         for (entries, reason) in [
             (vec![unclear()], "damaged"),
+            (vec![unread()], "closed"),
             (vec![a(), unread()], "closed"),
             (vec![unread(), unread()], "closed"),
             (vec![unclear(), a(), b()], "damaged"),
@@ -281,21 +308,52 @@ mod tests {
         }
     }
 
+    fn node(name: &str) -> Service {
+        (name.to_string(), Ok(format!(r#""C:\Ragon\ragon.exe" server run --service --name {name} --state-dir C:\{name} -- e.exe"#)))
+    }
+
+    fn closed(name: &str, display: Result<&str, &str>) -> Service {
+        (name.to_string(), Err(Closed { reason: "access is denied".into(), display: display.map(String::from).map_err(String::from) }))
+    }
+
     /// Tracker #1970: a node's service that this account may not read was left out, and the other one
-    /// taken for the only one.
+    /// taken for the only one. Its name says nothing: `server install --name` takes any.
     #[test]
-    fn a_ragon_service_that_cannot_be_read_makes_the_answer_unknown_and_a_foreign_one_does_not() {
-        let node = |name: &str| (name.to_string(), Ok(format!(r#""C:\Ragon\ragon.exe" server run --service --name {name} --state-dir C:\{name} -- e.exe"#)));
-        let closed = |name: &str| (name.to_string(), Err("access is denied".to_string()));
+    fn a_node_that_cannot_be_read_makes_the_answer_unknown_and_a_foreign_service_does_not() {
         let found = |services: &[Service]| among(services).map(|node| node.map(|node| node.name));
-        assert_eq!(found(&[closed("AntiVirus"), closed("vendor-guard")]), Ok(None), "other programs' services");
-        assert_eq!(found(&[closed("AntiVirus"), node("ragon-node")]), Ok(Some("ragon-node".into())));
-        for services in [vec![node("ragon-node"), closed("Ragon-two")], vec![closed("ragon-node"), node("custom")]] {
-            let Err(Unsure::Several { reason, nodes: None }) = among(&services) else { panic!("{services:?}: {:?}", among(&services)) };
-            assert!(reason.contains("cannot be read: access is denied"), "{reason}");
+        let foreign = [closed("AntiVirus", Ok("Vendor guard")), closed("ragon-page", Ok("Ragon public web page")), closed("dragonfly", Ok("Dragonfly"))];
+        assert_eq!(found(&foreign), Ok(None), "other programs' services");
+        assert_eq!(found(&[&foreign[..], &[node("ragon-node")]].concat()), Ok(Some("ragon-node".into())));
+        for hidden in [closed("models", Ok(DISPLAY_NAME)), closed("ragon-two", Ok(DISPLAY_NAME)), closed("models", Err("no answer"))] {
+            for services in [vec![hidden.clone()], vec![node("ragon-node"), hidden.clone()], vec![hidden, node("custom")]] {
+                let Err(Unsure::Several { reason, nodes: None }) = among(&services) else { panic!("{services:?}: {:?}", among(&services)) };
+                assert!(reason.contains("cannot be read: access is denied"), "{reason}");
+            }
         }
-        let alone = among(&[closed("ragon-node")]);
-        assert!(matches!(&alone, Err(Unsure::Unread(reason)) if reason.contains("ragon-node")), "{alone:?}");
+    }
+
+    /// Tracker #1970, the whole decision: what the usual folder says is not about a node that is there and
+    /// cannot be read, so this machine is not one that follows nobody, nor one without a node.
+    #[test]
+    fn nobody_is_followed_on_the_word_of_another_folder_than_the_closed_nodes() {
+        use crate::followed_primary::{FACT_FILE, Places, service_primary_in};
+        let usual = std::env::temp_dir().join(format!("ragon-closed-node-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&usual);
+        let follows = |services: &[Service]| {
+            let installed = among(services).map(|node| node.map(|node| Places::only(&node.state)));
+            service_primary_in(installed, &Places::only(&usual))
+        };
+        let not_known = Some(Some(String::new()));
+        let hidden = [closed("models", Ok(DISPLAY_NAME))];
+        assert_eq!(follows(&hidden), not_known, "no usual folder");
+        std::fs::create_dir_all(&usual).unwrap();
+        assert_eq!(follows(&hidden), not_known, "an empty one");
+        for said in [r#"{"primary": null}"#, r#"{"primary": "node-7c1e0c7a"}"#] {
+            std::fs::write(usual.join(FACT_FILE), said).unwrap();
+            assert_eq!(follows(&hidden), not_known, "{said}");
+        }
+        assert_eq!(follows(&[closed("AntiVirus", Ok("Vendor guard"))]), None, "no node");
+        std::fs::remove_dir_all(&usual).unwrap();
     }
 
     /// Needs no administrator: the services are in this account's own part of the registry. A value of
@@ -312,15 +370,34 @@ mod tests {
         for name in ["c-told", "d-gone", "e-closed"] {
             reg(&["add", &key(name), "/v", "ImagePath", "/t", "REG_DWORD", "/d", "1", "/f"]);
         }
+        let denied = || Closed { reason: "denied".into(), display: Ok("Vendor guard".into()) };
         let found = services::command_lines_in(CURRENT_USER, &path, |name| match name {
             "c-told" => Ok(Some("told.exe".into())),
             "d-gone" => Ok(None),
-            "e-closed" => Err(std::io::Error::other("denied")),
+            "e-closed" => Err(denied()),
             _ => panic!("asked about {name}"),
         });
         reg(&["delete", &format!(r"HKCU\{path}"), "/f"]);
-        let wanted = [("a-plain", Ok("plain.exe")), ("c-told", Ok("told.exe")), ("e-closed", Err("denied"))];
-        assert_eq!(found.unwrap(), wanted.map(|(name, line)| (name.to_string(), line.map(String::from).map_err(String::from))));
+        let wanted = [("a-plain", Ok("plain.exe")), ("c-told", Ok("told.exe")), ("e-closed", Err(denied()))];
+        assert_eq!(found.unwrap(), wanted.map(|(name, line)| (name.to_string(), line.map(String::from))));
+    }
+
+    /// A real service whose access list tells this account nothing: what it is called is still told.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "installs a Windows service and removes it: needs an administrator"]
+    fn a_service_that_is_closed_to_this_account_still_says_what_it_is_called() {
+        let name = format!("ragon-test-closed-{}", std::process::id());
+        let sc = |words: &[&str]| std::process::Command::new("sc.exe").args(words).output().unwrap();
+        let made = sc(&["create", &name, "binPath=", r"C:\none.exe", "start=", "demand", "DisplayName=", "Ragon closed test"]);
+        // Administrators may remove it and give it another list, and read nothing.
+        let shut = sc(&["sdset", &name, "D:(A;;GA;;;SY)(A;;SDRCWDWO;;;BA)"]);
+        let (closed, absent) = (services::told(&name), services::told("ragon-test-no-such-service"));
+        let removed = sc(&["delete", &name]);
+        assert!([&made, &shut, &removed].iter().all(|done| done.status.success()), "{made:?} {shut:?} {removed:?}");
+        let Err(Closed { reason, display }) = closed else { panic!("it was read: {closed:?}") };
+        assert_eq!(display.as_deref(), Ok("Ragon closed test"), "{reason}");
+        assert_eq!(absent, Ok(None));
     }
 
     #[test]
