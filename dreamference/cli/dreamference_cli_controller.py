@@ -2060,7 +2060,7 @@ class DreamferenceCLIController:
         """
         from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.forge.forge_backup import ForgeBackup
-        from dreamference.forge.forge_settings import BACKUP_COPIES, ROLE_RECORD, ForgeSettings
+        from dreamference.forge.forge_settings import ROLE_RECORD, ForgeSettings
 
         rows = []
         if AdvisorServeOnly.on():
@@ -2070,18 +2070,13 @@ class DreamferenceCLIController:
                 rows.append(("Off Here", f"{off} (this machine serves the advisor model only)"))
             if running:
                 rows.append(("Still Running", f"{running} (`ragon-admin server start` stops them)"))
-        last = ForgeBackup.status() if ForgeSettings.role() == ROLE_RECORD else None
-        sent = None if not last or last.get("ok") else last.get("sent_to")
-        if sent is not None:
-            held = (
-                f"{len(sent)} of {BACKUP_COPIES} on other nodes" if sent else "only this machine's"
-            )
-            rows.append(
-                (
-                    "Code Forge Copies",
-                    f"{held}. Pair one more node to have one more; an advisor machine holds none.",
-                )
-            )
+        if ForgeSettings.role() == ROLE_RECORD:
+            _, warning = ForgeBackup.destination_warning()
+            last = ForgeBackup.status()
+            if warning:
+                rows.append(("Code Forge Backup", warning))
+            elif last and not last.get("ok"):
+                rows.append(("Code Forge Backup", "The last backup did not reach its destination."))
         return rows
 
     @classmethod
