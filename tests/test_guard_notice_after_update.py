@@ -194,7 +194,10 @@ case "$1" in
         [ ! -e "$record" ] || { echo "container ID file found" >&2; exit 125; }
         printf %s NEW_ID > "$box/dreamference-vllm-8000"
         [ -z "$record" ] || printf %s NEW_ID > "$record";;
-    ps) for entry in "$box"/*; do [ ! -f "$entry" ] || echo "$(cat "$entry") ${entry##*/}"; done;;
+    ps)
+        if [ "$*" = "ps -a --no-trunc" ]; then
+            for entry in "$box"/*; do [ ! -f "$entry" ] || echo "$(cat "$entry") ${entry##*/}"; done
+        fi;;
     logs|info|version) ;;
     *) echo "Error: No such object" >&2; exit 1;;
 esac
