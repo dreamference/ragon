@@ -701,6 +701,8 @@ def test_the_patches_stay_small():
     # It says too when the session's folder is on another machine. Its allowance is its own size.
     # The command itself is in ragon-rs, its test in codex-tests/.
     assert sizes.pop("0079-app-opens-ragon.patch") <= 4_925
+    # #4073: a request is logged with its size, not its body. Its allowance is its own size.
+    assert sizes.pop("0081-http-log-without-body.patch") <= 862
     assert sum(sizes.values()) - sign_in_growth - log_growth < 133_294
 
 

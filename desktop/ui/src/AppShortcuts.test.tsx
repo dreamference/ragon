@@ -2,6 +2,7 @@
 // The window's shortcuts and Work's header (test gaps #3073, #3077, #3614, #3620, #3626): <App /> against a fake
 // desktop bridge, opened in Work on one chat. Each test presses the key on the page, or clicks the control, the
 // user does, and reads what left the window for the main process, or what the window shows for it.
+import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -86,6 +87,7 @@ function desktop({ prefs = {}, answers = {} }: Options = {}): Desktop {
   window.electronBridge = {
     sendMessageFromView: async (message: Sent) => {
       sent.push(message);
+      if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
       if (message.type === "work/target") return { cwd: FOLDER, thread: THREAD.id };
       if (message.type === "prefs/read") return { ...stored };

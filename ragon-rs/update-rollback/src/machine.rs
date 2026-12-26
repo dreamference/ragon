@@ -21,13 +21,16 @@ use crate::manager::Control;
 use crate::services::Entries;
 #[cfg(target_os = "linux")]
 use crate::units::{Runs, UnitFolder, Units, account_of};
-use crate::{Folders, Host, Installed, Launch, Layout, RECORD, Result, fence, files, os, stopping};
+use crate::{
+    Entry, Folders, Host, Installed, Launch, Layout, RECORD, Release, Result, State, fence, files,
+    os, ours, stopping,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// What the set-up needs on a real machine and this version does not have (§7 of the spec); empty on a
 /// Mac and on Windows, which have every part.
@@ -108,8 +111,11 @@ impl Place {
         own: &Path,
         trusted: fn(&Path) -> Result<()>,
     ) -> Result<KeptBy> {
-        // <generations>/<generation>/client/ragon
-        let Some(generations) = own.ancestors().nth(3) else {
+        // <generations>/<generation>/client/ragon, and node/bin/ragon.exe on a Windows node.
+        let folder = own.parent();
+        let part = folder.filter(|folder| !folder.ends_with("node/bin"));
+        let part = part.or_else(|| folder?.parent());
+        let Some(generations) = part.and_then(|part| part.parent()?.parent()) else {
             return Ok(KeptBy::Nobody);
         };
         let Ok(user) = generations.strip_prefix(&folders.generations) else {
@@ -218,6 +224,11 @@ pub struct Machine<'a> {
     pub place: &'a Place,
     /// Whether nobody but an administrator can change a folder.
     pub trusted: fn(&Path) -> Result<()>,
+    /// Whether the old paths can be closed here.
+    pub can_close: fn(&Layout) -> Result<()>,
+    /// The release that is installed. Only the launcher can fetch it; it is asked once everything else is
+    /// there.
+    pub release: &'a dyn Fn() -> Result<&'a Release>,
     /// Where launchd finds its definitions. Empty on Linux.
     pub entries: Vec<PathBuf>,
     /// Where systemd finds its units. Counts only without `entries`.
@@ -242,6 +253,8 @@ pub struct Machine<'a> {
     pub patience: Duration,
     /// The version under test may start for as long as this is open.
     pub admitted: Option<fs::File>,
+    /// The services were started by this program, so they get the time to come up.
+    pub started: bool,
 }
 
 impl<'a> Machine<'a> {
@@ -250,6 +263,8 @@ impl<'a> Machine<'a> {
             folders,
             place,
             trusted: os::only_administrators_write,
+            can_close: fence::check,
+            release: &|| Err("only `ragon update --set-up-rollback` knows the release".into()),
             entries: if cfg!(target_os = "macos") {
                 vec![
                     "/Library/LaunchDaemons".into(),
@@ -281,7 +296,35 @@ impl<'a> Machine<'a> {
             tool: boot::tool,
             patience: Duration::from_secs(600),
             admitted: None,
+            started: false,
         }
+    }
+
+    fn folders_of<'b>(&'b self, layout: &'b Layout) -> [&'b PathBuf; 4] {
+        [
+            &self.folders.state,
+            &self.folders.generations,
+            &layout.state,
+            &layout.generations,
+        ]
+    }
+
+    /// Whether everything that lies in the folders of `layout` already may be used. Changes nothing.
+    fn check_folders(&self, layout: &Layout) -> Result<()> {
+        for folder in self.folders_of(layout) {
+            if !files::is_gone(folder) {
+                (self.trusted)(folder).map_err(|why| not_taken(folder, &why))?;
+            }
+        }
+        ours::check(&layout.state, &self.trusted)
+            .and_then(|()| ours::no_other_names(&layout.state))
+            .map_err(|why| not_taken(&layout.state, &why))
+    }
+
+    /// What is written down about the services was written by us. Asked before it is read or added to.
+    fn own_services(&self) -> Result<()> {
+        let state = self.place.layout(self.folders).state;
+        ours::check(&state.join("services"), &self.trusted)
     }
 
     fn with_job<T>(&self, work: impl FnOnce(&Job) -> Result<T>) -> Result<T> {
@@ -321,6 +364,14 @@ impl<'a> Machine<'a> {
         }
         self.with_job(|job| job.remove())
     }
+}
+
+/// Why the set-up does not use a folder that was there before it.
+fn not_taken(folder: &Path, why: &str) -> String {
+    format!(
+        "The folder {} was there before, and it is not used: {why}. See what is in it and move it away, then set update rollback up again. Nothing was changed.",
+        folder.display()
+    )
 }
 
 /// What is done with the starts of all services.
@@ -389,6 +440,7 @@ impl Machine<'_> {
         let Some(data) = &self.docker else {
             return Ok(());
         };
+        self.own_notes()?;
         let account = self.units.iter().find_map(|folder| match &folder.runs {
             Runs::Account(account) => Some(&*account.name),
             _ => None,
@@ -399,6 +451,15 @@ impl Machine<'_> {
             self.with_unit(unit, |job| job.enable())?;
         }
         Ok(())
+    }
+
+    /// What is written down about the containers was written by us.
+    #[cfg(target_os = "linux")]
+    fn own_notes(&self) -> Result<()> {
+        let state = self.place.layout(self.folders).state;
+        containers::NOTES
+            .iter()
+            .try_for_each(|name| ours::check(&state.join(name), &self.trusted))
     }
 
     /// Asked of systemd: to ask `docker` would start Docker, and wait for it.
@@ -440,6 +501,7 @@ impl Machine<'_> {
         let Some(data) = &self.docker else {
             return Ok(());
         };
+        self.own_notes()?;
         let layout = self.place.layout(self.folders);
         if layout.record().exists() {
             let may = || crate::entry(&layout).map(|_| ());
@@ -462,6 +524,7 @@ impl Machine<'_> {
     }
 
     fn starts(&self, what: Starts) -> Result<()> {
+        self.own_services()?;
         let layout = &self.place.layout(self.folders);
         let rescue = &self.folders.rescue();
         #[cfg(target_os = "linux")]
@@ -502,6 +565,7 @@ impl Machine<'_> {
 #[cfg(windows)]
 impl Machine<'_> {
     fn starts(&self, what: Starts) -> Result<()> {
+        self.own_services()?;
         let layout = &self.place.layout(self.folders);
         let rescue = &self.folders.rescue();
         let entries = self.entries(layout, rescue);
@@ -532,6 +596,7 @@ impl Machine<'_> {
 
     /// Work with the services.
     fn with_services<T>(&self, work: impl FnOnce(&Control) -> Result<T>) -> Result<T> {
+        self.own_services()?;
         let layout = &self.place.layout(self.folders);
         work(&Control {
             layout,
@@ -563,6 +628,7 @@ impl Machine<'_> {
         if !self.has_control() {
             return unknown();
         }
+        self.own_services()?;
         let layout = &self.place.layout(self.folders);
         work(&Control {
             layout,
@@ -601,19 +667,27 @@ impl Machine<'_> {
         crate::stores::live(&homes, &images)
     }
 
-    /// The generation whose services run: the admitted one, or that of the record.
-    fn present(&self, layout: &Layout) -> Option<PathBuf> {
-        if self.admitted.is_some() {
-            return stopping::admitted(layout);
-        }
+    /// The version whose services run: the admitted one, or that of the record.
+    fn present(&self, layout: &Layout) -> Option<Entry> {
         let record = crate::Record::read(layout).ok()??;
-        Some(layout.generation(&record.installed.id))
+        match record.state {
+            State::Held | State::Checking if self.admitted.is_some() => {
+                stopping::admitted(layout).map(Entry::Generation)
+            }
+            State::Held | State::Checking | State::Repair => {
+                Some(Entry::Generation(layout.generation(&record.installed.id)))
+            }
+            _ => crate::entry(layout).ok(),
+        }
     }
 }
 
 fn unknown<T>() -> Result<T> {
     Err(NOT_YET.into())
 }
+
+/// How long the program at the fixed path may stay in use once every service has stopped.
+const RESCUE_FREE: Duration = Duration::from_secs(if cfg!(windows) { 30 } else { 0 });
 
 impl Host for Machine<'_> {
     fn free_space(&self, path: &Path) -> io::Result<(String, u64)> {
@@ -649,29 +723,35 @@ impl Host for Machine<'_> {
                 "This version cannot set update rollback up yet: it lacks {MISSING}. Nothing was changed."
             ));
         }
+        self.check_folders(&self.place.layout(self.folders))?;
         self.starts(Starts::Check)?;
         #[cfg(unix)]
         self.containers(Starts::Check)?;
         self.boot()?;
-        fence::check(&self.place.layout(self.folders)).map_err(|why| {
-            format!("Update rollback cannot be set up here: {why}. Nothing was changed.")
-        })?;
-        // Last, because it takes a second or two.
+        let layout = &self.place.layout(self.folders);
+        let cannot =
+            |why| format!("Update rollback cannot be set up here: {why}. Nothing was changed.");
+        (self.can_close)(layout).map_err(cannot)?;
+        // This takes a second or two, and the release has to be fetched.
         #[cfg(windows)]
         self.rules.all()?;
-        Ok(())
+        (self.release)()
+            .and_then(|release| release.check_old(layout))
+            .map_err(cannot)
+    }
+    /// Whoever can write here decides what runs at boot with every right.
+    fn take_folders(&mut self, layout: &Layout) -> Result<()> {
+        self.check_folders(layout)?;
+        for folder in self.folders_of(layout) {
+            files::make_folder(folder).map_err(|error| files::at(folder, error))?;
+            // Again, because somebody can have been faster.
+            (self.trusted)(folder).map_err(|why| not_taken(folder, &why))?;
+            os::close_folder(folder).map_err(|error| files::at(folder, error))?;
+        }
+        self.check_folders(layout)
     }
     fn prepare_rescue(&mut self, layout: &Layout) -> Result<()> {
-        // Whoever can write here decides what runs at boot with every right.
-        for folder in [
-            &self.folders.state,
-            &self.folders.generations,
-            &layout.state,
-            &layout.generations,
-        ] {
-            os::close_folder(folder).map_err(|error| files::at(folder, error))?;
-            (self.trusted)(folder)?;
-        }
+        self.take_folders(layout)?;
         let to = self.folders.rescue();
         // The client's own copy: signed with the release, and checked by whoever installed it.
         let client = self.place.installed.client.as_ref();
@@ -687,8 +767,24 @@ impl Host for Machine<'_> {
         }
         Ok(())
     }
+    fn replace_rescue(&mut self, folder: &Path) -> Result<()> {
+        let to = self.folders.rescue();
+        let from = folder
+            .join("client")
+            .join(to.file_name().unwrap_or_default());
+        let bytes = fs::read(&from).map_err(|error| files::at(&from, error))?;
+        if fs::read(&to).is_ok_and(|now| now == bytes) {
+            return Ok(());
+        }
+        // On Windows the parent of a service ends a moment after the service.
+        stopping::wait(self.patience.min(RESCUE_FREE), || {
+            files::install_program(&to, &bytes).map_err(|error| files::at(&to, error))
+        })
+    }
     fn guard_starts(&mut self, on: bool) -> Result<()> {
         if on {
+            self.own_services()?;
+            ours::no_other_names(&self.place.layout(self.folders).state)?;
             // The guards first: they refuse before they change anything.
             self.starts(Starts::Guard)?;
             self.with_job(|job| job.enable())?;
@@ -720,8 +816,22 @@ impl Host for Machine<'_> {
     fn fenced(&self, layout: &Layout) -> Result<()> {
         fence::verify(layout, os::FENCE)
     }
+    fn one_version(&self, folder: &Path, version: &str) -> Result<()> {
+        let release = (self.release)()?;
+        if release.version != version {
+            return Err(format!(
+                "the programs of version {} were fetched, and version {version} is set up",
+                release.version
+            ));
+        }
+        release.check_copy(folder)
+    }
     fn now(&self) -> Option<u64> {
-        None
+        let since = SystemTime::now().duration_since(UNIX_EPOCH);
+        since.ok().map(|time| time.as_secs())
+    }
+    fn elapsed_ms(&self) -> Option<u64> {
+        os::elapsed_ms().ok()
     }
     #[cfg(target_os = "linux")]
     fn left(&mut self) -> Result<()> {
@@ -760,24 +870,34 @@ impl Host for Machine<'_> {
     }
     fn stop(&mut self) -> Result<()> {
         self.admitted = None;
+        self.started = false;
         self.with_services(|services| services.stop())
     }
     fn start(&mut self, folder: &Path, _launch: &Launch) -> Result<()> {
         self.admitted = Some(self.with_services(|services| services.start(folder))?);
+        self.started = true;
+        Ok(())
+    }
+    /// The record says that every guarded entry starts the old paths, so nothing has to be admitted.
+    fn start_old(&mut self) -> Result<()> {
+        self.with_services(|services| services.start_stopped())?;
+        self.started = true;
         Ok(())
     }
     fn healthy(&mut self) -> bool {
-        let started = self.admitted.is_some();
         self.with_services(|services| {
             Ok(self
                 .present(services.layout)
-                .is_some_and(|folder| services.healthy(&folder, started)))
+                .is_some_and(|entry| services.healthy(&entry, self.started)))
         })
         .unwrap_or(false)
     }
     fn open(&mut self) {
         self.admitted = None;
-        stopping::open(&self.place.layout(self.folders));
+        self.started = false;
+        if self.own_services().is_ok() {
+            stopping::open(&self.place.layout(self.folders));
+        }
     }
     fn alert(&mut self, message: &str) {
         eprintln!("⚠️  {message}");

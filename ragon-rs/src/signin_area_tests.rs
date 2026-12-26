@@ -398,6 +398,14 @@ fn ca_env() -> Option<std::ffi::OsString> {
     std::env::var_os(super::auth::CA_ENV)
 }
 
+/// Codex is handed `pinned` and no other file. A folder can have two names, and the launcher resolves
+/// the one it is given: a link's target on Unix, on Windows the long name of a short one, such as
+/// `RUNNER~1` in GitHub's temporary folder (tracker #4067). So the files are compared, not the names.
+fn assert_trusts(pinned: &Path) {
+    let handed = PathBuf::from(ca_env().expect("Codex is handed no CA"));
+    assert_eq!(std::fs::canonicalize(&handed).unwrap(), std::fs::canonicalize(pinned).unwrap());
+}
+
 fn set_env(name: &str, value: impl AsRef<std::ffi::OsStr>) {
     // SAFETY: the test runs alone in its own child process, on a single-threaded runtime.
     unsafe { std::env::set_var(name, value) }
@@ -418,7 +426,26 @@ async fn exec_server_remote_trusts_the_primarys_own_ca_like_cloud_and_apply() {
     let codex_home = bare_machine(&dir);
     let pinned = pair_with(&codex_home, "localhost", "t-primary", &ca);
     prepare_exec_server(&host).await.unwrap();
-    assert_eq!(ca_env(), Some(pinned.into_os_string()));
+    assert_trusts(&pinned);
+}
+
+/// Tracker #4067: the same with a home folder that is reached by its other name, here a link.
+#[cfg(unix)]
+#[test]
+async fn exec_server_remote_trusts_the_pin_in_a_home_behind_a_link() {
+    let Some(dir) = in_child("exec_server_remote_trusts_the_pin_in_a_home_behind_a_link", "execlink") else {
+        return;
+    };
+    let Some((_server, host, ca)) = secure_server(&dir, "t-primary") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    std::fs::create_dir_all(dir.join("real-home")).unwrap();
+    std::os::unix::fs::symlink(dir.join("real-home"), dir.join("codex-home")).unwrap();
+    let codex_home = bare_machine(&dir);
+    let pinned = pair_with(&codex_home, "localhost", "t-primary", &ca);
+    prepare_exec_server(&host).await.unwrap();
+    assert_trusts(&pinned);
 }
 
 /// Bug #2681: a node found some other way (here a configured host that is another one) is never the
@@ -436,7 +463,7 @@ async fn exec_server_remote_ignores_a_model_node_found_another_way() {
     let pinned = pair_with(&codex_home, "localhost", "t-primary", &ca);
     set_env("DREAMFERENCE_VLLM_HOST", "http://127.0.0.1:9");
     prepare_exec_server(&host).await.unwrap();
-    assert_eq!(ca_env(), Some(pinned.into_os_string()));
+    assert_trusts(&pinned);
 }
 
 /// Bug #2681: an empty `--remote=` is an error, not a start with a discovered node.
@@ -482,7 +509,7 @@ async fn exec_server_remote_with_the_primary_away_uses_the_pinned_ca() {
     let pinned = pair_with(&codex_home, "localhost", "t-primary", &ca);
     drop(server);
     prepare_exec_server(&host).await.unwrap();
-    assert_eq!(ca_env(), Some(pinned.into_os_string()));
+    assert_trusts(&pinned);
 }
 
 /// Bug #2685, with the VPN up: a powered-off primary's name has no address (`Unresolved`), and its
@@ -500,7 +527,7 @@ async fn exec_server_remote_with_an_unresolved_name_uses_the_pinned_ca() {
     let pinned = pair_with(&codex_home, "away.lan.invalid", "t-primary", &ca);
     super::destination::fake_vpn_nothing_resolves("vpn.invalid", std::net::Ipv4Addr::new(100, 64, 0, 1).into());
     prepare_exec_server("https://away.lan.invalid:8000").await.unwrap();
-    assert_eq!(ca_env(), Some(pinned.into_os_string()));
+    assert_trusts(&pinned);
 }
 
 /// Bug #2761: a primary met for the first time is never pinned by exec-server: with its own CA it is
@@ -603,7 +630,7 @@ async fn exec_server_remote_reaches_a_paired_primary_over_the_vpn_after_the_proo
     let here = |_: &str, port: u16| vec![std::net::SocketAddr::from(([127, 0, 0, 1], port))];
     super::destination::fake_vpn_nothing_resolves("netbird.selfhosted", std::net::Ipv4Addr::new(100, 64, 0, 1).into());
     super::exec_server::prepare_exec_server_remote(&format!("https://{NAME}:{port}"), &[], &here).await.unwrap();
-    assert_eq!(ca_env(), Some(pinned.into_os_string()));
+    assert_trusts(&pinned);
     let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("auth.json")).unwrap()).unwrap();
     assert_eq!(saved["active"], "t-primary");
     assert!(super::proxy::overlay_binding().is_some_and(|bound| bound.covers(&format!("https://{NAME}:{port}"))));

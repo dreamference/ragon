@@ -1846,7 +1846,7 @@ async fn accounts_routes_resolve_primary_bind_selected_node_and_fail_closed() {
 
     // Invite decorates QR + full link once only; replay omits all once secrets.
     *env.answer.lock().unwrap() = RunAnswer::Done {
-        result: json!({ "ok": true, "summary": "Invite created.", "once": { "link": "/invite?token=secret-invite-tok", "code": "ABCD-2345" } }),
+        result: json!({ "ok": true, "summary": "Invite created.", "once": { "link": "/invite#token=secret-invite-tok", "code": "ABCD-2345" } }),
     };
     let invite_inputs = json!({ "role": "admin", "expires": "1d" });
     let inv_tok = token_for(&env, "node.user.invite", N2, &invite_inputs).await;
@@ -1854,7 +1854,7 @@ async fn accounts_routes_resolve_primary_bind_selected_node_and_fail_closed() {
     let (status, first_body) = send(&env, &inv_req).await;
     assert_eq!(status, StatusCode::OK);
     let first_json = json_of(&first_body);
-    assert!(first_json["result"]["once"]["link"].as_str().unwrap().ends_with("/invite?token=secret-invite-tok"));
+    assert!(first_json["result"]["once"]["link"].as_str().unwrap().ends_with("/invite#token=secret-invite-tok"));
     assert!(first_json["result"]["once"]["qr"].as_str().unwrap().starts_with("<svg "));
     let (_, replay_body) = send(&env, &inv_req).await;
     assert!(!replay_body.contains("secret-invite-tok") && !replay_body.contains("ABCD-2345") && !replay_body.contains("<svg "));
@@ -1864,9 +1864,9 @@ async fn accounts_routes_resolve_primary_bind_selected_node_and_fail_closed() {
         result: json!({
             "ok": true,
             "summary": "Give this link to ana only; using it yourself is recorded.",
-            "fields": { "handOver": true, "leakedLink": "/invite?token=hand-tok" },
-            "log": ["/invite?token=hand-tok"],
-            "once": { "link": "/invite?token=hand-tok" }
+            "fields": { "handOver": true, "leakedLink": "/invite#token=hand-tok" },
+            "log": ["/invite#token=hand-tok"],
+            "once": { "link": "/invite#token=hand-tok" }
         }),
     };
     let ho_inputs = json!({ "name": "ana", "handOver": true });
@@ -1875,7 +1875,7 @@ async fn accounts_routes_resolve_primary_bind_selected_node_and_fail_closed() {
     let (ho_status, ho_first) = send(&env, &ho_req).await;
     assert_eq!(ho_status, StatusCode::OK);
     let ho_json = json_of(&ho_first);
-    assert!(ho_json["result"]["once"]["link"].as_str().unwrap().ends_with("/invite?token=hand-tok"));
+    assert!(ho_json["result"]["once"]["link"].as_str().unwrap().ends_with("/invite#token=hand-tok"));
     assert!(ho_json["result"]["fields"].get("leakedLink").is_none());
     let (_, ho_replay) = send(&env, &ho_req).await;
     assert!(!ho_replay.contains("hand-tok"));
@@ -4780,8 +4780,8 @@ async fn x13_the_accounts_off_owner_is_one_credential_whatever_header_it_adds() 
 
 /// N1: the catalogue pickers the page asks for (`?pageSize=200` through the v1 route, `pick` through
 /// the legacy one) used to answer 501 for every list without a hand-written source.
-const N1_PICKERS: [&str; 15] = [
-    "model.list", "node.jobs", "power.plugs", "remote.peers", "chat.telegram.users",
+const N1_PICKERS: [&str; 14] = [
+    "model.list", "node.jobs", "remote.peers", "chat.telegram.users",
     "signal.instances", "signal.untrusted", "monitor.items", "node.services", "adapter.available",
     "adapter.trainers", "adapter.list", "forge.local-repos", "index.dirs", "forge.repos",
 ];
@@ -4819,6 +4819,119 @@ async fn n1_catalogue_pickers_serve_the_node_choices_and_answer_empty_without_a_
     assert_eq!(status, StatusCode::OK, "{body}");
     let ids: Vec<Value> = json_of(&body)["items"].as_array().unwrap().iter().map(|row| row["id"].clone()).collect();
     assert_eq!(ids, vec![json!("/srv/model.list"), json!("model.list-one")]);
+}
+
+/// The node offers these for `model.list`, and records what reaches it.
+struct ModelRunner {
+    reads: Arc<Mutex<usize>>,
+    seen: Arc<Mutex<Vec<Value>>>,
+}
+impl Runner for ModelRunner {
+    fn choices(&self, node: String, list: String) -> ragon_web_server::admin::Boxed<Option<Vec<String>>> {
+        *self.reads.lock().unwrap() += 1;
+        Box::pin(async move {
+            (node == N1 && list == "model.list").then(|| vec!["org/big".into(), "small".into(), "org/../up".into()])
+        })
+    }
+    fn run(&self, request: RunRequest) -> ragon_web_server::admin::Boxed<RunAnswer> {
+        self.seen.lock().unwrap().push(request.inputs);
+        Box::pin(async { RunAnswer::Done { result: json!({ "ok": true, "summary": "Done.", "fields": {}, "log": [], "once": {} }) } })
+    }
+}
+
+/// Tracker #4089: a model named `owner/name` is sent on when the node's own list holds exactly it.
+#[tokio::test]
+async fn a_pick_with_a_slash_is_sent_on_only_when_the_node_offers_it() {
+    let env = env("pick-slash", true, &[]).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let runner = Arc::new(ModelRunner { seen: seen.clone(), reads: Default::default() });
+    env.server.admin.set_parts(|parts| parts.runner = runner);
+    let named = |name: &str| json!({ "modelName": name });
+
+    let (status, body) = send(&env, &Spec::post("run", run_body(N1, "main-model.set", named("org/big"), 9101))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut v1 = Spec::post(&format!("v1/nodes/{N1}/main-model:set"), named("org/big"));
+    v1.headers.push(("idempotency-key", "00000000-0000-4000-8000-000000009102"));
+    let (status, body) = send(&env, &v1).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(*seen.lock().unwrap(), vec![named("org/big"), named("org/big")]);
+
+    for (n, refused) in ["org/other", "org/../up", "../small", "org\\big", ".."].into_iter().enumerate() {
+        let (status, body) = send(&env, &Spec::post("run", run_body(N1, "main-model.set", named(refused), 9110 + n as u32))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}: {body}");
+        assert!(!body.contains(refused) || refused == "..", "{body}");
+    }
+    // A member's list is not known here, so its slash stays refused.
+    let (status, body) = send(&env, &Spec::post("run", run_body(N2, "main-model.set", named("org/big"), 9120))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_denied_action_or_source_never_requests_choices() {
+    let env = env("pick-grants", true, &[]).await;
+    key_user(&env, "admin", json!({}));
+    let store = keyed(&env);
+    let reads = Arc::new(Mutex::new(0));
+    let runner = Arc::new(ModelRunner { seen: Default::default(), reads: reads.clone() });
+    env.server.admin.set_parts(|parts| parts.runner = runner);
+    for (index, actions) in [vec!["model.list".into()], vec!["main-model.set".into()]].iter().enumerate() {
+        store.revoke("u1", "ci", &ragon_web_server::auth::sha256_hex("tok-key")).unwrap();
+        store.mint(&env.server.policy.admin_actions, "u1", "admin", "ci",
+            &ragon_web_server::auth::sha256_hex("tok-key"), actions, "1h").unwrap();
+        let mut refusals = Vec::new();
+        for (offset, name) in ["org/big", "org/absent"].iter().enumerate() {
+            let body = run_body(N1, "main-model.set", json!({"modelName":name}), 9250 + (index * 2 + offset) as u32);
+            let (status, answer) = send(&env, &Spec::post("run", body).as_token("tok-key")).await;
+            assert_eq!(*reads.lock().unwrap(), 0);
+            assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+            refusals.push(answer);
+            let request = rest_post(N1, "main-model:set", json!({"modelName":name}), 9260 + (index * 2 + offset) as u32);
+            let (status, answer) = send(&env, &request.as_token("tok-key")).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+            assert_eq!(*reads.lock().unwrap(), 0);
+            assert_eq!(json_of(&answer)["error"]["code"], "scope_refused", "{answer}");
+        }
+        assert_eq!(refusals[0], refusals[1]);
+    }
+    let hash = ragon_web_server::auth::sha256_hex("tok-key");
+    store.revoke("u1", "ci", &hash).unwrap();
+    store.mint(&env.server.policy.admin_actions, "u1", "admin", "ci", &hash,
+        &["model.list".into(), "main-model.set".into()], "1h").unwrap();
+    let body = run_body(N1, "main-model.set", json!({"modelName":"org/big"}), 9254);
+    let (status, answer) = send(&env, &Spec::post("run", body).as_token("tok-key")).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(*reads.lock().unwrap(), 1);
+    let request = rest_post(N1, "main-model:set", json!({"modelName":"org/big"}), 9264);
+    let (status, answer) = send(&env, &request.as_token("tok-key")).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(*reads.lock().unwrap(), 2);
+}
+
+/// Tracker #4112: one name, `configWritable`, on both routes; a node of an older release says `writable`.
+#[tokio::test]
+async fn the_air_gap_answer_says_whether_its_file_can_be_written() {
+    let env = env("airgap-writable", true, &[]).await;
+    let mut nonce = 9200;
+    for (told, expected) in [
+        (json!({ "configWritable": true }), true),
+        (json!({ "configWritable": false }), false),
+        (json!({ "writable": true }), true),
+        (json!({ "writable": false }), false),
+        (json!({ "configWritable": false, "writable": true }), false),
+        (json!({}), false),
+    ] {
+        let mut fields = json!({ "level": "off", "configured": "off", "tier": "user", "overrideTier": null, "lastAudit": null, "items": [] });
+        fields.as_object_mut().unwrap().extend(told.as_object().unwrap().clone());
+        *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true, "summary": "Air-gap is off for this node.", "fields": fields }) };
+        nonce += 1;
+        let (status, body) = send(&env, &Spec::post("run", run_body(N1, "airgap.status", json!({}), nonce))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(json_of(&body)["result"]["fields"]["configWritable"], json!(expected), "{told}");
+        let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/air-gap"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(json_of(&body)["writable"], json!(expected), "{told}");
+    }
 }
 
 #[tokio::test]
@@ -6087,13 +6200,88 @@ async fn the_feedback_route_answers_an_admin_with_the_primarys_uploads_and_nobod
 }
 
 #[tokio::test]
-#[ignore = "bug #3862"]
 async fn the_feedback_route_answers_every_upload_not_only_the_accounts_first_page() {
     let env = env("feedback-pages", true, &[]).await;
     uploads(&env, 11);
     let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/feedback?pageSize=50"))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(json_of(&body)["items"].as_array().unwrap().len(), 11, "{body}");
+}
+
+/// Every page of the feedback list from the first one on: the ids in order, and how many reads of the
+/// accounts service the dearest page took. `between` runs after each page.
+async fn feedback_ids(env: &Env, size: usize, mut between: impl FnMut(usize)) -> (Vec<String>, usize) {
+    let (mut ids, mut dearest, mut token) = (Vec::new(), 0, None::<String>);
+    for page in 0.. {
+        assert!(page < 100, "the cursor does not end");
+        env.accounts_requests.lock().unwrap().clear();
+        let after = token.map(|token| format!("&pageToken={token}")).unwrap_or_default();
+        let (status, body) = send(env, &Spec::get(&format!("v1/nodes/{N1}/feedback?pageSize={size}{after}"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let body = json_of(&body);
+        let items = body["items"].as_array().unwrap();
+        assert!(items.len() <= size && body.get("notice").is_none(), "{body}");
+        ids.extend(items.iter().map(|item| item["id"].as_str().unwrap().to_string()));
+        dearest = dearest.max(env.accounts_requests.lock().unwrap().iter().filter(|line| line.starts_with("GET /ragon/v1/feedback")).count());
+        between(page);
+        token = body["nextPageToken"].as_str().map(str::to_string);
+        if token.is_none() {
+            break;
+        }
+    }
+    (ids, dearest)
+}
+
+#[tokio::test]
+async fn the_feedback_cursor_reaches_every_upload_and_each_page_reads_a_bounded_part() {
+    let env = env("feedback-cursor", true, &[]).await;
+    let all: Vec<String> = (0..1003).map(|n| format!("{n:016x}")).collect();
+    uploads(&env, all.len());
+    for size in [200, 50] {
+        let (ids, dearest) = feedback_ids(&env, size, |_| {}).await;
+        assert_eq!(ids, all, "pages of {size}: each upload once, newest first");
+        // The stand-in answers 8 at a time; a page may begin and end inside one of them.
+        assert!(dearest <= size / 8 + 2, "a page of {size} took {dearest} reads");
+    }
+    // A list that ends with a full page offers no empty one.
+    uploads(&env, 100);
+    assert_eq!(feedback_ids(&env, 50, |_| {}).await.0, all[..100]);
+}
+
+/// Uploads that come while an administrator turns the pages move the older ones down.
+#[tokio::test]
+async fn an_upload_between_two_feedback_pages_repeats_and_hides_none() {
+    let env = env("feedback-moves", true, &[]).await;
+    uploads(&env, 60);
+    let before: Vec<String> = (0..60).map(|n| format!("{n:016x}")).collect();
+    let (ids, _) = feedback_ids(&env, 20, |page| {
+        let mut users = env.users.lock().unwrap();
+        let kept = users.get_mut(ANA).unwrap()["feedback"].as_array_mut().unwrap();
+        for n in 0..11 {
+            kept.insert(0, json!({ "id": format!("new-{page}-{n}"), "username": "cy", "text": "later" }));
+        }
+    })
+    .await;
+    assert_eq!(ids, before);
+}
+
+#[tokio::test]
+async fn a_feedback_cursor_that_is_not_this_lists_is_refused_and_reads_nothing() {
+    let env = env("feedback-token", true, &[]).await;
+    uploads(&env, 30);
+    let path = |query: &str| format!("v1/nodes/{N1}/feedback?{query}");
+    let first = json_of(&send(&env, &Spec::get(&path("pageSize=10"))).await.1);
+    let token = first["nextPageToken"].as_str().unwrap().to_string();
+    let forged = format!("20{}", token.strip_prefix("10").unwrap());
+    env.accounts_requests.lock().unwrap().clear();
+    for query in [format!("pageSize=10&pageToken={forged}"), format!("pageSize=20&pageToken={token}"), "pageSize=10&pageToken=10.x".into(), "pageSize=0".into(), "pageSize=201".into(), "pageSize=%2B5".into()] {
+        let (status, body) = send(&env, &Spec::get(&path(&query))).await;
+        assert_eq!((status, json_of(&body)["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_page_token")), "{query}: {body}");
+    }
+    assert!(!env.accounts_requests.lock().unwrap().iter().any(|line| line.contains("/ragon/v1/feedback")));
+    // The upload the page follows was removed since: no place in the list is certain.
+    env.users.lock().unwrap().get_mut(ANA).unwrap()["feedback"].as_array_mut().unwrap().remove(9);
+    assert_eq!(send(&env, &Spec::get(&path(&format!("pageSize=10&pageToken={token}")))).await.0, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

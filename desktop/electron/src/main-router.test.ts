@@ -501,6 +501,7 @@ function worktreeFixture(f: Fixture, ...replies: GitReply[]) {
   const commands = stubGit(f, [
     [["worktree", "list", "--porcelain", "-z"], `worktree ${checkout}\0HEAD ${sha}\0detached\0\0`],
     [["rev-parse", "--git-path", "codex-thread.json"], "codex-thread.json"],
+    [["rev-parse", "--git-path", "ragon-permanent.json"], "ragon-permanent.json"],
     ...replies,
   ]);
   return { root, checkout, base: { sourceCwd: f.home, root }, ...commands };
@@ -577,7 +578,7 @@ function spawnFixture() {
 
 const cases = {
   "account/state": ({ home }) => {
-    stubRagon(home, [["login", "status", "--json"], '{"reachable":true,"signedIn":true,"user":"fixture"}']);
+    stubRagon(home, [["login", "status", "--json"], '{"reachable":true,"accounts":true,"setup":false,"signedIn":true,"apiKey":false,"primaryId":"node-1","user":"fixture"}']);
     return [{}, value(expect.objectContaining({ reachable: true, signedIn: true, user: "fixture" }))];
   },
   "account/replacePassword": () => [{ username: "fixture", password: "fixture-only", newPassword: "fixture-next" }, value(expect.objectContaining({ ok: false }))],
@@ -815,6 +816,10 @@ const cases = {
   "git/repos": (f) => {
     stubGit(f);
     return [{ cwd: f.home }, value([f.home])];
+  },
+  "git/enclosing": (f) => {
+    stubGit(f);
+    return [{ cwd: f.home }, value({ root: f.home, inside: "" })];
   },
   "git/missing": () => [{}, value(null)],
   "git/status": (f) => {
@@ -1097,6 +1102,7 @@ const cases = {
     return [{}, value([expect.objectContaining({ name: bundleName })])];
   },
   "folder/check": ({ home }) => [{ dir: home }, value(true)],
+  "folder/same": ({ home }) => [{ dir: home, others: [home, path.dirname(home)] }, value([home])],
   "preview/open": ({ window }) => [{ id: relative, url: site, thread, cwd: null }, value(null, () => {
     expect(window.contentView.addChildView).toHaveBeenCalledOnce();
     expect(desktop.loadUrl).toHaveBeenCalledWith(site);

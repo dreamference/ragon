@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::policy::{AdminCatalogue, AdminLists, POLICY_JSON, Policy};
-use super::telemetry_export;
+use super::{job_process, telemetry_export};
 
 const MAX_REQUEST_BYTES: usize = 1_048_576;
 const READ_WORKER_GREETING: &str = "{\"ready\":true,\"mode\":\"read-only\"}\n";
@@ -527,15 +527,20 @@ fn default_lists(home: &Path) -> AdminLists {
         "cert.list".into(),
         vec!["web".into(), "forge".into(), "accounts".into()],
     );
-    let models = list_local_models(home);
-    if !models.is_empty() {
-        lists.insert("model.list".into(), models);
-    }
     let backups = list_backup_files(home);
     lists.insert("backup.list".into(), backups);
     let dests = list_backup_destinations(home);
     lists.insert("backup.destinations".into(), dests);
     lists
+}
+
+/// A model pick requires a complete inventory, even when the name contains no slash.
+fn action_lists(home: &Path, entry: &Value) -> Result<AdminLists, String> {
+    let mut lists = default_lists(home);
+    if entry["inputs"].as_object().is_some_and(|fields| fields.values().any(|kind| kind == "pick:model.list")) {
+        lists.insert("model.list".into(), list_local_models(home)?);
+    }
+    Ok(lists)
 }
 
 fn run_action(home: &Path, request: &Value, show_only: bool) -> Value {
@@ -558,7 +563,10 @@ fn run_action(home: &Path, request: &Value, show_only: bool) -> Value {
     let Some(entry) = cat.actions().get(action) else {
         return refused(UNKNOWN_ACTION_MSG, "unknown_action");
     };
-    let lists = default_lists(home);
+    let lists = match action_lists(home, entry) {
+        Ok(lists) => lists,
+        Err(why) => return refused(&why, "unreadable"),
+    };
     if let Err(err) = cat.vet_inputs(action, &inputs, &lists) {
         return refused(&err, "inputs");
     }
@@ -824,13 +832,16 @@ fn choices_op(home: &Path, request: &Value) -> Value {
     else {
         return refused(BAD_REQUEST_MSG, "request");
     };
-    let lists = default_lists(home);
-    let key = if list_name == "labs.switches" {
-        "labs.list"
-    } else {
-        list_name
+    let values = match list_name {
+        "model.list" => match list_local_models(home) {
+            Ok(models) => models,
+            Err(why) => return refused(&why, "unreadable"),
+        },
+        name => {
+            let key = if name == "labs.switches" { "labs.list" } else { name };
+            default_lists(home).remove(key).unwrap_or_default()
+        }
     };
-    let values = lists.get(key).cloned().unwrap_or_default();
     let items: Vec<Value> = values
         .into_iter()
         .map(|v| json!({ "id": v, "label": v }))
@@ -870,28 +881,34 @@ fn configured_model(home: &Path) -> Option<String> {
     None
 }
 
-fn list_local_models(home: &Path) -> Vec<String> {
+/// The models on the disk and in the settings; a folder that is not there has none, and one that
+/// cannot be read is an error for the page.
+fn list_local_models(home: &Path) -> Result<Vec<String>, String> {
+    use std::io::ErrorKind::NotFound;
     let mut set = BTreeSet::new();
-    for dir in [
-        home.join(".local/share/dreamference/models"),
-        home.join(".cache/huggingface/hub"),
-    ] {
-        if let Ok(entries) = std::fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if entry.path().is_dir() && !name.starts_with('.') {
-                    let id = name
-                        .strip_prefix("models--")
-                        .map_or(name.clone(), |rest| rest.replace("--", "/"));
-                    set.insert(id);
-                }
+    for folder in [".local/share/dreamference/models", ".cache/huggingface/hub"] {
+        let unread = |why: std::io::Error| format!("Could not read the model folder ~/{folder}: {why}.");
+        let path = home.join(folder);
+        let entries = match std::fs::read_dir(&path) {
+            Ok(entries) => entries,
+            Err(why) if why.kind() == NotFound && path.symlink_metadata().is_err_and(|e| e.kind() == NotFound) => continue,
+            Err(why) => return Err(unread(why)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(unread)?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if entry.path().is_dir() && !name.starts_with('.') {
+                let id = name
+                    .strip_prefix("models--")
+                    .map_or(name.clone(), |rest| rest.replace("--", "/"));
+                set.insert(id);
             }
         }
     }
     if let Some(cfg_m) = configured_model(home) {
         set.insert(cfg_m);
     }
-    set.into_iter().collect()
+    Ok(set.into_iter().collect())
 }
 
 fn host_disk_bytes(path: &Path) -> (u64, u64) {
@@ -1221,6 +1238,116 @@ fn action_sidecar_status(home: &Path, action: &str) -> Value {
     ok_answer(format!("Sidecar {id} status."), card)
 }
 
+/// Check the rights needed to preserve the contents and replace the directory entry.
+#[cfg(target_os = "macos")]
+fn policy_entry_replaceable(path: &Path, _: &std::fs::Metadata) -> bool {
+    use rustix::fs::{Access, AtFlags, CWD, accessat};
+    // Darwin's extended faccessat modes (_READ_OK | _DELETE_OK, <sys/unistd.h>).
+    // For deletion the kernel consults the parent as well, including ACLs and sticky ownership.
+    let rights = Access::from_bits_retain((1 << 9) | (1 << 12));
+    accessat(
+        CWD,
+        path,
+        rights,
+        AtFlags::EACCESS | AtFlags::SYMLINK_NOFOLLOW,
+    )
+    .is_ok()
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn policy_entry_replaceable(path: &Path, file: &std::fs::Metadata) -> bool {
+    use rustix::fs::{Access, AtFlags, CWD, accessat};
+    use std::os::unix::fs::MetadataExt;
+    let Some(dir) = path.parent() else {
+        return false;
+    };
+    let Ok(parent) = dir.metadata() else {
+        return false;
+    };
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{StatxAttributes as Attr, StatxFlags, statx};
+        // An immutable/append-only inode or a mounted file cannot be renamed over.
+        let permits = |entry: &Path, blocked| {
+            statx(CWD, entry, AtFlags::empty(), StatxFlags::empty()).is_ok_and(|info| {
+                info.stx_attributes_mask.contains(blocked)
+                    && !info.stx_attributes.intersects(blocked)
+            })
+        };
+        let protected = Attr::IMMUTABLE | Attr::APPEND;
+        if !permits(path, protected | Attr::MOUNT_ROOT) || !permits(dir, protected) {
+            return false;
+        }
+    }
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let owns_sticky_entry = parent.mode() & 0o1000 == 0 || parent.uid() == uid || file.uid() == uid;
+    owns_sticky_entry && accessat(CWD, path, Access::READ_OK, AtFlags::EACCESS).is_ok()
+}
+
+#[cfg(windows)]
+fn policy_entry_replaceable(path: &Path, file: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_READ_DATA};
+    !file.permissions().readonly()
+        && std::fs::OpenOptions::new()
+            .access_mode(DELETE | FILE_READ_DATA)
+            .open(path)
+            .is_ok()
+}
+
+/// The writer needs a sibling in this directory (or permission to create the missing directories).
+fn can_replace_policy(path: &Path) -> bool {
+    use std::io::ErrorKind::NotFound;
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() && policy_entry_replaceable(path, &meta) => {}
+        Err(why) if why.kind() == NotFound => {}
+        _ => return false,
+    }
+    for dir in path.ancestors().skip(1) {
+        match dir.metadata() {
+            Err(why)
+                if why.kind() == NotFound
+                    && dir.symlink_metadata().is_err_and(|e| e.kind() == NotFound) =>
+            {
+                continue;
+            }
+            Ok(meta) if meta.is_dir() => {
+                #[cfg(unix)]
+                {
+                    use rustix::fs::{Access, AtFlags, CWD, accessat};
+                    return accessat(
+                        CWD,
+                        dir,
+                        Access::WRITE_OK | Access::EXEC_OK,
+                        AtFlags::EACCESS,
+                    )
+                    .is_ok();
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    use windows_sys::Win32::Storage::FileSystem::{
+                        FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_FLAG_BACKUP_SEMANTICS,
+                    };
+                    let access = if Some(dir) == path.parent() {
+                        FILE_ADD_FILE
+                    } else {
+                        FILE_ADD_SUBDIRECTORY
+                    };
+                    return std::fs::OpenOptions::new()
+                        .access_mode(access)
+                        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                        .open(dir)
+                        .is_ok();
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn action_airgap_status(home: &Path) -> Value {
     air_gap_status(home, telemetry_export::not_confirmed)
 }
@@ -1253,7 +1380,7 @@ fn air_gap_status(home: &Path, not_confirmed: impl Fn(&Path) -> Option<String>) 
             "configured": configured,
             "tier": if env_held { "env" } else { "user" },
             "overrideTier": if env_held { Value::String("env".into()) } else { Value::Null },
-            "writable": true,
+            "writable": can_replace_policy(&user_config_path(home)),
             "lastAudit": null,
             "items": items,
         }),
@@ -1302,6 +1429,9 @@ fn set_air_gap(
         return refusal;
     }
     let path = user_config_path(home);
+    if !can_replace_policy(&path) {
+        return refused("Could not update the node air-gap configuration file.", "config_unwritable");
+    }
     let mut table = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| t.parse::<toml::Table>().ok())
@@ -1483,7 +1613,10 @@ fn action_fleet_tag(home: &Path, action: &str, inputs: &Value) -> Value {
 }
 
 fn action_model_list(home: &Path) -> Value {
-    let models = list_local_models(home);
+    let models = match list_local_models(home) {
+        Ok(models) => models,
+        Err(why) => return refused(&why, "unreadable"),
+    };
     let items: Vec<Value> = models
         .iter()
         .map(|m| json!({ "id": m, "name": m }))
@@ -1496,8 +1629,7 @@ fn action_model_list(home: &Path) -> Value {
 
 fn action_main_model_set(home: &Path, inputs: &Value) -> Value {
     let Some(model) = inputs
-        .get("model")
-        .or_else(|| inputs.get("name"))
+        .get("modelName")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     else {
@@ -2566,7 +2698,10 @@ fn job_start_op(home: &Path, request: &Value) -> Value {
     let Some(entry) = cat.actions().get(action) else {
         return refused(UNKNOWN_ACTION_MSG, "unknown_action");
     };
-    let lists = default_lists(home);
+    let lists = match action_lists(home, entry) {
+        Ok(lists) => lists,
+        Err(why) => return refused(&why, "unreadable"),
+    };
     if let Err(err) = cat.vet_inputs(action, inputs, &lists) {
         return refused(&err, "inputs");
     }
@@ -2622,7 +2757,7 @@ fn spawn_detached_job(home: &Path, job_id: &str) {
         cmd.env("USERPROFILE", home);
         if let Ok(child) = cmd.spawn() {
             let pid_path = jobs_dir(home).join(format!("{job_id}.pid"));
-            let _ = atomic_write_bytes(&pid_path, child.id().to_string().as_bytes());
+            let _ = atomic_write_bytes(&pid_path, job_process::record_of(child.id()).as_bytes());
             return;
         }
     }
@@ -2727,6 +2862,11 @@ fn job_status_op(home: &Path, request: &Value) -> Value {
 }
 
 fn job_cancel_op(home: &Path, request: &Value) -> Value {
+    job_cancel_with(home, request, job_process::Held::end)
+}
+
+/// `job.cancel`, with `end` for what ends the job's process once it is known to be that.
+fn job_cancel_with(home: &Path, request: &Value, end: impl FnOnce(&job_process::Held) -> Result<(), &'static str>) -> Value {
     let Some(id) = request
         .get("job")
         .and_then(Value::as_str)
@@ -2742,10 +2882,9 @@ fn job_cancel_op(home: &Path, request: &Value) -> Value {
         rec.get("state").and_then(Value::as_str),
         Some("queued" | "running")
     ) {
-        if let Ok(pid_txt) = std::fs::read_to_string(jobs_dir(home).join(format!("{id}.pid")))
-            && let Ok(pid) = pid_txt.trim().parse::<u32>()
-        {
-            terminate_pid(pid);
+        let process = std::fs::read_to_string(jobs_dir(home).join(format!("{id}.pid"))).ok();
+        if let Err(why) = job_process::stop(process.as_deref(), end) {
+            return refused(why, "not_stopped");
         }
         rec["state"] = json!("cancelled");
         rec["ended"] = json!(now_iso_utc());
@@ -2753,24 +2892,6 @@ fn job_cancel_op(home: &Path, request: &Value) -> Value {
         let _ = upsert_index_entry(home, &rec);
     }
     json!({ "ok": true, "local": true, "record": scrub_job_record(rec) })
-}
-
-fn terminate_pid(pid: u32) {
-    #[cfg(unix)]
-    if let Ok(ip) = i32::try_from(pid) && ip > 1 {
-        unsafe {
-            let _ = libc::kill(ip, libc::SIGTERM);
-        }
-    }
-    #[cfg(windows)]
-    {
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
 }
 
 fn job_log_op(home: &Path, request: &Value) -> Value {
@@ -2885,6 +3006,174 @@ mod tests {
     }
 
     use super::*;
+    use job_process::tests::Running;
+
+    /// An empty model folder is a list without models; one that cannot be listed is an error
+    /// (tracker #4273).
+    #[cfg(unix)]
+    #[test]
+    fn a_model_folder_that_cannot_be_read_is_no_empty_list() {
+        let home = tempfile::tempdir().unwrap();
+        let hub = home.path().join(".cache/huggingface/hub");
+        let choices = || choices_op(home.path(), &json!({ "op": "choices", "list": "model.list" }));
+        assert_eq!((&choices()["ok"], &choices()["fields"]["items"]), (&json!(true), &json!([])));
+        std::fs::create_dir_all(hub.join("models--org--big")).unwrap();
+        assert_eq!(choices()["fields"]["items"][0]["id"], "org/big");
+        std::fs::remove_dir_all(&hub).unwrap();
+        // A loop: listing it fails for every user, root included.
+        std::os::unix::fs::symlink(&hub, &hub).unwrap();
+        for answer in [choices(), action_model_list(home.path())] {
+            assert_eq!(answer["ok"], false, "{answer}");
+            assert!(answer["summary"].as_str().unwrap().contains("~/.cache/huggingface/hub"), "{answer}");
+        }
+    }
+
+    #[test]
+    fn a_file_in_place_of_model_inventory_refuses_both_reads() {
+        let home = tempfile::tempdir().unwrap();
+        let hub = home.path().join(".cache/huggingface/hub");
+        std::fs::create_dir_all(hub.parent().unwrap()).unwrap();
+        std::fs::write(&hub, b"not a directory").unwrap();
+        for request in [json!({"op":"choices","list":"model.list"}), json!({"action":"model.list"})] {
+            let answer = run_one(home.path(), &request);
+            assert_eq!(answer["ok"], false, "{answer}");
+            assert!(answer["summary"].as_str().unwrap().contains(".cache/huggingface/hub"));
+        }
+    }
+
+    #[test]
+    fn setting_the_main_model_requires_and_saves_an_offered_model() {
+        let home = tempfile::tempdir().unwrap();
+        let set = |name| run_one(home.path(), &json!({"action":"main-model.set","inputs":{"modelName":name}}));
+        let policy = user_config_path(home.path());
+        for name in ["plain", "org/model"] {
+            assert_eq!(set(name)["ok"], false);
+            assert!(!policy.exists());
+        }
+        let hub = home.path().join(".cache/huggingface/hub");
+        std::fs::create_dir_all(hub.join("models--org--model")).unwrap();
+        let answer = set("org/model");
+        assert_eq!(answer["ok"], true, "{answer}");
+        let saved = std::fs::read_to_string(&policy).unwrap();
+        assert_eq!(saved.parse::<toml::Table>().unwrap()["model"].as_str(), Some("org/model"));
+        assert_eq!(set("unlisted")["ok"], false);
+        std::fs::remove_dir_all(&hub).unwrap();
+        std::fs::write(&hub, b"not a directory").unwrap();
+        assert_eq!(set("org/model")["ok"], false);
+        assert_eq!(std::fs::read_to_string(policy).unwrap(), saved);
+    }
+
+    fn projected_policy_writable(home: &Path) -> bool {
+        let result = run_one(home, &json!({"action":"airgap.status"}));
+        assert_eq!(result["ok"], true, "{result}");
+        let mut answer = json!({"ok":true,"result":result});
+        crate::sidecars::sanitize_admin_sidecar_response("airgap.status", &mut answer);
+        answer["result"]["fields"]["configWritable"]
+            .as_bool()
+            .unwrap()
+    }
+
+    #[test]
+    fn native_airgap_status_projects_policy_writability() {
+        let home = tempfile::tempdir().unwrap();
+        let policy = user_config_path(home.path());
+        let writable = || projected_policy_writable(home.path());
+        std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+        assert!(writable());
+        assert!(!policy.exists());
+        std::fs::write(&policy, b"").unwrap();
+        assert!(writable());
+        std::fs::remove_file(&policy).unwrap();
+        std::fs::create_dir(&policy).unwrap();
+        assert!(!writable());
+    }
+
+    fn set_policy_on_for_test(home: &Path) -> Value {
+        let inputs = json!({"level":"on"});
+        if keeps_its_state(home) {
+            return run_one(home, &json!({"action":"airgap.set","inputs":inputs}));
+        }
+        // Keep exporter state out of the host profile when the platform stores it outside home.
+        set_air_gap(home, &inputs, |_| Ok(()), |_| unreachable!())
+    }
+
+    #[test]
+    fn airgap_replacement_of_a_readonly_policy() {
+        let home = tempfile::tempdir().unwrap();
+        let policy = user_config_path(home.path());
+        std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+        let before = "keep = 7\nragon_airgapped = \"off\"\n";
+        std::fs::write(&policy, before).unwrap();
+        let original_mode = policy.metadata().unwrap().permissions();
+        #[cfg(unix)]
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o444);
+        #[cfg(windows)]
+        let mode = {
+            let mut mode = original_mode.clone();
+            mode.set_readonly(true);
+            mode
+        };
+        std::fs::set_permissions(&policy, mode).unwrap();
+
+        let writable = projected_policy_writable(home.path());
+        let result = set_policy_on_for_test(home.path());
+        let saved = std::fs::read_to_string(&policy).unwrap();
+        std::fs::set_permissions(&policy, original_mode).unwrap();
+        assert_eq!(writable, cfg!(unix));
+        assert_eq!(result["ok"], writable, "{result}");
+        if writable {
+            let table: toml::Table = saved.parse().unwrap();
+            assert_eq!(table["ragon_airgapped"].as_str(), Some("on"));
+            assert_eq!(table["keep"].as_integer(), Some(7));
+        } else {
+            assert_eq!(result["refused"], "config_unwritable");
+            assert_eq!(saved, before);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn airgap_replacement_in_a_shared_sticky_directory() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let home = tempfile::tempdir().unwrap();
+        let policy = user_config_path(home.path());
+        let dir = policy.parent().unwrap();
+        let before = "fixture = \"sticky policy replacement test\"\n";
+        if let Some(fixture) = std::env::var_os("RAGON_TEST_FOREIGN_STICKY_DIR") {
+            // The multi-user gate supplies a disposable directory and file owned by a second uid.
+            std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(fixture, dir).unwrap();
+            let uid = home.path().metadata().unwrap().uid();
+            assert_ne!(dir.metadata().unwrap().uid(), uid);
+            let file = policy.symlink_metadata().unwrap();
+            assert!(file.is_file());
+            assert_eq!(file.mode() & 0o777, 0o660);
+            assert_ne!(file.uid(), uid);
+        } else {
+            // With a single uid, use an indeterminate target in the same kind of directory.
+            std::fs::create_dir_all(dir).unwrap();
+            let other = home.path().join("other.toml");
+            std::fs::write(&other, before).unwrap();
+            std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o660)).unwrap();
+            std::os::unix::fs::symlink(&other, &policy).unwrap();
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o1777)).unwrap();
+        }
+        assert_eq!(dir.metadata().unwrap().mode() & 0o7777, 0o1777);
+        assert!(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&policy)
+                .is_ok()
+        );
+        assert_eq!(std::fs::read_to_string(&policy).unwrap(), before);
+        let writable = projected_policy_writable(home.path());
+        let result = set_policy_on_for_test(home.path());
+        assert!(!writable, "{result}");
+        assert_eq!(result["refused"], "config_unwritable", "{result}");
+        assert_eq!(std::fs::read_to_string(&policy).unwrap(), before);
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    }
 
     #[test]
     fn a_file_that_admin_does_not_write_holds_the_air_gap_and_says_so() {
@@ -3235,5 +3524,97 @@ mod tests {
                 assert_eq!(known_node_ids(home.path()).len(), known, "{mark}");
             }
         }
+    }
+
+    const JOB: &str = "00112233445566aa";
+
+    /// A running job's record and its pid file (`None`: there is none), as `spawn_detached_job` leaves them.
+    fn running_job(home: &Path, pid_file: Option<&str>) -> Value {
+        std::fs::create_dir_all(jobs_dir(home)).unwrap();
+        atomic_write_json(&jobs_dir(home).join(format!("{JOB}.json")), &json!({ "id": JOB, "node": "n1", "action": "diag.bundle", "state": "running" })).unwrap();
+        let path = jobs_dir(home).join(format!("{JOB}.pid"));
+        let _ = std::fs::remove_file(&path);
+        if let Some(text) = pid_file {
+            std::fs::write(path, text).unwrap();
+        }
+        json!({ "job": JOB })
+    }
+
+    fn state_of(home: &Path) -> Value {
+        read_json_file(&jobs_dir(home).join(format!("{JOB}.json"))).unwrap()["state"].clone()
+    }
+
+    fn assert_not_stopped(home: &Path, answer: &Value, case: &str) {
+        assert_eq!((answer["ok"].as_bool(), answer["refused"].as_str()), (Some(false), Some("not_stopped")), "{case}: {answer}");
+        assert_eq!(state_of(home), "running", "{case}");
+    }
+
+    #[test]
+    fn a_cancel_ends_only_the_process_the_job_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut process = Running::start(false);
+        let pid = process.0.id();
+        let record = job_process::record_of(pid);
+        assert_eq!(record.split(' ').count(), 2, "{record}");
+        // Another start time: the number went to another process, so the job itself is over.
+        let request = running_job(dir.path(), Some(&format!("{pid} 1")));
+        assert_eq!(job_cancel_op(dir.path(), &request)["ok"], true);
+        assert!(process.alive(), "a process that is not the job's was ended");
+        assert_eq!(state_of(dir.path()), "cancelled");
+        // No start time (an older pid file): nothing says the process is the job's.
+        let request = running_job(dir.path(), Some(&pid.to_string()));
+        assert_not_stopped(dir.path(), &job_cancel_op(dir.path(), &request), "no start time");
+        assert!(process.alive(), "an unidentified process was ended");
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_cancel_with_a_stable_process_identity_ends_the_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut process = Running::start(false);
+        let record = job_process::record_of(process.0.id());
+        let request = running_job(dir.path(), Some(&record));
+        assert_eq!(job_cancel_op(dir.path(), &request)["ok"], true);
+        assert!(!process.alive(), "the job's process goes on");
+        assert_eq!(state_of(dir.path()), "cancelled");
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[test]
+    fn a_cancel_without_a_stable_process_identity_refuses_a_live_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut process = Running::start(false);
+        let record = job_process::record_of(process.0.id());
+        assert_eq!(record.split_whitespace().count(), 2);
+        let request = running_job(dir.path(), Some(&record));
+        assert_not_stopped(dir.path(), &job_cancel_op(dir.path(), &request), "live job");
+        assert!(process.alive());
+        drop(process);
+        assert_eq!(job_cancel_op(dir.path(), &request)["ok"], true);
+        assert_eq!(state_of(dir.path()), "cancelled");
+    }
+
+    /// No record of the process, or none that can be read, says nothing of whether the job runs.
+    #[test]
+    fn a_cancel_without_a_readable_process_record_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut process = Running::start(false);
+        let pid = process.0.id();
+        let start = job_process::record_of(pid);
+        for text in [None, Some(String::new()), Some("job 1".into()), Some(format!("{pid} soon")), Some(format!("{start} 7")), Some("0 1".into())] {
+            let request = running_job(dir.path(), text.as_deref());
+            assert_not_stopped(dir.path(), &job_cancel_op(dir.path(), &request), &format!("{text:?}"));
+        }
+        assert!(process.alive());
+    }
+
+    #[test]
+    fn a_cancel_that_did_not_end_the_job_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut process = Running::start(true);
+        let request = running_job(dir.path(), Some(&job_process::record_of(process.0.id())));
+        let answer = job_cancel_with(dir.path(), &request, job_process::tests::end_in_vain);
+        assert_not_stopped(dir.path(), &answer, "still running");
+        assert!(process.alive());
     }
 }

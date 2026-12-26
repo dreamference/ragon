@@ -170,6 +170,10 @@ Remove the model server's container.
 |---|---|
 | `--port` | Port of the server to remove. |
 
+#### `ragon-admin server guard`
+
+Report a lost memory guard and how to check the container identity.
+
 #### `ragon-admin server logs`
 
 Tail the model server Docker container logs.
@@ -900,6 +904,15 @@ Approve a link made before the client registration changed.
 | `name` | The account name. |
 | `--admin` | Your admin account: second step. |
 
+#### `ragon-admin node sso lift-suspension`
+
+Lift the suspension after the provider refused a person.
+
+| Option | Description |
+|---|---|
+| `name` | The account name. |
+| `--admin` | Your admin account: second step. |
+
 #### `ragon-admin node sso recheck`
 
 The periodic re-check of linked people.
@@ -1606,7 +1619,7 @@ Train a LoRA adapter on a repository's own history (stages; --dry-run changes no
 | Option | Description |
 |---|---|
 | `name` | The adapter's name (the run's folder name) |
-| `--repo` | The git repository to learn from. |
+| `--repo` | The git repository to learn from: a folder, or forge:OWNER/NAME on this node's Forge. |
 | `--test-cmd` | The repository's test command. |
 | `--language` | The repository's main language. |
 | `--trainer` | Train on this host instead of locally: ssh://HOST (sends data off the node) |

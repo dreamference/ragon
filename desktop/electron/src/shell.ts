@@ -26,7 +26,7 @@ export interface ShellActions {
 export type MenuCommand =
   | "newChat" | "temporaryChat" | "openFolder" | "closeTab" | "settings" | "logOut" | "shortcuts"
   | "toggleSidebar" | "bottomPanel" | "terminal" | "fileTree" | "chatTabsToggle" | "findInChat"
-  | "previousChat" | "nextChat" | "back" | "forward" | "fontBigger" | "fontSmaller" | "fontReset";
+  | "previousChat" | "nextChat" | "back" | "forward" | "fontBigger" | "fontSmaller" | "fontReset" | "fullScreen";
 
 /** The docs the Help menu opens. */
 export const DOCS_URL = "https://ragon.dreamference.ai/docs/";
@@ -124,7 +124,8 @@ export function menuTemplate(actions: ShellActions, rows: readonly KeyRow[] = KE
         page(word("Zoom Out", "fontSmaller"), "fontSmaller"),
         page(word("Actual Size", "fontReset"), "fontReset"),
         sep,
-        { label: word("Toggle Full Screen", "toggleFullScreen"), ...shown("fullScreen"), click: (_item, window) => window?.setFullScreen(!window.isFullScreen()) },
+        // The page does it, as for its key: behind the account gate it does not (#4314).
+        page(word("Toggle Full Screen", "toggleFullScreen"), "fullScreen"),
         ...(packaged ? [] : [{ role: "toggleDevTools" } as const]),
       ],
     },

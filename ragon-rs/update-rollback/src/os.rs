@@ -120,6 +120,18 @@ mod unix {
     }
 
     pub(crate) fn set_access(path: &Path, access: &str) -> io::Result<()> {
+        let (mode, owner, group) = read_access(access)?;
+        // The owner first: changing it clears the set-user-id bit.
+        std::os::unix::fs::chown(path, Some(owner), Some(group))?;
+        fs::set_permissions(path, Permissions::from_mode(mode))
+    }
+
+    /// Whether [`set_access`] understands `access`.
+    pub(crate) fn check_access(access: &str) -> io::Result<()> {
+        read_access(access).map(|_| ())
+    }
+
+    fn read_access(access: &str) -> io::Result<(u32, u32, u32)> {
         let mut parts = access.split(' ');
         let mut number = |radix| {
             parts
@@ -127,10 +139,17 @@ mod unix {
                 .and_then(|part| u32::from_str_radix(part, radix).ok())
                 .ok_or_else(|| io::Error::other("the saved access rights cannot be read"))
         };
-        let (mode, owner, group) = (number(8)?, number(10)?, number(10)?);
-        // The owner first: changing it clears the set-user-id bit.
-        std::os::unix::fs::chown(path, Some(owner), Some(group))?;
-        fs::set_permissions(path, Permissions::from_mode(mode))
+        Ok((number(8)?, number(10)?, number(10)?))
+    }
+
+    /// How many names this file has.
+    pub(crate) fn names(file: &File) -> io::Result<u64> {
+        Ok(file.metadata()?.nlink())
+    }
+
+    /// The same for the file at `path`, which need not be open to this account.
+    pub(crate) fn names_at(path: &Path) -> io::Result<u64> {
+        Ok(fs::symlink_metadata(path)?.nlink())
     }
 
     /// Readable by everybody, for a file that is new.
@@ -364,14 +383,56 @@ mod unix {
             .into())
     }
 
-    /// Only `account`, root without one, may open the lock of its service; `anybody` opens it to all.
+    /// The clock of [`crate::Host::elapsed_ms`]: `CLOCK_BOOTTIME` goes on while the machine is suspended.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn elapsed_ms() -> io::Result<u64> {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `time` lives through the call, which fills it.
+        if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut time) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let time = std::time::Duration::new(
+            u64::try_from(time.tv_sec).map_err(io::Error::other)?,
+            u32::try_from(time.tv_nsec).map_err(io::Error::other)?,
+        );
+        u64::try_from(time.as_millis()).map_err(io::Error::other)
+    }
+
+    /// The clock of [`crate::Host::elapsed_ms`]: this one goes on while the Mac sleeps.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn elapsed_ms() -> io::Result<u64> {
+        #[repr(C)]
+        struct Timebase {
+            numer: u32,
+            denom: u32,
+        }
+        unsafe extern "C" {
+            fn mach_continuous_time() -> u64;
+            fn mach_timebase_info(info: *mut Timebase) -> i32;
+        }
+        let mut base = Timebase { numer: 0, denom: 0 };
+        // SAFETY: `base` has the layout of `mach_timebase_info_data_t` and lives through the call.
+        if unsafe { mach_timebase_info(&raw mut base) } != 0 || base.denom == 0 {
+            return Err(io::Error::other("the unit of the clock is not known"));
+        }
+        // SAFETY: it has no arguments and cannot fail.
+        let ticks = u128::from(unsafe { mach_continuous_time() });
+        let ms = ticks * u128::from(base.numer) / u128::from(base.denom) / 1_000_000;
+        u64::try_from(ms).map_err(io::Error::other)
+    }
+
+    /// Only `account`, root without one, may open the lock of its service; `anybody` opens it to all. The
+    /// rights are changed on the open file, whatever has its name by now.
     pub(crate) fn lock_belongs_to(
-        path: &Path,
+        lock: &File,
         account: Option<&str>,
         anybody: bool,
     ) -> io::Result<()> {
         if anybody {
-            return publish(path);
+            return lock.set_permissions(Permissions::from_mode(0o644));
         }
         if let Some(account) = account {
             let name = std::ffi::CString::new(account)?;
@@ -380,9 +441,9 @@ mod unix {
                 libc::getpwnam_r(name.as_ptr(), found, text, size, result)
             })?
             .ok_or_else(|| io::Error::other(format!("no account {account}")))?;
-            std::os::unix::fs::chown(path, Some(user.user), None)?;
+            std::os::unix::fs::fchown(lock, Some(user.user), None)?;
         }
-        fs::set_permissions(path, Permissions::from_mode(0o600))
+        lock.set_permissions(Permissions::from_mode(0o600))
     }
 
     /// The account that owns `path`.
@@ -582,6 +643,25 @@ mod unix {
         fs::set_permissions(path, Permissions::from_mode(0o755))
     }
 
+    /// What root makes is root's.
+    #[expect(clippy::unnecessary_wraps, reason = "the Windows version can fail")]
+    pub(crate) fn own(_path: &Path) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// A new folder that everybody reads and only its owner writes, whatever the mask of this process is.
+    pub(crate) fn make_closed_folder(path: &Path) -> io::Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o755).create(path)?;
+        close_folder(path)
+    }
+
+    /// Nobody but the owner of this file and root can write it, and it has no other name.
+    pub(crate) fn is_only_its_owners(path: &Path) -> io::Result<bool> {
+        let data = fs::symlink_metadata(path)?;
+        Ok(data.nlink() == 1 && data.mode() & 0o022 == 0 && no_list_opens(path))
+    }
+
     #[expect(clippy::unnecessary_wraps, reason = "the Windows version can fail")]
     pub(crate) fn administrators_own(
         path: &Path,
@@ -729,12 +809,15 @@ mod windows {
     };
     use windows_sys::Win32::Security::{
         DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetFileSecurityW,
-        LookupAccountNameW, OWNER_SECURITY_INFORMATION, SetFileSecurityW,
+        LookupAccountNameW, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
+        SetFileSecurityW, SetKernelObjectSecurity,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, GetDiskFreeSpaceExW,
-        GetDriveTypeW, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW,
-        GetVolumePathNameW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, GetDiskFreeSpaceExW,
+        GetDriveTypeW, GetFileInformationByHandle, GetVolumeInformationW,
+        GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, MOVEFILE_REPLACE_EXISTING,
+        MOVEFILE_WRITE_THROUGH, MoveFileExW, WRITE_DAC,
     };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -764,6 +847,7 @@ mod windows {
         GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
     };
+    use windows_sys::Win32::System::WindowsProgramming::QueryInterruptTimePrecise;
     use windows_sys::Win32::UI::Shell::IsUserAnAdmin;
 
     const RIGHTS: u32 =
@@ -871,9 +955,26 @@ mod windows {
         set_rights(path, access, RIGHTS)
     }
 
+    /// Whether [`set_access`] understands `access`.
+    pub(crate) fn check_access(access: &str) -> io::Result<()> {
+        with_descriptor(access, |_| 1)
+    }
+
     /// Only the parts that `parts` names are changed, and nothing below a folder.
     fn set_rights(path: &Path, access: &str, parts: u32) -> io::Result<()> {
-        let (path, access) = (wide(path.as_os_str()), wide(access.as_ref()));
+        let path = wide(path.as_os_str());
+        with_descriptor(access, |descriptor| {
+            // SAFETY: `path` ends with a zero, and `descriptor` lives through the call.
+            unsafe { SetFileSecurityW(path.as_ptr(), parts, descriptor) }
+        })
+    }
+
+    /// Ask Windows something with the access list `access`.
+    fn with_descriptor(
+        access: &str,
+        ask: impl FnOnce(PSECURITY_DESCRIPTOR) -> i32,
+    ) -> io::Result<()> {
+        let access = wide(access.as_ref());
         let mut descriptor = null_mut();
         // SAFETY: `access` ends with a zero; the call allocates `descriptor`.
         done(unsafe {
@@ -884,10 +985,8 @@ mod windows {
                 null::<u32>().cast_mut(),
             )
         })?;
+        let result = done(ask(descriptor));
         // SAFETY: `descriptor` was allocated above and is freed once.
-        let set = unsafe { SetFileSecurityW(path.as_ptr(), parts, descriptor) };
-        let result = done(set);
-        // SAFETY: as above.
         unsafe { LocalFree(descriptor) };
         result
     }
@@ -1053,14 +1152,26 @@ mod windows {
         }
     }
 
+    /// The clock of [`crate::Host::elapsed_ms`]: the interrupt time counts sleep and hibernation.
+    #[expect(clippy::unnecessary_wraps, reason = "the Unix version can fail")]
+    pub(crate) fn elapsed_ms() -> io::Result<u64> {
+        let mut time = 0;
+        // SAFETY: `time` lives through the call, which fills it and cannot fail.
+        unsafe { QueryInterruptTimePrecise(&raw mut time) };
+        // In units of 100 ns.
+        Ok(time / 10_000)
+    }
+
     /// A new file has the rights of its folder. But its owner may be the account of the administrator who
     /// made it, and only the administrators as a group are trusted at the next start.
-    pub(crate) fn publish(path: &Path) -> io::Result<()> {
+    pub(crate) fn own(path: &Path) -> io::Result<()> {
         if is_administrator() {
             set_rights(path, "O:BA", OWNER_SECURITY_INFORMATION)?;
         }
         Ok(())
     }
+
+    pub(crate) use own as publish;
 
     pub(crate) fn publish_program(path: &Path) -> io::Result<()> {
         publish(path)
@@ -1080,15 +1191,72 @@ mod windows {
 
     /// Close a folder that the set-up has made: users read, administrators and the system write.
     pub(crate) fn close_folder(path: &Path) -> io::Result<()> {
-        set_access(
-            path,
-            "O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)",
-        )
+        set_access(path, CLOSED)
+    }
+
+    const CLOSED: &str = "O:BAG:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+
+    /// A new folder that is closed from its first moment. Only an administrator can give it that owner;
+    /// anybody else, who no part of the set-up is for, gets the rights of the folder above.
+    pub(crate) fn make_closed_folder(path: &Path) -> io::Result<()> {
+        if !is_administrator() {
+            return fs::create_dir(path);
+        }
+        let path = wide(path.as_os_str());
+        with_descriptor(CLOSED, |descriptor| {
+            let rights = SECURITY_ATTRIBUTES {
+                nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+                lpSecurityDescriptor: descriptor,
+                bInheritHandle: 0,
+            };
+            // SAFETY: `path` ends with a zero, and `rights` and its descriptor live through the call.
+            unsafe { CreateDirectoryW(path.as_ptr(), &raw const rights) }
+        })
+    }
+
+    /// An administrator owns this file, nobody else can remove it or change its rights, and it has no
+    /// other name. Another account may write into it, as [`lock_belongs_to`] lets that of a service.
+    pub(crate) fn is_only_its_owners(path: &Path) -> io::Result<bool> {
+        let file = open_to_look(path)?;
+        let access = access(path, &file.metadata()?)?;
+        Ok(names(&file)? == 1 && sddl::administrators_alone_write(&access, true))
+    }
+
+    /// It asks for no right to the content, so it opens also what a service holds alone.
+    fn open_to_look(path: &Path) -> io::Result<File> {
+        OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    }
+
+    /// How many names the file at `path` has.
+    pub(crate) fn names_at(path: &Path) -> io::Result<u64> {
+        names(&open_to_look(path)?)
+    }
+
+    /// The same for an open file.
+    pub(crate) fn names(file: &File) -> io::Result<u64> {
+        // SAFETY: a zeroed structure of numbers is valid, and the call fills it.
+        let mut data: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: `file` owns a live handle, and `data` lives through the call.
+        done(unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &raw mut data) })?;
+        Ok(data.nNumberOfLinks.into())
+    }
+
+    /// As [`open_to_look`], to change who may use the file too. A link is opened itself, and that is no plain
+    /// file.
+    pub(crate) fn open_for_rights(path: &Path) -> io::Result<File> {
+        OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES | WRITE_DAC)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
     }
 
     /// Only `account`, the administrators and the system may open the lock of a service. `account` may
-    /// also write into it: whoever may only read a file cannot keep others from reading it.
-    pub(crate) fn lock_belongs_to(path: &Path, account: &str) -> io::Result<()> {
+    /// also write into it: whoever may only read a file cannot keep others from reading it. The rights are
+    /// changed on the open file of [`open_for_rights`], whatever has its name by now.
+    pub(crate) fn lock_belongs_to(lock: &File, account: &str) -> io::Result<()> {
         let account = match account.to_lowercase().as_str() {
             "" | "localsystem" | r"nt authority\system" => None,
             r"nt authority\localservice" => Some("LS".into()),
@@ -1097,7 +1265,16 @@ mod windows {
         };
         let account = account.map_or_else(String::new, |sid| format!("(A;;FRFW;;;{sid})"));
         let access = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA){account}");
-        set_rights(path, &access, DACL_SECURITY_INFORMATION)
+        with_descriptor(&access, |descriptor| {
+            // SAFETY: `lock` owns a live handle, and `descriptor` lives through the call.
+            unsafe {
+                SetKernelObjectSecurity(
+                    lock.as_raw_handle() as _,
+                    DACL_SECURITY_INFORMATION,
+                    descriptor,
+                )
+            }
+        })
     }
 
     fn sid_of(account: &str) -> io::Result<String> {

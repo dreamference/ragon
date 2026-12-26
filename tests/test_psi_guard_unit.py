@@ -124,6 +124,54 @@ def test_main_needs_exactly_one_container():
     assert psi_watchdog.main([]) == 2
 
 
+# The unit file as 0.9.11.1 wrote it, for a node at /opt/ragon. An update leaves it in place.
+RELEASED_UNIT = """[Unit]
+Description=Ragon memory-pressure guard for the model server
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/opt/ragon/venv/bin/python3 -m dreamference.vllm_server.psi_watchdog c1
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target
+"""
+
+
+def _starts_again(unit, status):
+    """What systemd does after an exit with `status`: systemd.service(5), Restart=on-failure."""
+    lines = [line.partition("=") for line in unit.splitlines()]
+    settings = {name: value for name, _, value in lines}
+    assert settings["Restart"] == "on-failure" and settings["StartLimitIntervalSec"] == "0"
+    clean = {"0", *settings.get("SuccessExitStatus", "").split()}
+    return str(status) not in clean | {*settings.get("RestartPreventExitStatus", "").split()}
+
+
+@pytest.mark.parametrize("unit", ["released", "today"])
+@pytest.mark.parametrize("missing", [True, False], ids=["no-psi", "unreadable-now"])
+def test_only_a_kernel_without_psi_ends_the_units_restarts(
+    monkeypatch, tmp_path, capsys, missing, unit
+):
+    """Bug #1660: a kernel without PSI never gets it, so no unit may start the guard for ever.
+
+    After an update and a reboot systemd starts today's guard from the unit file of the old release,
+    and on such a kernel nothing writes that file again.
+    """
+    # A folder stands for a file that is there and cannot be read this time.
+    pressure = tmp_path / "memory"
+    if not missing:
+        pressure.mkdir()
+    monkeypatch.setattr(psi_watchdog, "PSI_MEMORY_PATH", str(pressure))
+    monkeypatch.setattr(psi_watchdog.signal, "signal", lambda *_: None)
+    text = RELEASED_UNIT if unit == "released" else PsiGuardUnit.unit_text("c1")
+
+    status = psi_watchdog.main(["c1"])
+
+    assert _starts_again(text, status) is not missing
+    assert "does not expose /proc/pressure/memory" in capsys.readouterr().out
+
+
 @pytest.mark.skipif(os.name != "posix", reason="a systemd unit")
 def test_the_units_command_starts_without_a_word_on_standard_error():
     # Whatever Python says there stands in the journal at every start of the guard.

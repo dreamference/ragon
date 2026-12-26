@@ -126,7 +126,9 @@ pub enum ModelSafety {
 pub struct UpdateFailure {
     /// The committed generation that is still failing startup.
     pub generation: u64,
-    pub activated_at: u64,
+    /// In the terms of [`Observation::now`], counted back from its age, so a clock that was set in
+    /// between does not move it. `None`, not known: neither a rollback nor a reboot follows from it.
+    pub activated_at: Option<u64>,
 }
 
 /// All fields describe one sample. The native adapter owns freshness and
@@ -186,8 +188,9 @@ impl Observation {
             .find(|(_, (status, allowed))| *status == Readiness::Failed && *allowed)
             .map(|(service, _)| service);
         let within_update_window = self.update_failure.is_none_or(|failure| {
-            self.now
-                .checked_sub(failure.activated_at)
+            failure
+                .activated_at
+                .and_then(|at| self.now.checked_sub(at))
                 .is_some_and(|age| age <= ROLLBACK_WINDOW_S)
         });
         let rollback = self

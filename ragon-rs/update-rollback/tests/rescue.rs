@@ -79,6 +79,7 @@ fn set_up(root: &Path, place: &Place, state: State) -> Layout {
         installed: kept(N1),
         previous: Some(kept(N)),
         activated: 0,
+        since: None,
         operation: None,
         target: None,
         operation_id: String::new(),
@@ -89,6 +90,9 @@ fn set_up(root: &Path, place: &Place, state: State) -> Layout {
         result: String::new(),
         leftovers: Vec::new(),
         boot: None,
+        copy: FirstCopy::Sealed,
+        prepared: false,
+        tried: None,
         watchdog: None,
     };
     atomic_write(&layout.record(), &serde_json::to_vec(&record).unwrap()).unwrap();
@@ -156,6 +160,83 @@ fn the_containers_are_started_only_by_files_that_no_user_can_write() {
     assert!(code == 1 && said.contains("place.json"), "{said}");
 }
 
+/// Tracker #1867. The program at the fixed path guards every start, so it has to read what the installed
+/// version writes: an update brings its own.
+#[cfg(unix)]
+#[test]
+fn an_update_puts_its_own_program_at_the_fixed_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let place = client(root.path(), "501");
+    let layout = Layout {
+        // Linux reserves no empty file.
+        reserve_bytes: 1,
+        ..set_up(root.path(), &place, State::Stable)
+    };
+    let folders = folders(root.path());
+    let fixed = || fs::read_to_string(folders.rescue()).unwrap();
+    let daemons = root.path().join("daemons");
+    fs::create_dir_all(&daemons).unwrap();
+    let machine = || Machine {
+        trusted: anybody,
+        // No service is defined there.
+        entries: vec![daemons.clone()],
+        tool: |_| Ok(String::new()),
+        patience: std::time::Duration::from_millis(200),
+        ..Machine::new(&folders, &place)
+    };
+    machine().guard_starts(true).unwrap();
+    let update = |version: &str, starts: bool, brings: bool| {
+        let source = root.path().join("new").join(version);
+        fs::create_dir_all(source.join("client")).unwrap();
+        let ragon = source.join("client/ragon");
+        let code = i32::from(!starts);
+        fs::write(&ragon, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+        fs::set_permissions(&ragon, fs::Permissions::from_mode(0o755)).unwrap();
+        if brings {
+            let rescue = source.join("client").join(program());
+            fs::write(rescue, format!("rescue of {version}")).unwrap();
+        }
+        let mut engine = Engine {
+            layout: &layout,
+            host: &mut machine(),
+            enabled: true,
+        };
+        engine.update(&Update {
+            id: version,
+            version,
+            source: &source,
+            launch: Launch::default(),
+            stores: known_stores(),
+            changes: Vec::new(),
+            asked_by: "test",
+        })
+    };
+    assert_eq!(fixed(), "rescue of 501");
+    assert_eq!(update("0.9.14", true, true), Ok(Outcome::Done));
+    assert_eq!(fixed(), "rescue of 0.9.14");
+    assert_eq!(
+        fs::metadata(folders.rescue()).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    // A version that does not start is taken back. The newer program reads the older records, so it stays.
+    let done = update("0.9.15", false, true);
+    assert!(matches!(done, Ok(Outcome::Returned(_))), "{done:?}");
+    assert_eq!(fixed(), "rescue of 0.9.15");
+    // A version without the program would leave its records to one that may not read them.
+    let done = update("0.9.16", true, false);
+    assert!(
+        matches!(&done, Ok(Outcome::Returned(why)) if why.contains(&program())),
+        "{done:?}"
+    );
+    assert_eq!(fixed(), "rescue of 0.9.15");
+    let record = Record::read(&layout).unwrap().unwrap();
+    assert_eq!(
+        (record.state, &*record.installed.version),
+        (State::Stable, "0.9.14")
+    );
+}
+
 #[test]
 fn a_program_of_a_generation_finds_its_installation() {
     let root = tempfile::tempdir().unwrap();
@@ -171,6 +252,33 @@ fn a_program_of_a_generation_finds_its_installation() {
     assert_eq!(hand_over(&layout, &old).unwrap(), Some(own));
     let other = root.path().join("generations/502/x/client/ragon");
     assert_eq!(kept_by(&other), KeptBy::Nobody);
+}
+
+/// Tracker #3868: the kept `ragon` of a Windows node lies one folder deeper.
+#[test]
+fn a_kept_program_of_a_node_finds_its_installation() {
+    let root = tempfile::tempdir().unwrap();
+    let mut place = client(root.path(), "501");
+    let node = root.path().join("node");
+    fs::create_dir_all(&node).unwrap();
+    place.installed.node = Some(node);
+    let layout = set_up(root.path(), &place, State::Stable);
+    let folders = folders(root.path());
+    let kept_by = |own: &Path| Place::of_generation(&folders, own, anybody).unwrap();
+    for program in ["client/ragon", "node/bin/ragon"] {
+        let own = layout.generation(N1).join(program);
+        assert_eq!(
+            kept_by(&own),
+            KeptBy::Installation(place.clone()),
+            "{program}"
+        );
+        assert_eq!(hand_over(&layout, &own).unwrap(), None, "{program}");
+    }
+    // Neither another folder of that depth nor a client of its own is taken for this node's.
+    for program in ["0.9.11/other/bin/ragon", "502/0.9.11/client/ragon"] {
+        let own = layout.generations.join(program);
+        assert_eq!(kept_by(&own), KeptBy::Nobody, "{program}");
+    }
 }
 
 /// Tracker #2664: on Windows a user can make a folder beside the installation's own.
@@ -285,7 +393,8 @@ fn a_kept_version_that_a_user_can_write_is_not_started() {
 
 /// Tracker #2692: on Windows every user may create the folders, so what one of them wrote stops no command
 /// that a person starts: the program at the old path goes on itself. Elsewhere only root makes the
-/// folders, and it is an error.
+/// folders, and it is an error. Tracker #1867: so it is everywhere if all but the file beside the record is
+/// an administrator's. Then the machine is set up, and nobody knows what to start.
 #[test]
 fn a_command_at_an_old_path_is_not_stopped_by_what_a_user_wrote() {
     fn refuse(path: &Path, name: &str) -> Result<()> {
@@ -295,9 +404,10 @@ fn a_command_at_an_old_path_is_not_stopped_by_what_a_user_wrote() {
         Ok(())
     }
     type Check = fn(&Path) -> Result<()>;
-    let users: [(&str, Check); 5] = [
+    let users: [(&str, Check); 6] = [
         ("state/501", |path| refuse(path, "state/501")),
         ("record.json", |path| refuse(path, "record.json")),
+        ("record-more.json", |path| refuse(path, "record-more.json")),
         ("place.json", |path| refuse(path, "place.json")),
         ("generations", |path| refuse(path, "generations")),
         ("generations/501", |path| refuse(path, "generations/501")),
@@ -305,12 +415,13 @@ fn a_command_at_an_old_path_is_not_stopped_by_what_a_user_wrote() {
     let folder = tempfile::tempdir().unwrap();
     let root = &folder.path().canonicalize().unwrap();
     let layout = set_up(root, &client(root, "501"), State::Stable);
+    fs::write(layout.state.join("record-more.json"), "[]").unwrap();
     let old = root.join("501/bin/ragon");
     let old = old.to_str().unwrap();
     let mut wrong = Vec::new();
     for (name, trusted) in users {
         let (code, out) = ask(root, trusted, &["--which", "--", old]);
-        let expected = if cfg!(windows) {
+        let expected = if cfg!(windows) && name != "record-more.json" {
             (code, out.trim()) == (0, &serde_json::json!([old]).to_string())
         } else {
             // Only the services ask for the state folder itself.
@@ -723,4 +834,183 @@ fn only_a_true_switch_counts() {
         assert!(!switched_on(config), "{config:?}");
     }
     assert!(switched_on("[features]\nupdate_rollback = true\n"));
+}
+
+/// Tracker #3867: a folder or a file that was there before the set-up stays its owner's when the folder
+/// above it is closed. This check refuses what has `theirs` in its name.
+#[test]
+fn the_set_up_uses_nothing_that_somebody_else_can_have_written() {
+    fn theirs(path: &Path) -> Result<()> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if name.contains("theirs") {
+            return Err(format!("a user can write {}", path.display()));
+        }
+        Ok(())
+    }
+    let mut wrong = Vec::new();
+    for (name, is_folder) in [
+        ("saved/theirs", true),
+        ("saved/0.9.12/theirs.json", false),
+        ("services/theirs.service", false),
+        ("services/deep/er/theirs", true),
+        ("theirs", false),
+        ("theirs", true),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let folders = folders(root.path());
+        let place = client(root.path(), "501");
+        let layout = place.layout(&folders);
+        let path = layout.state.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::create_dir_all(&layout.generations).unwrap();
+        if is_folder {
+            fs::create_dir(&path).unwrap();
+        } else {
+            fs::write(&path, "theirs").unwrap();
+        }
+        let mut machine = Machine {
+            trusted: theirs,
+            ..Machine::new(&folders, &place)
+        };
+        let said = machine.prepare_rescue(&layout);
+        let words = ["theirs", "was there before", "Nothing was changed"];
+        let is_clear = said
+            .as_ref()
+            .is_err_and(|why| words.iter().all(|word| why.contains(word)));
+        let is_as_it_was = path.exists() && !folders.rescue().exists();
+        if !is_clear || !is_as_it_was || layout.state.join("place.json").exists() {
+            wrong.push(format!("{name}: {said:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Tracker #3867: a link in the state folder leads out of it.
+#[cfg(unix)]
+#[test]
+fn the_set_up_uses_no_link_in_the_state_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(root.path());
+    let place = client(root.path(), "501");
+    let layout = place.layout(&folders);
+    let other = root.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    for name in ["saved", "services", "reserve"] {
+        fs::create_dir_all(&layout.state).unwrap();
+        fs::create_dir_all(&layout.generations).unwrap();
+        std::os::unix::fs::symlink(&other, layout.state.join(name)).unwrap();
+        let mut machine = Machine {
+            trusted: anybody,
+            ..Machine::new(&folders, &place)
+        };
+        let why = machine.prepare_rescue(&layout).unwrap_err();
+        assert!(why.contains(name) && why.contains("neither"), "{why}");
+        fs::remove_dir_all(&layout.state).unwrap();
+    }
+}
+
+/// The set-up gives the lock of a service to its account, and it stays after an undo: a second set-up
+/// takes it, but none that others can write or that is another file as well.
+#[cfg(unix)]
+#[test]
+fn a_second_set_up_takes_the_locks_of_the_services() {
+    use std::os::unix::fs::PermissionsExt;
+    fn no_lock(path: &Path) -> Result<()> {
+        if path.extension().is_some_and(|end| end == "lock") {
+            return Err(format!("{} is the service's", path.display()));
+        }
+        Ok(())
+    }
+    let root = tempfile::tempdir().unwrap();
+    let place = client(root.path(), "501");
+    let layout = set_up(root.path(), &place, State::Stable);
+    let folders = folders(root.path());
+    let services = layout.state.join("services");
+    fs::create_dir_all(&services).unwrap();
+    let lock = services.join("ragon-web.lock");
+    let rights = |mode| fs::set_permissions(&lock, fs::Permissions::from_mode(mode)).unwrap();
+    fs::write(&lock, "").unwrap();
+    let again = || {
+        Machine {
+            trusted: no_lock,
+            ..Machine::new(&folders, &place)
+        }
+        .prepare_rescue(&layout)
+    };
+    rights(0o600);
+    again().unwrap();
+    rights(0o666);
+    again().unwrap_err();
+    rights(0o600);
+    fs::hard_link(&lock, root.path().join("another name")).unwrap();
+    again().unwrap_err();
+    fs::remove_file(root.path().join("another name")).unwrap();
+    fs::rename(&lock, layout.state.join("elsewhere.lock")).unwrap();
+    again().unwrap_err();
+}
+
+/// The folders are closed whatever the mask of the process is, and one that is there is not made again.
+#[cfg(unix)]
+#[test]
+fn the_set_up_makes_the_folders_that_are_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let folders = folders(root.path());
+    let place = client(root.path(), "501");
+    let layout = place.layout(&folders);
+    let mut machine = Machine {
+        trusted: anybody,
+        ..Machine::new(&folders, &place)
+    };
+    machine.prepare_rescue(&layout).unwrap();
+    for folder in [&folders.state, &layout.state, &layout.generations] {
+        let mode = fs::metadata(folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755, "{}", folder.display());
+    }
+    machine.prepare_rescue(&layout).unwrap();
+}
+
+/// Tracker #3867: the set-up gives these files to the account of a service, so one that is another file as
+/// well is refused, also when it looks like root's own. The other file stays as it is.
+#[cfg(unix)]
+#[test]
+fn a_set_up_takes_no_file_for_a_service_that_has_another_name() {
+    use std::os::unix::fs::MetadataExt;
+    let names: &[&str] = if cfg!(target_os = "linux") {
+        &[
+            "services/ragon-web.lock",
+            "containers.ask",
+            "containers.stopped",
+        ]
+    } else {
+        &["services/ragon-web.lock"]
+    };
+    for name in names {
+        let root = tempfile::tempdir().unwrap();
+        let place = client(root.path(), "501");
+        let layout = set_up(root.path(), &place, State::Stable);
+        let folders = folders(root.path());
+        let other = root.path().join("of somebody else");
+        fs::write(&other, "stays").unwrap();
+        fs::create_dir_all(layout.state.join("services")).unwrap();
+        fs::hard_link(&other, layout.state.join(name)).unwrap();
+        let looks = || {
+            let data = fs::metadata(&other).unwrap();
+            let text = fs::read_to_string(&other).unwrap();
+            (data.uid(), data.gid(), data.mode(), text)
+        };
+        let before = looks();
+        let prepare = || {
+            Machine {
+                trusted: anybody,
+                ..Machine::new(&folders, &place)
+            }
+            .prepare_rescue(&layout)
+        };
+        let why = prepare().unwrap_err();
+        assert!(why.contains("Nothing was changed"), "{name}: {why}");
+        assert_eq!(looks(), before, "{name}");
+        fs::remove_file(&other).unwrap();
+        prepare().unwrap();
+    }
 }

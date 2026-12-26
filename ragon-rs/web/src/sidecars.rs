@@ -332,6 +332,7 @@ pub fn sanitize_admin_sidecar_response(action: &str, response: &mut serde_json::
                 .map_or(serde_json::Value::Null, |val| serde_json::Value::String(val.to_string()));
             let config_writable = fields
                 .get("configWritable")
+                .or_else(|| fields.get("writable")) // a node of an older release
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
             let last_audit = sanitize_last_audit(fields.get("lastAudit"));

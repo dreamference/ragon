@@ -115,12 +115,12 @@ pub fn advertised_web(home: &Path) -> bool {
 }
 
 /// Why `--lan` is refused on a machine that is not an advertised node, and what to do. Windows has
-/// no `ragon-admin`: there the node's service serves the LAN (from the node's web home, at boot),
-/// so a user's own `ragon web` is sent to the node install, not to a step it cannot run; the
+/// no `ragon-admin`: there a user's own `ragon web` is sent to the node install, not to a step it
+/// cannot run, and then starts the page itself (no service of the node serves it); the
 /// installer (`install.ps1 -Role node`) writes the same file this reads.
 pub fn lan_refusal(windows: bool) -> &'static str {
     if windows {
-        "--lan serves the web UI to the network, which on Windows only the node's service does: install the node (install.ps1 -Role node) and its service serves the web UI at boot, or set \"advertise\": true in .config\\dreamference\\node-advertise.json in your user folder."
+        "--lan serves the web UI to the network, which on Windows only an advertised node does: install the node (install.ps1 -Role node), then run `ragon web start --lan` (the node's service does not serve the web UI by itself), or set \"advertise\": true in .config\\dreamference\\node-advertise.json in your user folder."
     } else {
         "--lan serves the web UI to the network, which only an advertised node does: run `ragon-admin node enable` first."
     }
@@ -211,13 +211,49 @@ pub fn host_label(computer_name: &str) -> String {
 /// This node's label: the advertisement's host name (rel11/w-shared's `mdns_host_name` of
 /// `ragon_supervisor::host::host_name()`: on Windows the DNS host name, up to 63 characters, rather
 /// than the NetBIOS `COMPUTERNAME` cut to 15), so the certificate's names, the Host check and the
-/// mDNS record agree.
+/// mDNS record agree. Elsewhere it is the first of [`labels_in`].
 pub fn node_label() -> String {
     #[cfg(windows)]
     let name = ragon_supervisor::host::host_name();
     #[cfg(not(windows))]
-    let name = std::fs::read_to_string("/etc/hostname").ok();
+    let name = Some(label_in(Path::new(HOSTNAME_FILE), &system_host_names()));
     host_label(&name.unwrap_or_default())
+}
+
+#[cfg(not(windows))]
+const HOSTNAME_FILE: &str = "/etc/hostname";
+
+/// [`node_label`] with the file of the name and the names the system gives (for the tests).
+#[cfg(not(windows))]
+fn label_in(file: &Path, system: &[String]) -> String {
+    labels_in(file, system).into_iter().next().unwrap_or_else(|| host_label(&std::fs::read_to_string(file).unwrap_or_default()))
+}
+
+/// The labels this machine is reached by on its network, the file's before the system's: the node's
+/// certificate is for the system's name (`ModelGateTls.names`), which a file that is missing, empty,
+/// unreadable or older does not say (tracker #4025). Of a full name it is the first label, as there.
+#[cfg(not(windows))]
+fn labels_in(file: &Path, system: &[String]) -> Vec<String> {
+    let mut labels = Vec::new();
+    for name in std::fs::read_to_string(file).ok().iter().chain(system) {
+        let first = || name.trim().split_once('.').filter(|(_, rest)| !rest.is_empty()).and_then(|(first, _)| clean_local_host_label(first));
+        if let Some(label) = clean_local_host_label(name).or_else(first)
+            && !labels.contains(&label)
+        {
+            labels.push(label);
+        }
+    }
+    labels
+}
+
+/// The names the system gives: on a Mac the one Bonjour serves first.
+#[cfg(not(windows))]
+fn system_host_names() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    let names = macos_host_candidates().into_iter().rev().collect();
+    #[cfg(not(target_os = "macos"))]
+    let names = posix_hostname().into_iter().collect();
+    names
 }
 
 /// This machine's addresses and names on the network: what a device on the LAN may put in `Host`.
@@ -253,21 +289,12 @@ pub fn lan_names() -> Vec<String> {
             names.push(host);
         }
     }
-    // Elsewhere: `/etc/hostname` when it holds a clean label, else the kernel's host name.
+    // Elsewhere: `/etc/hostname` and the system's own name; macOS has no such file, and serves one
+    // label over Bonjour.
     #[cfg(not(windows))]
-    for candidate in unix_host_candidates() {
-        if let Some(host) = clean_local_host_label(&candidate) {
-            names.push(format!("{host}.local"));
-            names.push(host);
-        }
-    }
-    // macOS has no /etc/hostname: its names come from the system, as the one label Bonjour serves.
-    #[cfg(target_os = "macos")]
-    for candidate in macos_host_candidates() {
-        if let Some(host) = clean_local_host_label(&candidate) {
-            names.push(format!("{host}.local"));
-            names.push(host);
-        }
+    for host in labels_in(Path::new(HOSTNAME_FILE), &system_host_names()) {
+        names.push(format!("{host}.local"));
+        names.push(host);
     }
     names.sort();
     names.dedup();
@@ -330,18 +357,7 @@ fn clean_local_host_label(raw: &str) -> Option<String> {
     Some(label.to_string())
 }
 
-/// `/etc/hostname` when it holds a clean label, else `gethostname`.
-#[cfg(not(windows))]
-fn unix_host_candidates() -> Vec<String> {
-    if let Ok(etc_host) = std::fs::read_to_string("/etc/hostname")
-        && clean_local_host_label(&etc_host).is_some()
-    {
-        return vec![etc_host];
-    }
-    posix_hostname().into_iter().collect()
-}
-
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn posix_hostname() -> Option<String> {
     let mut buf = [0u8; 256];
     let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast::<libc::c_char>(), buf.len()) };
@@ -422,6 +438,12 @@ pub fn running_port(state: &Path) -> u16 {
 
 /// Asks `/healthz` on loopback with the owner token. Returns its JSON when the server answers.
 pub fn probe(state: &Path, port: u16) -> Option<Value> {
+    let (status, body) = ask_healthz(state, port)?;
+    if status == 200 { serde_json::from_str(&body).ok() } else { None }
+}
+
+/// The status and the body of `/healthz` on loopback, asked with the owner token.
+pub(crate) fn ask_healthz(state: &Path, port: u16) -> Option<(u16, String)> {
     let token = std::fs::read_to_string(state.join("token")).ok()?;
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).ok()?;
@@ -433,10 +455,8 @@ pub fn probe(state: &Path, port: u16) -> Option<Value> {
     stream.write_all(request.as_bytes()).ok()?;
     let mut response = String::new();
     stream.read_to_string(&mut response).ok()?;
-    if !response.starts_with("HTTP/1.1 200") {
-        return None;
-    }
-    serde_json::from_str(response.split("\r\n\r\n").nth(1)?).ok()
+    let status = response.strip_prefix("HTTP/1.1 ")?.get(..3)?.parse().ok()?;
+    Some((status, response.split("\r\n\r\n").nth(1)?.to_string()))
 }
 
 /// The user unit's text, on the default port.
@@ -552,7 +572,7 @@ fn windows_log(state: &Path) -> PathBuf {
 
 /// The words after `ragon.exe` that serve what `ragon web start [--lan] [--port N]` asked for.
 #[cfg_attr(not(windows), allow(dead_code, reason = "Windows only; tested everywhere"))]
-fn windows_serve_args(lan: bool, port: u16, log: &Path) -> Vec<String> {
+pub(crate) fn windows_serve_args(lan: bool, port: u16, log: &Path) -> Vec<String> {
     let mut args = vec!["web".to_string(), "serve".to_string()];
     args.extend(lan.then(|| "--lan".to_string()));
     if port != DEFAULT_PORT {
@@ -565,7 +585,7 @@ fn windows_serve_args(lan: bool, port: u16, log: &Path) -> Vec<String> {
 /// The task that starts the server at `user`'s sign-in, as that user and never with an administrator's
 /// rights, and once more within five minutes after it ended. `conhost --headless`: no window.
 #[cfg_attr(not(windows), allow(dead_code, reason = "Windows only; tested everywhere"))]
-fn windows_task(ragon: &Path, serve: &[String], user: &str) -> String {
+pub(crate) fn windows_task(ragon: &Path, serve: &[String], user: &str) -> String {
     use ragon_automations_sched::service::windows_quote;
     let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     let words: Vec<String> = std::iter::once(windows_quote(&ragon.display().to_string())).chain(serve.iter().map(|word| windows_quote(word))).collect();
@@ -626,46 +646,19 @@ fn windows_tool(name: &str, args: &[&str]) -> Result<String, String> {
 
 /// This user (`computer\name`; over SSH `USERDOMAIN` names no computer) and the name of the user's task.
 #[cfg(windows)]
-fn windows_user_task() -> Result<(String, String), String> {
+pub fn windows_user_task() -> Result<(String, String), String> {
     let user = windows_tool("whoami.exe", &[])?;
     let task = format!("Ragon web ({})", user.replace('\\', " "));
     Ok((user, task))
 }
 
-/// The user's task of [`windows_task`], when there is one.
+/// This home's server and the task that starts it, as page_process.rs proves them: nothing has changed
+/// yet, and nothing changes when one cannot be proven.
 #[cfg(windows)]
-fn windows_task_there() -> Result<Option<String>, String> {
-    let (_, task) = windows_user_task()?;
-    Ok(windows_tool("schtasks.exe", &["/Query", "/TN", &task]).is_ok().then_some(task))
-}
-
-/// Removes the task of [`windows_task`]; false when there is none.
-#[cfg(windows)]
-fn remove_windows_task() -> Result<bool, String> {
-    match windows_task_there()? {
-        Some(task) => windows_tool("schtasks.exe", &["/Delete", "/F", "/TN", &task]).map(|_| true),
-        None => Ok(false),
-    }
-}
-
-/// Ends the server `server.json` names, on Windows, with what it started; false when none runs.
-#[cfg(windows)]
-fn end_windows_server(state: &Path) -> Result<bool, String> {
-    let Some(pid) = std::fs::read_to_string(server_file(state))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|value| value.get("pid")?.as_u64())
-    else {
-        return Ok(false);
-    };
-    // A server that died left its file, and its pid may be another program's by now.
-    let filter = format!("PID eq {pid}");
-    let listed = windows_tool("tasklist.exe", &["/NH", "/FO", "CSV", "/FI", &filter, "/FI", "IMAGENAME eq ragon.exe"])?;
-    let running = listed.contains(&format!("\"{pid}\""));
-    let ended = if running { windows_tool("taskkill.exe", &["/PID", &pid.to_string(), "/T", "/F"]) } else { Ok(String::new()) };
-    // A killed server cannot remove its own file.
-    remove_server_file_if_ours(state, u32::try_from(pid).unwrap_or(0));
-    ended.map(|_| running)
+fn windows_running(state: &Path, own: bool) -> Result<crate::page_process::Running, String> {
+    use crate::page_process::{Running, windows};
+    let task = own.then(|| windows_user_task().map(|(_, task)| task)).transpose()?;
+    Running::look(state, task.as_deref(), &windows::Windows, &windows::powershell)
 }
 
 /// What starts the server at the user's sign-in (the task on Windows, the agent on macOS) carries no
@@ -721,8 +714,12 @@ fn remove_for(
 
 #[cfg(windows)]
 fn stop_windows(environment: &Environment) -> Result<(), String> {
+    use crate::page_process::windows::{Windows, powershell};
     let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
-    stop_server("windows", own, remove_windows_task, || end_windows_server(&environment.state_dir()))
+    let state = environment.state_dir();
+    let running = windows_running(&state, own)?;
+    let removed = running.remove_task(&powershell);
+    stop_server("windows", own, || removed, || running.end(&state, &Windows))
 }
 
 /// Starts the server on Windows, after ending one running: through a task that also starts it at the
@@ -734,12 +731,24 @@ fn start_windows(environment: &Environment, lan: bool, port: u16) -> Result<(), 
     /// `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`.
     const FLAGS: u32 = 0x0000_0200 | 0x0800_0000;
     let state = environment.state_dir();
-    let _ = stop_windows(environment);
-    auth::private_dir(&state).map_err(|err| format!("Could not create {}: {err}", state.display()))?;
-    let serve = windows_serve_args(lan, port, &windows_log(&state));
     // A task has none of this console's environment: it would serve the user's own `.ragon`.
     let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
-    let user = if own { windows_user_task() } else { Err(format!("{FOREIGN_HOME}.")) };
+    // A task that is not the page's, or cannot be read, is left alone: the server runs without one.
+    let (running, foreign) = match windows_running(&state, own) {
+        Ok(running) => (running, None),
+        Err(why) => (windows_running(&state, false)?, Some(why)),
+    };
+    // One that stays is written over below, or the person reads why not.
+    let _ = running.remove_task(&crate::page_process::windows::powershell);
+    // Beside a server that still runs, another would take its record and its phones.
+    running.end(&state, &crate::page_process::windows::Windows)?;
+    auth::private_dir(&state).map_err(|err| format!("Could not create {}: {err}", state.display()))?;
+    let serve = windows_serve_args(lan, port, &windows_log(&state));
+    let user = match foreign {
+        Some(why) => Err(why),
+        None if own => windows_user_task(),
+        None => Err(format!("{FOREIGN_HOME}.")),
+    };
     let registered = user.and_then(|(user, task)| {
         let file = state.join("web-task.xml");
         let text = ragon_automations_sched::service::utf16le_with_bom(&windows_task(&environment.ragon, &serve, &user));
@@ -768,7 +777,7 @@ fn start_windows(environment: &Environment, lan: bool, port: u16) -> Result<(), 
 fn answers_within(state: &Path, port: u16, wait: Duration) -> bool {
     let until = std::time::Instant::now() + wait;
     while std::time::Instant::now() < until {
-        if running_port(state) == port && probe(state, port).is_some() {
+        if crate::page_process::up(state, port, &crate::page_process::windows::Windows).is_some() {
             return true;
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -799,8 +808,16 @@ pub fn remove_service(home: &Path, codex_home: &Path) -> Result<bool, String> {
     let own = ragon_automations_sched::host::is_owner_home(codex_home, home);
     #[cfg(windows)]
     {
-        let there = || windows_task_there().ok().flatten().map(|task| format!("schtasks /Delete /F /TN \"{task}\""));
-        remove_for(own, there, remove_windows_task, || end_windows_server(&auth::state_dir(codex_home)))
+        use crate::page_process::Task;
+        use crate::page_process::windows::{Windows, powershell};
+        let state = auth::state_dir(codex_home);
+        let there = || {
+            let (_, task) = windows_user_task().ok()?;
+            Task::read(&task, &powershell).ok().flatten().map(|_| format!("schtasks /Delete /F /TN \"{task}\""))
+        };
+        let running = windows_running(&state, own)?;
+        let removed = running.remove_task(&powershell);
+        remove_for(own, there, || removed, || running.end(&state, &Windows))
     }
     #[cfg(not(windows))]
     {
@@ -1452,10 +1469,14 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             (tls, None)
         }
     };
+    #[cfg(windows)]
+    let started = crate::page_process::started().map(|time| time.to_string());
+    #[cfg(not(windows))]
+    let started: Option<String> = None;
     let _ = auth::write_private(
         &server_file(&state),
         &json!({
-            "pid": std::process::id(), "port": port, "lan": lan, "urls": urls, "https_urls": https_urls,
+            "pid": std::process::id(), "started": started, "port": port, "lan": lan, "urls": urls, "https_urls": https_urls,
             "desktop_certificate": desktop_certificate,
         }).to_string(),
     );
@@ -2063,7 +2084,9 @@ mod tests {
         assert!(lan_refusal(false).contains("ragon-admin node enable"));
         let windows = lan_refusal(true);
         assert!(!windows.contains("ragon-admin"), "{windows}");
-        assert!(windows.contains("only the node's service") && windows.contains("-Role node"), "{windows}");
+        // The node's service serves no page: the person starts it (#3749).
+        assert!(!windows.contains("at boot") && !windows.contains("its service serves"), "{windows}");
+        assert!(windows.contains("-Role node") && windows.contains("`ragon web start --lan`"), "{windows}");
         assert!(!windows.contains("does not do yet"), "a Windows node serves the LAN now: {windows}");
         assert!(windows.contains("install.ps1 -Role node") && windows.contains("node-advertise.json"), "{windows}");
     }
@@ -2297,11 +2320,9 @@ mod tests {
             }
         }
         #[cfg(not(windows))]
-        for candidate in unix_host_candidates() {
-            if let Some(label) = clean_local_host_label(&candidate) {
-                assert!(names.contains(&label), "missing {label} in {names:?}");
-                assert!(names.contains(&format!("{label}.local")), "missing {label}.local in {names:?}");
-            }
+        for label in system_host_names().iter().filter_map(|name| clean_local_host_label(name)) {
+            assert!(names.contains(&label), "missing {label} in {names:?}");
+            assert!(names.contains(&format!("{label}.local")), "missing {label}.local in {names:?}");
         }
         #[cfg(target_os = "macos")]
         {
@@ -2310,6 +2331,41 @@ mod tests {
                 assert!(!name.ends_with(".local.local") && name != "localhost.local", "{name}");
             }
         }
+    }
+
+    /// Tracker #4025: the name for the network, whatever the state of the file it is kept in. The node's
+    /// certificate is for the system's name, so that one is always among them.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_nodes_name_is_found_with_the_hostname_file_present_absent_empty_or_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        std::fs::create_dir(dir.path().join("folder")).unwrap();
+        let unreadable = [dir.path().join("folder"), file("bytes", b"\xff\xfe\n")];
+        let nameless = [dir.path().join("absent"), file("empty", b""), file("blank", b" \n"), file("local", b"localhost\n")];
+        for path in nameless.iter().chain(&unreadable) {
+            for (system, label) in [("buildbox", "buildbox"), ("Build-Box.local", "build-box"), ("buildbox.example.org", "buildbox")] {
+                assert_eq!(labels_in(path, &[system.to_string()]), [label], "{path:?} {system}");
+                assert_eq!(label_in(path, &[system.to_string()]), label, "{path:?} {system}");
+            }
+            for system in [vec![], vec!["localhost".to_string()], vec!["localhost.localdomain".to_string()], vec!["192.0.2.9".to_string()]] {
+                assert!(labels_in(path, &system).is_empty(), "{path:?} {system:?}");
+            }
+        }
+        let present = file("present", b"buildbox\n");
+        assert_eq!(labels_in(&present, &["buildbox".to_string()]), ["buildbox"]);
+        assert_eq!(label_in(&present, &["buildbox".to_string()]), "buildbox");
+        // Renamed since the start, or a container: two names, and the certificate is for the second.
+        assert_eq!(labels_in(&present, &["other".to_string()]), ["buildbox", "other"]);
+        // A full name in the file: the network knows its first label.
+        let full = file("full", b"buildbox.example.org\n");
+        assert_eq!(labels_in(&full, &["buildbox.example.org".to_string()]), ["buildbox"]);
+        assert_eq!(label_in(&full, &["buildbox.example.org".to_string()]), "buildbox");
+        assert_eq!(label_in(&nameless[0], &[]), "ragon-node");
     }
 
     #[test]

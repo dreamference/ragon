@@ -142,6 +142,32 @@ impl Bindings {
         } else {
             map.clone_from(&self.map);
         }
+        Self::write(dir, kakao, &map)
+    }
+
+    /// Replaces (`None`: removes) the binding of an identity only while it still holds `key`: a chat
+    /// paired again since `key` was read keeps its new binding. Whether it did.
+    ///
+    /// # Errors
+    /// The file cannot be read or written.
+    pub(crate) fn replace_if(dir: &Path, kind: &str, identity: &str, key: &str, new: Option<Binding>) -> std::io::Result<bool> {
+        let kakao = crate::kakao::KakaoConfig::path(dir).exists();
+        let _guard = crate::kakao::file_lock(dir, "bindings.lock")?;
+        let mut map = Self::read(dir, kakao)?.map;
+        let id = identity_key(kind, identity);
+        if map.get(&id).is_none_or(|now| now.key != key) {
+            return Ok(false);
+        }
+        match new {
+            Some(binding) => map.insert(id, binding),
+            None => map.remove(&id),
+        };
+        Self::write(dir, kakao, &map)?;
+        Ok(true)
+    }
+
+    /// Writes the file; the caller holds `bindings.lock`.
+    fn write(dir: &Path, kakao: bool, map: &BTreeMap<String, Binding>) -> std::io::Result<()> {
         let items: serde_json::Map<String, Value> = map.iter().map(|(id, b)| (
             id.clone(), json!({ "username": b.username, "key": b.key, "chat": b.chat })
         )).collect();
@@ -612,8 +638,10 @@ impl Primary {
 
     /// Whether the binding of `key` still stands: `false` once it was revoked (on the Account page,
     /// by `/sessions revoke` in another chat, or with its user), `None` when the primary did not say.
-    pub async fn stands(&self, key: &str) -> Option<bool> {
-        let asked = self.client().ok()?.get(format!("{}/ragon/v1/bindings", self.gate)).bearer_auth(key).send();
+    pub async fn stands(&self, key: &str) -> Option<bool> { self.stands_for(false, key).await }
+
+    async fn stands_for(&self, kakao: bool, key: &str) -> Option<bool> {
+        let asked = self.client_for(kakao).ok()?.get(format!("{}/ragon/v1/bindings", self.gate)).bearer_auth(key).send();
         match tokio::time::timeout(STANDS_TIMEOUT, asked).await.ok()?.ok()?.status().as_u16() {
             200 => Some(true),
             401 | 403 => Some(false),
@@ -626,6 +654,27 @@ impl Primary {
         let response = self.client()?.delete(format!("{}/ragon/v1/bindings/{id}", self.gate)).bearer_auth(key).send().await.map_err(|_| Refused::Unreachable)?;
         if response.status().is_success() { Ok(()) } else { Err(Refused::Invalid) }
     }
+}
+
+/// Drops the binding of `identity` when the primary says it was revoked (on the Account page, say),
+/// so that `/pair` can pair the account again. `true` when it was dropped: a primary that does not
+/// say drops nothing.
+pub async fn forget_revoked(dir: &Path, home: &Path, kind: &str, identity: &str) -> bool {
+    let Some(binding) = Bindings::load(dir).get(kind, identity).cloned() else { return false };
+    let kakao = kind == crate::kakao::ADAPTER;
+    let Some(primary) = (if kakao { Primary::for_kakao(dir, home) } else { Primary::load(dir, home) }) else { return false };
+    if primary.stands_for(kakao, &binding.key).await != Some(false) {
+        return false;
+    }
+    // Another chat may have paired while the primary was asked: only the revoked key goes.
+    Bindings::replace_if(dir, kind, identity, &binding.key, None).unwrap_or(false)
+}
+
+/// The code of a `/pair <code>` message.
+pub(crate) fn pair_code(text: &str) -> Option<&str> {
+    let rest = text.trim().strip_prefix("/pair")?;
+    let code = rest.trim_start();
+    (code.len() < rest.len() && looks_like_code(code)).then_some(code)
 }
 
 /// Binds `identity` to the user the code belongs to, through the primary, and saves the binding.
@@ -1021,6 +1070,45 @@ mod tests {
         std::fs::write(path(&dir), vec![b' '; MAX_BINDINGS + 1]).unwrap();
         assert!(Bindings::read(&dir, true).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A chat paired again between the primary's answer and the removal keeps the new pairing (#3860).
+    #[test]
+    fn a_late_removal_leaves_the_pairing_that_replaced_the_revoked_one() {
+        use std::io::{Read, Write};
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".ragon/chat");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bound = |key: &str| Binding { username: "ada".into(), key: key.into(), chat: "telegram:7".into() };
+        let mut bindings = Bindings::default();
+        bindings.bind("telegram", "7", bound("old"));
+        bindings.save(&dir).unwrap();
+        let primary = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        write_primary(&dir, &format!("http://{}", primary.local_addr().unwrap()), "node-one", None).unwrap();
+        // The file is held by another writer when the primary says the key was revoked.
+        let held = crate::kakao::file_lock(&dir, "bindings.lock").unwrap();
+        let (folder, at) = (dir.clone(), home.path().to_path_buf());
+        let removal = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(forget_revoked(&folder, &at, "telegram", "7"))
+        });
+        let (mut asked, _) = primary.accept().unwrap();
+        let _ = asked.read(&mut [0u8; 4096]).unwrap();
+        asked.write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").unwrap();
+        // Time for a removal that compares before it waits for the file.
+        std::thread::sleep(Duration::from_millis(500));
+        let fresh = json!({ "bindings": { "telegram:7": { "username": "ada", "key": "new", "chat": "telegram:7" } } });
+        std::fs::write(path(&dir), fresh.to_string()).unwrap();
+        drop(held);
+        assert!(!removal.join().unwrap(), "the old pairing was no longer there to drop");
+        assert_eq!(Bindings::load(&dir).get("telegram", "7"), Some(&bound("new")));
+    }
+
+    #[test]
+    fn a_pair_message_carries_a_code() {
+        assert_eq!(pair_code(" /pair  ABC234 "), Some("ABC234"));
+        for text in ["/pair", "/pairABC234", "/pair abc", "ABC234", "/pair ABC234 now"] {
+            assert_eq!(pair_code(text), None, "{text}");
+        }
     }
 
     #[test]

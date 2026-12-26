@@ -188,5 +188,22 @@
   "access.js.authorizeAppHost": "{host}-এর {app} আপনার Ragon অ্যাকাউন্ট দিয়ে সাইন ইন করতে চাইছে।",
   "access.js.authorizeApp": "{app} আপনার Ragon অ্যাকাউন্ট দিয়ে সাইন ইন করতে চাইছে।",
   "access.js.allowNamed": "{app}-কে অনুমতি দিন",
-  "access.js.wrongAccount": "এই ragon web অন্য একটি অ্যাকাউন্টের।"
+  "access.js.wrongAccount": "এই ragon web অন্য একটি অ্যাকাউন্টের।",
+  "access.invite.pageTitle": "আপনার পাসওয়ার্ড বেছে নিন - Ragon",
+  "access.invite.heading": "আপনার পাসওয়ার্ড বেছে নিন",
+  "access.invite.inviteIntro": "এই নোডে আপনার অ্যাকাউন্টের জন্য একটি নাম ও পাসওয়ার্ড বেছে নিন।",
+  "access.invite.resetIntro": "আপনার অ্যাকাউন্টের জন্য নতুন পাসওয়ার্ড বেছে নিন। আপনার খোলা সেশনগুলো শেষ হয়ে যাবে।",
+  "access.invite.codeIntro": "আপনার আমন্ত্রণের কোড দিন, অথবা পাওয়া লিংকটি খুলুন।",
+  "access.invite.repeat": "পাসওয়ার্ড আবার লিখুন",
+  "access.invite.save": "পাসওয়ার্ড সেট করুন",
+  "access.invite.next": "চালিয়ে যান",
+  "access.invite.notEncrypted": "এই ঠিকানাটি এনক্রিপ্ট করা নয়, তাই এখানে পাসওয়ার্ড সেট করা যাবে না। একজন প্রশাসকের কাছে নতুন লিংক চান।",
+  "access.js.inviteInvalid": "এই লিংক বা কোডটি বৈধ নয়, ব্যবহৃত হয়ে গেছে বা মেয়াদ শেষ হয়েছে। নতুন একটি চেয়ে নিন।",
+  "access.js.inviteLimited": "অনেকবার চেষ্টা করা হয়েছে। কয়েক মিনিট অপেক্ষা করে আবার চেষ্টা করুন।",
+  "access.js.inviteName": "নামে ১ থেকে ৩২টি অক্ষর, অঙ্ক, ডট, আন্ডারস্কোর বা হাইফেন থাকে।",
+  "access.js.invitePassword": "এই পাসওয়ার্ড ব্যবহার করা যাবে না। ১২ থেকে ২৫৬ অক্ষর ব্যবহার করুন এবং প্রচলিত পাসওয়ার্ড এড়িয়ে চলুন।",
+  "access.js.inviteMismatch": "পাসওয়ার্ড দুটি এক নয়।",
+  "access.js.inviteCompany": "এর বদলে আপনার কোম্পানির অ্যাকাউন্ট দিয়ে সাইন ইন করুন।",
+  "access.js.inviteDone": "আপনার পাসওয়ার্ড সেট হয়েছে। {name} হিসেবে সাইন ইন করুন।",
+  "access.js.inviteElsewhere": "আপনার পাসওয়ার্ড সেট হয়েছে। নিজের ডিভাইসে Ragon অ্যাপে বা ragon login দিয়ে {name} হিসেবে সাইন ইন করুন।"
 }

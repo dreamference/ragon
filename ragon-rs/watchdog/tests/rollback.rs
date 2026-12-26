@@ -18,6 +18,8 @@ struct Primary {
     rollback_enabled: bool,
     /// Whether the web service was ready once since the update.
     was_ready: bool,
+    /// Both clocks of the machine when N1 was installed.
+    installed: (u64, u64),
     calls: Vec<Action>,
 }
 
@@ -68,6 +70,7 @@ impl Primary {
             Ok(ragon_update_rollback::Outcome::Done)
         );
         machine.sick.insert(N1.into());
+        let installed = (machine.now.unwrap(), machine.elapsed.unwrap());
         let ledger = root.join("ledger");
         FileLedger::initialize_verified_install(&ledger).unwrap();
         Self {
@@ -75,13 +78,15 @@ impl Primary {
             ledger,
             rollback_enabled: true,
             was_ready: false,
+            installed,
             calls: Vec::new(),
         }
     }
 
     fn sample(&mut self, age: u64) -> Observation {
-        let now = 1_000_000 + age;
+        let now = self.installed.0 + age;
         self.machine.now = Some(now);
+        self.machine.elapsed = Some(self.installed.1 + age * 1000);
         let mut services = [Readiness::Passing; 5];
         if !ragon_update_rollback::Host::healthy(&mut self.machine) {
             services[0] = Readiness::Failed;
@@ -247,13 +252,43 @@ fn one_tick_after_the_deadline_it_only_alerts() {
     assert_eq!(primary.rollbacks(), 0);
 }
 
+/// The wall clock is set back while the watchdog waits, or the machine was started again: its own clock
+/// cannot say how old the update is, so the age comes from `ragon-rescue`.
+#[test]
+fn the_age_of_an_update_does_not_come_from_the_wall_clock() {
+    let seen = |change: &dyn Fn(&mut Machine)| {
+        let root = tempfile::tempdir().unwrap();
+        let mut primary = Primary::new(root.path());
+        let mut sample = primary.sample(60);
+        change(&mut primary.machine);
+        let mut rescue = Program(&mut primary.machine, true);
+        rollback::observe(&mut sample, true, &mut rescue);
+        let at = sample.update_failure.unwrap().activated_at;
+        (at.map(|at| sample.now - at), sample.rollback_allowed)
+    };
+    assert_eq!(seen(&|_| ()), (Some(60), true));
+    // 35 minutes have passed, and the clock on the wall shows one.
+    let set_back = |machine: &mut Machine| {
+        machine.at_age(35 * 60 * 1000);
+        machine.now = Some(machine.record().activated + 60);
+    };
+    assert_eq!(seen(&set_back), (Some(35 * 60), false));
+    // A part of a second after the deadline is after it.
+    assert_eq!(
+        seen(&|machine| machine.at_age(ROLLBACK_WINDOW_S * 1000 + 1)),
+        (Some(ROLLBACK_WINDOW_S + 1), false)
+    );
+    assert_eq!(seen(&|machine| machine.boot()), (None, false));
+}
+
 /// The sample was in time, the transaction was not: the rescue program refuses, and once only.
 #[test]
 fn a_rollback_that_is_late_in_the_transaction_changes_nothing() {
     let root = tempfile::tempdir().unwrap();
     let mut primary = Primary::new(root.path());
     primary.softer_steps(ROLLBACK_WINDOW_S);
-    primary.machine.slow = Some((ragon_update_rollback::State::Held, 1));
+    let late = |machine: &mut Machine| machine.pass(1000);
+    primary.machine.meanwhile = Some((ragon_update_rollback::State::Held, late));
     assert!(matches!(
         primary.tick(ROLLBACK_WINDOW_S, true),
         Outcome::Requested(Action::Rollback { .. }, RequestResult::Refused)
@@ -330,6 +365,7 @@ fn an_unfinished_or_unreadable_record_suspends_every_repair() {
         text.replace("\"state\": \"stable\"", "\"state\": \"leaving\""),
         text.replace("\"state\": \"stable\"", "\"state\": \"repair\""),
         text.replace("\"state\": \"stable\"", "\"state\": \"adopting\""),
+        text.replace("\"state\": \"stable\"", "\"state\": \"kept\""),
         "{".into(),
     ] {
         assert_ne!(bad, text);
@@ -337,6 +373,16 @@ fn an_unfinished_or_unreadable_record_suspends_every_repair() {
         assert_eq!(primary.tick(60, true), Outcome::Waiting);
     }
     assert_eq!(primary.calls, []);
+    // After a set-up that failed the copy runs, and nothing is unfinished: it is repaired as any other.
+    let fallback = text.replace("\"state\": \"stable\"", "\"state\": \"fallback\"");
+    std::fs::write(&path, fallback).unwrap();
+    let mut sample = primary.sample(60);
+    rollback::observe(&mut sample, true, &mut Program(&mut primary.machine, true));
+    assert_eq!(sample.window, RecoveryWindow::Ready);
+    assert_eq!(
+        (sample.update_failure, sample.rollback_allowed),
+        (None, false)
+    );
     std::fs::write(&path, good).unwrap();
     assert_eq!(
         primary.tick(60, true),

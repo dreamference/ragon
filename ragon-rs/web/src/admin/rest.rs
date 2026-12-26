@@ -15,7 +15,6 @@ use serde_json::json;
 use sha2::Digest;
 use sha2::Sha256;
 
-use super::AdminLists;
 use super::Caller;
 use super::Record;
 use super::Server;
@@ -392,8 +391,11 @@ pub(super) async fn command(
     };
     let typed = fields.remove("confirmPhrase");
     let inputs = Value::Object(fields);
+    let Ok(lists) = super::lists_for_slashes(server, node, &operation.id, &inputs, caller, headers, true).await else {
+        return refuse(StatusCode::FORBIDDEN, "scope_refused");
+    };
     if catalogue
-        .vet_inputs(&operation.id, &inputs, &AdminLists::new())
+        .vet_inputs(&operation.id, &inputs, &lists)
         .is_err()
     {
         return refuse(StatusCode::BAD_REQUEST, "invalid_inputs");
@@ -435,7 +437,7 @@ pub(super) async fn command(
         caller,
         headers,
         message.to_string().as_bytes(),
-        Some(&submission),
+        Some((&submission, lists)),
     )
     .await;
     let status = response.status();

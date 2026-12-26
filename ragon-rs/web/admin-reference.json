@@ -4235,7 +4235,7 @@
      "helpKey": "node.power-config.plug.plug"
     },
     "host": {
-     "kind": "pick:power.plugs",
+     "kind": "hostname",
      "optional": false,
      "pageOnly": false,
      "help": "Its host name here, such as shellyplug-aabbcc.local",
@@ -4308,7 +4308,7 @@
      "helpKey": "node.power-config.node.name"
     },
     "plug": {
-     "kind": "pick:power.plugs",
+     "kind": "id",
      "optional": false,
      "pageOnly": false,
      "help": "The plug's name",
@@ -12776,7 +12776,7 @@
      "kind": "pick:forge.local-repos",
      "optional": false,
      "pageOnly": false,
-     "help": "The git repository to learn from",
+     "help": "The git repository to learn from: a folder, or forge:OWNER/NAME on this node's Forge",
      "helpKey": "adapter.train.repo"
     },
     "language": {
@@ -16159,6 +16159,12 @@
    "action": "server.remove"
   },
   {
+   "path": "server guard",
+   "help": "Report a lost memory guard and how to check the container identity",
+   "options": [],
+   "action": null
+  },
+  {
    "path": "server logs",
    "help": "Tail the model server Docker container logs",
    "options": [
@@ -19109,7 +19115,7 @@
     {
      "name": "--repo",
      "dest": "repo",
-     "help": "The git repository to learn from"
+     "help": "The git repository to learn from: a folder, or forge:OWNER/NAME on this node's Forge"
     },
     {
      "name": "--test-cmd",

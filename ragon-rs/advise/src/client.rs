@@ -12,7 +12,7 @@ use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 // Allow room for the JSON envelope, model metadata and HTTP framing around short advice.
-const MAX_REPLY_BYTES: u64 = 256 * 1024;
+pub(crate) const MAX_REPLY_BYTES: u64 = 256 * 1024;
 /// Where a cluster's primary answers for its advisor, in front of the server's own paths (FRONTDOOR R34).
 pub const DOOR: &str = "/ragon/v1/advisor";
 const REPLY_TOO_LARGE: &str = "advisor reply exceeds the byte limit";
@@ -88,7 +88,16 @@ pub enum Probe {
 #[derive(Debug)]
 pub enum CallError {
     Busy,
+    IncompleteReasoning,
     Failed(String),
+}
+
+pub(crate) fn incomplete_reasoning(value: &Value) -> bool {
+    value["reason"] == "incomplete_reasoning"
+}
+
+pub(crate) fn incomplete_reasoning_body(body: &[u8]) -> bool {
+    serde_json::from_slice(body).is_ok_and(|value| incomplete_reasoning(&value))
 }
 
 struct Response {
@@ -256,6 +265,7 @@ pub(crate) fn complete_with_timeout(ep: &Endpoint, model: &str, system: &str, us
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]});
     let response = request(ep, "POST", "/v1/chat/completions", Some(&body.to_string()), timeout).map_err(CallError::Failed)?;
     match response.status {
+        503 if incomplete_reasoning_body(response.body.as_bytes()) => Err(CallError::IncompleteReasoning),
         429 | 503 => Err(CallError::Busy),
         200 => {
             let value: Value = serde_json::from_str(&response.body).map_err(|e| CallError::Failed(e.to_string()))?;

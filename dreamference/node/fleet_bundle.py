@@ -53,6 +53,21 @@ RELEASE_TAG: Final[re.Pattern[str]] = re.compile(r"v[0-9][0-9A-Za-z.+-]*")
 FIT_SCRIPT: Final[str] = "fit.sh"
 
 RELEASE_REPO: Final[str] = os.environ.get("RAGON_RELEASE_REPO", "dreamference/ragon")
+# A release's asset names are plain file names. Anything else in a list is not passed to `gh`,
+# which reads `-p` as a pattern and writes what it matches under that name.
+ASSET_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._+~-]*")
+# A checksum list's line is a digest and a name; every Linux target's name carries this.
+SUMS_FIELDS: Final[int] = 2
+LINUX_MARK: Final[str] = "unknown-linux-gnu"
+# What a release lists and a Linux node's `install.sh --role node` never reads: other systems' files,
+# desktop packages, the release notes and the package's source. Each is known by its own name, never
+# by an archive format alone, so that a file a later release adds comes along. The source is
+# `dreamference-` and a version as a wheel's name spells it (0.9.12, 0.9.12rc1), and nothing more.
+NOT_FOR_A_NODE: Final[re.Pattern[str]] = re.compile(
+    r"apple-darwin|pc-windows|windows|macos|^ragon-desk-|-release-notes\.json$"
+    r"|\.(dmg|exe|deb|ps1)$"
+    r"|^dreamference-[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?\.tar\.gz$"
+)
 
 
 def _say(text: str) -> None:
@@ -234,65 +249,95 @@ class FleetBundle:
             return tag
         bundle.mkdir(parents=True, exist_ok=True)
         (bundle / "VERSION").unlink(missing_ok=True)
-        command = [
-            "gh",
-            "release",
-            "download",
-            tag,
-            "-R",
-            RELEASE_REPO,
-            "-D",
-            str(bundle),
-            "--clobber",
-            "-p",
-            f"*-{target}.gz",
-            "-p",
-            f"ragon-{target}.sha256sums",
-            "-p",
-            "SHA256SUMS*",
-            "-p",
-            "release-key-transition.pub*",
-            "-p",
-            "dreamference-*.whl",
-            "-p",
-            "install.sh",
-            "-p",
-            FIT_SCRIPT,
-        ]
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
-        if result.returncode != 0:
-            raise OSError(f"Could not download the release: {result.stderr.strip()[-300:]}")
+        cls._fetch(tag, bundle, ["SHA256SUMS*", "release-key-transition.pub*"])
+        try:
+            manifest = (bundle / "SHA256SUMS").read_bytes()
+        except FileNotFoundError as error:
+            raise OSError(
+                f"Release {tag} has no SHA256SUMS, so it cannot be installed from."
+            ) from error
+        own_list = f"ragon-{target}.sha256sums"
+        cls._fetch(tag, bundle, [own_list, *cls._listed_for_node(manifest, target)])
+        # The target's own list may name a file that the release-wide one does not.
+        if (bundle / own_list).is_file():
+            listed = cls._listed_for_node((bundle / own_list).read_bytes(), target)
+            if more := [name for name in listed if not (bundle / name).is_file()]:
+                try:
+                    cls._fetch(tag, bundle, more)
+                except OSError as error:
+                    raise OSError(f"{own_list} names {', '.join(more)}: {error}") from error
+        if missing := cls._missing(bundle, target):
+            raise OSError(
+                f"Release {tag} does not carry {', '.join(missing)}, which a node installs from."
+            )
         (bundle / "VERSION").write_text(f"{tag}\n", encoding="utf-8")
         return tag
 
     @classmethod
+    def _fetch(cls, tag: str, bundle: Path, patterns: list[str]) -> None:
+        """Downloads the release's assets that match any of `patterns` into the bundle."""
+        command = ["gh", "release", "download", tag, "-R", RELEASE_REPO, "-D", str(bundle)]
+        command.append("--clobber")
+        for pattern in patterns:
+            command += ["-p", pattern]
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        if result.returncode != 0:
+            raise OSError(f"Could not download the release: {result.stderr.strip()[-300:]}")
+
+    @classmethod
+    def _listed_for_node(cls, sums: bytes, target: str) -> list[str]:
+        """The names of a checksum list that a node of `target` installs from.
+
+        Args:
+            sums: A `SHA256SUMS` file, or a target's own `.sha256sums`.
+            target: The node's release target.
+
+        Returns:
+            List[str]: The listed names, without other platforms' files and desktop installers.
+        """
+        names = []
+        for line in sums.decode("utf-8", errors="replace").splitlines():
+            fields = line.split()
+            if len(fields) != SUMS_FIELDS:
+                continue
+            name = fields[1].lstrip("*")
+            other_linux = LINUX_MARK in name and target not in name
+            if ASSET_NAME.fullmatch(name) and not other_linux and not NOT_FOR_A_NODE.search(name):
+                names.append(name)
+        return names
+
+    @classmethod
     def _release_cached(cls, bundle: Path, target: str) -> bool:
-        """Check that the bundle has the assets needed by the offline installer."""
-        required = (
-            "VERSION",
+        """Check that an earlier download of the release ended and nothing of it is gone."""
+        return (bundle / "VERSION").is_file() and not cls._missing(bundle, target)
+
+    @classmethod
+    def _missing(cls, bundle: Path, target: str) -> list[str]:
+        """The files the offline installer needs that are not in the bundle.
+
+        This is a completeness check. The provisioner authenticates the manifest and assets.
+
+        Args:
+            bundle: The bundle's folder.
+            target: The node's release target.
+
+        Returns:
+            List[str]: Their names, each once: the fixed ones, and what either checksum list names.
+        """
+        lists = ("SHA256SUMS", f"ragon-{target}.sha256sums")
+        needed = [
             "install.sh",
-            "SHA256SUMS",
+            *lists,
             "SHA256SUMS.sig",
-            f"ragon-{target}.sha256sums",
             *(f"{name}-{target}.gz" for name in REQUIRED_BINARIES),
-        )
-        if not all((bundle / name).is_file() for name in required) or not any(
-            bundle.glob("dreamference-*.whl")
-        ):
-            return False
-        # This is a completeness check. The provisioner authenticates the manifest and assets.
-        manifest = (bundle / "SHA256SUMS").read_bytes()
-        target_sums = (bundle / f"ragon-{target}.sha256sums").read_bytes()
-        for sibling_name in ("ragon-automation-run-one", "ragon-automations", "ragon-node-monitor"):
-            sibling_asset = f"{sibling_name}-{target}.gz"
-            sibling_pattern = rb"^\S+[ \t]+\*?" + re.escape(sibling_asset.encode()) + rb"[ \t]*\r?$"
-            if (
-                re.search(sibling_pattern, manifest, re.MULTILINE) is not None
-                or re.search(sibling_pattern, target_sums, re.MULTILINE) is not None
-            ) and not (bundle / sibling_asset).is_file():
-                return False
-        fit_listed = re.search(rb"^\S+[ \t]+\*?fit\.sh[ \t]*\r?$", manifest, re.MULTILINE)
-        return fit_listed is None or (bundle / FIT_SCRIPT).is_file()
+        ]
+        for name in lists:
+            if (bundle / name).is_file():
+                needed += cls._listed_for_node((bundle / name).read_bytes(), target)
+        missing = [name for name in dict.fromkeys(needed) if not (bundle / name).is_file()]
+        if not any(bundle.glob("dreamference-*.whl")):
+            missing.append("dreamference-*.whl")
+        return missing
 
     @classmethod
     def latest_tag(cls) -> str:

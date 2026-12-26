@@ -53,6 +53,15 @@ describe("reads of the user's folders", () => {
     expect(await userFs.isDirectory(home)).toBe(true);
     expect(await userFs.exists(path.join(home, "missing"))).toBe(false);
     expect(await userFs.samePath(path.join(home, "work-demo", ".."), home)).toBe(true);
+    // The disk says which names are one folder, not their letters (tracker #2803).
+    const upper = path.join(home, "Same");
+    const lower = path.join(home, "same");
+    fs.mkdirSync(upper);
+    const oneFolder = fs.existsSync(lower);
+    if (!oneFolder) fs.mkdirSync(lower);
+    expect(await userFs.sameFolders(lower, [upper, path.join(home, "gone"), "relative", 7])).toEqual(oneFolder ? [upper] : []);
+    expect(await userFs.sameFolders(lower, [path.join(upper, "..", "same")])).toHaveLength(1);
+    expect(await userFs.sameFolders(path.join(home, "gone"), [path.join(home, "gone")])).toEqual([]);
     fs.rmSync(home, { recursive: true, force: true });
   });
 });

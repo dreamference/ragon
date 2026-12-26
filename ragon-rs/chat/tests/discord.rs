@@ -265,6 +265,62 @@ async fn the_test_peer_is_read_like_a_dm_in_its_channel_only() {
     assert!(stand.calls().is_empty(), "{:?}", stand.calls());
 }
 
+/// A stand-in primary in `dir/primary.json`: the paired account's key is revoked, `ABC234` is the
+/// one fresh code. `home` is a scratch chat folder; the answer is one under it, as a user's is, so
+/// that the node's service key has a place.
+async fn revoked_primary(home: &std::path::Path) -> std::path::PathBuf {
+    let dir = home.join(".ragon").join("chat");
+    std::fs::create_dir_all(&dir).unwrap();
+    for entry in std::fs::read_dir(home).unwrap().map(Result::unwrap).filter(|entry| entry.file_type().unwrap().is_file()) {
+        std::fs::copy(entry.path(), dir.join(entry.file_name())).unwrap();
+    }
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/service-key"), "sk-ragon-service\n").unwrap();
+    let redeem = axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+        if body["code"] == "ABC234" {
+            (StatusCode::OK, axum::Json(json!({ "id": "b2", "username": "ada", "key": "sk-ragon-fresh" })))
+        } else {
+            (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": { "code": "invalid_code" } })))
+        }
+    });
+    let app = Router::new()
+        .route("/ragon/v1/bindings", axum::routing::get(|| async { StatusCode::UNAUTHORIZED }))
+        .route("/ragon/v1/bindings/redeem", redeem);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    ragon_chat::bindings::write_primary(&dir, &format!("http://{}", listener.local_addr().unwrap()), "node-one", None).unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    dir
+}
+
+/// An account unpaired on the Account page is not "already paired": a spent code stays refused, a
+/// fresh one pairs it again (#3860).
+#[tokio::test]
+async fn a_revoked_account_pairs_again_with_a_fresh_code() {
+    let (stand, api) = stand_in(default_answer()).await;
+    let dir = revoked_primary(&scratch("revoked")).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut events = Events::new(api, dir.clone(), tx, None);
+    events.handle("MESSAGE_CREATE", &dm("111", "222", "/pair OLD999")).await;
+    assert_eq!(stand.bodies("POST /channels/222/messages")[0]["content"], ragon_chat::discord::escape(&ragon_chat::bindings::instruction("discord")));
+    assert!(ragon_chat::bindings::Bindings::load(&dir).get("discord", "111").is_none());
+    events.handle("MESSAGE_CREATE", &dm("111", "222", "/pair ABC234")).await;
+    assert_eq!(ragon_chat::bindings::Bindings::load(&dir).get("discord", "111").unwrap().key, "sk-ragon-fresh");
+}
+
+/// The limit on wrong codes holds for an account that pairs again too.
+#[tokio::test]
+async fn a_revoked_account_pairs_again_only_inside_the_limit() {
+    let (_stand, api) = stand_in(default_answer()).await;
+    let dir = revoked_primary(&scratch("revoked-limit")).await;
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut events = Events::new(api, dir.clone(), tx, None);
+    for _ in 0..10 {
+        events.handle("MESSAGE_CREATE", &dm("111", "222", "/pair OLD999")).await;
+    }
+    events.handle("MESSAGE_CREATE", &dm("111", "222", "/pair ABC234")).await;
+    assert!(ragon_chat::bindings::Bindings::load(&dir).get("discord", "111").is_none());
+}
+
 #[tokio::test]
 async fn the_test_peers_pair_drops_its_last_pairing() {
     let (stand, api) = stand_in(default_answer()).await;

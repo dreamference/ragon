@@ -15,13 +15,14 @@ import re
 import shutil
 import sqlite3
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import date
 from pathlib import Path
 from typing import Any, Final
 
 from dreamference.admin.accounts import AdminAccounts
 from dreamference.admin.backups import AdminBackups
+from dreamference.admin.unread_list_error import UnreadListError
 from dreamference.audit.admin_audit import AdminAudit, AdminAuditError
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.labs_registry import SWITCHES
@@ -35,12 +36,34 @@ LOGS_ACTION: Final[str] = "logs"
 NODE_USER_USAGE: Final[str] = "node.user.usage"
 NODE_LIST: Final[str] = "node.list"
 MODEL_LIST: Final[str] = "model.list"
+# Below the home: Ragon's own models and the download cache.
+MODEL_FOLDERS: Final[tuple[str, ...]] = (
+    ".local/share/dreamference/models",
+    ".cache/huggingface/hub",
+)
 STORAGE_USAGE: Final[str] = "storage.usage"
 STORAGE_CLEAN: Final[str] = "storage.clean"
 ALERTS_LIST: Final[str] = "alerts.list"
 ALERTS_SET: Final[str] = "alerts.set"
 PLACEMENT_SHOW: Final[str] = "placement.show"
 PLACEMENT_SET: Final[str] = "placement.set"
+
+SWE_BENCH_LISTS: Final[tuple[str, ...]] = (
+    "swe-bench.runs",
+    "swe-bench.lists",
+    "swe-bench.files",
+    "swe-bench.images",
+)
+ACCOUNT_LISTS: Final[tuple[str, ...]] = (
+    "node.user.list",
+    "node.user.removed",
+    "node.user.invites",
+    "node.user.devices",
+    "node.user.sessions",
+    "node.user.channels",
+    "node.user.keys",
+    "node.group.list",
+)
 
 WHICH_MCP: Final[str] = "mcp"
 WHICH_SERVER: Final[str] = "server"
@@ -108,6 +131,26 @@ def _state_dir() -> Path:
 
 def _config_dir() -> Path:
     return Path.home() / ".config" / "dreamference"
+
+
+def _rows(
+    read: Callable[[Mapping[str, Any]], Mapping[str, Any]], key: str, *names: str
+) -> Callable[[], Iterable[object]]:
+    """The first filled one of the named fields, for each row of a read's answer."""
+
+    def values() -> Iterable[object]:
+        answer = read({})
+        if answer.get("ok") is False:
+            raise UnreadListError(str(answer.get("summary") or "The list was not read."))
+        found = (answer.get("fields") or {}).get(key) or []
+        named = (
+            next((row[name] for name in names if row.get(name)), None)
+            for row in found
+            if isinstance(row, Mapping)
+        )
+        return [value for value in named if value is not None]
+
+    return values
 
 
 def _codex_home() -> Path:
@@ -569,14 +612,27 @@ class AdminLocalReads:
         }
 
     @staticmethod
-    def _scan_model_folder(folder: Path, found: dict[str, dict[str, Any]]) -> None:
-        if not folder.is_dir():
-            return
-        with contextlib.suppress(OSError):
-            for entry in sorted(folder.iterdir()):
+    def _scan_model_folder(folder: str, found: dict[str, dict[str, Any]]) -> None:
+        """Adds the models of a folder below the home; a folder that is not there has none."""
+        path = Path.home() / folder
+        try:
+            try:
+                entries = sorted(path.iterdir())
+            except FileNotFoundError:
+                # A dangling link is present but cannot supply an inventory.
+                try:
+                    path.lstat()
+                except FileNotFoundError:
+                    return
+                raise
+            for entry in entries:
                 if entry.is_dir() and not entry.name.startswith("."):
                     mid = entry.name.removeprefix("models--").replace("--", "/")
                     found[mid] = {"id": mid, "name": mid, "path": entry.name}
+        except OSError as error:
+            raise UnreadListError(
+                f"Could not read the model folder ~/{folder}: {error.strerror or 'read error'}."
+            ) from error
 
     @classmethod
     def model_list(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
@@ -584,8 +640,11 @@ class AdminLocalReads:
         del inputs
         found: dict[str, dict[str, Any]] = {}
         user_cfg = _read_json_dict(ConfigPathResolver.user_path())
-        cls._scan_model_folder(Path.home() / ".local" / "share" / "dreamference" / "models", found)
-        cls._scan_model_folder(Path.home() / ".cache" / "huggingface" / "hub", found)
+        try:
+            for folder in MODEL_FOLDERS:
+                cls._scan_model_folder(folder, found)
+        except UnreadListError as error:
+            return {"ok": False, "summary": str(error), "fields": {}}
         cfg_model = user_cfg.get("model")
         if isinstance(cfg_model, str) and cfg_model and cfg_model not in found:
             found[cfg_model] = {"id": cfg_model, "name": cfg_model}
@@ -846,38 +905,101 @@ class AdminLocalReads:
 
     @classmethod
     def choices(cls, list_name: str) -> list[str]:
-        """Resolves live picker values on this node for `{"op": "choices", "list": ...}`."""
-        from dreamference.admin.runner import AdminRunner
+        """Resolves live picker values on this node for `{"op": "choices", "list": ...}`.
+
+        Raises:
+            UnreadListError: The list could not be read, which is not the same as an empty one.
+        """
+        return cls.offered(list_name) or []
+
+    @classmethod
+    def offered(cls, list_name: str) -> list[str] | None:
+        """The values this node offers for a picker, or None when it has no such list.
+
+        The page is given this list and the runner checks the picked value against it, so that no
+        action can offer a value that the node then refuses for want of a list.
+        """
+        from dreamference.admin.chat_actions import AdminChatActions
         from dreamference.admin.signal_server_actions import AdminSignalServerActions
 
-        extra = AdminSignalServerActions.choices(list_name)
-        if extra is not None:
-            return extra
+        for owner in (AdminSignalServerActions, AdminChatActions):
+            found = owner.choices(list_name)
+            if found is not None:
+                return found
+        source = cls._list_sources().get(list_name)
+        return None if source is None else [str(value) for value in source()]
 
-        direct: dict[str, Callable[[], list[str]]] = {
+    @staticmethod
+    def _forge_repositories() -> list[object]:
+        from dreamference.admin.runner import AdminRunner
+        from dreamference.forge.forge_settings import ForgeSettings
+
+        found, readable = AdminRunner._forge_repositories(True)
+        # Before the first setup there is no Forge here, and so nothing that was not read.
+        if not readable and ForgeSettings.state_path().exists():
+            raise UnreadListError("The Forge on this node did not list its repositories.")
+        return [row["name"] for row in found]
+
+    @staticmethod
+    def _certificates(inputs: Mapping[str, Any]) -> Mapping[str, Any]:
+        """`cert.list` as a read that fails when the certificates could not be read."""
+        from dreamference.admin.runner import AdminRunner
+
+        answer = AdminRunner.cert_list(inputs)
+        return {**answer, "ok": not answer["fields"]["certificatesUnavailable"]}
+
+    @staticmethod
+    def _monitor_items() -> Iterable[object]:
+        from dreamference.admin.runner import AdminRunner
+        from dreamference.cli.monitor_command import MonitorCommand
+
+        if MonitorCommand.executable() is None:
+            return []  # not built here, so it checks nothing
+        return _rows(AdminRunner.monitor_status_report, "items", "id")()
+
+    @classmethod
+    def _list_sources(cls) -> dict[str, Callable[[], Iterable[object]]]:
+        """Every list of the catalogue's pickers that this module answers, by its name."""
+        from dreamference.admin.runner import AdminRunner
+        from dreamference.hardware.adapter_catalog import AdapterCatalog
+        from dreamference.hardware.adapter_store import AdapterStore
+        from dreamference.hardware.adapter_train_run import AdapterTrainRun
+        from dreamference.node.node_job_sender import NodeJobSender
+
+        def one_of(
+            read: Callable[[], Mapping[str, Iterable[object]]], name: str
+        ) -> Callable[[], Iterable[object]]:
+            """One list of a read that answers several of them."""
+            return lambda: read().get(name, [])
+
+        def labs() -> list[str]:
+            return [switch.name for switch in SWITCHES]
+
+        sources: dict[str, Callable[[], Iterable[object]]] = {
             NODE_LIST: cls.known_node_ids,
-            MODEL_LIST: lambda: [
-                str(m) for m in (cls.model_list({})["fields"].get("models") or [])
-            ],
-            LIST_LABS_SWITCHES: lambda: [s.name for s in SWITCHES],
+            MODEL_LIST: _rows(cls.model_list, "items", "id"),
+            LIST_LABS_SWITCHES: labs,
+            "labs.list": labs,
             "index.dirs": cls._index_dirs_choices,
-            LIST_CERT: lambda: [
-                str(c.get("service"))
-                for c in (AdminRunner.cert_list({})["fields"].get("certificates") or [])
-                if isinstance(c, Mapping) and c.get("service")
-            ],
+            LIST_CERT: _rows(cls._certificates, "certificates", "service"),
             "node.services": cls._node_services_choices,
+            "node.jobs": NodeJobSender.sent_ids,
+            "night.every.list": _rows(AdminRunner.night_every_list_report, "items", "id"),
+            "monitor.items": cls._monitor_items,
+            # `remote revoke` finds a peer by its overlay name or its name, never by its id.
+            "remote.peers": _rows(AdminRunner.remote_peers_report, "items", "dnsLabel", "name"),
+            "adapter.list": lambda: sorted(AdapterStore.entries()),
+            "adapter.available": lambda: [entry["name"] for entry in AdapterCatalog.available()],
+            "adapter.trainers": AdapterTrainRun.trainers,
+            "forge.repos": cls._forge_repositories,
+            "forge.local-repos": cls._forge_repositories,
+            # The web server holds the admin keys and revokes them itself: a node knows of none.
+            "admin.keys": list,
         }
-        if list_name in direct:
-            return direct[list_name]()
-        if list_name.startswith("swe-bench."):
-            return AdminRunner._swe_bench_lists().get(list_name, [])
-        if list_name in ("backup.list", "backup.destinations"):
-            return [str(x) for x in AdminBackups().lists().get(list_name, [])]
-        from dreamference.admin.chat_actions import AdminChatActions
-
-        chat_choices = AdminChatActions.choices(list_name)
-        if chat_choices is not None:
-            return chat_choices
-        raw = AdminAccounts().lists().get(list_name)
-        return [str(x) for x in raw] if isinstance(raw, list) else []
+        for name in SWE_BENCH_LISTS:
+            sources[name] = one_of(AdminRunner._swe_bench_lists, name)
+        for name in ("backup.list", "backup.destinations"):
+            sources[name] = one_of(AdminBackups().lists, name)
+        for name in ACCOUNT_LISTS:
+            sources[name] = one_of(AdminAccounts().lists, name)
+        return sources

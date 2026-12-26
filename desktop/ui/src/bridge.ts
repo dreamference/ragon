@@ -82,7 +82,7 @@ export interface WorkTarget {
 export const WINDOW_COMMANDS = [
   "newChat", "temporaryChat", "openFolder", "closeTab", "settings", "logOut", "shortcuts",
   "toggleSidebar", "bottomPanel", "terminal", "fileTree", "chatTabsToggle", "findInChat", "previousChat", "nextChat",
-  "back", "forward", "fontBigger", "fontSmaller", "fontReset",
+  "back", "forward", "fontBigger", "fontSmaller", "fontReset", "fullScreen",
 ] as const;
 export type WindowCommand = (typeof WINDOW_COMMANDS)[number];
 
@@ -103,6 +103,8 @@ export interface LinkTarget extends WorkTarget {
 
 /** Whether a link's folder is an absolute folder that exists (DESKTOP §16 B19); in a browser, not checked. */
 export const folderExists = (dir: string) => (host() === "electron" ? send<boolean>({ type: "folder/check", dir }) : Promise.resolve(true));
+/** Which of `others` are the folder `dir` is under another name; only the desktop app can ask the disk, elsewhere none is known to be. */
+export const sameFolders = (dir: string, others: string[]) => (host() === "electron" ? send<string[]>({ type: "folder/same", dir, others }) : Promise.resolve([]));
 /** A project folder's `origin` remote, or null. */
 export const originOf = (dir: string) => send<string | null>({ type: "git/origin", dir });
 
@@ -369,6 +371,11 @@ export const git = {
     if (host() === "electron") return send<string[]>({ type: "git/repos", cwd });
     return Promise.resolve(isChatRepoCwd(cwd) ? [cwd] : []);
   },
+  /** The repository `cwd` is in and the folder's place in it ("" at its top), or null when it is in none. */
+  enclosing: (cwd: string): Promise<{ root: string; inside: string } | null> => {
+    if (host() === "electron") return send<{ root: string; inside: string } | null>({ type: "git/enclosing", cwd });
+    return Promise.resolve(isChatRepoCwd(cwd) ? { root: cwd, inside: "" } : null);
+  },
   /** Why git cannot run on this machine (a Mac without the Command Line Tools), or null. */
   missing: () => (host() === "electron" ? send<string | null>({ type: "git/missing" }) : Promise.resolve(null)),
   status: async (root: string): Promise<GitStatus> => {
@@ -440,11 +447,12 @@ export interface ManagedWorktree {
   included?: string[];
   owner?: string | null;
   modified?: number;
+  permanent?: boolean;
 }
 
 /** Managed worktrees and hand-off (desktop/electron/src/worktree.ts); `root` is the configured worktree root, null for the default. */
 export const worktrees = {
-  create: (sourceCwd: string, base: string | null, withChanges: boolean, root: string | null) => send<ManagedWorktree>({ type: "worktree/create", sourceCwd, base, withChanges, root }),
+  create: (sourceCwd: string, base: string | null, withChanges: boolean, root: string | null, permanent = false) => send<ManagedWorktree>({ type: "worktree/create", sourceCwd, base, withChanges, root, ...(permanent ? { permanent } : {}) }),
   bind: (checkout: string, thread: string) => send<void>({ type: "worktree/bind", checkout, thread }),
   list: (sourceCwd: string, root: string | null) => send<ManagedWorktree[]>({ type: "worktree/list", sourceCwd, root }),
   remove: (sourceCwd: string, checkout: string, root: string | null, snapshot: string | null) => send<string | null>({ type: "worktree/remove", sourceCwd, checkout, root, snapshot }),

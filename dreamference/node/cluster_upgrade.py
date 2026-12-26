@@ -6,7 +6,8 @@ machine with neither is a primary with no nodes, as it was. The network is asked
 whether another machine has the accounts, which must then keep the cluster's name for itself.
 
 `ragon-admin node upgrade` decides, before the installer opens the door. With `--notice` it says
-what changed, after it. Both may run again and change nothing then.
+what changed, after it, and whether the running model server lost its memory guard. Both may run
+again and change nothing then.
 """
 
 import socket
@@ -76,7 +77,14 @@ class ClusterUpgrade:
             from dreamference.node.old_way_nodes import OldWayNodes
 
             return OldWayNodes.pair(name)
-        return cls.tell() if notice else cls.decide()
+        if not notice:
+            return cls.decide()
+        from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
+
+        try:
+            return cls.tell()
+        finally:
+            PsiGuardUnit.tell()  # On every machine, whatever its role, and last.
 
     @classmethod
     def decide(cls) -> int:

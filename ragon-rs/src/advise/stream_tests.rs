@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 #[derive(Clone, Copy)]
@@ -38,10 +38,13 @@ fn request(socket: &mut TcpStream) -> Vec<u8> {
     body
 }
 
-fn accept(listener: &TcpListener) -> TcpStream {
+/// Waits for the next request of `client`, for as long as that is there: before the first one it runs
+/// git, whose first start on a machine can take many seconds (tracker #4069).
+fn accept(listener: &TcpListener, client: &Weak<()>) -> TcpStream {
     listener.set_nonblocking(true).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
     loop {
+        // Looked at first: what the client sent before it ended is still accepted.
+        let ended = client.strong_count() == 0;
         match listener.accept() {
             Ok((socket, _)) => {
                 socket.set_nonblocking(false).unwrap();
@@ -51,8 +54,7 @@ fn accept(listener: &TcpListener) -> TcpStream {
                 return socket;
             }
             Err(e)
-                if e.kind() == std::io::ErrorKind::WouldBlock
-                    && std::time::Instant::now() < deadline =>
+                if e.kind() == std::io::ErrorKind::WouldBlock && !ended =>
             {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -61,8 +63,8 @@ fn accept(listener: &TcpListener) -> TcpStream {
     }
 }
 
-fn pair(listener: TcpListener, case: Case, first_word: Receiver<()>) {
-    let mut probe = accept(&listener);
+fn pair(listener: TcpListener, case: Case, first_word: Receiver<()>, client: Weak<()>) {
+    let mut probe = accept(&listener, &client);
     request(&mut probe);
     let models = r#"{"data":[{"id":"fixture","state":"ready"}]}"#;
     write!(
@@ -72,7 +74,7 @@ fn pair(listener: TcpListener, case: Case, first_word: Receiver<()>) {
     )
     .unwrap();
     drop(probe);
-    let mut socket = accept(&listener);
+    let mut socket = accept(&listener, &client);
     socket
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
@@ -122,7 +124,7 @@ fn pair(listener: TcpListener, case: Case, first_word: Receiver<()>) {
         Case::WrongForm => {
             send(&mut socket, "\n{}");
             socket.write_all(b"data: [DONE]\n\n").unwrap();
-            let mut socket = accept(&listener);
+            let mut socket = accept(&listener, &client);
             request(&mut socket);
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n").unwrap();
             send(&mut socket, "second\n{\"verdict\":\"accept\",\"findings\":[],\"next_step\":\"\"}");
@@ -197,8 +199,11 @@ fn streamed(case: Case) -> (String, Result<(), String>) {
         flushed: Some(tx),
         skip,
     };
-    let worker = std::thread::spawn(move || pair(listener, case, rx));
+    let client = Arc::new(());
+    let there = Arc::downgrade(&client);
+    let worker = std::thread::spawn(move || pair(listener, case, rx, there));
     let result = manual(&env, "fixture", home.path(), terminal);
+    drop(client);
     worker.join().unwrap();
     (screen.text(), result)
 }
@@ -257,8 +262,11 @@ fn a_terminal_without_room_for_a_while_gets_every_word_once() {
     let (tx, rx) = mpsc::channel();
     let screen = Screen::default();
     let out = Terminal { screen: screen.clone(), flushed: Some(tx), skip: None };
-    let worker = std::thread::spawn(move || pair(listener, Case::Complete, rx));
+    let client = Arc::new(());
+    let there = Arc::downgrade(&client);
+    let worker = std::thread::spawn(move || pair(listener, Case::Complete, rx, there));
     let result = manual(&env, "fixture", home.path(), Full { out, no_room: 3 });
+    drop(client);
     worker.join().unwrap();
     assert_eq!((screen.text(), result), ("first word\n".into(), Ok(())));
 }
@@ -329,17 +337,20 @@ fn the_terminal_reads_only_its_active_hooks_words_before_the_final_json() {
 
     let input = hook_input(&home);
     let (release, rx) = mpsc::channel();
-    let server = std::thread::spawn(move || pair(listener, Case::Complete, rx));
+    let client = Arc::new(());
+    let there = Arc::downgrade(&client);
+    let server = std::thread::spawn(move || pair(listener, Case::Complete, rx, there));
     let hook = std::thread::spawn(move || {
+        let _client = client;
         ragon_advise::run_hook(ragon_advise::Event::PostToolUse, &input, &env, &|_, _| {
             String::new()
         })
     });
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    // The pair holds the rest of the answer back for three seconds; without the release the hook ends.
     while hook_preview(Some("fixture")).as_deref() != Some("first") {
         assert!(
-            std::time::Instant::now() < deadline,
+            !hook.is_finished(),
             "the terminal never saw the first word"
         );
         std::thread::sleep(Duration::from_millis(5));
@@ -363,6 +374,10 @@ fn interrupted_hook(case: Case, total_limit: bool) -> (Value, String, Value) {
     env.stream = true;
     env.wait = Duration::from_secs(1);
     if total_limit {
+        // Git counts against this limit, and its start alone can take the second that is left. There is
+        // no repository here for it to read, so the case runs without git: the question is always asked.
+        // SAFETY: the test-home macro runs each case in a fresh process, with no other thread yet.
+        unsafe { std::env::set_var("PATH", home.path()) };
         env.wait = Duration::from_secs(60);
         let started = std::time::Instant::now() - Duration::from_secs(59);
         env.set_time_limit(&"[features]\nadvisor_time_limit = true".parse().unwrap(), started);
@@ -371,11 +386,14 @@ fn interrupted_hook(case: Case, total_limit: bool) -> (Value, String, Value) {
     env.url = Some(format!("http://{}", listener.local_addr().unwrap()));
     let (release, rx) = mpsc::channel();
     release.send(()).unwrap();
-    let server = std::thread::spawn(move || pair(listener, case, rx));
+    let client = Arc::new(());
+    let there = Arc::downgrade(&client);
+    let server = std::thread::spawn(move || pair(listener, case, rx, there));
     let input = hook_input(home.path());
     let result = ragon_advise::run_hook(ragon_advise::Event::PostToolUse, &input, &env, &|_, _| {
         String::new()
     });
+    drop(client);
     server.join().unwrap();
     let log = std::fs::read_to_string(home.path().join("fixture.log")).unwrap();
     let calls = std::fs::read_to_string(home.path().join("calls.jsonl")).unwrap();
@@ -420,6 +438,45 @@ fn streaming_uses_the_deadline_started_before_discovery() {
     let (output, _, record) = interrupted_hook(Case::Timeout, true);
     assert_eq!(output, json!({"systemMessage": "The advisor did not answer. Continuing without advice."}));
     assert_eq!(record["outcome"], "timeout");
+}
+
+/// Puts a git first on the PATH that takes two seconds at each start, as one can on a machine that has
+/// not run it yet.
+#[cfg(unix)]
+fn slow_git() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("slow-git");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("git"), "#!/bin/sh\nsleep 2\nexit 128\n").unwrap();
+    std::fs::set_permissions(folder.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(std::iter::once(folder).chain(std::env::split_paths(&path))).unwrap();
+    // SAFETY: the test-home macro runs each case in a fresh process, with no other thread yet.
+    unsafe { std::env::set_var("PATH", path) };
+}
+
+/// Tracker #4069.
+#[cfg(unix)]
+#[test]
+fn a_question_after_a_slow_git_still_reaches_the_pair() {
+    slow_git();
+    assert_eq!(streamed(Case::Complete), ("first word\n".into(), Ok(())));
+}
+
+/// Tracker #4069.
+#[cfg(unix)]
+#[test]
+fn a_hook_after_a_slow_git_still_reaches_the_pair() {
+    slow_git();
+    assert_eq!(interrupted_hook(Case::Break, false).2["outcome"], "error");
+}
+
+/// Tracker #4069.
+#[cfg(unix)]
+#[test]
+fn a_slow_git_takes_nothing_of_the_second_before_the_deadline() {
+    slow_git();
+    assert_eq!(interrupted_hook(Case::Timeout, true).2["outcome"], "timeout");
 }
 
 fn hook_run(cwd: &Path) -> codex_protocol::protocol::HookRunSummary {
