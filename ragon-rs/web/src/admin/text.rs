@@ -45,7 +45,7 @@ pub fn english(key: &str) -> &'static str {
         STEP_UP_LOCKED => "Too many wrong passwords: try again in ten minutes.",
         NODE_NAME_WRONG => "Type the node's name to confirm.",
         NO_LINK_ADDRESS => "No link was made. The person sets a password behind it, so it must open over HTTPS from another machine, and this node has no such address. Open Admin at the node's HTTPS address, or turn on the web page for the network, then try again.",
-        NO_LINK_CERTIFICATE => "No link was made. The person sets a password behind it, so it must open over HTTPS from another machine, and this node has no certificate for that; a Mac node never has one. Open Admin at an HTTPS address in front of the node, then try again.",
+        NO_LINK_CERTIFICATE => "No link was made. The person sets a password behind it, so it must open over HTTPS from another machine, and this node has no certificate for that. Open Admin at an HTTPS address in front of the node, then try again.",
         NO_LINK_NAME => "No link was made. The person sets a password behind it, so it must open over HTTPS from another machine, and this node's certificate is for no name that the network knows. Give the machine a host name of letters, digits and hyphens, restart the node, then try again.",
         NO_LINK_PROXY => "No link was made. The proxy in front of this node does not say that it uses HTTPS. Set it to send X-Forwarded-Proto: https, then try again.",
         KEY_REFUSED => "This key may not run that action here.",
