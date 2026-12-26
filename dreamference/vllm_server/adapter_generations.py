@@ -25,6 +25,9 @@ Three locks, taken in this order and never the other way round:
    generation of its own.
 3. `adapters-<port>.json.lock` (one gate): its list. Held for one read and one write, never for a copy.
 
+`engine.key.lock` (all gates of this folder) covers the first start's making of the engine's key and
+nothing else; no other lock is taken under it.
+
 Every wait for a lock ends. A start that does not get one serves the base model alone.
 """
 

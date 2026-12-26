@@ -114,6 +114,8 @@ class ModelGateAdapters:
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
+            if path.is_symlink():  # What it leads to may only be away.
+                raise
             return None
         if not isinstance(record, dict) or not isinstance(record.get("adapters"), dict):
             raise ValueError("it is not a list of adapters")
@@ -128,7 +130,7 @@ class ModelGateAdapters:
         try:
             with (Path(self.state_dir) / KEY_FILE).open(encoding="utf-8") as handle:
                 return handle.read().strip() or None
-        except OSError:
+        except (OSError, ValueError):
             return None
 
     # -- the request ---------------------------------------------------------------------------

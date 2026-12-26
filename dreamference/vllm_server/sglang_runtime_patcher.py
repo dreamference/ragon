@@ -21,6 +21,7 @@ Three patches, all of `/v1/responses` on v0.5.21, mounted as one file:
 """
 
 import hashlib
+import secrets
 import subprocess
 import tempfile
 from pathlib import Path
@@ -145,9 +146,13 @@ class SGLangRuntimePatcher:
                 return f"{len(failed)} anchor(s) of the patch to {name} no longer match"
             try:
                 target.parent.mkdir(parents=True, exist_ok=True)
-                staging = target.with_name(f".{target.name}.tmp")
-                staging.write_text(patched, encoding="utf-8", newline="\n")
-                staging.replace(target)
+                # A name of its own: another first start may be writing the same file.
+                staging = target.with_name(f".{target.name}.{secrets.token_hex(8)}.tmp")
+                try:
+                    staging.write_text(patched, encoding="utf-8", newline="\n")
+                    staging.replace(target)
+                finally:
+                    staging.unlink(missing_ok=True)
             except OSError as error:
                 return f"could not write {target} ({error})"
         return None

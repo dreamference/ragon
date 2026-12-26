@@ -1,0 +1,30 @@
+"""What one start of the model server prepared for its adapters, handed from step to step."""
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+
+@dataclass(frozen=True)
+class AdapterStart:
+    """The answer of `AdapterServing.prepare()`: one start's, and kept nowhere else.
+
+    The launch line, the gate's list and the hold on the library all come from this value, so
+    another start on the same port, in this process or not, changes none of them.
+
+    Attributes:
+        adapters: The installed entries the engine is given; empty when it serves the base alone.
+        library: The start's library in the gate's own folder; None where the hub is it.
+        key: The engine's key, which the gate reads from its file.
+        record: The list published for the gate; None when there is none.
+        refused: Whether adapters were to be served and could not be prepared.
+    """
+
+    adapters: tuple[dict[str, object], ...] = ()
+    library: Path | None = None
+    key: str | None = field(default=None, repr=False)
+    record: dict[str, Any] | None = field(default=None, repr=False)
+    refused: bool = False
+
+
+__all__ = ["AdapterStart"]
