@@ -144,8 +144,14 @@ export function offeredFileAnswers(list: unknown): readonly string[] {
   return APPROVING.filter((answer) => list.includes(answer));
 }
 
-/** The places the server has a name for. */
-const SPECIAL = ["root", "minimal", "project_roots", "tmpdir", "slash_tmp"];
+/** The places the server has a name for, in the words the cards give them (desktop/ui/src/approval-scope.ts). */
+const SPECIAL: Record<string, string> = {
+  root: "the whole disk",
+  minimal: "the system's own files",
+  project_roots: "the project's folders",
+  tmpdir: "the temporary folder ($TMPDIR)",
+  slash_tmp: "/tmp",
+};
 
 function knownPlace(place: unknown): boolean {
   if (!isObject(place)) return false;
@@ -153,7 +159,37 @@ function knownPlace(place: unknown): boolean {
   if (place.type === "glob_pattern") return only(place, ["type", "pattern"]) && typeof place.pattern === "string" && place.pattern !== "";
   if (place.type !== "special" || !only(place, ["type", "value"]) || !isObject(place.value)) return false;
   const { kind, subpath } = place.value;
-  return only(place.value, ["kind", "subpath"]) && SPECIAL.includes(kind as string) && (absent(subpath) || (kind === "project_roots" && typeof subpath === "string"));
+  return only(place.value, ["kind", "subpath"]) && Object.hasOwn(SPECIAL, kind as string) && (absent(subpath) || (kind === "project_roots" && typeof subpath === "string"));
+}
+
+/** A line as the cards write it, every unseen character spelled out (`plainLine` of desktop/ui/src/approvals.ts). */
+const UNSEEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
+const plainLine = (value: string): string =>
+  value.replace(UNSEEN, (char) => (char === "\n" ? "\\n" : char === "\t" ? "\\t" : `\\u{${char.charCodeAt(0).toString(16)}}`));
+/** Characters that a font draws as nothing and `plainLine` leaves. */
+const DRAWN_AS_NOTHING = /[\p{Cf}\p{Cc}\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\uffa0\ufe00-\ufe0f]/gu;
+/** What an eye reads of a text: blanks alike, nothing for what is not drawn, one form of an accented letter. */
+const reading = (text: string): string => text.replace(DRAWN_AS_NOTHING, "").replace(/[\s\p{Z}]+/gu, " ").trim().normalize("NFC");
+
+/** A known place as the protocol names it, and what a card's words for it read as. */
+function placeRead(place: Json): [key: string, glance: string] {
+  if (place.type === "path") return [JSON.stringify(["path", place.path]), reading(plainLine(place.path as string))];
+  if (place.type === "glob_pattern") return [JSON.stringify(["glob_pattern", place.pattern]), reading(`${plainLine(place.pattern as string)} (pattern)`)];
+  const { kind, subpath } = place.value as Json;
+  const words = absent(subpath) ? SPECIAL[kind as string] : `${SPECIAL[kind as string]}, ${plainLine(subpath as string)}`;
+  return [JSON.stringify(["special", kind, absent(subpath) ? null : subpath]), reading(words)];
+}
+
+/** Whether no two different places of a known file permission read the same (tracker #4062). */
+function placesReadApart(fileSystem: Json): boolean {
+  const paths = [fileSystem.read, fileSystem.write].flatMap((list) => (Array.isArray(list) ? list : [])).map((path) => ({ type: "path", path }));
+  const entries = Array.isArray(fileSystem.entries) ? fileSystem.entries.map((entry) => (entry as Json).path as Json) : [];
+  const read = new Map<string, string>();
+  for (const [key, glance] of [...paths, ...entries].map(placeRead)) {
+    if ((read.get(glance) ?? key) !== key) return false;
+    read.set(glance, key);
+  }
+  return true;
 }
 
 /** Whether a permission profile (`additionalPermissions`, `permissions`) is understood whole. */
@@ -168,7 +204,8 @@ function knownPermissions(profile: unknown): boolean {
   return [fileSystem.read, fileSystem.write].every((list) => absent(list) || (Array.isArray(list) && list.every((file) => typeof file === "string" && file !== ""))) &&
     (absent(globScanMaxDepth) || typeof globScanMaxDepth === "number") &&
     (absent(entries) || (Array.isArray(entries) && entries.every((entry) =>
-      isObject(entry) && only(entry, ["path", "access"]) && ["read", "write", "deny"].includes(entry.access as string) && knownPlace(entry.path))));
+      isObject(entry) && only(entry, ["path", "access"]) && ["read", "write", "deny"].includes(entry.access as string) && knownPlace(entry.path)))) &&
+    placesReadApart(fileSystem);
 }
 
 const COMMAND_FIELDS = [
@@ -180,7 +217,8 @@ function wholeCommandRequest(params: Json, { evidence }: Asked): boolean {
   const { kind, networkApprovalContext: network, availableDecisions } = params;
   if (!only(params, COMMAND_FIELDS) || !["reason", "command", "cwd", "environmentId"].every((field) => textOrNone(params[field]))) return false;
   if (!absent(kind) && kind !== "command" && kind !== "writeStdin") return false;
-  if (!absent(availableDecisions) && !Array.isArray(availableDecisions)) return false;
+  // One listed answer that cannot be read makes the whole list unread: no approval is taken from it (tracker #4062).
+  if (!absent(availableDecisions) && !(Array.isArray(availableDecisions) && availableDecisions.every(knownAnswer))) return false;
   if (!absent(network) && !(isObject(network) && only(network, ["host", "protocol"]) && named(network.host) &&
     ["http", "https", "socks5Tcp", "socks5Udp"].includes(network.protocol as string))) return false;
   const command = params.command || (evidence && "command" in evidence ? evidence.command : null);
@@ -198,6 +236,9 @@ function knownRule(decision: unknown): boolean {
   const rule = isObject(host) && holds(host, ["network_policy_amendment"]) ? host.network_policy_amendment : null;
   return isObject(rule) && holds(rule, ["host", "action"]) && named(rule.host) && (rule.action === "allow" || rule.action === "deny");
 }
+
+/** Whether a command request's listed answer is one the panel can read: a plain answer or a rule it knows. */
+const knownAnswer = (answer: unknown): boolean => [...APPROVING, ...REFUSING].includes(answer as string) || knownRule(answer);
 
 /** A listed decision without the empty fields the panel leaves out of its answer. */
 function bare(value: unknown): unknown {
