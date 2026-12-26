@@ -110,6 +110,7 @@
   "admin.shell.en.startOtherPortEffect": "Startet den Modell-Server auf {node} auf Port {port} statt auf dem belegten. Clients des alten Ports müssen auf den neuen umgestellt werden.",
   "admin.shell.en.startRetryNoGate": "Das Modell-Gate wird deaktiviert sein.",
   "admin.shell.en.serverControlsUnavailable": "Server-Lebenszyklus-Aufträge sind auf diesem Knoten nicht verfügbar.",
+  "admin.shell.en.primaryUnknown": "Dieser Knoten gibt nicht an, welcher Knoten der primäre ist. Deshalb werden keine Aktionen für die gesamte Flotte angeboten.",
   "admin.shell.en.serverUnsafe": "Der Sicherheitstest des Rechners hat das Laden des Modells verweigert.",
   "admin.shell.en.port": "Serverport",
   "admin.shell.en.name": "Konto",

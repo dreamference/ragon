@@ -110,6 +110,7 @@
   "admin.shell.en.startOtherPortEffect": "{node} のモデルサーバーを、使用中のポートの代わりにポート {port} で起動します。以前のポートを使うクライアントは、新しいポートに変更する必要があります。",
   "admin.shell.en.startRetryNoGate": "モデルゲートは無効になります。",
   "admin.shell.en.serverControlsUnavailable": "このノードではサーバーのライフサイクル操作を利用できません。",
+  "admin.shell.en.primaryUnknown": "このノードはどのノードがプライマリかを示していないため、フリート全体の操作は利用できません。",
   "admin.shell.en.serverUnsafe": "ホストの安全性チェックにより、モデルの読み込みが拒否されました。",
   "admin.shell.en.port": "サーバーのポート",
   "admin.shell.en.name": "アカウント",

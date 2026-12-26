@@ -110,6 +110,7 @@
   "admin.shell.en.startOtherPortEffect": "Inicia o servidor de modelos em {node} na porta {port} em vez da porta ocupada. Os clientes da porta antiga precisam ser apontados para a nova.",
   "admin.shell.en.startRetryNoGate": "A porta de ligação do modelo ficará desativada.",
   "admin.shell.en.serverControlsUnavailable": "Os trabalhos de ciclo de vida do servidor não estão disponíveis neste nó.",
+  "admin.shell.en.primaryUnknown": "Este nó não informa qual é o nó primário, por isso as ações para toda a frota não são oferecidas.",
   "admin.shell.en.serverUnsafe": "A verificação de segurança da máquina recusou carregar o modelo.",
   "admin.shell.en.port": "Porta do servidor",
   "admin.shell.en.name": "Conta",

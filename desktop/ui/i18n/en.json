@@ -110,6 +110,7 @@
   "admin.shell.en.startOtherPortEffect": "Start the model server on {node} on port {port} instead of the busy one. Clients of the old port must be pointed at the new one.",
   "admin.shell.en.startRetryNoGate": "The model gate will be off.",
   "admin.shell.en.serverControlsUnavailable": "Server lifecycle jobs are unavailable on this node.",
+  "admin.shell.en.primaryUnknown": "This node does not say which node is the primary, so actions for the whole fleet are not offered.",
   "admin.shell.en.serverUnsafe": "The host safety check refused to load the model.",
   "admin.shell.en.port": "Server port",
   "admin.shell.en.name": "Account",

@@ -110,6 +110,7 @@
   "admin.shell.en.startOtherPortEffect": "{node} वर मॉडेल सर्व्हर व्यस्त पोर्टऐवजी पोर्ट {port} वर सुरू करा. जुन्या पोर्टचे क्लायंट नवीन पोर्टकडे वळवावे लागतील.",
   "admin.shell.en.startRetryNoGate": "मॉडेल गेट बंद राहील.",
   "admin.shell.en.serverControlsUnavailable": "या नोडवर सर्व्हर जीवनचक्र कामे उपलब्ध नाहीत.",
+  "admin.shell.en.primaryUnknown": "कोणता नोड प्राथमिक आहे हे हा नोड सांगत नाही, म्हणून संपूर्ण फ्लीटच्या कृती दिल्या जात नाहीत.",
   "admin.shell.en.serverUnsafe": "होस्ट सुरक्षा तपासणीने मॉडेल लोड करणे नाकारले.",
   "admin.shell.en.port": "सर्व्हर पोर्ट",
   "admin.shell.en.name": "खाते",

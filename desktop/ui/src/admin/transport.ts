@@ -283,6 +283,8 @@ export type ReadAction = "audit.search" | "audit.export" | "dashboard.summary" |
 export interface AdminTransport {
   nodes: NodeInfo[];
   primary: string;
+  /** The node names no primary: what concerns the whole fleet is not offered. */
+  primaryUnknown?: boolean;
   /** The node pairing queue of the primary; absent where accounts are off. */
   pairing?: PairingApi;
   catalogue(node: string): Action[];

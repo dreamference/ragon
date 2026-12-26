@@ -287,6 +287,7 @@ export const en = localized({
   startOtherPortEffect: (node: string, port: number) => msg("Start the model server on {node} on port {port} instead of the busy one. Clients of the old port must be pointed at the new one.", { node, port: String(port) }),
   startRetryNoGate: "The model gate will be off.",
   serverControlsUnavailable: "Server lifecycle jobs are unavailable on this node.",
+  primaryUnknown: "This node does not say which node is the primary, so actions for the whole fleet are not offered.",
   serverUnsafe: "The host safety check refused to load the model.",
   port: "Server port", name: "Account", choose: "Choose a value", sampleAccount: "sample-account",
   stopEffect: (node: string, port?: number) => port

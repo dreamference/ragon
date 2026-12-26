@@ -110,6 +110,7 @@
   "admin.shell.en.startOtherPortEffect": "{node}-এ মডেল সার্ভারটি ব্যস্ত পোর্টের বদলে পোর্ট {port}-এ চালু করুন। পুরোনো পোর্টের ক্লায়েন্টগুলোকে নতুন পোর্টে সেট করতে হবে।",
   "admin.shell.en.startRetryNoGate": "মডেল গেট বন্ধ থাকবে।",
   "admin.shell.en.serverControlsUnavailable": "এই নোডে সার্ভার লাইফসাইকেল জবগুলো ব্যবহার করা যাবে না।",
+  "admin.shell.en.primaryUnknown": "কোন নোডটি প্রাইমারি তা এই নোড জানাচ্ছে না, তাই পুরো ফ্লিটের জন্য অ্যাকশনগুলো দেখানো হচ্ছে না।",
   "admin.shell.en.serverUnsafe": "হোস্টের নিরাপত্তা পরীক্ষা মডেলটি লোড করতে অস্বীকার করেছে।",
   "admin.shell.en.port": "সার্ভার পোর্ট",
   "admin.shell.en.name": "অ্যাকাউন্ট",

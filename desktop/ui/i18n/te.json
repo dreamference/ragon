@@ -110,6 +110,7 @@
   "admin.shell.en.startOtherPortEffect": "{node} పై మోడల్ సర్వర్‌ను వాడుకలో ఉన్న పోర్ట్‌కు బదులుగా పోర్ట్ {port} పై ప్రారంభించండి. పాత పోర్ట్ క్లయింట్‌లను కొత్త పోర్ట్‌కు మార్చాలి.",
   "admin.shell.en.startRetryNoGate": "మోడల్ గేట్ ఆఫ్‌లో ఉంటుంది.",
   "admin.shell.en.serverControlsUnavailable": "ఈ నోడ్‌పై సర్వర్ జీవితచక్ర వ్యవహారాలు అందుబాటులో లేవు.",
+  "admin.shell.en.primaryUnknown": "ఏ నోడ్ ప్రాథమికమో ఈ నోడ్ చెప్పడం లేదు, కాబట్టి మొత్తం ఫ్లీట్‌కు సంబంధించిన చర్యలు అందించబడవు.",
   "admin.shell.en.serverUnsafe": "హోస్ట్ సేఫ్టీ తనిఖీ మోడల్‌ను లోడ్ చేయడాన్ని నిరాకరించింది.",
   "admin.shell.en.port": "సర్వర్ పోర్ట్",
   "admin.shell.en.name": "ఖాతా",
