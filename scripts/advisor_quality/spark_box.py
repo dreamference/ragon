@@ -239,7 +239,6 @@ class Worker:
         """Stops the model server. From here on somebody has to bring it back, so that is written first."""
         with SPARE.open("wb") as spare:
             os.posix_fallocate(spare.fileno(), 0, SPARE_BYTES)
-        STOPPED.write_text(json.dumps({"stage": self.stage}))
         good, text = prod("stop", group=self.group)
         if not good:
             return f"the model server did not stop: {text}"
@@ -346,6 +345,10 @@ def hold(stage: int, wait: float, until: float) -> int:
         tell(state="ended", why="busy: the GPU lock is taken")
         tell(state="untouched", text="")
         return 75
+    if STOPPED.exists():
+        tell(state="not restored", text="the previous hold requires recovery")
+        return 1
+    (HERE / "off.before").unlink(missing_ok=True)
     now = time.time()
     stop_at = time.monotonic() + min(facts["hold_s"], until - now) - facts["restore_s"]
     group = os.fork()
