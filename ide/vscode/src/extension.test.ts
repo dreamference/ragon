@@ -1626,6 +1626,8 @@ describe("native IDE diffs and undo", () => {
           step(fixture, "item/started", { status: "inProgress", command: "rm" });
         }, "approvalOver", ["command", "permissions"]],
         ["it is a change", (fixture) => fixture.item([update("file.txt")], false), "approvalNotRunning", ["command"]],
+        ["it is a step of another kind", (fixture) => fixture.emit("item/started", { threadId: "thread", turnId: "turn", item: { type: "mcpToolCall", id: "patch", status: "inProgress" } }),
+          "approvalNotRunning", ["command"]],
         ["it completed before many others began", (fixture) => {
           step(fixture, "item/completed", { status: "completed" });
           for (let other = 0; other < 300; other += 1) step(fixture, "item/started", { status: "inProgress" }, `other${other}`);
@@ -1642,6 +1644,19 @@ describe("native IDE diffs and undo", () => {
           await send(fixture, { id: 7, result: decline });
           expect(answers(fixture.child)).toEqual([{ id: 7, result: decline }]);
         }, setting));
+
+      test.each(Object.keys(asks) as Asks[])("an approval of %s whose item ends after it was asked is refused, a refusal goes", (kind) => surface(async (fixture) => {
+        fixture.start();
+        step(fixture, "item/started", { status: "inProgress" });
+        const { method, params, accept, decline } = asks[kind];
+        fixture.child.emit({ id: 7, method, params });
+        const seen = card(fixture);
+        step(fixture, "item/completed", { status: "completed" });
+        await expect(send(fixture, { id: 7, result: accept, seen })).rejects.toThrow(STRINGS.approvalOver);
+        expect(answers(fixture.child)).toEqual([]);
+        await send(fixture, { id: 7, result: decline });
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: decline }]);
+      }, setting));
 
       test.each(Object.keys(asks) as Asks[])("an approval of %s whose item is in progress goes", (kind) => surface(async (fixture) => {
         fixture.start();
