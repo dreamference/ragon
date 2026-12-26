@@ -327,6 +327,25 @@ pub fn open_from_session(ragon: &Path, thread: &str, root: Option<&str>, folder:
     }
 }
 
+/// The root session and the folder that [`FROM_SESSION`] names, and the arguments after them.
+fn from_session(args: &[String]) -> (Option<(&str, &Path)>, &[String]) {
+    match args {
+        [flag, root, folder, rest @ ..] if flag == FROM_SESSION => {
+            (Some((root.as_str(), Path::new(folder))), rest)
+        }
+        _ => (None, args),
+    }
+}
+
+/// Whether `ragon app <args>` may fetch a missing app: what [`install_desktop`] asks before it does.
+/// Public for the terminal's tests, which put what `/app` really runs to it.
+#[doc(hidden)]
+pub fn may_fetch(args: &[String]) -> Result<(), String> {
+    let (session, args) = from_session(args);
+    let (window, _) = app_request(args, true)?;
+    Origin::new(&window, session).may_fetch().map_err(|refused| refused.to_string())
+}
+
 /// Handles `ragon app [args...]` and returns the process exit code.
 pub async fn open(args: &[String]) -> i32 {
     let desktop = Desktop {
@@ -356,12 +375,7 @@ pub async fn open(args: &[String]) -> i32 {
 
 /// [`open`] on the machine `desktop` describes.
 async fn open_on(args: &[String], desktop: &Desktop<'_>) -> i32 {
-    let (session, args) = match args {
-        [flag, root, folder, rest @ ..] if flag == FROM_SESSION => {
-            (Some((root.as_str(), Path::new(folder))), rest)
-        }
-        _ => (None, args),
-    };
+    let (session, args) = from_session(args);
     let config = desktop
         .home
         .as_ref()
