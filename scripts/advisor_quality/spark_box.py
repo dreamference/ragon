@@ -78,8 +78,8 @@ def tell(seconds: float = 20, **what: Any) -> None:
             raise GoneError from error
 
 
-def prod(what: str, limit: float = 300, group: int = 0) -> tuple[bool, str]:
-    """One call of prod.sh: whether it went well, and what it said. After `limit` it is ended with all it started."""
+def prod(what: str, limit: float | None = 300, group: int = 0) -> tuple[bool, str]:
+    """Run prod.sh in its workload group and return the outcome and reported facts."""
     try:
         call = subprocess.Popen(["bash", str(PROD), what], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, process_group=group)  # fmt: skip
@@ -98,9 +98,12 @@ def finish(group: int | None = None) -> bool:
     """End this hold's private group before restoring its service under the GPU lock."""
     for sign in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sign, signal.SIG_IGN)
-    if group is not None:
-        with suppress(ProcessLookupError):
-            os.killpg(group, signal.SIGKILL)
+    # Serialize teardown with the service stop, including a stop whose worker died.
+    with (HERE / ".stop.lock").open("a") as barrier:
+        fcntl.flock(barrier, fcntl.LOCK_EX)
+        if group is not None:
+            with suppress(ProcessLookupError):
+                os.killpg(group, signal.SIGKILL)
     SPARE.unlink(missing_ok=True)  # so that prod.sh can write its facts on a full disk
     if not STOPPED.exists():
         state, text = "untouched", ""
@@ -244,7 +247,8 @@ class Worker:
         """Stops the model server. From here on somebody has to bring it back, so that is written first."""
         with SPARE.open("wb") as spare:
             os.posix_fallocate(spare.fileno(), 0, SPARE_BYTES)
-        good, text = prod("stop", group=self.group)
+        # The owner enforces the hold deadline and waits out the protected service stop.
+        good, text = prod("stop", limit=None, group=self.group)
         if not good:
             return f"the model server did not stop: {text}"
         self.tell(state="stopped")
