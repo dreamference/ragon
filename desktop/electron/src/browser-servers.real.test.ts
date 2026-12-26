@@ -1,0 +1,161 @@
+// Several live `ragon app-server` of the REAL launcher in one home (tracker #4235), started as the
+// desktop app and the editor start theirs: `@Browser` in a new chat of a window turns the browser on
+// for that chat, whichever other servers start or end beside it. What counts is what the model is
+// offered: the tools in the request the stand-in model server gets.
+// Skipped where there is no `ragon` (RAGON_REAL_BIN or PATH), unless RAGON_REQUIRE_REAL=1.
+import fs from "node:fs";
+import path from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { startStub, type Stub } from "../e2e/real-stub";
+import { ChildProcess } from "../../shared/server";
+import { realRagon, withCleanHome } from "./real-ragon";
+import { AppServer } from "./server";
+
+const ragon = realRagon();
+// Where no browser can be driven nothing is offered (#2857).
+const DRIVES = process.platform !== "win32";
+const CLIENT = { clientInfo: { name: "browser-servers-test", title: null, version: "0" }, capabilities: { experimentalApi: true, requestAttestation: false } };
+
+type Answer = { id?: unknown; result?: { thread?: { id?: string } }; error?: unknown };
+
+/** The desktop app's side of one window: the app's own server class, and the messages it hands to the page. */
+class Window {
+  private readonly answers = new Map<number, (answer: Answer) => void>();
+  private ids = 0;
+  private said = "";
+  private ended: () => void = () => {};
+  private readonly end = new Promise<void>((resolve) => { this.ended = resolve; });
+  readonly server = new AppServer(null, {
+    deliver: ({ channel, payload }) => {
+      if (channel === "work://stderr") this.said += `${payload}\n`;
+      if (channel === "work://exit") this.ended();
+      if (channel === "work://message") this.answers.get((payload as Answer).id as number)?.(payload as Answer);
+    },
+    busyChanged: () => {},
+  });
+
+  private async ask(method: string, params: object): Promise<Answer> {
+    const id = ++this.ids;
+    const answered = new Promise<Answer>((resolve) => this.answers.set(id, resolve));
+    await this.server.send({ id, method, params });
+    const answer = await Promise.race([answered, this.end.then(() => { throw new Error(`${method}: the server ended: ${this.said.slice(-2000)}`); })]);
+    if (answer.error) throw new Error(`${method}: ${JSON.stringify(answer.error)}`);
+    return answer;
+  }
+
+  async open(): Promise<this> {
+    this.server.start();
+    await this.ask("initialize", CLIENT);
+    await this.server.send({ method: "initialized" });
+    return this;
+  }
+
+  async close(): Promise<void> {
+    if (!this.server.running) return;
+    this.server.stop();
+    await this.end;
+  }
+
+  /** Starts a chat in `cwd` as Work does for a first message that names the browser, and says `text` in it. */
+  async newChat(cwd: string, text: string): Promise<void> {
+    const started = await this.ask("thread/start", { cwd, model: "stub-model", browserUse: true });
+    await this.ask("turn/start", { threadId: started.result!.thread!.id, input: [{ type: "text", text, text_elements: [] }] });
+  }
+}
+
+describe.skipIf(!ragon)("the browser mention with several app-servers in one home", () => {
+  let node: Stub;
+  let closing: (() => unknown)[] = [];
+  beforeEach(async () => {
+    node = await startStub("pong");
+  });
+  afterEach(() => node.close());
+
+  /** A scratch home with browser use off in the user's settings, and a Work folder in it. */
+  async function inHome(composer: boolean, body: (work: string) => Promise<void>): Promise<void> {
+    const saved = [process.env.RAGON_BIN, process.env.DREAMFERENCE_VLLM_HOST];
+    await withCleanHome(async (home) => {
+      process.env.RAGON_BIN = ragon!;
+      process.env.DREAMFERENCE_VLLM_HOST = node.url;
+      fs.writeFileSync(path.join(process.env.CODEX_HOME!, "config.toml"), `[features]\nbrowser_use = false\nbrowser_composer = ${composer}\n`);
+      const work = path.join(home, "work");
+      fs.mkdirSync(work);
+      closing = [];
+      try {
+        // The home's first server makes its state files; two that do so at the same moment can fail for that alone.
+        await (await desktop()).close();
+        await body(work);
+      } finally {
+        for (const close of closing) await close();
+        for (const [at, name] of ["RAGON_BIN", "DREAMFERENCE_VLLM_HOST"].entries()) {
+          if (saved[at] === undefined) delete process.env[name];
+          else process.env[name] = saved[at];
+        }
+      }
+    });
+  }
+
+  const desktop = (): Promise<Window> => {
+    const window = new Window();
+    closing.push(() => window.close());
+    return window.open();
+  };
+
+  /** The editor's server, with the extension's arguments (`APP_SERVER_ARGS`, ide/vscode/src/node.ts); resolves once it has answered. */
+  const editor = (): Promise<() => void> => new Promise((resolve, reject) => {
+    const child = new ChildProcess(
+      { file: ragon!, args: ["-c", "features.code_mode_host=true", "app-server"], env: process.env },
+      {
+        line: (line) => {
+          if (line.startsWith("{") && (JSON.parse(line) as Answer).id === 1) resolve(() => child.stop());
+        },
+        stderr: () => {},
+        exit: (code) => reject(new Error(`the editor's server ended (${code})`)),
+      },
+    );
+    closing.push(() => child.stop());
+    child.start();
+    child.write({ id: 1, method: "initialize", params: CLIENT });
+  });
+
+  /** Whether the model is offered the browser's tools in a new chat of `window` that names the browser. */
+  async function offered(window: Window, work: string, text: string): Promise<boolean> {
+    await window.newChat(work, text);
+    const request = () => node.requests.find((body) => JSON.stringify((body.input as unknown[] | undefined)?.at(-1) ?? "").includes(text) && Array.isArray(body.tools) && body.tools.length > 0);
+    await expect.poll(() => request() !== undefined, { timeout: 60_000 }).toBe(true);
+    return (request()!.tools as { name?: string }[]).some((tool) => tool.name === "browser_open");
+  }
+
+  it("stays with the first window when an editor starts a server after it", () => inHome(true, async (work) => {
+    const first = await desktop();
+    await editor();
+    expect(await offered(first, work, "@Browser first window")).toBe(DRIVES);
+  }), 180_000);
+
+  it("stays with the second window when the first one ends", () => inHome(true, async (work) => {
+    const first = await desktop();
+    const second = await desktop();
+    expect(await offered(first, work, "@Browser first of two")).toBe(DRIVES);
+    await first.close();
+    expect(await offered(second, work, "@Browser the one left")).toBe(DRIVES);
+    // A server that starts now clears away what the ended one left, and nothing of the second's.
+    await editor();
+    expect(await offered(second, work, "@Browser after a third start")).toBe(DRIVES);
+  }), 180_000);
+
+  it("is there in both windows when both start at once", () => inHome(true, async (work) => {
+    const both = await Promise.all([desktop(), desktop()]);
+    for (const [at, window] of both.entries()) {
+      expect(await offered(window, work, `@Browser together ${at}`), `window ${at}`).toBe(DRIVES);
+    }
+  }), 180_000);
+
+  it("is in no window while its switch is off", () => inHome(false, async (work) => {
+    const both = await Promise.all([desktop(), desktop()]);
+    for (const [at, window] of both.entries()) {
+      expect(await offered(window, work, `@Browser off ${at}`), `window ${at}`).toBe(false);
+    }
+  }), 180_000);
+});

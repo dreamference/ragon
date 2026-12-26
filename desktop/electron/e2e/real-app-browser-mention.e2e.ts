@@ -1,20 +1,22 @@
 // `@Browser` in Work's composer on the packaged app and the real `ragon app-server` (tracker #526):
 // with `browser_use` off in the user's own settings and `[features] browser_composer` on, naming the
 // browser in a new chat gives that one chat the browser's tools; with the switch off nothing changes.
+// Another server in the same home, as an editor starts one, changes nothing either (#4235).
 // What counts is what the model is offered: the tools in the request the stand-in model server gets.
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 import { closeDriven, launchOverCdp, type DrivenApp } from "./debug-port";
-import { appEnv, packagedExe, welcomed } from "./real-app-session";
+import { appEnv, packagedExe, startServerBeside, welcomed } from "./real-app-session";
 import { startStub } from "./real-stub";
 
 test.skip(process.env.RAGON_REAL_E2E !== "1", "the packaged-app specs only (RAGON_REAL_E2E=1, after `npm run package`)");
 
-const browserMention = (enabled: boolean) => async () => {
+const browserMention = (enabled: boolean, beside = false) => async () => {
   test.setTimeout(180_000);
   const node = await startStub("pong");
   let app: DrivenApp | null = null;
+  let endBeside = () => {};
   try {
     app = await launchOverCdp(packagedExe(), appEnv(node.url), 90_000, (home) => {
       welcomed(home);
@@ -36,6 +38,7 @@ const browserMention = (enabled: boolean) => async () => {
     const isOn = page.getByText("Browser use is on for this chat", { exact: false });
 
     expect(await offersBrowser("Say pong without a browser."), "a chat that does not name the browser").toBe(false);
+    if (beside) endBeside = await startServerBeside(app.home, node.url);
     await composer.fill("@Browser open the page.");
     await expect(tooLate).toHaveCount(enabled ? 1 : 0);
 
@@ -48,9 +51,11 @@ const browserMention = (enabled: boolean) => async () => {
     await composer.fill("@Browser once more.");
     await expect(isOn).toHaveCount(enabled ? 1 : 0);
   } finally {
+    endBeside();
     await closeDriven(app);
     await node.close();
   }
 };
 test("the browser mention turns the browser on for one new chat", browserMention(true));
+test("the browser mention stays when another server starts in the same home", browserMention(true, true));
 test("the browser mention does nothing while its switch is off", browserMention(false));
