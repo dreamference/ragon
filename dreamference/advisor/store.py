@@ -13,10 +13,11 @@ from dreamference.advisor.making_source import MakingSource
 from dreamference.advisor.manifest_entry import ManifestEntry
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.model_source import ModelSource
+from dreamference.link_or_copy import is_link
 
 GB: Final[float] = 1e9
 WEIGHTS: Final[str] = "*.safetensors"
-MARKER: Final[str] = ".setup-running."  # a file in the model folder while a setup fetches into it
+MARKER: Final[str] = ".setup-running."  # a file of the Advisor's folder while a setup fetches
 CHANGED: Final[str] = (
     "the model files were deleted or changed while this setup ran; run the setup again"
 )
@@ -31,6 +32,7 @@ class ModelStore:
 
     def __init__(self, root: Path, manifest_sha256: str | None = None) -> None:
         """Points at `<root>/model`; `manifest_sha256` is the manifest digest pinned in the build."""
+        self._root = root
         self.dir = root / "model"
         self._trusted = manifest_sha256
         self._verified: dict[Path, tuple[int, int, int]] = {}  # each file as its hash was checked
@@ -114,25 +116,21 @@ class ModelStore:
         """Ends its body when a purge, by any program, runs beside it, and then leaves no file of it.
 
         The two share no lock. The marker is a closed file, which every system deletes, and a purge
-        deletes it before it reads the folder. So a file stored before that is seen by the purge,
-        and one stored after it finds no marker and is deleted here.
+        deletes it before it reads the model folder. So a file stored before that is seen by the
+        purge, and one stored after it finds no marker and is deleted here. It lies beside the model
+        folder, which may be read-only or a link to a folder with files of others.
 
         Raises:
             RuntimeError: The model was purged meanwhile.
         """
-        made = not self.dir.exists()
-        self.dir.mkdir(parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(prefix=MARKER, suffix=".tmp", dir=self.dir)
+        self._root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd, name = tempfile.mkstemp(prefix=MARKER, suffix=".tmp", dir=self._root)
         os.close(fd)
         self._marker, self._last = Path(name), None
         try:
             yield
         except BaseException as error:
-            purged = self._purged()
-            if made:
-                with suppress(OSError):
-                    self.dir.rmdir()  # a setup that was refused leaves no empty folder
-            if purged and isinstance(error, Exception):
+            if self._purged() and isinstance(error, Exception):
                 raise RuntimeError(CHANGED) from error
             raise
         if self._purged():
@@ -146,7 +144,7 @@ class ModelStore:
         """Ends the watch; after a purge it deletes what this program held open, and says True.
 
         Another setup may have begun since, so that is the one file that is still the same, and
-        folders only while they are empty.
+        folders only while they are empty. A purge deletes nothing behind a link, nor does this.
         """
         assert self._marker is not None
         marker, self._marker = self._marker, None
@@ -156,6 +154,8 @@ class ModelStore:
             pass
         else:
             return False
+        if is_link(self.dir):
+            return True
         with suppress(OSError):
             if self._last and self._mark(self._last[0]) == self._last[1]:
                 self._last[0].unlink()
@@ -295,7 +295,7 @@ class ModelStore:
         Returns:
             bool: True once nothing of it is left.
         """
-        for marker in self.dir.glob(f"{MARKER}*"):  # first: see `_watched`
+        for marker in self._root.glob(f"{MARKER}*"):  # first: see `_watched`
             with suppress(OSError):
                 marker.unlink()
         shutil.rmtree(self.dir, ignore_errors=True)
