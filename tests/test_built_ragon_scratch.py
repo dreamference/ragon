@@ -5,15 +5,16 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import REAL_HOME
 from tests import test_advisor_stream_real_app_server as advisor_stream
+from tests.conftest import REAL_HOME, profile_home
 from tests.test_ragon_old_outputs_built import account as old_outputs_account
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX scratch folders")
 
 
 def _outside_the_real_home(folder: Path) -> bool:
-    return not folder.resolve().is_relative_to(Path(REAL_HOME).resolve())
+    resolved = folder.resolve()
+    return not any(resolved.is_relative_to(Path(h).resolve()) for h in (REAL_HOME, profile_home()))
 
 
 def test_the_old_outputs_account_is_not_made_in_the_real_home(request):

@@ -48,10 +48,12 @@ def scratch_folder(prefix: str) -> Path:
 
     `ragon` refuses to make its helpers under /tmp; the conftest isolates the account home.
 
-    It lies in `RAGON_TEST_SCRATCH`, else `.test-scratch` of the checkout; the caller removes it.
+    It lies in `RAGON_TEST_SCRATCH`, else in `/var/tmp/ragon-test-scratch-<uid>`: outside /tmp, the
+    account home and the checkout (which may itself lie in the home). The caller removes it.
     """
     import tempfile
 
-    root = Path(os.environ.get("RAGON_TEST_SCRATCH") or Path(__file__).parents[1] / ".test-scratch")
+    default = Path("/var/tmp") / f"ragon-test-scratch-{os.getuid()}"
+    root = Path(os.environ.get("RAGON_TEST_SCRATCH") or default)
     root.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix=prefix, dir=root))
