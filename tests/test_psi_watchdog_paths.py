@@ -570,7 +570,9 @@ def test_sampling_goes_on_while_docker_does_not_answer(monkeypatch):
         watchdog.stop()
 
 
-# One trip, one container (bug #3999)
+# One trip, one container, known from before the pressure (bug #3999)
+
+GUARDED, REPLACEMENT = "9a" * 32, "b7" * 32  # Docker's full IDs: 64 hexadecimal digits.
 
 
 class Dockerd:
@@ -581,10 +583,13 @@ class Dockerd:
     """
 
     def __init__(self, path):
-        self.names = {"model": "guarded"}
+        self.names = {"model": GUARDED}
         self.asked = []  # (what, the container it reached), in order
         self.addressed = []  # The word each of them was asked with
         self.mute = False  # No question gets an answer over the socket.
+        self.missing = False  # Every question over the socket is answered with "no such container".
+        self.answers_late = False  # `docker inspect` looks the name up only when it answers.
+        self.lookups = 0  # Questions over the socket.
         self.at_request = lambda: None  # Called once a kill request is in.
         self.at_command = lambda: None
         self.inspecting, self.answer = threading.Event(), threading.Event()
@@ -618,8 +623,12 @@ class Dockerd:
             method, path, _ = conn.recv(4096).decode().split(" ", 2)
             _, _, word, action = path.split("/", 3)
             if method == "GET":
+                self.lookups += 1
                 if self.mute:
                     self._over.wait(10)
+                    return
+                if self.missing:
+                    conn.sendall(b"HTTP/1.0 404 Not Found\r\n\r\n{}")
                     return
                 container = self.names.get(word, word)
                 name = next((n for n, c in self.names.items() if c == container), "renamed")
@@ -639,7 +648,9 @@ class Dockerd:
         if "{{.Id}}" in argv:
             container = self.names[argv[-1]]
             self.inspecting.set()
-            self.answer.wait(10)
+            if not self.answer.wait(10) or self._over.is_set():
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            container = self.names[argv[-1]] if self.answers_late else container
             return subprocess.CompletedProcess(argv, 0, stdout=f"{container}\n")
         self._reach("question", argv[-1])
         return subprocess.CompletedProcess(argv, 0, stdout="false\n")
@@ -667,22 +678,46 @@ def dockerd(docker_socket, monkeypatch, tmp_path):
     service.close()
 
 
-def _tripped(monkeypatch, dockerd, before_trip=lambda: None):
-    """A real watchdog, taken through one trip that begins while its ID question is held back."""
-    pressure = threading.Event()
-    monkeypatch.setattr(
-        psi_watchdog,
-        "read_memory_pressure_full",
-        lambda: (0.0, 27.0) if pressure.is_set() else (0.0, 0.0),
-    )
-    watchdog = MemoryPressureWatchdog("model", sample_interval_s=0.01)
+class Pressure:
+    """The kernel's readings: the test sets the present one and can wait for the next ones."""
+
+    def __init__(self, monkeypatch):
+        self.now = (0.0, 0.0)
+        self.watchdog = None
+        self._readings = 0
+        monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", self._read)
+
+    def _read(self):
+        self._readings += 1
+        return self.now
+
+    def go_on(self, readings=10):
+        """Waits until the guard has acted on that many readings more, or has ended after a trip."""
+        until, deadline = self._readings + readings + 1, time.monotonic() + 10
+        while self._readings < until:
+            if self.watchdog is not None and not self.watchdog._thread.is_alive():
+                return
+            assert time.monotonic() < deadline, "the guard has stopped sampling"
+            time.sleep(0.005)
+
+
+@pytest.fixture
+def guard(monkeypatch, dockerd):
+    """A real guard of `model` on its own thread, with the pressure that it reads."""
+    pressure = Pressure(monkeypatch)
+    pressure.watchdog = watchdog = MemoryPressureWatchdog("model", sample_interval_s=0.01)
     assert watchdog.start()
     assert dockerd.inspecting.wait(5)
-    before_trip()
-    pressure.set()
+    yield watchdog, pressure
+    dockerd.close()
+    watchdog.stop()
+
+
+def _trip(guard):
+    watchdog, pressure = guard
+    pressure.now = (0.0, 27.0)
     watchdog._thread.join(timeout=15)
     assert not watchdog._thread.is_alive()
-    return watchdog
 
 
 def _records(tmp_path, capsys):
@@ -697,73 +732,184 @@ def _records(tmp_path, capsys):
     return log.read_text(), out
 
 
-@pytest.mark.parametrize("arrives", ["at the request", "at the command", "after the trip"])
-def test_a_trip_stays_with_one_container_while_its_id_arrives_late(
-    monkeypatch, dockerd, tmp_path, capsys, arrives
+def _log(tmp_path):
+    log = tmp_path / ".local/state/ragon/psi-trips.log"
+    return log.read_text() if log.exists() else ""
+
+
+def _said(tmp_path, count):
+    """Gives the threads that write their time; whether the file then has that many refusals."""
+    deadline = time.monotonic() + 5
+    while _log(tmp_path).count("nothing was stopped") < count and time.monotonic() < deadline:
+        time.sleep(0.01)
+    return _log(tmp_path).count("nothing was stopped") == count
+
+
+def _refusals(tmp_path, capsys):
+    """Waits for the first refusal in both logs; returns what the journal has."""
+    out, deadline = "", time.monotonic() + 5
+    while "nothing was stopped" not in out and time.monotonic() < deadline:
+        time.sleep(0.01)
+        out += capsys.readouterr().out
+    _said(tmp_path, 1)
+    return out
+
+
+@pytest.mark.parametrize("moves", ["before the trip", "at the request", "at the command"])
+def test_a_trip_stays_with_the_container_that_was_known_before_the_pressure(
+    dockerd, guard, tmp_path, capsys, moves
 ):
-    """Bug #3999: the ID was still being looked up, and the name went to another container."""
+    """The name goes to another container; every step still reaches the guarded one by its ID."""
 
-    def at_request():
-        dockerd.names["model"] = "replacement"
-        if arrives == "at the request":
-            dockerd.answer.set()
-            time.sleep(0.2)  # The watchdog takes it while it waits for its reply.
+    def move():
+        dockerd.names = {"model": REPLACEMENT}
 
-    def at_command():
-        if arrives == "at the command":
-            dockerd.answer.set()
-            time.sleep(0.2)
+    dockerd.answer.set()
+    guard[1].go_on()
+    if moves == "before the trip":
+        move()
+    elif moves == "at the request":
+        dockerd.at_request = move
+    else:
+        dockerd.at_command = move
+    _trip(guard)
 
-    dockerd.at_request, dockerd.at_command = at_request, at_command
-    watchdog = _tripped(monkeypatch, dockerd)
-
-    guarded = [(what, "guarded") for what in ("request", "command", "question")]
-    assert dockerd.asked == guarded
-    assert watchdog.killed
+    assert dockerd.asked == [(what, GUARDED) for what in ("request", "command", "question")]
+    assert dockerd.addressed == [GUARDED] * 3
+    assert guard[0].killed
     log, out = _records(tmp_path, capsys)
     for record in (log, out):
         assert record.count("memory stalled 27%") == 1
-        assert "'model' now stands for another container (replacement)" in record
-        assert "only guarded was acted on" in record
+        assert f"'model' now stands for another container ({REPLACEMENT})" in record
+        assert f"only {GUARDED} was acted on" in record
 
 
-def test_an_id_from_before_the_name_moved_does_not_split_the_trip(
-    monkeypatch, dockerd, tmp_path, capsys
+@pytest.mark.parametrize("reading", [(0.0, 27.0), (75.0, 0.0), None], ids=["avg60", "avg10", "no"])
+@pytest.mark.parametrize("answer", ["the guarded one", "the replacement", "none"])
+def test_an_identity_that_did_not_come_in_health_is_no_target(
+    dockerd, guard, tmp_path, capsys, answer, reading
 ):
-    # The name moved while the first question was out, so its late answer is not the container
-    # that the trip has begun with. The record names both.
-    def move():
-        dockerd.names["model"] = "replacement"
+    """Bug #3999: the question is out, the name moves, the pressure comes, then the answer or none.
 
-    dockerd.at_request = lambda: (dockerd.answer.set(), time.sleep(0.2))
-    _tripped(monkeypatch, dockerd, before_trip=move)
-
-    assert {container for _, container in dockerd.asked} == {"replacement"}
-    assert [what for what, _ in dockerd.asked] == ["request", "command", "question"]
-    for record in _records(tmp_path, capsys):
-        assert "'model' now stands for another container" not in record
-        assert "'model' earlier stood for another container (guarded)" in record
-
-
-@pytest.mark.parametrize("listening", [True, False], ids=["silent", "no socket"])
-def test_without_any_id_one_action_goes_by_name_and_nothing_after_it(
-    monkeypatch, dockerd, listening
-):
-    # Nothing says which container the name was, so a second call by name could reach another one.
-    # The one action is the request, which needs no fork, wherever it can be sent.
-    def move():
-        dockerd.names["model"] = "replacement"
+    Whichever container a late answer names, the guard cannot tell whether that is the right one.
+    """
+    watchdog, pressure = guard
+    watchdog.trip_duration_s = 0.02
+    dockerd.answers_late = answer == "the replacement"
+    dockerd.names = {"model": REPLACEMENT, "model-old": GUARDED}
+    pressure.now = reading  # None: nobody can say that the host is healthy.
+    pressure.go_on()
+    if answer != "none":
         dockerd.answer.set()
-        time.sleep(0.2)
+        pressure.go_on()
+    pressure.now = reading or (0.0, 27.0)
+    pressure.go_on()
 
-    dockerd.mute = True
-    dockerd.at_request = dockerd.at_command = move
-    if not listening:
-        monkeypatch.setenv("DOCKER_HOST", "unix:///nobody/listens/here")
-    watchdog = _tripped(monkeypatch, dockerd)
-    assert dockerd.asked == [("request" if listening else "command", "guarded")]
-    assert dockerd.addressed == ["model"]
-    assert not watchdog.killed  # No answer or a failure, and nobody else can say.
+    assert dockerd.asked == [] and dockerd.lookups == 0
+    out = _refusals(tmp_path, capsys)
+    pressure.go_on()
+    assert dockerd.asked == [] and dockerd.lookups == 0
+    assert not watchdog.tripped and not watchdog.kill_failed() and not watchdog.sampler_lost()
+    stalled = "memory stalled 75%" if reading == (75.0, 0.0) else "memory stalled 27%"
+    for record in (_log(tmp_path), out + capsys.readouterr().out):
+        assert record.count("\n") == 1  # One line, however many readings.
+        assert stalled in record and "nothing was stopped" in record
+        assert "which container 'model' is was not confirmed while the host was healthy" in record
+
+
+def test_an_answer_from_before_a_stall_is_asked_for_again_after_it(dockerd, guard):
+    """The question was asked in health and answered in health, but the host stalled in between."""
+    watchdog, pressure = guard
+    pressure.now = (75.0, 0.0)  # Over the limit, not yet for long enough to trip.
+    pressure.go_on()
+    dockerd.names = {"model": REPLACEMENT, "model-old": GUARDED}
+    dockerd.inspecting.clear()
+    pressure.now = (0.0, 0.0)
+    pressure.go_on()
+    dockerd.answer.set()  # To the first question: GUARDED, which no longer has the name.
+    assert dockerd.inspecting.wait(5), "it was not asked again"
+    pressure.go_on()
+    _trip(guard)
+
+    assert {container for _, container in dockerd.asked} == {REPLACEMENT}
+    assert watchdog.killed
+
+
+def test_a_refused_trip_is_tried_again_once_the_container_is_known(dockerd, guard, tmp_path):
+    watchdog, pressure = guard
+    for stall in (1, 2):  # Each stall that finds no known container has its own line.
+        pressure.now = (0.0, 27.0)
+        pressure.go_on()
+        assert dockerd.asked == [] and not watchdog.tripped
+        assert _said(tmp_path, stall)
+        pressure.now = (0.0, 0.0)
+        pressure.go_on()
+    dockerd.answer.set()
+    pressure.go_on()
+    _trip(guard)
+
+    assert dockerd.asked == [(what, GUARDED) for what in ("request", "command", "question")]
+    assert watchdog.killed
+
+
+@pytest.mark.parametrize("fault", ["journal blocks", "no thread"])
+def test_a_refusal_that_cannot_be_written_does_not_hold_up_the_sampling(
+    monkeypatch, dockerd, guard, tmp_path, fault
+):
+    watchdog, pressure = guard
+    release, start = threading.Event(), UnwaitedThread.start
+    if fault == "journal blocks":
+        stuck = SimpleNamespace(write=lambda line: release.wait(20), flush=lambda: None)
+        monkeypatch.setattr(psi_watchdog, "sys", SimpleNamespace(stdout=stuck))
+    else:
+
+        def refused(thread):
+            raise RuntimeError("can't start new thread")
+
+        monkeypatch.setattr(UnwaitedThread, "start", refused)
+    try:
+        pressure.now = (0.0, 27.0)
+        pressure.go_on(30)
+        assert not watchdog.tripped and not watchdog.sampler_lost()
+        assert _said(tmp_path, int(fault == "journal blocks"))
+        monkeypatch.setattr(UnwaitedThread, "start", start)
+        pressure.go_on()
+        assert _said(tmp_path, 1)
+    finally:
+        release.set()
+
+
+def test_a_kill_without_a_known_container_does_nothing(dockerd):
+    dockerd.answer.set()
+    assert MemoryPressureWatchdog("model")._kill() is False
+    assert dockerd.asked == [] and dockerd.lookups == 0
+
+
+def test_a_container_that_starts_late_is_still_found(monkeypatch, dockerd):
+    """The guard runs before `docker run`; without an ID it cannot act, so it goes on asking."""
+    monkeypatch.setattr(psi_watchdog, "RESOLVE_PAUSE_S", 0.3, raising=False)
+    questions, exists = [], threading.Event()
+
+    def inspect(argv, **kwargs):
+        questions.append(argv)
+        found = exists.is_set() and argv[-1] == "model"
+        return subprocess.CompletedProcess(argv, not found, stdout=f"{GUARDED}\n" if found else "")
+
+    monkeypatch.setattr(psi_watchdog.subprocess, "run", inspect)
+    pressure = Pressure(monkeypatch)
+    watchdog = MemoryPressureWatchdog("model", sample_interval_s=0.001)
+    assert watchdog.start()
+    try:
+        pressure.go_on(300)
+        asked = len(questions)
+        assert 30 <= asked < 60  # First with every reading, then far less often: each one forks.
+        exists.set()
+        deadline = time.monotonic() + 5
+        while watchdog._container_id is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert watchdog._container_id == GUARDED
+    finally:
+        watchdog.stop()
 
 
 def test_the_file_says_that_the_name_moved_also_without_report_threads(
@@ -777,35 +923,100 @@ def test_the_file_says_that_the_name_moved_also_without_report_threads(
         start(thread)
 
     monkeypatch.setattr(UnwaitedThread, "start", limited)
-    dockerd.at_request = lambda: dockerd.names.update(model="replacement")
-    _tripped(monkeypatch, dockerd)
-    lines = (tmp_path / ".local/state/ragon/psi-trips.log").read_text().splitlines()
+    dockerd.answer.set()
+    dockerd.at_request = lambda: dockerd.names.update(model=REPLACEMENT)
+    pressure = Pressure(monkeypatch)
+    watchdog = MemoryPressureWatchdog("model", sample_interval_s=0.01)
+    assert watchdog.start()
+    pressure.go_on()
+    _trip((watchdog, pressure))
+    lines = _log(tmp_path).splitlines()
     assert len(lines) == 2 and "memory stalled 27%" in lines[0]
-    assert "'model' now stands for another container (replacement)" in lines[1]
+    assert f"'model' now stands for another container ({REPLACEMENT})" in lines[1]
+
+
+@pytest.fixture
+def direct(monkeypatch, dockerd, tmp_path):
+    """As `guard`, where the container may be killed directly and stops are written down.
+
+    Returns the guard once it knows its container, and the list of stopped containers.
+    """
+    monkeypatch.setattr(container_restart, "STATE", tmp_path)
+    monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", (0.05, 0.05))
+    monkeypatch.setattr(psi_watchdog, "IDENTITY_LIMIT_S", 0.2)
+    stops = tmp_path / container_restart.STOPPED
+    stops.write_text("")
+    (tmp_path / f"{GUARDED}.procs").write_text("4242\n")
+    monkeypatch.setattr(psi_watchdog.os, "kill", lambda pid, sig: None)
+    pressure = Pressure(monkeypatch)
+    watchdog = MemoryPressureWatchdog("model", sample_interval_s=0.01)
+    dockerd.answer.set()
+    assert watchdog.start()
+    pressure.go_on()
+    yield (watchdog, pressure), stops
+    watchdog.stop()
+
+
+@pytest.mark.parametrize("lookup", ["missing", "silent", "breaks", "another container"])
+def test_a_stop_is_not_written_down_while_the_containers_name_is_uncertain(
+    monkeypatch, dockerd, direct, tmp_path, capsys, lookup
+):
+    """Bug #3999: the service that starts containers goes by name, and the name may have moved."""
+    guard, stops = direct
+    dockerd.missing, dockerd.mute = lookup == "missing", lookup == "silent"
+    if lookup == "breaks":
+
+        def broken(self, container):
+            raise MemoryError
+
+        monkeypatch.setattr(MemoryPressureWatchdog, "_look_up", broken)
+    if lookup == "another container":
+        monkeypatch.setattr(
+            MemoryPressureWatchdog, "_look_up", lambda self, container: (REPLACEMENT, "model")
+        )
+    _trip(guard)
+
+    assert guard[0].killed and stops.read_text() == ""
+    assert set(dockerd.asked) == {("policy", GUARDED)}
+    deadline, out = time.monotonic() + 5, ""
+    while time.monotonic() < deadline and not (
+        "was not written down" in out and "was not written down" in _log(tmp_path)
+    ):
+        out += capsys.readouterr().out
+        time.sleep(0.02)
+    for record in (_log(tmp_path), out):
+        assert record.count(f"the stop of {GUARDED} was not written down") == 1
+        assert "its present name is not known" in record
+
+
+def test_a_stop_is_written_down_as_soon_as_docker_says_the_name(dockerd, direct, tmp_path):
+    guard, stops = direct
+    dockerd.names = {"model": REPLACEMENT, "model-old": GUARDED}
+    dockerd.mute, answer = True, threading.Timer(0.3, lambda: setattr(dockerd, "mute", False))
+    answer.start()
+    _trip(guard)
+    answer.join()
+
+    assert guard[0].killed
+    assert [line.split()[0] for line in stops.read_text().splitlines()] == ["model-old"]
+    assert "was not written down" not in _log(tmp_path)
 
 
 @pytest.mark.parametrize("moved", [False, True], ids=["same name", "name moved"])
 def test_a_direct_kill_keeps_down_the_guarded_container_only(
-    monkeypatch, dockerd, tmp_path, capsys, moved
+    dockerd, direct, tmp_path, capsys, moved
 ):
-    monkeypatch.setattr(container_restart, "STATE", tmp_path)
-    stops = tmp_path / container_restart.STOPPED
-    stops.write_text("")
-    (tmp_path / "guarded.procs").write_text("4242\n")
-    signalled = []
-    monkeypatch.setattr(psi_watchdog.os, "kill", lambda pid, sig: signalled.append((pid, sig)))
-    wd = MemoryPressureWatchdog("model")
-    dockerd.answer.set()
-    wd._ensure_cgroup_resolved()
+    guard, stops = direct
     if moved:
-        dockerd.names = {"model": "replacement", "model-old": "guarded"}
+        dockerd.names = {"model": REPLACEMENT, "model-old": GUARDED}
+    _trip(guard)
 
-    wd._trip(psi_watchdog.TRIP_REASON_SUSTAINED, 27.0, 60.0)
-
-    assert wd.killed and signalled[-1][0] == 4242
-    assert dockerd.asked == [("policy", "guarded")]
+    assert guard[0].killed
+    assert dockerd.asked == [("policy", GUARDED)]
     # The service that starts the containers goes by this name, and the replacement may start.
-    assert stops.read_text().split()[0] == ("model-old" if moved else "model")
+    assert [line.split()[0] for line in stops.read_text().splitlines()] == [
+        "model-old" if moved else "model"
+    ]
     if moved:
         for record in _records(tmp_path, capsys):
-            assert "'model' now stands for another container (replacement)" in record
+            assert f"'model' now stands for another container ({REPLACEMENT})" in record
