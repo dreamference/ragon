@@ -149,6 +149,35 @@ describe("pins, order and worktree folders saved by 0.9.11 on Windows (#2561)", 
     expect(groupOf(sanitize({ worktreeThreads: { t: { ...link, sourceCwd: "D:/p/Documents/Ragon" } } }))).toBe(spelled);
   });
 
+  describe("a share named with forward slashes (#2944)", () => {
+    const onSystem = (words: string) => vi.spyOn(navigator, "userAgent", "get").mockReturnValue(`Mozilla/5.0 (${words}) AppleWebKit/537.36`);
+    afterEach(() => void vi.restoreAllMocks());
+
+    it.each([
+      ["//server/share/app", "\\\\server\\share\\app"],
+      ["//server/share\\app", "\\\\server\\share\\app"],
+      ["//server/share", "\\\\server\\share\\"],
+    ])("finds the group, the pin and the place saved as %s on Windows", (named, share) => {
+      onSystem("Windows NT 10.0; Win64; x64");
+      const prefs = sanitize({ worktreeThreads: { t: { ...link, source: share, sourceCwd: named } }, pinnedProjects: [named], projectOrder: [`folder:${named}`] });
+      expect(groupOf(prefs)).toBe(share);
+      expect(prefs.pinnedProjects).toEqual([share]);
+      expect(prefs.projectOrder).toEqual([`folder:${share}`]);
+      // A chat that worked in the folder itself: the app server kept the slashes it was asked with.
+      expect(projectFolder({ id: "local", cwd: named }, {})).toBe(share);
+    });
+
+    it.each(["X11; Linux x86_64", "Macintosh; Intel Mac OS X 10_15_7"])("leaves such a path as it is on another system (%s)", (system) => {
+      onSystem(system);
+      const named = "//srv/share/app";
+      const prefs = sanitize({ worktreeThreads: { t: { ...link, source: "/srv/share/app", sourceCwd: named } }, pinnedProjects: [named], projectOrder: [`folder:${named}`] });
+      expect(groupOf(prefs)).toBe(named);
+      expect(prefs.pinnedProjects).toEqual([named]);
+      expect(prefs.projectOrder).toEqual([`folder:${named}`]);
+      expect(projectFolder({ id: "local", cwd: named }, {})).toBe(named);
+    });
+  });
+
   it("keeps the first place when both spellings stand", () => {
     const prefs = sanitize({
       pinnedProjects: [spelled, "D:\\other", mixed],

@@ -28,8 +28,19 @@ export function folderViewKey(named: string): string {
   return spelled.replace(/[\\/]+$/, "");
 }
 
-/** A folder as the app server spells a thread's: a Windows path with backslashes, every other path as it is (tracker #2944). */
-export const serverSpelling = (cwd: string) => (isWindowsPath(cwd) ? folderViewKey(cwd) : cwd);
+/** Two slashes of either kind start a share's name on Windows; elsewhere `//srv/x` is a folder like any other. */
+const isShare = (path: string) => /^[\\/]{2}[^\\/?.]/.test(path) && typeof navigator !== "undefined" && /Windows/.test(navigator.userAgent ?? "");
+
+/**
+ * A folder as the app server spells a thread's: a Windows path with backslashes, every other path as it is (tracker #2944).
+ * The server ends the top of a share with a backslash. It keeps the slashes a share was named with, so it is asked in this spelling.
+ */
+export function serverSpelling(cwd: string): string {
+  const named = isShare(cwd) ? cwd.replaceAll("/", "\\") : cwd;
+  if (!isWindowsPath(named)) return cwd;
+  const key = folderViewKey(named);
+  return /^\\\\[^\\?.][^\\]*\\[^\\]+$/.test(key) ? `${key}\\` : key;
+}
 
 /**
  * The saved names that differ from `cwd` in case only, on Windows. Most folders there do not tell names apart by case, but one
