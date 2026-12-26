@@ -163,6 +163,7 @@ fn the_back_listens_until_a_stop_and_starts_again() {
         let told = node.told().unwrap();
         let field = |name: &str| told.get(name).and_then(Value::as_str).unwrap().to_string();
         assert_eq!((told.get("half").and_then(Value::as_u64), field("manifest"), field("split")), (Some(1), "m1".into(), "24".into()));
+        assert_eq!(told.get("process").and_then(Value::as_u64), Some(u64::from(std::process::id())), "which start of the service says it");
         assert_eq!(service.stop(), 0);
         assert_eq!(node.state(), ("stopped".into(), String::new()));
         assert_eq!(node.read("heard"), "closed\n".repeat(times), "the engine ended by itself, its input closed");
