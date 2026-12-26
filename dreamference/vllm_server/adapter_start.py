@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 
 @dataclass(frozen=True)
@@ -18,6 +18,7 @@ class AdapterStart:
         key: The engine's key, which the gate reads from its file.
         record: The list published for the gate; None when there is none.
         refused: Whether adapters were to be served and could not be prepared.
+        lease: The start's hold on its library, open until `AdapterServing.release()`.
     """
 
     adapters: tuple[dict[str, object], ...] = ()
@@ -25,6 +26,7 @@ class AdapterStart:
     key: str | None = field(default=None, repr=False)
     record: dict[str, Any] | None = field(default=None, repr=False)
     refused: bool = False
+    lease: IO[str] | None = field(default=None, repr=False, compare=False)
 
 
 __all__ = ["AdapterStart"]

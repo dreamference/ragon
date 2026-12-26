@@ -408,7 +408,7 @@ class AdapterServing:
             prepared: `prepare()`'s answer.
         """
         if isinstance(prepared, AdapterStart):
-            AdapterGenerations.release(prepared.library)
+            AdapterGenerations.release(prepared.lease)
 
     @classmethod
     def _links_refused(cls) -> bool:
@@ -459,7 +459,8 @@ class AdapterServing:
         root = AdapterGenerations.own_folder(cls.gate_dir(), LIBRARY_DIR)
         token = secrets.token_hex(8)
         unfinished, folder = root / f".{token}.part", root / token
-        AdapterGenerations.lease(cls.gate_dir(), token)  # Refused: the name is another start's.
+        # Refused: the name is another start's.
+        lease = AdapterGenerations.lease(cls.gate_dir(), token)
         made = None  # Only what this start made is removed again.
         try:
             unfinished.mkdir(parents=True)
@@ -472,9 +473,9 @@ class AdapterServing:
         except BaseException:
             if made is not None:
                 shutil.rmtree(made, ignore_errors=True)
-            AdapterGenerations.release(folder)
+            AdapterGenerations.release(lease)
             raise
-        return AdapterStart(tuple(adapters), folder, record=record)
+        return AdapterStart(tuple(adapters), folder, record=record, lease=lease)
 
     @classmethod
     def _copy_files(cls, entry: dict[str, object], folder: Path) -> None:
