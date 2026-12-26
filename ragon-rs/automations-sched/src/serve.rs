@@ -46,7 +46,7 @@ pub fn spawn(codex_home: PathBuf, settings: Settings, machine: HostMachine) -> H
 
 fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachine, handle: Handle) -> tokio::task::JoinHandle<()> {
     let store = AutomationStore::new(codex_home);
-    let lock_path = store.sidecars_root().join(".scheduler.lock");
+    let lock_path = crate::host::instance_lock_path(&store.sidecars_root());
     let inner = Arc::new(Mutex::new((Scheduler::new(store, settings), machine)));
     let task = handle;
     tokio::spawn(async move {
@@ -141,8 +141,14 @@ impl PreparedScheduler {
     }
 
     fn start(self, machine: HostMachine) -> Handle {
-        spawn_with_handle(self.codex_home, self.settings, machine, self.handle.clone());
+        let ticks = spawn_with_handle(self.codex_home, self.settings, machine, self.handle.clone());
         self.api.set_dispatch_available(true);
+        let api = self.api;
+        tokio::spawn(async move {
+            // However the loop ended, nothing runs automations any more.
+            let _ = ticks.await;
+            api.set_dispatch_available(false);
+        });
         self.handle
     }
 }

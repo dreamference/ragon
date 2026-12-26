@@ -17,7 +17,7 @@ use ragon_automations_sched::api::{MAX_ACTIVE_HEARTBEATS, MAX_ACTIVE_STANDALONE,
 use serde_json::{Value, json};
 
 use crate::args::{AddArgs, Command, PromptSource, USAGE, parse};
-use crate::doctor::{STALE_TICK_THRESHOLD_MS, run_doctor};
+use crate::doctor::run_doctor;
 use crate::remote::{ApiClient, create_private_dir, write_private_file};
 use crate::{Environment, Output};
 
@@ -49,13 +49,9 @@ pub fn dispatch(system: &str, raw_args: &[String], env: &Environment) -> Output 
 }
 
 /// Why nothing on this machine runs a saved automation, or `None`. Windows admits a scheduler only
-/// with the elevated sandbox, so there a scheduler has to have ticked lately, as `ragon web` asks.
-fn not_run_here(system: &str, env: &Environment, store: &AutomationStore) -> Option<&'static str> {
-    if system != "windows" {
-        return None;
-    }
-    let ticked = store.load_scheduler_state().ok().and_then(|state| state.last_tick_ms);
-    (!ticked.is_some_and(|at| env.now_ms - at <= STALE_TICK_THRESHOLD_MS)).then_some(NOT_RUN_HERE)
+/// with the elevated sandbox, so there one has to run now: the scheduler itself says so with its lock.
+fn not_run_here(system: &str, store: &AutomationStore) -> Option<&'static str> {
+    (system == "windows" && !ragon_automations_sched::host::scheduler_runs(&store.sidecars_root())).then_some(NOT_RUN_HERE)
 }
 
 fn format_ms_utc(ms: i64) -> String {
@@ -585,7 +581,7 @@ fn cmd_add(system: &str, env: &Environment, store: &AutomationStore, args: AddAr
         };
     }
 
-    if let Some(why) = not_run_here(system, env, store) {
+    if let Some(why) = not_run_here(system, store) {
         return Output::err(1, format!("ragon automations add: The automation was not saved. {why}\n"));
     }
 
@@ -711,7 +707,7 @@ fn cmd_edit(system: &str, env: &Environment, store: &AutomationStore, id: &str) 
             let kind_changed = current.file.as_ref().is_none_or(|f| f.kind != parsed.kind);
             if parsed.status == AutomationStatus::Active
                 && !was_active
-                && let Some(why) = not_run_here(system, env, store)
+                && let Some(why) = not_run_here(system, store)
             {
                 return Output::err(1, format!("ragon automations edit: the automation was not resumed. {why} `{id}` left unchanged\n"));
             }
@@ -855,7 +851,7 @@ fn cmd_set_status(
                     );
                 }
                 if file.status != AutomationStatus::Active
-                    && let Some(why) = not_run_here(system, env, store)
+                    && let Some(why) = not_run_here(system, store)
                 {
                     return Output::err(1, format!("ragon automations resume: The automation was not resumed. {why}\n"));
                 }
