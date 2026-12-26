@@ -103,6 +103,8 @@ export interface LinkTarget extends WorkTarget {
 
 /** Whether a link's folder is an absolute folder that exists (DESKTOP §16 B19); in a browser, not checked. */
 export const folderExists = (dir: string) => (host() === "electron" ? send<boolean>({ type: "folder/check", dir }) : Promise.resolve(true));
+/** Which of `others` are the folder `dir` is under another name; only the desktop app can ask the disk, elsewhere none is known to be. */
+export const sameFolders = (dir: string, others: string[]) => (host() === "electron" ? send<string[]>({ type: "folder/same", dir, others }) : Promise.resolve([]));
 /** A project folder's `origin` remote, or null. */
 export const originOf = (dir: string) => send<string | null>({ type: "git/origin", dir });
 

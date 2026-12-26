@@ -133,6 +133,9 @@
   "folder/check": {
    "ide": "stub"
   },
+  "folder/same": {
+   "ide": "none"
+  },
   "git/apply": {
    "ide": "none"
   },
@@ -641,6 +644,13 @@
    "file": "bridge.ts",
    "in": "folderExists",
    "text": "export const folderExists = (dir: string) => (host() === \"electron\" ? send<boolean>({ type: \"folder/",
+   "decision": "keep",
+   "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
+  },
+  {
+   "file": "bridge.ts",
+   "in": "sameFolders",
+   "text": "export const sameFolders = (dir: string, others: string[]) => (host() === \"electron\" ? send<string[]",
    "decision": "keep",
    "note": "Electron-only: ide takes the non-electron branch; hiding the surface (spec 3.3 hidden list) is the ide view row's, not this one"
   },

@@ -137,6 +137,19 @@ export async function resolvedPath(place: string): Promise<string> {
   }
 }
 
+/**
+ * Which of `others` name the folder `dir` is, as the file system has it: a Windows folder may tell its names apart by case, so
+ * their text does not say (tracker #2803). One that is gone, or that cannot be read, is not known to be the same.
+ */
+export async function sameFolders(dir: unknown, others: unknown): Promise<string[]> {
+  if (typeof dir !== "string" || !path.isAbsolute(dir) || !Array.isArray(others)) return [];
+  const real = await realPath(dir).catch(() => null);
+  if (real === null) return [];
+  const named = others.filter((other): other is string => typeof other === "string" && path.isAbsolute(other));
+  const same = await Promise.all(named.map((other) => realPath(other).then((found) => found === real, () => false)));
+  return named.filter((_other, index) => same[index]);
+}
+
 /** A path as `samePath` compares it: real, and folded to lower case on Windows. */
 export async function pathKey(place: string, platform: NodeJS.Platform = process.platform): Promise<string> {
   const real = await resolvedPath(place);

@@ -24,7 +24,7 @@ import { Icon, RagonMark } from "./icons";
 import { changeDiff, changeOperation, revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
 import { DeskApprovalCard, DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
-import { deskViewField, folderViewMode, withFolderView } from "./desk";
+import { deskViewField, folderViewMode, otherSpellings, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import { ThreadLoader, readThread } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
@@ -169,7 +169,7 @@ import { ProjectPage } from "./ProjectPage";
 import { contextItem, contextStamp, isContextText, isRemoved, knowledgeCollection, movedBefore, ordered, needsFolder, canComposeHere, startsWithoutFolder, looksLikeFilesTask, primaryFolder, projectContext, secondaryFolders, shownProjects, withMetadata, REMOVED_KEY, type KnowledgeFile } from "./projects";
 import { ElicitationCard } from "./ElicitationCard";
 import { elicitationAnswer, shownElicitation } from "./elicitation";
-import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, defaultCheckout, projectFolder, protectedOwners, repoRoot, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
+import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, defaultCheckout, projectFolder, protectedOwners, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
 import { clicked, deleteQuestion, forgetThreads, NO_CHOICE, present, type Choice } from "./selection";
 import { SelectionBar } from "./SelectionBar";
 import { commitMessage, dropQueued, forkAt, forkThread, interruptTurn, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, takeBack, updateQueued, type Listen } from "./turns";
@@ -1426,7 +1426,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (newChoice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd, browserUse);
       const chatRepoFields = HOST === "web" && isChatRepoCwd(cwd) ? { prompt: CHAT_WORK_PROMPT } : {};
       const reviewFields = await commandReviewFields();
-      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
+      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews, await sameNames(cwd)), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
       if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
       dispatch({ type: "opened", thread: started.thread });
       setDrawer(false);
@@ -1448,6 +1448,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (link) next[threadId] = link;
     else delete next[threadId];
     updatePrefs({ worktreeThreads: next });
+  };
+
+  /** The names in other cases a view is saved under that are this same folder on the disk (Windows). None when it cannot be asked. */
+  const sameNames = async (cwd: string): Promise<string[]> => {
+    const names = otherSpellings(cwd, prefsRef.current.folderViews);
+    return names.length ? await bridge.sameFolders(cwd, names).catch(() => []) : [];
   };
 
   /** A new thread in a new managed worktree (§2.6): created, bound to the thread, its setup run, the oldest cleaned up. */
@@ -2678,10 +2684,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
     let current = true;
     const timer = setTimeout(() => {
-      bridge.git.repos(newFolder).then(async (repos) => {
+      bridge.git.enclosing(newFolder).then(async (place) => {
         if (!current) return;
-        const inside = repoRoot(newFolder, repos);
-        const branches = inside ? await bridge.worktrees.branches(inside) : null;
+        const branches = place ? await bridge.worktrees.branches(place.root) : null;
         if (current) setNewBranches(branches);
         const found = await bridge.localEnvironments(newFolder).catch(() => ({ found: [], problems: [] }));
         if (current) setNewEnvs(found.found);
@@ -2768,8 +2773,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       return;
     }
     let current = true;
-    bridge.git.repos(workFolder).then(async (repos) => {
-      const root = repoRoot(workFolder, repos);
+    bridge.git.enclosing(workFolder).then(async (place) => {
+      const root = place?.root ?? null;
       const branch = root ? (await bridge.git.status(root)).branch : null;
       if (current) setHeaderGit({ folder: workFolder, root, branch });
     }).catch(() => current && setHeaderGit({ folder: workFolder, root: null, branch: null }));
@@ -2779,7 +2784,18 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [selected?.thread.id, workFolder, view, gitTick, selected?.activeTurnId]);
 
   const deskRoot = view === "work" && selected ? workFolder : null;
-  const deskMode = folderViewMode(deskRoot, prefs.folderViews);
+  // A Windows folder whose view was saved under a name in another case: the disk says whether it is the same folder (#2803).
+  const [deskNames, setDeskNames] = useState<{ folder: string; same: string[] } | null>(null);
+  useEffect(() => {
+    if (!deskRoot) return;
+    let current = true;
+    void sameNames(deskRoot).then((same) => current && setDeskNames((now) => (same.length || now ? { folder: deskRoot, same } : now)));
+    return () => {
+      current = false;
+    };
+  }, [deskRoot, prefs.folderViews]);
+  const deskSame = deskNames && deskNames.folder === deskRoot ? deskNames.same : [];
+  const deskMode = folderViewMode(deskRoot, prefs.folderViews, deskSame);
   const plainWork = deskMode === "files";
   const desk = deskFeatures(userConfig, plainWork, bridge.deskUndo.available() && composerHere);
   const detailsOpen = plainWork && deskDetails === selected?.thread.id;
@@ -3971,7 +3987,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           ) : null}
           {deskRoot ? (
             <DeskHeaderSwitch mode={deskMode} onToggle={() => updatePrefs({
-              folderViews: withFolderView(prefsRef.current.folderViews, deskRoot, plainWork ? "code" : "files"),
+              folderViews: withFolderView(prefsRef.current.folderViews, deskRoot, plainWork ? "code" : "files", deskSame),
             })} />
           ) : null}
           {plainWork && showWorkspaceTabs ? (
