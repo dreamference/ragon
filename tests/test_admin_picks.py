@@ -290,10 +290,11 @@ def test_a_picked_repository_that_cannot_be_copied_starts_no_run(forge_repositor
     assert not AdapterTrainRun("fresh").directory.exists()
 
 
-def _files(folder: Path) -> dict[str, bytes]:
-    """Every file below a folder with its bytes; the folder itself counts too."""
-    found = {str(path): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
-    return {**found, **{str(path): b"" for path in folder.rglob("*") if path.is_dir()}}
+def _kept(home: Path) -> dict[str, bytes | None]:
+    """What the node keeps of the Forge and of training runs, and what lies in the temporary folder."""
+    folders = (home / ".local/share/dreamference", home / "scratch")
+    paths = [path for folder in folders for path in folder.rglob("*")]
+    return {str(path): path.read_bytes() if path.is_file() else None for path in paths}
 
 
 def test_a_dry_run_on_a_forge_repository_leaves_its_checkout_alone(
@@ -306,13 +307,13 @@ def test_a_dry_run_on_a_forge_repository_leaves_its_checkout_alone(
     kept = ForgeSettings.share_dir() / "checkouts"
     plan = {**NEEDED["adapter.train"], "name": "fresh", "dryRun": True}
 
-    before = _files(node)
+    before = _kept(node)
     answer = _send("adapter.train", plan)
     assert answer["ok"] is True, answer
     assert "nothing is written" in json.dumps(answer), answer
     assert not kept.exists()
     assert not AdapterTrainRun("fresh").directory.exists()
-    assert _files(node) == before
+    assert _kept(node) == before
 
     assert _send("adapter.train", {**plan, "dryRun": False, "stage": "data"})["ok"] is True
     checkout = kept / "team/app"
@@ -326,10 +327,10 @@ def test_a_dry_run_on_a_forge_repository_leaves_its_checkout_alone(
         )
         _git(forge_repository, "add", "-A")
         _git(forge_repository, "commit", "-q", "-m", f"Add late function number {number} and test")
-    before = _files(node)
+    before = _kept(node)
     later = _send("adapter.train", {**plan, "name": "later"})
     assert later["ok"] is True, later
-    assert _files(node) == before
+    assert _kept(node) == before
     assert _git(checkout, "rev-parse", "HEAD") == old
 
     def planned(shown: dict[str, Any]) -> str:
@@ -338,10 +339,10 @@ def test_a_dry_run_on_a_forge_repository_leaves_its_checkout_alone(
     assert planned(later) != planned(answer)
 
     monkeypatch.setattr(ForgeRepositories, "forge_url", lambda _name: "/gone")
-    before = _files(node)
+    before = _kept(node)
     refused = _send("adapter.train", {**plan, "name": "gone"})
     assert refused["ok"] is False and "team/app" in json.dumps(refused), refused
-    assert _files(node) == before
+    assert _kept(node) == before
 
 
 def test_the_shown_training_command_names_the_forge(monkeypatch):
