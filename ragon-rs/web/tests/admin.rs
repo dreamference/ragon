@@ -4780,8 +4780,8 @@ async fn x13_the_accounts_off_owner_is_one_credential_whatever_header_it_adds() 
 
 /// N1: the catalogue pickers the page asks for (`?pageSize=200` through the v1 route, `pick` through
 /// the legacy one) used to answer 501 for every list without a hand-written source.
-const N1_PICKERS: [&str; 15] = [
-    "model.list", "node.jobs", "power.plugs", "remote.peers", "chat.telegram.users",
+const N1_PICKERS: [&str; 14] = [
+    "model.list", "node.jobs", "remote.peers", "chat.telegram.users",
     "signal.instances", "signal.untrusted", "monitor.items", "node.services", "adapter.available",
     "adapter.trainers", "adapter.list", "forge.local-repos", "index.dirs", "forge.repos",
 ];

@@ -271,7 +271,6 @@ _IMAGE_REF_SEPARATORS: Final[tuple[str, str]] = (":", "/")
 PICK: Final[str] = "pick:"
 # Their lists show an ID or a name; the command takes the folder and the host behind it.
 INDEX_ACTION: Final[str] = "index"
-POWER_PLUG_ACTION: Final[str] = "node.power-config.plug"
 # Handlers that print no secret: their jobs keep a log, scrubbed as every other one is. The output of
 # any other handler is thrown away, except a backup's.
 KEPT_OUTPUT: Final[frozenset[str]] = frozenset({HOST_SETUP})
@@ -903,11 +902,6 @@ class AdminRunner:
             if folder is None:
                 raise AdminRefusalError(f"`{action}`: {cls._text('no_folder', field='dir')}")
             given["dir"] = str(folder)
-        if action == POWER_PLUG_ACTION and given.get("host"):
-            from dreamference.node.node_power_settings import NodePowerSettings
-
-            plug = NodePowerSettings.load()["plugs"].get(given["host"], {})
-            given["host"] = plug.get("host", given["host"])
         return given
 
     @classmethod

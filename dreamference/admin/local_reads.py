@@ -891,7 +891,6 @@ class AdminLocalReads:
         from dreamference.hardware.adapter_store import AdapterStore
         from dreamference.hardware.adapter_train_run import AdapterTrainRun
         from dreamference.node.node_job_sender import NodeJobSender
-        from dreamference.node.node_power_settings import NodePowerSettings
 
         def rows(
             read: Callable[[Mapping[str, Any]], Mapping[str, Any]], key: str, *names: str
@@ -930,7 +929,6 @@ class AdminLocalReads:
             LIST_CERT: rows(AdminRunner.cert_list, "certificates", "service"),
             "node.services": cls._node_services_choices,
             "node.jobs": NodeJobSender.sent_ids,
-            "power.plugs": lambda: sorted(NodePowerSettings.load()["plugs"]),
             "night.every.list": rows(AdminRunner.night_every_list_report, "items", "id"),
             "monitor.items": rows(AdminRunner.monitor_status_report, "items", "id"),
             # `remote revoke` finds a peer by its overlay name or its name, never by its id.

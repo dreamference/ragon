@@ -297,8 +297,8 @@ Paths below are relative to `/api/admin/v1/nodes/{nodeId}/`. Each ID is also the
 | `node.fetch` | `POST membership:fetch` | job pick:node.jobs | Operation |
 | `node.sync-model` | `POST models:sync` | name pick:node.list, model pick:model.list | Operation |
 | `node.power-cycle` | `POST membership:power-cycle` | name pick:node.list, offSeconds int:5..300, waitMinutes int:1..60, force bool | Operation |
-| `node.power-config.plug` | `POST power-config:plug` | plug name, host pick:power.plugs, kind shelly, channel int:0..7, generation int:1..3 | Outcome |
-| `node.power-config.node` | `POST power-config:node` | name pick:node.list, plug pick:power.plugs, via pick:node.list? | Outcome |
+| `node.power-config.plug` | `POST power-config:plug` | plug name, host hostname, kind shelly, channel int:0..7, generation int:1..3 | Outcome |
+| `node.power-config.node` | `POST power-config:node` | name pick:node.list, plug id, via pick:node.list? | Outcome |
 | `node.power-config.show` | `GET power-config/show` | — | Report |
 | `node.provision` | `POST membership:provision` | nodes list:pick:node.list?, all bool, model model?, role one:night&#124;engine?, modelSource one:copy&#124;hf?, restart bool, osUpdate bool, noStart bool, noForge bool, web bool, mesh bool, dryRun bool | Report |
 | `node.prepare` | `POST membership:prepare` | — | Report |
