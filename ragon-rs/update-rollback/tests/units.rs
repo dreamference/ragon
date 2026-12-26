@@ -3091,6 +3091,90 @@ fn a_stop_while_another_container_starts_is_kept() {
     }
 }
 
+/// #2024: the run is killed when Docker has done the last start that the policy allows, and before that is settled.
+#[test]
+fn a_start_counts_although_the_run_was_killed_after_it() {
+    let killed = |linux: &Linux| {
+        MEANWHILE_START.set(Some(Box::new(|| panic!("killed"))));
+        let run = std::panic::AssertUnwindSafe(|| linux.started());
+        std::panic::catch_unwind(run).unwrap_err();
+    };
+    let fails = |folder: &Path| {
+        change(folder, "config.v2.json", |config| {
+            config["State"]["Running"] = false.into();
+            config["State"]["ExitCode"] = 1.into();
+        });
+    };
+    let quiet = (vec![], Ok(()));
+    for pending in [true, false] {
+        let linux = Linux::new();
+        linux.machine().prepare_rescue(&linux.layout()).unwrap();
+        linux.record(State::Stable);
+        let ours = linux.container("b1", "dreamference-matrix", "no");
+        change(&ours, "config.v2.json", |config| {
+            config["Image"] = "sha256:one".into();
+            config["Config"]["Labels"] = serde_json::json!({"ragon.restart": "on-failure:2"});
+            config["RestartCount"] = 1.into();
+        });
+        if pending {
+            linux
+                .machine()
+                .keep_containers(&linux.layout(), &linux.generation("0.9.13"))
+                .unwrap();
+            linux.goes_to(&linux.generation("new"), "0.9.13");
+        }
+        killed(&linux);
+        fails(&ours);
+        assert_eq!(linux.started(), quiet, "{pending}");
+        assert_eq!(linux.started(), quiet, "{pending}");
+        // A person begins anew.
+        docker(&["start", "b1"]).unwrap();
+        fails(&ours);
+        assert_eq!(linux.started().0, ["dreamference-matrix"], "{pending}");
+    }
+
+    // One that was made again takes its count along.
+    let linux = Linux::new();
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    let folder = replaced_server(&linux, |server| {
+        change(server, "hostconfig.json", |host| {
+            host["RestartPolicy"] =
+                serde_json::json!({"Name": "on-failure", "MaximumRetryCount": 2});
+        });
+        change(server, "config.v2.json", |config| {
+            config["RestartCount"] = 1.into();
+        });
+    });
+    killed(&linux);
+    fails(&folder.join("new-dreamference-vllm-8000"));
+    assert_eq!(linux.started(), quiet);
+}
+
+/// #2024: killed before Docker was asked, or refused by it, nothing has started, so nothing counts.
+#[test]
+fn a_start_that_never_came_counts_for_nothing() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    let ours = linux.container("b1", "dreamference-matrix", "on-failure:1");
+    linux.machine().guard_starts(true).unwrap();
+    let image = |image: &str| {
+        change(&ours, "config.v2.json", |config| {
+            config["Image"] = image.into();
+        });
+    };
+    image("gone");
+    linux.started().1.unwrap_err();
+    image("sha256:one");
+    let tries = linux.layout().state.join("containers.tries");
+    let begun = serde_json::json!({"b1": {"started": "2026-12-24T01:00:00.123456789Z", "count": 0, "begun": true}});
+    fs::write(&tries, begun.to_string()).unwrap();
+    assert_eq!(linux.started().0, ["dreamference-matrix"]);
+    change(&ours, "config.v2.json", |config| {
+        config["State"]["ExitCode"] = 1.into();
+    });
+    assert_eq!(linux.started(), (vec![], Ok(())));
+}
+
 /// #4156: the list of a version cannot be written. That is said before anything of the version is started.
 #[test]
 fn a_list_that_cannot_be_written_is_an_error_of_its_own() {

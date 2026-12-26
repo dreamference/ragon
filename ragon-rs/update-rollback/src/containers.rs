@@ -141,6 +141,10 @@ type AllSaved = BTreeMap<String, Saved>;
 struct Tries {
     started: String,
     count: u32,
+    /// Written before the next start is asked for. If the container has another start afterwards, that is the
+    /// one, and it counts. See [`settle`].
+    #[serde(default)]
+    begun: bool,
 }
 
 /// What is written down beside the record.
@@ -324,6 +328,7 @@ pub(crate) fn give_back(
     let path = state.join(UNDONE);
     let mut undone = read_undone(state)?;
     let done = !undone.boot.is_empty() && undone.boot != boot;
+    settle(data, state)?;
     let mut left = launch::put_back(data, state, docker, || Ok(()))?;
     if done {
         lost.extend(launch::give_up(data, state, docker, &mut left)?);
@@ -424,6 +429,7 @@ pub(crate) fn start(
     docker: Tool,
     may: impl Fn() -> Result<()>,
 ) -> Result<()> {
+    settle(data, state)?;
     let launch::Left {
         mut faults,
         missing,
@@ -453,6 +459,27 @@ pub(crate) fn said(faults: &[String]) -> Result<()> {
         return Ok(());
     }
     Err(faults.join("\n"))
+}
+
+/// A start that was asked for and whose end nobody has written down counts, if there was one: the run was cut off
+/// after Docker had done it. Later nobody could tell it from the start of a person, who begins anew.
+fn settle(data: &Path, state: &Path) -> Result<()> {
+    let path = state.join(TRIES);
+    let mut tries: BTreeMap<String, Tries> = read(&path)?.unwrap_or_default();
+    if !tries.values().any(|tries| tries.begun) {
+        return Ok(());
+    }
+    let folder = data.join("containers");
+    tries.retain(|id, _| folder.join(id).exists());
+    for (id, tries) in tries.iter_mut().filter(|(_, tries)| tries.begun) {
+        let now = read::<Config>(&folder.join(id).join("config.v2.json"))?;
+        if let Some(now) = now.filter(|now| now.state.started_at != tries.started) {
+            tries.started = now.state.started_at;
+            tries.count += 1;
+        }
+        tries.begun = false;
+    }
+    write(&path, &tries)
 }
 
 impl Container {
@@ -514,12 +541,15 @@ impl Container {
 
     /// How often it was started again. A start by a person begins anew.
     fn tries(&self, notes: &Notes) -> u32 {
-        let ours = notes.tries.get(&self.id);
-        ours.filter(|ours| ours.started == self.config.state.started_at)
-            .map_or(self.config.restart_count, |ours| ours.count)
+        match notes.tries.get(&self.id) {
+            Some(ours) if ours.started == self.config.state.started_at => ours.count,
+            Some(ours) if ours.begun => ours.count + 1,
+            _ => self.config.restart_count,
+        }
     }
 
-    /// Docker counts from 0 after every `docker start`, so the ones for a policy with a limit are counted here.
+    /// Docker counts from 0 after every `docker start`, so the ones for a policy with a limit are counted here:
+    /// written down before Docker is asked, and settled after it.
     fn start(
         &self,
         data: &Path,
@@ -529,26 +559,20 @@ impl Container {
         notes: &mut Notes,
     ) -> Result<()> {
         let fault = |why| format!("{} was not started: {why}", self.name);
-        docker(&["start", &self.id]).map_err(fault)?;
         if limit(restart).is_none() {
-            return Ok(());
+            return docker(&["start", &self.id]).map(|_| ()).map_err(fault);
         }
-        let file = data
-            .join("containers")
-            .join(&self.id)
-            .join("config.v2.json");
-        let started = read::<Config>(&file)?.map(|now| now.state.started_at);
-        // It ran already.
-        let Some(started) = started.filter(|now| *now != self.config.state.started_at) else {
-            return Ok(());
+        let begun = Tries {
+            started: self.config.state.started_at.clone(),
+            count: self.tries(notes),
+            begun: true,
         };
-        let count = self.tries(notes) + 1;
-        notes
-            .tries
-            .insert(self.id.clone(), Tries { started, count });
-        let folder = data.join("containers");
-        notes.tries.retain(|id, _| folder.join(id).exists());
-        write(&state.join(TRIES), &notes.tries)
+        notes.tries.insert(self.id.clone(), begun);
+        write(&state.join(TRIES), &notes.tries)?;
+        // An error says not that nothing was started, and one that ran already has no new start.
+        let done = docker(&["start", &self.id]).map(|_| ()).map_err(fault);
+        settle(data, state)?;
+        done
     }
 }
 
