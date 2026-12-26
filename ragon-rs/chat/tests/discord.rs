@@ -1033,18 +1033,21 @@ async fn a_long_approval_is_shown_in_full_before_its_buttons() {
         if call.ends_with("/messages") { (StatusCode::BAD_REQUEST, json!({ "message": "no" })) } else { (StatusCode::OK, json!({})) }
     });
     let (stand, api) = stand_in(refuse).await;
-    let mut renderer = Renderer::new(api, "123");
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let mut renderer = Renderer::new(api, "123").with_hub(&hub);
     renderer.render(Outbound::Approval { chat: "discord:222".into(), id: "a1b2".into(), text: text.clone(), options: options.clone() }).await;
     assert!(stand.bodies("POST /channels/222/messages").iter().all(|body| body.get("components").is_none()));
+    assert_eq!(drained(&mut inbound), [Inbound::NotShown { chat: "discord:222".into(), approval: "a1b2".into() }]);
 
-    // Too long for any sane number of parts: a notice, no buttons.
+    // Too long for any sane number of parts: no part of it is sent, and the hub, which hears of it,
+    // declines it and says so.
     let (stand, api) = stand_in(default_answer()).await;
-    let mut renderer = Renderer::new(api, "123");
+    let mut renderer = Renderer::new(api, "123").with_hub(&hub);
     let huge = "word ".repeat(5000);
     renderer.render(Outbound::Approval { chat: "discord:222".into(), id: "a1b3".into(), text: huge, options }).await;
     let posts = stand.bodies("POST /channels/222/messages");
-    assert_eq!(posts.len(), 1, "{posts:?}");
-    assert!(posts[0].get("components").is_none());
+    assert!(posts.is_empty(), "{posts:?}");
+    assert_eq!(drained(&mut inbound), [Inbound::NotShown { chat: "discord:222".into(), approval: "a1b3".into() }]);
 }
 
 #[tokio::test]
@@ -1150,4 +1153,17 @@ async fn bug_3729_a_long_question_does_not_call_its_buttons_an_approval() {
     let posts = stand.bodies("POST /channels/222/messages");
     let card = posts.last().unwrap();
     assert!(card["components"].is_array() && !card["content"].as_str().unwrap().contains("Approve"), "{card}");
+}
+
+#[tokio::test]
+async fn bug_3729_more_choices_than_discord_has_buttons_are_not_offered_in_part() {
+    for (count, offered) in [(25, true), (26, false)] {
+        let (stand, api) = stand_in(default_answer()).await;
+        let (hub, mut inbound) = mpsc::unbounded_channel();
+        let options = (1..count).map(|n| format!("choice {n}")).chain(["Decline".to_string()]).collect();
+        Renderer::new(api, "123").with_hub(&hub).render(Outbound::Approval { chat: "discord:222".into(), id: "a1".into(), text: "Which?".into(), options }).await;
+        assert_eq!(!stand.bodies("POST /channels/222/messages").is_empty(), offered, "{count}");
+        let unshown = if offered { vec![] } else { vec![Inbound::NotShown { chat: "discord:222".into(), approval: "a1".into() }] };
+        assert_eq!(drained(&mut inbound), unshown, "{count}");
+    }
 }

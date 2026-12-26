@@ -3115,3 +3115,30 @@ async fn bug_3729_every_choice_is_named_on_its_button_or_in_the_text() {
         assert_eq!(sent["text"], format!("Which?{listed}"), "{options:?}");
     }
 }
+
+#[tokio::test]
+async fn bug_3729_an_approval_that_telegram_does_not_take_is_reported_to_the_hub() {
+    let refuses: Answer = Arc::new(|method, _, _| match method {
+        "sendMessage" => (StatusCode::BAD_REQUEST, json!({ "ok": false, "error_code": 400, "description": "Bad Request: message is too long" })),
+        _ => ok(json!({ "message_id": 900 })),
+    });
+    let ask = |id: &str| Outbound::Approval { chat: "telegram:111".into(), id: id.into(), text: "Run?".into(), options: vec!["Approve once".into(), "Decline".into()] };
+    for (answer, unshown) in [(refuses, true), (default_answer(), false)] {
+        let (_stand, api) = stand_in(answer).await;
+        let (hub, mut inbound) = mpsc::unbounded_channel();
+        Renderer::new(api).with_hub(&hub).render(ask("ab")).await;
+        assert_eq!(inbound.try_recv().ok(), unshown.then(|| Inbound::NotShown { chat: "telegram:111".into(), approval: "ab".into() }));
+    }
+}
+
+#[tokio::test]
+async fn bug_3729_more_choices_than_telegram_has_buttons_are_not_offered_in_part() {
+    for (count, offered) in [(100, true), (101, false)] {
+        let (stand, api) = stand_in(default_answer()).await;
+        let (hub, mut inbound) = mpsc::unbounded_channel();
+        let options = (1..count).map(|n| format!("choice {n}")).chain(["Decline".to_string()]).collect();
+        Renderer::new(api).with_hub(&hub).render(Outbound::Approval { chat: "telegram:111".into(), id: "ab".into(), text: "Which?".into(), options }).await;
+        assert_eq!(stand.bodies("sendMessage").len(), usize::from(offered), "{count}");
+        assert_eq!(inbound.try_recv().ok(), (!offered).then(|| Inbound::NotShown { chat: "telegram:111".into(), approval: "ab".into() }), "{count}");
+    }
+}

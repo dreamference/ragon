@@ -15,7 +15,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
-use ragon_log::shown::{FileChange, field, literal, marked, visible};
+use ragon_log::shown::{FileChange, field, literal, marked, quoted, visible};
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -33,6 +33,7 @@ use crate::limits::Limits;
 use crate::limits::Verdict;
 use crate::limits::Watch;
 use crate::msglog::Direction;
+use crate::offer;
 use ragon_web_server::chat_settings::ChatSettings;
 
 use crate::repo_notice::BranchName;
@@ -84,6 +85,8 @@ pub enum Inbound {
     GroupStop { chat: String, sender: String },
     /// A button pressed on an approval in a group: `sender` is who pressed it (GR-7).
     GroupAnswer { chat: String, sender: String, approval: String, choice: usize },
+    /// The adapter could not show this approval, or not all of it: nobody may answer it here.
+    NotShown { chat: String, approval: String },
     /// A node-pairing approval includes the messenger's authenticated sender.
     NodePairAnswer { chat: String, identity: String, approval: String, choice: usize },
 }
@@ -104,6 +107,24 @@ impl Inbound {
             Self::NodePairAnswer { chat, identity, approval, choice }
         } else {
             Self::Answer { chat, approval, choice }
+        }
+    }
+}
+
+/// The way back to the hub for an approval that a renderer could not show: a typed yes would answer it
+/// unseen. It does not keep the hub running.
+#[derive(Clone, Default)]
+pub struct Unshown(Option<tokio::sync::mpsc::WeakUnboundedSender<Inbound>>);
+
+impl Unshown {
+    pub fn to(hub: &tokio::sync::mpsc::UnboundedSender<Inbound>) -> Unshown {
+        Unshown(Some(hub.downgrade()))
+    }
+
+    pub fn tell(&self, chat: &str, approval: &str) {
+        eprintln!("ragon chat: a request could not be shown in full; it is declined");
+        if let Some(hub) = self.0.as_ref().and_then(tokio::sync::mpsc::WeakUnboundedSender::upgrade) {
+            let _ = hub.send(Inbound::NotShown { chat: chat.to_string(), approval: approval.to_string() });
         }
     }
 }
@@ -992,9 +1013,14 @@ pub struct Hub {
     uploaded: HashMap<String, HashSet<String>>,
     /// Pending approvals by their nonce.
     approvals: HashMap<String, Pending>,
-    /// Automation approval nonces that overlapped with another pending prompt in the same chat,
-    /// requiring explicit `YES <code>` / `NO <code>` (or the inline button callback) on the text path.
-    ambiguous_autos: HashSet<String>,
+    /// Approval nonces that overlapped with another prompt in the same chat, or came after one that
+    /// closed without an answer: on the text path they require `YES <code>` / `NO <code>`.
+    by_name: HashSet<String>,
+    /// The chats where a question closed without an answer from there: one may be on its way, and the
+    /// next question has to be named until somebody answers there.
+    late: HashSet<String>,
+    /// The text and the choices of each open question, to ask it again.
+    cards: HashMap<String, (String, Vec<String>)>,
     /// The order approvals were asked in, for a typed "yes" (the newest open one).
     next_approval: u64,
     /// Nonces of approvals that were answered or closed, so a late press is told so; a nonce the
@@ -1067,6 +1093,10 @@ fn cut(text: &str, limit: usize) -> String {
 
 /// What a chat is told about a request that its messenger cannot show whole.
 pub(crate) const TOO_LONG_TO_APPROVE: &str = "A request is too long to approve here, so it was declined. Answer such a request in the app.";
+/// What a chat is told about a question with more choices than its messenger offers.
+const TOO_MANY_CHOICES: &str = "A question has choices that cannot all be shown here, so it was declined. Answer such a request in the app.";
+/// What a chat is told about a request that its messenger did not take.
+const NOT_SHOWN: &str = "A request could not be shown here, so it was declined. Answer such a request in the app.";
 /// What a chat is told about a change of files that did not say what it changes.
 const FILES_NOT_KNOWN: &str = "Ragon wants to change files, but it did not say which files, so it was declined. Answer such a request in the app.";
 /// The most characters of a command that an approval shows, and the fewest that are worth showing.
@@ -1093,30 +1123,43 @@ fn fits(adapter: &str, text: &str) -> bool {
 
 /// A name or a folder in a sentence of a card: one line, and in code marks where a messenger would
 /// take a part of it for markup of its own (`__init__.py`).
-fn named(text: &str) -> String {
+pub(crate) fn named(text: &str) -> String {
     let shown = field(text);
     // An underscore after a letter or a digit is no markup (`my_file.py`).
     let underscore = shown.match_indices('_').any(|(at, _)| !shown[..at].ends_with(char::is_alphanumeric));
     if underscore || shown.contains(['*', '`', '[']) || shown.contains("~~") { format!("`{}`", shown.replace('`', "\\u{60}")) } else { shown }
 }
 
-/// `text` with the room that `options` take: messengers without buttons list them below it.
-fn with_options(text: &str, options: &[String]) -> String {
-    let listed: String = options.iter().map(|option| format!("\n{option}....")).collect();
-    format!("{text}{listed}")
+/// Whether a question reaches the person whole, and every one of its choices with it: as buttons, or
+/// listed below the text.
+fn offered(adapter: &str, text: &str, options: &[String]) -> bool {
+    offer::can_be_offered(adapter, options) && fits(adapter, &format!("{text}\n\n{}", offer::listed(options)))
+}
+
+/// The start of `text`, at most `limit` characters and whole as they are read, and how many are left.
+fn start_of(text: &str, limit: usize) -> (&str, usize) {
+    let mut taken = 0;
+    let end = text.grapheme_indices(true).find(|(_, one)| {
+        taken += one.chars().count();
+        taken > limit
+    });
+    let end = end.map_or(text.len(), |(at, _)| at);
+    (&text[..end], text[end..].graphemes(true).count())
 }
 
 /// The task a night takes, as the question for it shows it: marked, and above it how much is not shown.
 fn night_task(task: &str) -> String {
-    const SHOWN: usize = 400;
-    let left = task.chars().count().saturating_sub(SHOWN);
+    let (shown, left) = start_of(task, 400);
     let note = if left > 0 { format!("⚠️ The last {left} characters of the task are not shown.\n") } else { String::new() };
-    format!("{note}```\n{}\n```", marked(&task.chars().take(SHOWN).collect::<String>()))
+    format!("{note}```\n{}\n```", marked(shown))
 }
 
-/// Why the agent asks, in its own words: one line, so that it cannot look like another part of the card.
+/// Why the agent asks, in its own words: one line, so that it cannot look like another part of the
+/// card, and below it how much is not shown.
 fn prose(reason: &str, limit: usize) -> String {
-    literal(&cut(reason, limit).replace(['\r', '\n'], " "))
+    let (shown, left) = start_of(reason, limit);
+    let note = if left > 0 { format!("\n⚠️ The last {left} characters of the reason are not shown.") } else { String::new() };
+    format!("{}{note}", named(shown))
 }
 
 /// The permissions a request asks for, in a block: outside one, a messenger takes the asterisks of a
@@ -1144,14 +1187,16 @@ fn command_card(adapter: &str, command: Option<&str>, below: &str) -> Option<Str
             part.push('…');
             note = format!("⚠️ The last {} characters of the command are not shown.\n", total - shown);
         }
-        Some(format!("{HEAD}:\n{note}```\n{part}\n```{below}")).filter(|text| part.chars().count() <= COMMAND_SHOWN + 1 && fits(adapter, text))
+        let text = Some(format!("{HEAD}:\n{note}```\n{part}\n```{below}")).filter(|text| part.chars().count() <= COMMAND_SHOWN + 1 && fits(adapter, text));
+        text.map(|text| (text, part.chars().count()))
     };
-    if let Some(whole) = card(total) {
+    if let Some((whole, _)) = card(total) {
         return Some(whole);
     }
     // The text only grows with what is shown, so the most that fits is found by halving.
     let shown = most(total.min(COMMAND_SHOWN + 1), |shown| card(shown).is_some());
-    if shown < COMMAND_SHOWN_MIN { None } else { card(shown) }
+    // In the unit it is shown in: a family of four is one character and takes the room of twenty-eight.
+    card(shown).filter(|(_, part)| shown > 0 && *part > COMMAND_SHOWN_MIN).map(|(text, _)| text)
 }
 
 /// The approval of a change of files: each file in a block, as many as `adapter`'s messenger has room
@@ -1160,7 +1205,7 @@ fn files_card(adapter: &str, files: &[String], below: &str) -> Option<String> {
     let card = |shown: usize| {
         let list = files[..shown].join("\n");
         // KakaoTalk has no code blocks: a mark on every line says what belongs to the list.
-        let list = if adapter == "kakao" { marked(&list) } else { list };
+        let list = if adapter == "kakao" { quoted(&list) } else { list };
         let left = files.len() - shown;
         let note = if left > 0 { format!("⚠️ {left} more files are not shown.\n") } else { String::new() };
         Some(format!("Ragon wants to change files:\n{note}```\n{list}\n```{below}")).filter(|text| fits(adapter, text))
@@ -1217,7 +1262,9 @@ impl Hub {
             clock: Box::new(crate::store::now_secs),
             silence_clock: Box::new(now_ms),
             approvals: HashMap::new(),
-            ambiguous_autos: HashSet::new(),
+            by_name: HashSet::new(),
+            late: HashSet::new(),
+            cards: HashMap::new(),
             next_approval: 0,
             uploaded: HashMap::new(),
             closed: std::collections::VecDeque::new(),
@@ -1398,7 +1445,7 @@ impl Hub {
                 self.log_message(Direction::In, chat, &format!("[approval answer: option {}]", choice.saturating_add(1)));
             }
             // Groups keep their own log, and no logged bridge answers a node pairing.
-            Inbound::WecomGroup { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } | Inbound::GroupAnswer { .. } | Inbound::NodePairAnswer { .. } => {}
+            Inbound::WecomGroup { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } | Inbound::GroupAnswer { .. } | Inbound::NotShown { .. } | Inbound::NodePairAnswer { .. } => {}
         }
     }
 
@@ -1430,6 +1477,9 @@ impl Hub {
         while self.closed.len() > 200 {
             self.closed.pop_front();
         }
+        self.by_name.remove(&id);
+        self.cards.remove(&id);
+        self.late.insert(chat.clone());
         self.send(Outbound::ApprovalClosed { chat, id, outcome: outcome.to_string() });
     }
 
@@ -1529,7 +1579,7 @@ impl Hub {
         // group's key would get a turn with no sender role, so it is dropped here.
         let named = match &message {
             Inbound::WecomText { chat, .. } | Inbound::WecomAnswer { chat, .. } | Inbound::Text { chat, .. } | Inbound::Media { chat, .. } | Inbound::Stop { chat } | Inbound::Answer { chat, .. } | Inbound::NodePairAnswer { chat, .. } => Some(chat),
-            Inbound::WecomGroup { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } | Inbound::GroupAnswer { .. } => None,
+            Inbound::WecomGroup { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } | Inbound::GroupAnswer { .. } | Inbound::NotShown { .. } => None,
         };
         if let Some(chat) = named
             && (crate::wecom::group_of(chat).is_some() || Groups::load(&self.config.dir).is_allowed(chat))
@@ -1603,6 +1653,12 @@ impl Hub {
                 self.group_message(&chat, &sender, tagged, &text).await;
             }
             Inbound::Group { .. } | Inbound::GroupAnswer { .. } | Inbound::GroupStop { .. } => {}
+            Inbound::NotShown { chat, approval } => {
+                if self.approvals.get(&approval).is_some_and(|pending| pending.chat == chat) {
+                    self.resolve(&approval, Reply::Decline);
+                    self.notice(&chat, NOT_SHOWN);
+                }
+            }
             Inbound::NodePairAnswer { chat, identity, approval, choice } => {
                 self.answer_node_pair(&chat, &identity, &approval, choice).await;
             }
@@ -1802,8 +1858,8 @@ impl Hub {
         self.next_approval += 1;
         let id = ragon_web_server::auth::random_hex(8);
         let thread = self.current(chat).unwrap_or_default();
-        self.insert_approval(
-            id.clone(),
+        self.offer(
+            id,
             Pending {
                 chat: chat.to_string(),
                 thread,
@@ -1818,8 +1874,9 @@ impl Hub {
                 link: None,
                 group: Some(GroupAsk { folder: folder.to_string(), owner_only: false }),
             },
+            text,
+            vec![yes.to_string(), "Cancel".to_string()],
         );
-        self.send(Outbound::Approval { chat: chat.to_string(), id, text, options: vec![yes.to_string(), "Cancel".to_string()] });
     }
 
     /// Writes a refusal in the group's log (GR-15); false when `sender` or the group is over the
@@ -2778,8 +2835,8 @@ impl Hub {
                 self.notice(chat, TOO_LONG_TO_APPROVE);
                 continue;
             }
-            self.insert_approval(
-                id.clone(),
+            self.offer(
+                id,
                 Pending {
                     local: Some(Local::SendFile { thread: thread.to_string(), name: file.name.clone() }),
                     chat: chat.to_string(),
@@ -2794,8 +2851,9 @@ impl Hub {
                     link: None,
                     group: None,
                 },
+                text,
+                vec!["Send it".to_string(), "No".to_string()],
             );
-            self.send(Outbound::Approval { chat: chat.to_string(), id, text, options: vec!["Send it".to_string(), "No".to_string()] });
         }
     }
 
@@ -2872,21 +2930,21 @@ impl Hub {
                 vec![Reply::Answer(path.clone()), Reply::Decline],
             )
         } else {
-            let mut options: Vec<String> = repos.iter().map(|(_, repo)| field(repo)).collect();
+            let mut options = offer::told_apart(repos.iter().map(|(path, repo)| (path.as_str(), repo.as_str())));
             options.push("Cancel".to_string());
             let mut replies: Vec<Reply> = repos.iter().map(|(path, _)| Reply::Answer(path.clone())).collect();
             replies.push(Reply::Decline);
             (format!("Queue this for Night Shift tonight? Choose the repository.\n\n{preview}"), options, replies)
         };
-        if !fits(adapter_of(chat), &with_options(&text, &options)) {
+        if !offered(adapter_of(chat), &text, &options) {
             self.notice(chat, TOO_LONG_TO_APPROVE);
             return;
         }
         self.next_approval += 1;
         let id = ragon_web_server::auth::random_hex(8);
         let thread = self.current(chat).unwrap_or_default();
-        self.insert_approval(
-            id.clone(),
+        self.offer(
+            id,
             Pending {
                 local: Some(Local::NightAdd { task }),
                 chat: chat.to_string(),
@@ -2901,8 +2959,9 @@ impl Hub {
                 link: None,
                 group: None,
             },
+            text,
+            options,
         );
-        self.send(Outbound::Approval { chat: chat.to_string(), id, text, options });
     }
 
 }
@@ -3277,8 +3336,8 @@ impl Hub {
         };
         self.next_approval += 1;
         let nonce = ragon_web_server::auth::random_hex(8);
-        self.insert_approval(
-            nonce.clone(),
+        self.offer(
+            nonce,
             Pending {
                 local: Some(Local::RepoConfirm { action, thread: thread.to_string(), confirm: confirm.to_string(), repo, notified }),
                 chat: chat.to_string(),
@@ -3293,8 +3352,9 @@ impl Hub {
                 link: None,
                 group: None,
             },
+            text,
+            vec![option.to_string(), "Cancel".to_string()],
         );
-        self.send(Outbound::Approval { chat: chat.to_string(), id: nonce, text, options: vec![option.to_string(), "Cancel".to_string()] });
     }
 
     /// Sends a confirmed `/push` or `/merge` to `ragon web` with its nonce, off the hub's loop, and
@@ -3367,6 +3427,7 @@ impl Hub {
                         return true;
                     }
                     if !prompt.answered {
+                        self.late.insert(prompt.chat.clone());
                         let _ = adapter.send(Outbound::ApprovalClosed {
                             chat: prompt.chat.clone(), id: nonce.clone(),
                             outcome: "Node pairing request is no longer pending.".to_string(),
@@ -3384,9 +3445,11 @@ impl Hub {
                     let nonce = format!("{NODE_PAIR_NONCE_PREFIX}{}", ragon_web_server::auth::random_hex(8));
                     let output = Outbound::NodePairApproval {
                         chat: binding.chat.clone(), identity: identity.to_string(), id: nonce.clone(),
-                        text: format!("Node {node} requests pairing. Compare {code} with the code on the secondary before approving."),
+                        text: format!("Node {} requests pairing. Compare {} with the code on the secondary before approving.", named(node), named(code)),
                     };
                     if adapter.send(output).is_ok() {
+                        // A yes that is typed now may be meant for the pairing.
+                        self.by_name.extend(self.approvals.iter().filter(|(_, p)| p.chat == binding.chat).map(|(id, _)| id.clone()));
                         self.node_pair_prompts.insert(nonce, NodePairPrompt {
                             request: id.to_string(), chat: binding.chat.clone(), identity: identity.to_string(),
                             key: binding.key.clone(), answered: false,
@@ -3422,6 +3485,7 @@ impl Hub {
             "Node pairing could not be approved. Check the pending requests on the primary."
         };
         self.close(chat.to_string(), nonce.to_string(), outcome);
+        self.answered(chat);
     }
 
     /// Pending Telegram Mini App first-launch device pairing requests (`GET /api/telegram/pending-pairs`,
@@ -3484,11 +3548,11 @@ impl Hub {
             }
             self.next_approval += 1;
             let nonce = ragon_web_server::auth::random_hex(8);
-            self.insert_approval(
-                nonce.clone(),
+            self.offer(
+                nonce,
                 Pending {
                     local: Some(Local::LaunchPair { id: id.to_string() }),
-                    chat: chat.clone(),
+                    chat,
                     thread: String::new(),
                     request: Value::Null,
                     method: "local/launchPair".to_string(),
@@ -3500,13 +3564,9 @@ impl Hub {
                     link: None,
                     group: None,
                 },
+                format!("A Mini App on a new device asks to pair (code {}).", named(code)),
+                vec!["Approve".to_string(), "Decline".to_string()],
             );
-            self.send(Outbound::Approval {
-                chat,
-                id: nonce,
-                text: format!("A Mini App on a new device asks to pair (code {}).", named(code)),
-                options: vec!["Approve".to_string(), "Decline".to_string()],
-            });
         }
     }
 
@@ -3679,29 +3739,33 @@ impl Hub {
         }
     }
 
-    fn insert_approval(&mut self, id: String, pending: Pending) {
+    /// Asks `text` with `options` in the chat of `pending` and keeps it open. While another question is
+    /// open there, or closed without an answer, a plain yes does not say which one it is for.
+    fn offer(&mut self, id: String, pending: Pending, text: String, options: Vec<String>) {
         let chat = pending.chat.clone();
-        let is_auto = pending.method == "item/tool/call";
-        let is_text_open = !matches!(pending.local, Some(Local::LaunchPair { .. }));
-        if is_text_open {
-            let existing_in_chat: Vec<(String, bool)> = self
-                .approvals
-                .iter()
-                .filter(|(_, p)| p.chat == chat && !matches!(p.local, Some(Local::LaunchPair { .. })))
-                .map(|(k, p)| (k.clone(), p.method == "item/tool/call"))
-                .collect();
-            if !existing_in_chat.is_empty() {
-                for (existing_id, existing_is_auto) in existing_in_chat {
-                    if existing_is_auto {
-                        self.ambiguous_autos.insert(existing_id);
-                    }
-                }
-                if is_auto {
-                    self.ambiguous_autos.insert(id.clone());
-                }
-            }
+        let pairs = |p: &Pending| matches!(p.local, Some(Local::LaunchPair { .. }));
+        let beside = |p: &Pending| p.chat == chat || ((pairs(p) || pairs(&pending)) && base_of(&p.chat) == base_of(&chat));
+        let others: Vec<String> = self.approvals.iter().filter(|(_, p)| beside(p)).map(|(id, _)| id.clone()).collect();
+        let node = self.node_pair_prompts.values().any(|prompt| prompt.chat == chat && !prompt.answered);
+        if !others.is_empty() || node || self.late.contains(&chat) {
+            self.by_name.insert(id.clone());
         }
-        self.approvals.insert(id, pending);
+        self.by_name.extend(others);
+        self.cards.insert(id.clone(), (text.clone(), options.clone()));
+        self.approvals.insert(id.clone(), pending);
+        self.send(Outbound::Approval { chat, id, text, options });
+    }
+
+    /// Somebody answered a question here, so they are up to date: with one question left, a plain
+    /// answer can only be for that one. An automation keeps its code.
+    fn answered(&mut self, chat: &str) {
+        self.late.remove(chat);
+        let open: Vec<&String> = self.approvals.iter().filter(|(_, p)| p.chat == chat).map(|(id, _)| id).collect();
+        if let [left] = open[..]
+            && self.approvals[left].method != "item/tool/call"
+        {
+            self.by_name.remove(left);
+        }
     }
 
     /// The agent names the files of a change, or names others than before: a question that is open
@@ -3872,11 +3936,18 @@ impl Hub {
                     return;
                 }
                 if labels.is_empty() {
-                    text.push_str("\n(Reply with your answer.)");
+                    text.push_str("\n(Reply with your answer, or NO to decline.)");
                     (text, vec!["Decline".to_string()], vec![Reply::Decline], true)
                 } else {
                     let mut options: Vec<String> = labels.iter().map(|label| field(label)).collect();
-                    options.push("Decline".to_string());
+                    // The refusal has a name that no answer of the agent's has.
+                    let refusal = ["Decline", "Give no answer"].into_iter().find(|refusal| !labels.iter().any(|label| label.trim().eq_ignore_ascii_case(refusal)));
+                    options.extend(refusal.map(str::to_string));
+                    if refusal.is_none() || options.len() > 50 || !offer::can_be_offered(adapter_of(&chat), &options) {
+                        agent.respond(id, json!({ "answers": {} }));
+                        self.notice(&chat, TOO_MANY_CHOICES);
+                        return;
+                    }
                     let mut replies: Vec<Reply> = labels.into_iter().map(Reply::Answer).collect();
                     replies.push(Reply::Decline);
                     (text, options, replies, false)
@@ -3965,7 +4036,7 @@ impl Hub {
         } else if method == "item/fileChange/requestApproval" {
             files_card(adapter, &files, &text)
         } else {
-            fits(adapter, &with_options(&text, &options)).then_some(text)
+            offered(adapter, &text, &options).then_some(text)
         };
         self.next_approval += 1;
         let pending = Pending {
@@ -3988,8 +4059,7 @@ impl Hub {
             self.notice(&chat, TOO_LONG_TO_APPROVE);
             return;
         };
-        self.insert_approval(approval.clone(), pending);
-        self.send(Outbound::Approval { chat, id: approval, text, options });
+        self.offer(approval, pending, text, options);
     }
 
     /// Answers the server's request on the link that asked, never on one the chat was paired to since.
@@ -4049,7 +4119,11 @@ impl Hub {
     }
 
     fn group_reply(&mut self, chat: &str, sender: &str, approval: &str, reply: Reply) {
-        let Err(line) = self.may_answer(chat, sender, approval) else { return self.resolve(approval, reply) };
+        let Err(line) = self.may_answer(chat, sender, approval) else {
+            self.resolve(approval, reply);
+            self.answered(chat);
+            return;
+        };
         // One line per approval and person, and none in a flood (GR-11).
         let told = (approval.to_string(), sender.to_string());
         if !self.refusal_told.contains(&told) && self.refuse(chat, sender, "approval") {
@@ -4086,6 +4160,10 @@ impl Hub {
             self.notice(chat, "Several requests are open here: press the button of the one you mean.");
             return true;
         }
+        if self.by_name.contains(&approval) && !several && self.may_answer(chat, sender, &approval).is_ok() {
+            self.notice(chat, "Another request was open here before this one, so nothing was answered: use the button, the reaction or the code of the one you mean.");
+            return true;
+        }
         self.group_reply(chat, sender, &approval, reply);
         true
     }
@@ -4118,7 +4196,6 @@ impl Hub {
     }
 
     fn resolve(&mut self, approval: &str, reply: Reply) {
-        self.ambiguous_autos.remove(approval);
         let Some(pending) = self.approvals.remove(approval) else { return };
         if let Some(local) = pending.local.clone() {
             let outcome = match (&local, &reply) {
@@ -4225,7 +4302,7 @@ impl Hub {
         let outcome = match &reply {
             Reply::Approve | Reply::Choice(_) => "Approved.".to_string(),
             Reply::Decline => "Declined.".to_string(),
-            Reply::Answer(answer) => format!("Answered: {}", cut(answer, 100)),
+            Reply::Answer(answer) => format!("Answered: {}", cut(&field(answer), 100)),
         };
         self.close(pending.chat, approval.to_string(), &outcome);
     }
@@ -4248,13 +4325,74 @@ impl Hub {
             return;
         }
         let Some(reply) = pending.replies.get(choice).cloned() else { return };
+        let asked_in = pending.chat.clone();
         self.resolve(approval, reply);
+        self.answered(&asked_in);
+    }
+
+    /// What the typed `words` answer the open question `approval` with.
+    fn typed_reply(&self, approval: &str, words: &str) -> Option<Reply> {
+        let pending = self.approvals.get(approval)?;
+        if pending.free_text {
+            let refused = matches!(words.trim().to_ascii_lowercase().as_str(), "no" | "decline");
+            return Some(if refused { Reply::Decline } else { Reply::Answer(words.trim().to_string()) });
+        }
+        // Of more than two choices, a word that is the name of one means that one.
+        let labels = self.cards.get(approval).map(|(_, options)| options.as_slice()).filter(|options| options.len() > 2).unwrap_or_default();
+        let choice = labels.iter().position(|label| label.to_lowercase() == words.trim().to_lowercase()).or_else(|| text_choice(words, pending.replies.len()))?;
+        pending.replies.get(choice).cloned()
+    }
+
+    /// An answer that names its question: the answer, and then the first eight digits of the nonce.
+    /// True when it was one.
+    fn answer_by_name(&mut self, chat: &str, text: &str) -> bool {
+        let Some((words, code)) = text.trim().trim_end_matches(['.', '!']).rsplit_once(char::is_whitespace) else { return false };
+        if words.starts_with('/') || code.len() < 8 || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        let named = |id: &String| id.eq_ignore_ascii_case(code) || id.get(..8).is_some_and(|short| short.eq_ignore_ascii_case(code));
+        let answers = |p: &Pending| p.chat == chat && p.group.is_none() && p.method != "item/tool/call" && !matches!(p.local, Some(Local::LaunchPair { .. }));
+        let Some(approval) = self.approvals.iter().find(|(id, p)| named(id) && answers(p)).map(|(id, _)| id.clone()) else {
+            let over = text_choice(words, 9).or_else(|| text_choice(words, 2)).is_some() && self.closed.iter().any(named);
+            if over {
+                self.notice(chat, "That request is no longer open.");
+            }
+            return over;
+        };
+        if adapter_of(chat) == "discord" {
+            self.notice(chat, DISCORD_BUTTONS_ONLY);
+            return true;
+        }
+        match self.typed_reply(&approval, words) {
+            Some(reply) => {
+                self.resolve(&approval, reply);
+                self.answered(chat);
+            }
+            None => self.ask_again(chat, &approval),
+        }
+        true
+    }
+
+    /// A plain answer that may be meant for another question answers nothing: the open question is
+    /// shown again, with the answer that names it.
+    fn ask_again(&self, chat: &str, approval: &str) {
+        let (Some((text, options)), Some(pending)) = (self.cards.get(approval), self.approvals.get(approval)) else { return };
+        let code = &approval[..8.min(approval.len())];
+        let how = match options.as_slice() {
+            _ if pending.free_text => format!("Reply with your answer and then {code}, or NO {code}."),
+            [yes, no] => format!("Reply YES {code} or NO {code}.\nYES: {yes}\nNO: {no}"),
+            _ => format!("Reply with the number and the code, such as 1 {code}, or NO {code}.\n{}", offer::listed(options)),
+        };
+        self.notice(chat, format!("Another question was open before this one, so nothing was answered. This one is open:\n\n{text}\n\n{how}"));
     }
 
     /// `yes`/`no`/a number/free text, when the chat has an open approval. Returns true when the
     /// message was taken as the answer. `Local::LaunchPair` is answered only by the inline button's
     /// callback nonce, never by chat text (CHAT_REPOS §12.1 G2).
     fn answer_by_text(&mut self, chat: &str, text: &str) -> bool {
+        if self.answer_by_name(chat, text) {
+            return true;
+        }
         if let Some((approve, Some(code))) = ragon_web_server::automation_tool::parse_automation_confirmation(text)
             && code.len() >= 8
         {
@@ -4273,6 +4411,7 @@ impl Hub {
                     return true;
                 }
                 self.resolve(&approval, if approve { Reply::Approve } else { Reply::Decline });
+                self.answered(chat);
                 return true;
             }
             if self
@@ -4314,10 +4453,11 @@ impl Hub {
 
         if let Some((auto_id, _)) = open.iter().filter(|(_, p)| p.method == "item/tool/call").max_by_key(|(_, p)| p.seq) {
             let code = &auto_id[..8.min(auto_id.len())];
-            if open.len() == 1 && !self.ambiguous_autos.contains(auto_id) {
+            if open.len() == 1 && !self.by_name.contains(auto_id) {
                 if let Some((approve, None)) = ragon_web_server::automation_tool::parse_automation_confirmation(text) {
                     let target = auto_id.clone();
                     self.resolve(&target, if approve { Reply::Approve } else { Reply::Decline });
+                    self.answered(chat);
                     return true;
                 }
                 if looks_like_generic_reply {
@@ -4335,26 +4475,20 @@ impl Hub {
             return false;
         }
 
-        let (approval, pending) = open.into_iter().max_by_key(|(_, p)| p.seq).unwrap();
-        if pending.free_text && !word.starts_with('/') {
-            let reply = if matches!(word.as_str(), "no" | "decline") { Reply::Decline } else { Reply::Answer(text.trim().to_string()) };
-            self.resolve(&approval, reply);
+        let Some((approval, free_text)) = open.into_iter().max_by_key(|(_, p)| p.seq).map(|(id, p)| (id, p.free_text)) else { return false };
+        if free_text && word.starts_with('/') {
+            return false;
+        }
+        let reply = self.typed_reply(&approval, text);
+        // An answer in words can not be meant for a question of yes or no.
+        if self.by_name.contains(&approval) && (looks_like_generic_reply || (reply.is_some() && !free_text)) {
+            self.ask_again(chat, &approval);
             return true;
         }
-        let decline = pending.replies.len() - 1;
-        let choice = match word.as_str() {
-            "yes" | "y" | "approve" | "ok" | "✅" if pending.replies.len() == 2 => Some(0),
-            "no" | "n" | "decline" | "❌" => Some(decline),
-            number => ragon_web_server::ascii_uint::<usize>(number).and_then(|n| n.checked_sub(1)).filter(|n| *n < pending.replies.len()),
-        };
-        match choice {
-            Some(choice) => {
-                let reply = pending.replies[choice].clone();
-                self.resolve(&approval, reply);
-                true
-            }
-            None => false,
-        }
+        let Some(reply) = reply else { return false };
+        self.resolve(&approval, reply);
+        self.answered(chat);
+        true
     }
 
     pub fn on_tick(&mut self) {
@@ -4391,7 +4525,6 @@ impl Hub {
         let moved = |p: &Pending| p.group.as_ref().is_some_and(|ask| groups.as_ref().and_then(|groups| groups.folder(&p.chat)) != Some(ask.folder.as_str()));
         let expired: Vec<String> = self.approvals.iter().filter(|(_, p)| p.deadline <= now || moved(p)).map(|(id, _)| id.clone()).collect();
         for approval in expired {
-            self.ambiguous_autos.remove(&approval);
             if let Some(pending) = self.approvals.remove(&approval) {
                 if let Some(local) = &pending.local {
                     let outcome = match local {

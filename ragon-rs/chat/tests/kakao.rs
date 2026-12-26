@@ -510,7 +510,7 @@ async fn an_approval_is_a_callback_with_two_quick_replies_and_the_tap_carries_th
     let body = w.callbacks.body(&path).unwrap();
     assert_eq!(body["template"]["outputs"][0]["simpleText"]["text"], "Ragon wants to run a command:\nls");
     let quick = body["template"]["quickReplies"].as_array().unwrap();
-    assert_eq!((quick[0]["label"].as_str(), quick[0]["messageText"].as_str()), (Some("Approve"), Some("/approve n1-abc")));
+    assert_eq!((quick[0]["label"].as_str(), quick[0]["messageText"].as_str()), (Some("Approve once"), Some("/approve n1-abc")));
     assert_eq!((quick[1]["label"].as_str(), quick[1]["messageText"].as_str()), (Some("Decline"), Some("/decline n1-abc")));
 
     // The tap is a new skill request with a new callback URL.
@@ -616,7 +616,7 @@ async fn an_approval_nobody_has_read_is_shown_first_and_a_stray_yes_cannot_answe
 
     let shown = w.say("alice", "yes", None).await;
     assert_eq!(shown.texts(), ["Ragon wants to run a command:\nls"]);
-    assert_eq!(shown.quick(), [("Approve".to_string(), "/approve n4".to_string()), ("Decline".to_string(), "/decline n4".to_string())]);
+    assert_eq!(shown.quick(), [("Approve once".to_string(), "/approve n4".to_string()), ("Decline".to_string(), "/decline n4".to_string())]);
     assert_eq!(w.forwarded(), None, "the yes that found the approval waiting is not its answer");
 
     // Now it has been read: a typed yes goes to the hub, which answers it (as for Signal).
@@ -644,7 +644,7 @@ async fn a_multi_option_request_gets_a_pick_per_option() {
     let mut w = world().await;
     w.say("alice", "q", None).await;
     let _ = w.forwarded();
-    w.hub_says(Outbound::Approval { chat: "kakao:alice".into(), id: "n6".into(), text: "x".repeat(900), options: vec!["Approve for this answer".into(), "A second choice".into(), "Decline".into()] });
+    w.hub_says(Outbound::Approval { chat: "kakao:alice".into(), id: "n6".into(), text: "x".repeat(900), options: vec!["Approve all".into(), "A second one".into(), "Decline".into()] });
     w.settle().await;
     let shown = w.say("alice", "/answer", None).await;
     assert_eq!(shown.texts()[0].chars().count(), 900);
@@ -661,9 +661,10 @@ async fn bug_2962_an_approval_longer_than_kakao_shows_is_not_offered() {
     let _ = w.forwarded();
     w.hub_says(Outbound::Approval { chat: "kakao:alice".into(), id: "n7".into(), text: "x".repeat(901), options: vec!["Approve once".into(), "Decline".into()] });
     w.settle().await;
+    // The hub declines it and says so; the chat is offered nothing.
+    assert_eq!(w.forwarded(), Some(Inbound::NotShown { chat: "kakao:alice".into(), approval: "n7".into() }));
     let shown = w.say("alice", "/answer", None).await;
-    assert_eq!(shown.texts(), ["A request is too long to approve here. Open the app to review it."]);
-    assert!(shown.quick().is_empty(), "{:?}", shown.quick());
+    assert!(shown.quick().iter().all(|(_, press)| !press.contains("n7")) && !shown.texts().concat().contains("xxx"), "{:?}", shown.quick());
     w.say("alice", "/approve n7", None).await;
     assert!(!matches!(w.forwarded(), Some(Inbound::Answer { .. })));
 }
@@ -1374,6 +1375,7 @@ async fn an_approval_pushed_out_of_the_outbox_cannot_be_answered_any_more() {
         w.hub_says(message(&format!("line {n}")));
     }
     w.settle().await;
+    assert_eq!(w.forwarded(), Some(Inbound::NotShown { chat: "kakao:alice".into(), approval: "old1".into() }));
     let tap = w.say("alice", "/approve old1", None).await;
     assert_eq!(tap.texts(), ["Nothing is waiting for your answer."]);
     assert_eq!(w.forwarded(), None, "the evicted request's nonce answers nothing");
@@ -1388,6 +1390,7 @@ async fn registered_approvals_are_bounded_and_the_overflow_is_never_answerable()
         w.hub_says(approval(&format!("b{n:02}")));
     }
     w.settle().await;
+    assert_eq!(w.forwarded(), Some(Inbound::NotShown { chat: "kakao:alice".into(), approval: "b32".into() }), "the 33rd is declined");
     for n in 0..32 {
         let shown = w.say("alice", "/answer", None).await;
         assert_eq!(shown.quick()[0].1, format!("/approve b{n:02}"));
