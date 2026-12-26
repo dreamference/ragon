@@ -218,7 +218,7 @@ export function SidecarsPage({ node, session, transport, openJob, openArea }: {
           {airgapped ? text.airgapTurnOff : text.airgapTurnOn}
         </button>
         {/* Set to on but not confirmed: the setting can also be taken back. */}
-        {snapshot?.unconfirmed && <button
+        {snapshot?.level === "off" && snapshot.configured === "on" && <button
           type="button"
           disabled={Boolean(busyKey) || !snapshot.configWritable}
           onClick={() => triggerAction(airgapSet, { level: "off" }, { labelOverride: text.airgapTurnOff })}

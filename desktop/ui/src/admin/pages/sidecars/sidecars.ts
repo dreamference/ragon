@@ -57,7 +57,7 @@ export interface AirgapSnapshot {
   configWritable: boolean;
   lastAudit: LastEgressAudit | null;
   items: SidecarCardData[];
-  /** The node's sentence on why an air gap that is set to on is not confirmed. */
+  /** Why an air gap that is set to on is not confirmed: a sentence of the web server's own list. */
   unconfirmed?: string;
 }
 
