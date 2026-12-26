@@ -388,6 +388,7 @@ mod two_accounts;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::rights::profiles_root;
 
     /// These folders are no profiles, and on Windows whoever runs the tests may be no administrator:
     /// here every file is that account's own. `two_accounts.rs` has the real owners and access lists.
@@ -443,26 +444,25 @@ mod tests {
 
     #[test]
     fn the_new_passwords_go_to_users_already_set_up_and_nowhere_else() {
-        let root = std::env::temp_dir().join(format!("ragon-sandbox-share-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let dir = profiles_root();
+        let root = dir.path();
         let admin = root.join("admin");
         let source = secrets(&admin, FILE);
         let earlier = secrets(&root.join("earlier"), OLD);
         let other_accounts = secrets(&root.join("other"), r#"{"offline":{"username":"X"},"online":{"username":"Y"}}"#);
         let not_json = secrets(&root.join("broken"), "not json");
         std::fs::create_dir_all(root.join("never").join(".ragon")).unwrap();
-        let files = targets(&root, &admin.join(".ragon"), FILE.as_bytes());
+        let files = targets(root, &admin.join(".ragon"), FILE.as_bytes());
         assert_eq!(files, vec![earlier.clone()]);
         // The other user set up before has no marker: their next command runs the setup anyway.
-        assert_eq!(share(&root, &admin.join(".ragon")), (1, vec![]));
+        assert_eq!(share(root, &admin.join(".ragon")), (1, vec![]));
         assert!(!root.join("earlier").join(".ragon").join(".sandbox").exists());
         assert_eq!(std::fs::read_to_string(&earlier).unwrap(), FILE);
         assert!(std::fs::read_to_string(&other_accounts).unwrap().contains("\"X\""));
         assert_eq!(std::fs::read_to_string(&not_json).unwrap(), "not json");
         assert_eq!(std::fs::read_to_string(&source).unwrap(), FILE);
         assert!(!root.join("never").join(".ragon").join(".sandbox-secrets").exists());
-        assert!(targets(&root, &admin.join(".ragon"), b"not json").is_empty());
-        let _ = std::fs::remove_dir_all(&root);
+        assert!(targets(root, &admin.join(".ragon"), b"not json").is_empty());
     }
 
     pub(super) fn marker(profile: &Path, network: &str) -> PathBuf {
@@ -479,38 +479,36 @@ mod tests {
     /// old ones would log on with the new password and never close them again (tracker #2833).
     #[test]
     fn a_user_who_gets_the_new_passwords_also_learns_the_new_network_settings() {
-        let root = std::env::temp_dir().join(format!("ragon-sandbox-share-network-{}", std::process::id()));
         for network in [r#""proxy_ports":[3128],"allow_local_binding":false"#, r#""proxy_ports":[],"allow_local_binding":true"#] {
-            let _ = std::fs::remove_dir_all(&root);
+            let dir = profiles_root();
+            let root = dir.path();
             let (bob, alice) = (root.join("bob"), root.join("alice"));
             secrets(&bob, FILE);
             marker(&bob, network);
             let passwords = secrets(&alice, OLD);
             let known = marker(&alice, CLOSED);
-            assert_eq!(share(&root, &bob.join(".ragon")), (1, vec![]));
+            assert_eq!(share(root, &bob.join(".ragon")), (1, vec![]));
             assert_eq!(std::fs::read_to_string(&passwords).unwrap(), FILE);
             let known: serde_json::Value = serde_json::from_slice(&std::fs::read(&known).unwrap()).unwrap();
             let wanted: serde_json::Value = serde_json::from_str(&format!(r#"{{"version":1005,"offline_username":"CodexSandboxOffline",{network}}}"#)).unwrap();
             assert_eq!(known, wanted);
         }
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn a_user_whose_marker_cannot_follow_does_not_get_the_passwords() {
-        let root = std::env::temp_dir().join(format!("ragon-sandbox-share-unread-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let dir = profiles_root();
+        let root = dir.path();
         let (bob, alice) = (root.join("bob"), root.join("alice"));
         // This setup's own marker is missing, so nobody knows which filters are in place.
         secrets(&bob, FILE);
         let passwords = secrets(&alice, OLD);
         let known = marker(&alice, CLOSED);
         let before = std::fs::read_to_string(&known).unwrap();
-        let (written, failed) = share(&root, &bob.join(".ragon"));
+        let (written, failed) = share(root, &bob.join(".ragon"));
         assert_eq!((written, failed.len()), (0, 1), "{failed:?}");
         assert_eq!(std::fs::read_to_string(&passwords).unwrap(), OLD);
         assert_eq!(std::fs::read_to_string(&known).unwrap(), before);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A folder that is another name of `target`: a symbolic link, on Windows a junction.
@@ -528,9 +526,9 @@ mod tests {
 
     /// `<root>/p/bob` has just been set up, `<root>/p/alice` was before, and `<root>/elsewhere` holds
     /// files of the same names that belong to neither.
-    fn two_users(name: &str) -> (PathBuf, PathBuf, PathBuf) {
-        let root = std::env::temp_dir().join(format!("ragon-sandbox-share-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    fn two_users() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = profiles_root();
+        let root = dir.path();
         secrets(&root.join("p").join("bob"), FILE);
         marker(&root.join("p").join("bob"), OPEN);
         let (alice, elsewhere) = (root.join("p").join("alice"), root.join("elsewhere"));
@@ -538,7 +536,7 @@ mod tests {
             secrets(profile, OLD);
             marker(profile, CLOSED);
         }
-        (root, alice.join(".ragon"), elsewhere.join(".ragon"))
+        (dir, alice.join(".ragon"), elsewhere.join(".ragon"))
     }
 
     pub(super) fn texts(home: &Path) -> [String; 2] {
@@ -550,8 +548,9 @@ mod tests {
     #[test]
     fn a_folder_replaced_after_the_check_does_not_move_the_write() {
         let mut moved = Vec::new();
-        for (name, folder) in [("marker", MARKER_FILE[0]), ("secrets", SECRETS_FILE[0])] {
-            let (root, alice, elsewhere) = two_users(&format!("swap-{name}"));
+        for folder in [MARKER_FILE[0], SECRETS_FILE[0]] {
+            let (dir, alice, elsewhere) = two_users();
+            let root = dir.path();
             let before = texts(&elsewhere);
             // Made before: only the renames happen in between.
             link_folder(&elsewhere.join(folder), &alice.join(format!("{folder}.link")));
@@ -566,9 +565,8 @@ mod tests {
             let shared = share(&root.join("p"), &root.join("p").join("bob").join(".ragon"));
             MEANWHILE.set(None);
             if texts(&elsewhere) != before {
-                moved.push((name, shared));
+                moved.push((folder, shared));
             }
-            let _ = std::fs::remove_dir_all(&root);
         }
         assert!(moved.is_empty(), "written elsewhere: {moved:?}");
     }
@@ -576,7 +574,8 @@ mod tests {
     #[test]
     fn a_file_with_a_second_name_elsewhere_is_not_written() {
         for file in [SECRETS_FILE, MARKER_FILE] {
-            let (root, alice, elsewhere) = two_users(&format!("hard-link{}", file[0]));
+            let (dir, alice, elsewhere) = two_users();
+            let root = dir.path();
             let before = texts(&elsewhere);
             let [own, outside] = [&alice, &elsewhere].map(|home| home.join(file[0]).join(file[1]));
             std::fs::remove_file(&own).unwrap();
@@ -585,7 +584,6 @@ mod tests {
             assert_eq!((written, failed.len()), (0, 1), "{failed:?}");
             assert_eq!(texts(&elsewhere), before);
             assert_eq!(texts(&alice)[0], OLD);
-            let _ = std::fs::remove_dir_all(&root);
         }
     }
 
@@ -613,21 +611,21 @@ mod tests {
             }),
         ];
         for (name, change) in cases {
-            let (root, alice, elsewhere) = two_users(name);
+            let (dir, alice, elsewhere) = two_users();
+            let root = dir.path();
             let before = texts(&elsewhere);
             change(&alice, &elsewhere);
             let (written, failed) = share(&root.join("p"), &root.join("p").join("bob").join(".ragon"));
             assert_eq!((written, failed.len()), (0, 1), "{name}: {failed:?}");
             assert_eq!(std::fs::read_to_string(alice.join(".sandbox-secrets").join("sandbox_users.json")).unwrap(), OLD, "{name}");
             assert_eq!(texts(&elsewhere), before, "{name}");
-            let _ = std::fs::remove_dir_all(&root);
         }
     }
 
     #[test]
     fn a_marker_behind_a_link_is_not_written_and_that_user_gets_no_passwords() {
-        let root = std::env::temp_dir().join(format!("ragon-sandbox-share-marker-link-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let dir = profiles_root();
+        let root = dir.path();
         let (bob, alice, elsewhere) = (root.join("p").join("bob"), root.join("p").join("alice"), root.join("elsewhere"));
         secrets(&bob, FILE);
         marker(&bob, r#""proxy_ports":[3128],"allow_local_binding":false"#);
@@ -638,13 +636,12 @@ mod tests {
         assert_eq!(share(&root.join("p"), &bob.join(".ragon")).0, 0);
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), before);
         assert_eq!(std::fs::read_to_string(&passwords).unwrap(), OLD);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn a_folder_reached_through_a_link_is_skipped() {
-        let root = std::env::temp_dir().join(format!("ragon-sandbox-share-link-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let dir = profiles_root();
+        let root = dir.path();
         let profiles = root.join("profiles");
         std::fs::create_dir_all(&profiles).unwrap();
         let elsewhere = root.join("elsewhere");
@@ -652,6 +649,5 @@ mod tests {
         std::fs::create_dir_all(profiles.join("linked")).unwrap();
         link_folder(&elsewhere.join(".ragon"), &profiles.join("linked").join(".ragon"));
         assert!(targets(&profiles, &root.join("admin").join(".ragon"), FILE.as_bytes()).is_empty());
-        let _ = std::fs::remove_dir_all(&root);
     }
 }

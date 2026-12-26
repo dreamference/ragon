@@ -315,6 +315,33 @@ mod windows {
     }
 }
 
+#[cfg(all(windows, test))]
+fn open_test_directory(path: &Path) -> File {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, READ_CONTROL, WRITE_DAC,
+    };
+
+    File::options()
+        .access_mode(READ_CONTROL | WRITE_DAC)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .unwrap()
+}
+
+/// Give the simulated profiles inheritable grants independent of the test runner's temp directory.
+#[cfg(test)]
+pub(super) fn profiles_root() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    {
+        let sid = ragon_supervisor::windows_service::current_user_sid().unwrap();
+        let dacl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{sid})");
+        windows::set_rights(&open_test_directory(dir.path()), &dacl).unwrap();
+    }
+    dir
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,29 +378,33 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn file_check_reads_applicability_from_the_windows_descriptor() {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::{FILE_GENERIC_READ, FILE_GENERIC_WRITE, WRITE_DAC};
-
         let dir = tempfile::tempdir().unwrap();
-        let file = File::options()
-            .write(true)
-            .create_new(true)
-            .access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE | WRITE_DAC)
-            .open(dir.path().join("marker"))
-            .unwrap();
+        let parent = open_test_directory(dir.path());
         let rules = Rules::this_account();
         let account = rules.account_of(dir.path()).unwrap();
         for (flags, effective) in [("OI", true), ("OIIO", false)] {
-            // Only trusted principals appear on this empty file.
-            let descriptor = format!("D:P(D;{flags};FW;;;SY)(A;;FA;;;{account})(A;;FA;;;BA)");
-            windows::set_rights(&file, &descriptor).unwrap();
-            let result = rules.check(&file, &account);
+            // A directory retains propagation flags. NTFS can normalize them on a leaf.
+            let descriptor = format!(
+                "D:P(D;{flags};FW;;;LS)(A;OICI;FA;;;{account})(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)"
+            );
+            windows::set_rights(&parent, &descriptor).unwrap();
+            let result = rules.check(&parent, &account);
             if effective {
                 result.unwrap();
             } else {
                 let err = result.expect_err("the held descriptor must retain the inherit-only deny");
-                assert!(err.to_string().contains("unsupported file access entry"), "{err}");
+                assert!(err.to_string().contains("unsupported file access entry (type 1, flags 0x09)"), "{err}");
             }
+
+            // In either case the leaf inherits an effective deny. Read its actual descriptor.
+            let path = dir.path().join(flags);
+            drop(File::create(&path).unwrap());
+            let file = File::open(path).unwrap();
+            let (_, entries) = windows::rights(&file).unwrap();
+            assert!(entries.unwrap().iter().any(|entry| matches!(entry,
+                Entry::Deny(sid, mask) if sid == "S-1-5-19" && *mask != 0
+            )));
+            rules.check(&file, &account).unwrap();
         }
     }
 
