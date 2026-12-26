@@ -175,6 +175,25 @@ def test_remote_peers_returns_structured_peer_items(
     assert "laptop.ragon.internal" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("action", ["remote.status", "remote.peers"])
+@pytest.mark.parametrize("text", ["{", "{}", "[]"])
+def test_remote_reports_say_a_remote_json_that_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, action: str, text: str
+) -> None:
+    """Tracker #3974: "Remote access is not set up." beside a remote.json that is there."""
+    _seed_home(monkeypatch, tmp_path)
+    request = {"action": action, "inputs": {}}
+    absent = AdminRunner.run(request, platform="linux", airgapped=False)
+    assert absent["ok"] is True and absent["fields"]["configured"] is False
+    RemoteSettings.write_private("remote.json", text)
+    out = AdminRunner.run(request, platform="linux", airgapped=False)
+    assert out["ok"] is False
+    assert "remote.json cannot be read" in out["summary"]
+    _stub_remote_healthy(monkeypatch)
+    valid = AdminRunner.run(request, platform="linux", airgapped=False)
+    assert valid["ok"] is True and "cannot be read" not in str(valid)
+
+
 def test_matrix_status_returns_structured_homeserver_and_allowed_users(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
