@@ -199,7 +199,7 @@ TABLE_SAMPLES: Final[str] = "samples"
 TABLE_METRICS: Final[str] = "metrics"
 STATE_OK: Final[str] = "ok"
 STATE_DOWN: Final[str] = "down"
-# The update jobs whose failed answer still carries its fields: `changed` tells the record what happened.
+# The update jobs whose failed answer still says whether a node was changed (`fields.changed`).
 UPDATE_JOB_ACTIONS: Final[frozenset[str]] = frozenset(
     {"update.run", "update.roll", "update.rollback"}
 )
@@ -2025,7 +2025,12 @@ class AdminRunner:
     def _failed_queued_answer(
         cls, action: str, raw: Mapping[str, Any], registered: Sequence[object]
     ) -> dict[str, Any]:
-        """The answer of a queued handler that said `ok: false`; only an update job keeps its fields."""
+        """The answer of a queued handler that said `ok: false`, without the handler's fields.
+
+        An update job that stopped half way still says whether it changed a node: a boolean
+        `changed` stays. Every other field can carry a member's error text, a path or a host
+        name, which `scrub` does not know, so none of them reaches the record.
+        """
         summary = (
             str(raw.get("summary", ""))
             if action not in cls.HANDLERS and action.startswith(BACKUP_PREFIX)
@@ -2033,9 +2038,10 @@ class AdminRunner:
         ) or cls._text("failed")
         hidden = {str(number): value for number, value in enumerate(registered)}
         failed: dict[str, Any] = {"ok": False, "summary": str(AdminJobs.scrub(summary, hidden))}
-        # An update job that stopped half way still says whether it changed a node.
-        if action in UPDATE_JOB_ACTIONS and isinstance(raw.get("fields"), Mapping):
-            failed["fields"] = AdminJobs.scrub(raw["fields"], hidden)
+        fields = raw.get("fields")
+        changed = fields.get("changed") if isinstance(fields, Mapping) else None
+        if action in UPDATE_JOB_ACTIONS and isinstance(changed, bool):
+            failed["fields"] = {"changed": changed}
         return failed
 
     @classmethod
