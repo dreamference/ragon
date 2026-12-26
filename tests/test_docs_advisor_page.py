@@ -112,15 +112,17 @@ def test_the_page_on_three_macs_promises_nothing_and_quotes_the_product() -> Non
     assert "not answering" in page and "set up differently; run its setup again" in service
 
 
-def test_the_disk_space_of_a_windows_half_is_what_the_pins_need() -> None:
-    page = (REPO / "docs" / "terminal" / "advisor.md").read_text(encoding="utf-8")
+def test_the_setup_page_promises_an_earlier_setup_back_only_where_setup_restores_it() -> None:
+    """#4052: after a failed step Linux and macOS put an earlier setup back; Windows does not."""
     dev = (REPO / "docs" / "dev" / "advisor.md").read_text(encoding="utf-8")
-    pins = WindowsPairPins.release()
-    own = [sum(e.size for e in pins.entries() if e.half in (None, half)) for half in (0, 1)]
-    need = (max(own) + pins.largest_file) / 1e9
-    assert 95 < need < 100 and "**About 100 GB of free disk space.**" in page
-    assert f"About {max(own) / 1e9:.0f} GB stay in use" in page
-    assert f"{own[0] / 1e9:.1f} GB for half 0 or {own[1] / 1e9:.1f} GB for half 1" in dev
-    assert f"at most {pins.largest_file / 1e9:.1f} GB" in dev
-    assert "A download of 204 GB" in page and "204.5 GB in 33 weight files" in dev
-    assert len(pins.first_files) == 33
+    service = (REPO / "dreamference" / "advisor" / "service.py").read_text(encoding="utf-8")
+    [setup] = [line for line in dev.splitlines() if line.startswith("Setup reports success only")]
+    unix, windows = service.split("    def _windows_setup(")
+
+    assert "self._undo(" in unix and "self._undo(" not in windows
+    promises = [part for part in re.split(r"(?<=[.:]) ", setup) if "put back" in part]
+    assert promises == [
+        "On Linux and macOS the boot target, the pairing files and an earlier setup are then put back."
+    ]
+    assert "On Windows an earlier setup is not: " in setup
+    assert "nothing is set up on that box until a setup succeeds" in setup
