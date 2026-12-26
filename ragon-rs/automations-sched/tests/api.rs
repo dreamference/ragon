@@ -1524,3 +1524,20 @@ fn the_list_says_why_when_a_requirements_file_cannot_be_read() {
     let listed = call(&rig, "GET", "/api/automations", &[], Value::Null);
     assert!(listed.body["not_run_here"].as_str().is_some_and(|why| why.contains("could not be read")), "{:?}", listed.body);
 }
+
+/// Bug #4155: where the scheduler is not admitted either, the list still names the requirements file,
+/// as the desktop's own list does; the other answers go on saying that nothing runs.
+#[tokio::test]
+async fn the_list_names_an_unreadable_requirements_file_before_windows_admits_the_scheduler() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_path_buf();
+    let (_prepared, api) = ragon_automations_sched::serve::prepare_on("windows", home.clone(), home.clone(), Arc::new(|| false));
+    let says = |answer: ApiResponse| answer.body["not_run_here"].as_str().unwrap_or_default().to_owned();
+    let file = home.join("requirements.toml");
+    std::fs::write(&file, "[features\n").unwrap();
+    let why = says(ask(&api, "GET", "/api/automations", Value::Null));
+    assert!(why.starts_with(&format!("{} could not be read", file.display())), "{why}");
+    std::fs::remove_file(&file).unwrap();
+    let why = says(ask(&api, "GET", "/api/automations", Value::Null));
+    assert!(why.starts_with("Nothing on this PC runs"), "{why}");
+}
