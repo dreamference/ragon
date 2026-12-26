@@ -33,6 +33,32 @@ export function folderViewKey(named: string): string {
 const shortSegment = (segment: string) => /^[^~\\/]{1,6}~\d+(\.[^.\\/]{0,3})?$/.test(segment);
 
 /**
+ * Whether two Windows names, split at `\`, can be one folder when a segment is an 8.3 short name: same drive, or same server and
+ * share, and every directory segment equal (ignoring case) or short on either side. The disk is asked about such names
+ * (`sameFolders`), and a name on another drive or on a network share must never be asked, so opening a local folder never makes
+ * the program look at a network path (tracker #2561).
+ */
+function sameShortSpelling(parts: readonly string[], names: readonly string[]): boolean {
+  if (parts.length !== names.length) return false;
+  const unc = parts[0] === "" && parts[1] === "";
+  if (unc !== (names[0] === "" && names[1] === "")) return false;
+  // The root is `\\server\share` or the drive; it needs no short name and must match whole.
+  const root = unc ? 4 : 1;
+  if (parts.length < root) return false;
+  for (let i = 0; i < root; i++) if (parts[i].toLowerCase() !== names[i].toLowerCase()) return false;
+  if (unc && (parts[2] === "" || parts[3] === "")) return false;
+  if (!unc && !/^[A-Za-z]:$/.test(parts[0])) return false;
+  let short = false;
+  for (let i = root; i < parts.length; i++) {
+    if (parts[i] === "" || names[i] === "") return false;
+    if (parts[i].toLowerCase() === names[i].toLowerCase()) continue;
+    if (!shortSegment(parts[i]) && !shortSegment(names[i])) return false;
+    short = true;
+  }
+  return short;
+}
+
+/**
  * The saved names that may be `cwd` under another spelling, on Windows: those that differ in case only, and, when either name
  * has an 8.3 short segment, those with the same number of segments. Most folders there do not tell names apart by case, but one
  * can be set to (tracker #2803), and only the disk knows what a short name stands for (tracker #2561), so only the main process
@@ -47,7 +73,7 @@ export function otherSpellings(cwd: string, saved: Record<string, unknown>): str
     if (other === key || !isWindowsPath(other)) return false;
     if (other.toLowerCase() === key.toLowerCase()) return true;
     const names = other.split("\\");
-    return names.length === parts.length && (parts.some(shortSegment) || names.some(shortSegment));
+    return sameShortSpelling(parts, names);
   });
 }
 
