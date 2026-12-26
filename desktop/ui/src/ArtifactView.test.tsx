@@ -59,3 +59,34 @@ describe("a file shown in the artifacts viewer", () => {
     expect(onMention.mock.calls).toEqual([[PATH]]);
   });
 });
+
+describe("an office file shown as pages", () => {
+  afterEach(() => {
+    delete window.electronBridge;
+    delete window.ragonWindowType;
+  });
+
+  it("Convert it again asks the app for a fresh conversion and shows what that one says (#3616)", async () => {
+    // The desktop app's converter stand-in: it cannot convert at first, and says why each time it is asked.
+    const converter = { reason: "LibreOffice is not installed." };
+    const asked: unknown[] = [];
+    window.ragonWindowType = "electron";
+    window.electronBridge = {
+      sendMessageFromView: async (message: { type: string }) => {
+        if (message.type !== "office/preview") return null;
+        asked.push(message);
+        return { unavailable: converter.reason };
+      },
+    } as unknown as typeof window.electronBridge;
+    const server = new ScriptedServer({});
+    const path = "/work/project/plan.docx";
+    await act(async () => root.render(<ArtifactView path={path} line={null} root="/work/project" client={server.client} listen={server.listen}
+      editor={null} notice={() => {}} onMention={() => {}} onOpenFile={() => {}} />));
+    const status = () => host.querySelector('[role="status"]')?.textContent;
+    await vi.waitFor(() => expect(status()).toBe("LibreOffice is not installed."));
+    converter.reason = "LibreOffice could not convert this file.";
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Reload the file"]')!.click());
+    await vi.waitFor(() => expect(status()).toBe("LibreOffice could not convert this file."));
+    expect(asked).toEqual([{ type: "office/preview", path }, { type: "office/preview", path }]);
+  });
+});
