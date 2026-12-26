@@ -84,14 +84,18 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     put(path, bytes, |_| Ok(()))
 }
 
-/// Refuses what is not a file, also behind a link: to open a pipe would wait.
+/// To read a file that can be behind a link. A pipe is not waited for, and it is refused as all that is no file.
 #[cfg(target_os = "linux")]
-pub(crate) fn is_plain(path: &Path) -> io::Result<()> {
-    if fs::metadata(path)?.is_file() {
-        Ok(())
-    } else {
-        Err(io::Error::other("not a file"))
+pub(crate) fn open_plain(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a file"));
     }
+    Ok(file)
 }
 
 /// The text of a file that a user can write, read as root or SYSTEM: only a plain file of at most

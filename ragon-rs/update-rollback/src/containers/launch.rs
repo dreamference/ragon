@@ -609,8 +609,7 @@ fn by_name(binds: &[(PathBuf, String)], words: &[String], word: &str) -> Result<
                 // A user can write here: a short line of plain letters, or nothing.
                 let path = folder.join("refs/main");
                 let mut text = String::new();
-                let read = files::is_plain(&path)
-                    .and_then(|()| fs::File::open(&path))
+                let read = files::open_plain(&path)
                     .and_then(|file| file.take(MAX_REVISION).read_to_string(&mut text));
                 read.map_err(|error| at(&path, error))?;
                 text.trim().to_string()

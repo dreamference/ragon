@@ -2994,8 +2994,9 @@ fn a_policy_that_a_person_took_away_wins_over_what_was_written_down() {
         .machine()
         .keep_containers(&linux.layout(), &linux.generation("0.9.13"))
         .unwrap();
-    linux.goes_to(&linux.generation("new"), "0.9.13");
+    // The update stops it, so only the policy is the choice of a person.
     docker(&["stop", "b1"]).unwrap();
+    linux.goes_to(&linux.generation("new"), "0.9.13");
     docker(&["update", "--restart=no", "b1"]).unwrap();
     linux.machine().start_containers().unwrap();
     assert_eq!(STARTED.take(), Vec::<String>::new());
