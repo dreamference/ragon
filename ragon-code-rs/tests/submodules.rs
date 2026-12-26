@@ -297,6 +297,26 @@ fn the_size_guard_stops_automatic_inclusion_only() {
     );
 }
 
+/// The files of an indexed submodule count towards `code_index_max_files`, those of one left out
+/// do not (tracker #3424).
+#[test]
+fn an_indexed_submodules_files_count_towards_the_repositorys_limit() {
+    let f = with_submodules();
+    let listed = git(&f.repo.root, &["ls-files", "-co", "--exclude-standard"]);
+    // Both links are listed; `ours` brings its two files.
+    let files = listed.lines().count() - 2 + 2;
+    let held = |max_files: usize| {
+        let settings = Settings {
+            max_files,
+            ..Settings::default()
+        };
+        let (_, skipped) = ragon_code::index::plan::build(&f.repo, &settings, false);
+        skipped.iter().any(|s| s.contains("code_index_max_files"))
+    };
+    assert!(!held(files), "{files} files:\n{listed}");
+    assert!(held(files - 1), "{files} files:\n{listed}");
+}
+
 #[test]
 fn the_size_guard_stops_only_a_submodule_above_it_and_only_one_the_tests_let_in() {
     let f = with_submodules();
