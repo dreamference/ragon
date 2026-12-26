@@ -3,7 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { FOLDERS, UNCLEAR_FOLDERS, WINDOWS_PATHS, type Folder } from "../test/support/path-forms";
+import {
+  BAD_DRIVES, BAD_NAMES, FOLDERS, GOOD_NAMES, leaningPaths, PARTS, startingPaths, threadFolders, UNCLEAR_FOLDERS, WINDOWS_PATHS, type Folder,
+} from "../test/support/path-forms";
 import { RpcClient } from "../../../desktop/ui/src/rpc";
 import { shownChanges } from "../../../desktop/shared/shown-changes";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS } from "../../../desktop/shared/login";
@@ -1433,6 +1435,7 @@ describe("native IDE diffs and undo", () => {
         expect(answers(fixture.child)).toHaveLength(1);
       }, setting));
 
+      let id = 100;
       /**
        * Asks about `file` in every place of a request that names one, both ways a change is asked about, and answers yes.
        * `good` names its file by itself. Where the yes is refused, a no still goes out.
@@ -1444,7 +1447,6 @@ describe("native IDE diffs and undo", () => {
           // An empty one is no folder at all.
           ...(file ? [["the folder to write in", change(good), { grantRoot: file }] as [string, ReturnType<typeof change>, object]] : []),
         ];
-        let id = 100;
         for (const [place, { path: from, kind, diff }, extra] of lists) {
           for (const old of [false, true]) {
             const itemId = `item-${++id}`;
@@ -1478,6 +1480,28 @@ describe("native IDE diffs and undo", () => {
       test.each(UNCLEAR_FOLDERS)("paths on Windows, a folder that does not say where it is: %j", (cwd) => surface(async (fixture) => {
         fixture.start("on-windows", "turn", cwd);
         for (const file of ["a.txt", "C:a.txt", "\\a.txt", "/a.txt"]) await asksAbout(fixture, "on-windows", file, "C:\\good.txt", false);
+      }, setting, "win32"));
+
+      describe.each(PARTS)("paths on Windows, every name in one part: %s", (part) => {
+        /** Each path in every place of a request, from a folder on drive C; then a thread whose folder has the name. */
+        const everywhere = async (fixture: Fixture, name: string, taken: boolean) => {
+          fixture.start("on-windows", "turn", "C:\\work");
+          for (const file of [...startingPaths(part, name), ...leaningPaths(part, name)]) await asksAbout(fixture, "on-windows", file, "C:\\good.txt", taken);
+          for (const [index, folder] of threadFolders(part, name).entries()) {
+            fixture.start(`in-folder-${index}`, "turn", folder);
+            for (const file of ["a.txt", "\\src\\a.txt"]) await asksAbout(fixture, `in-folder-${index}`, file, "D:\\good.txt", taken);
+            await asksAbout(fixture, `in-folder-${index}`, "D:\\src\\a.txt", "D:\\good.txt", true);
+          }
+        };
+        test.each(GOOD_NAMES[part])("taken with %j", (name) => surface((fixture) => everywhere(fixture, name, true), setting, "win32"));
+        test.each(BAD_NAMES[part])("refused with %s: %j", (_fault, name) => surface((fixture) => everywhere(fixture, name, false), setting, "win32"));
+      });
+
+      test.each(BAD_DRIVES)("paths on Windows, no letter of a drive: %j", (file) => surface(async (fixture) => {
+        fixture.start("on-windows", "turn", "C:\\work");
+        await asksAbout(fixture, "on-windows", file, "C:\\good.txt", false);
+        fixture.start("in-folder", "turn", file);
+        await asksAbout(fixture, "in-folder", "a.txt", "C:\\good.txt", false);
       }, setting, "win32"));
 
       test.each<[string, string | null, boolean]>([

@@ -52,3 +52,77 @@ export const WINDOWS_PATHS: [name: string, path: string, names: Record<Folder, s
 
 /** Folders that do not say where they are themselves: a path that needs one names nothing. */
 export const UNCLEAR_FOLDERS = ["", "work", "C:work", "C:", "\\work", "/work", "\\\\files", "\\\\?\\C:\\work", "\\\\.\\C:\\work", "\\??\\C:\\work"];
+
+/**
+ * The other half of the forms is made from the grammar of a Windows path, `C:\folder\file` or `\\server\share\folder\file`:
+ * each of its parts in turn gets every name that part can have, and every one it cannot. The names are written out here,
+ * so a path is good because each part of it is, and bad because of the one part that is not.
+ */
+export type Part = "server" | "share" | "folder" | "file";
+export const PARTS: Part[] = ["server", "share", "folder", "file"];
+
+/** Names that every part can have. */
+const PLAIN = ["a", "team-1", "team_1", "x.y.z", "com10", "console", "nul1", "auxiliary", "b\u00fcro", "\u6587\u66f8", "x".repeat(80)];
+/** Names a folder or a file can have: also with a space inside or in front, a point in front, and signs a share cannot have. */
+const LOCAL = [...PLAIN, ".env", " a", "a b.txt", "a[1]+b=c;d,e.txt", "a'b&c%d@e#f!g~1$", "con-a.txt", "a.nul", "\u{1f600}", "x".repeat(255)];
+export const GOOD_NAMES: Record<Part, string[]> = {
+  server: [...PLAIN, "files.example.com", "192.0.2.7", "2001-db8--1.ipv6-literal.net", "wsl$", "wsl.localhost"],
+  share: [...PLAIN, "C$", "print$", "Ubuntu-24.04", "my files", "a&b", "pipes", "a pipe"],
+  folder: LOCAL,
+  file: LOCAL,
+};
+
+/** One sign at the front, inside, and at the end. */
+const around = (signs: string[]) => signs.flatMap((sign) => [`${sign}aa`, `aa${sign}bb`, `aa${sign}`]);
+const DEVICES = ["con", "PRN", "aux", "Nul", "com0", "COM1", "com9", "com\u00b9", "com\u00b2", "com\u00b3", "lpt0", "LPT1", "lpt9", "lpt\u00b9", "lpt\u00b2", "lpt\u00b3", "CONIN$", "conout$", "clock$"];
+/** Names that no part can have, by what is wrong with them. */
+const NEVER: Record<string, string[]> = {
+  "a sign no name has": around(["<", ">", ":", '"', "|", "?", "*"]),
+  "a control character": around(["\0", "\x01", "\t", "\n", "\x1f"]),
+  "half a character": around(["\ud83d", "\ude00"]),
+  "a point or a space at the end": ["a.", "a ", "a.txt.", "a.txt ", "a..", "a .", "...", " ", ". ", ".. "],
+  "a device": DEVICES,
+  "a device with an ending": DEVICES.flatMap((name) => [`${name}.txt`, `${name}.tar.gz`, `${name} .txt`, `${name}  .x`]),
+  "a stream": ["a.txt:more", "a.txt::$DATA", "a::$INDEX_ALLOCATION"],
+  "too long": ["x".repeat(256)],
+};
+const BAD: Record<Part, Record<string, string[]>> = {
+  server: { ...NEVER, "a sign no server has": around(["@", "%", "&", "=", "[", " ", ","]), "a point too many": [".a", "a..b"], "a step": [".", ".."], "nothing": [""] },
+  share: { ...NEVER, "a sign no share has": around(["[", "]", "+", "=", ";", ","]), "what is no share of files": ["pipe", "PIPE", "mailslot", "IPC$"], "a step": [".", ".."], "too long for a share": ["x".repeat(81)], "nothing": [""] },
+  folder: NEVER,
+  file: NEVER,
+};
+const each = (part: Part) => Object.entries(BAD[part]).flatMap(([fault, names]) => names.map((name): [fault: string, name: string] => [fault, name]));
+export const BAD_NAMES = { server: each("server"), share: each("share"), folder: each("folder"), file: each("file") };
+
+/** The paths that say themselves where they start, with `name` in one part. */
+export function startingPaths(part: Part, name: string): string[] {
+  switch (part) {
+    case "server": return [`\\\\${name}\\team\\a.txt`, `//${name}/team/src/a.txt`, `\\\\${name}\\team`, `\\/${name}/team\\..\\a.txt`];
+    case "share": return [`\\\\files\\${name}\\a.txt`, `//files/${name}/src/a.txt`, `\\\\files\\${name}`, `\\\\files\\${name}\\`, `\\\\files\\${name}\\..\\a.txt`];
+    case "folder": return ["C:\\", "C:/", "\\\\files\\team\\", "//files/team/"].flatMap((root) => [`${root}${name}\\a.txt`, `${root}src/${name}/a.txt`, `${root}${name}\\..\\a.txt`]);
+    case "file": return [`C:\\${name}`, `C:/src/${name}`, `\\\\files\\team\\${name}`, `//files/team/src/${name}`];
+  }
+}
+/** The paths that take their start from a folder on drive C, with `name` in one part. */
+export function leaningPaths(part: Part, name: string): string[] {
+  switch (part) {
+    case "folder": return ["", ".\\", "..\\", "\\", "/", "C:"].flatMap((start) => [`${start}${name}\\a.txt`, `${start}${name}/../a.txt`]);
+    case "file": return ["", "./", "src\\", "\\", "/src/", "C:", "c:src/"].map((start) => `${start}${name}`);
+    default: return [];
+  }
+}
+/** The folders a thread can be said to have, with `name` in one part. */
+export function threadFolders(part: Part, name: string): string[] {
+  switch (part) {
+    case "server": return [`\\\\${name}\\team\\work`, `//${name}/team`];
+    case "share": return [`\\\\files\\${name}\\work`, `//files/${name}`, `\\\\files\\${name}\\..\\work`];
+    case "folder": return [`C:\\${name}\\work`, `C:\\${name}\\..\\work`, `\\\\files\\team\\${name}\\work`];
+    case "file": return [`C:\\${name}`, `//files/team/${name}`];
+  }
+}
+/** Paths that need the folder of the thread, one for each way to need it that does not name a drive. */
+export const LEANING = ["a.txt", "src/a.txt", "..\\a.txt", "\\src\\a.txt", "/a.txt"];
+
+/** What stands for the letter of a drive and is none: the last two only look like `s` and `k` to a test that ignores case. */
+export const BAD_DRIVES = ["1:\\a.txt", "CC:\\a.txt", ":\\a.txt", " C:\\a.txt", "\u00c4:\\a.txt", "\u017f:\\a.txt", "\u212a:\\a.txt"];
