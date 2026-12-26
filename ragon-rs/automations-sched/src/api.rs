@@ -190,10 +190,12 @@ impl Api {
         self.dispatch_available.store(available, Ordering::Relaxed);
     }
 
-    /// Why nothing on this machine runs automations now, or `None` once a scheduler was admitted.
+    /// Why nothing on this machine runs automations now, or `None` while a scheduler holds the lock of this
+    /// store, here or in another process: the command line says the same.
     /// Linux and macOS admit theirs a moment after the start; Windows only with its sandbox.
     fn not_run_here(&self) -> Option<&'static str> {
-        (self.needs_sandbox && !self.dispatch_available.load(Ordering::Relaxed)).then_some(NOT_RUN_HERE)
+        (self.needs_sandbox && !self.dispatch_available.load(Ordering::Relaxed) && !crate::host::scheduler_runs(&self.store.sidecars_root()))
+            .then_some(NOT_RUN_HERE)
     }
 
     /// 200 with `body`, which also says so when nothing here runs automations. A reason already in
@@ -606,6 +608,9 @@ impl Api {
         }
         let run_id = make_run_id(now_ms);
         if !self.control.request_run(id, &run_id) {
+            if !self.dispatch_available.load(Ordering::Relaxed) {
+                return error(503, "automation dispatch is paused while the runner is unavailable");
+            }
             return error(409, "a run of this automation is already waiting to start");
         }
         (self.wake)();

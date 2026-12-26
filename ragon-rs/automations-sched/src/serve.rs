@@ -40,24 +40,57 @@ impl Handle {
 /// Starts the loop on the current tokio runtime.
 pub fn spawn(codex_home: PathBuf, settings: Settings, machine: HostMachine) -> Handle {
     let handle = Handle::default();
-    spawn_with_handle(codex_home, settings, machine, handle.clone());
+    spawn_with_handle(codex_home, settings, machine, handle.clone(), None);
     handle
 }
 
-fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachine, handle: Handle) -> tokio::task::JoinHandle<()> {
+/// The scheduler's lock while a loop holds it. The API accepts a run now for exactly that time.
+struct Admitted {
+    api: Option<Arc<crate::api::Api>>,
+    _lock: std::fs::File,
+}
+
+impl Admitted {
+    fn try_new(lock_path: &Path, api: Option<&Arc<crate::api::Api>>) -> Option<Self> {
+        let lock = crate::host::acquire_instance_lock(lock_path)?;
+        if let Some(api) = api {
+            api.set_dispatch_available(true);
+        }
+        Some(Self { api: api.cloned(), _lock: lock })
+    }
+}
+
+impl Drop for Admitted {
+    /// However the loop ends. The file, and with it the lock, goes after this.
+    fn drop(&mut self) {
+        if let Some(api) = &self.api {
+            api.set_dispatch_available(false);
+        }
+    }
+}
+
+fn spawn_with_handle(
+    codex_home: PathBuf,
+    settings: Settings,
+    machine: HostMachine,
+    handle: Handle,
+    api: Option<Arc<crate::api::Api>>,
+) -> tokio::task::JoinHandle<()> {
     let store = AutomationStore::new(codex_home);
     let lock_path = crate::host::instance_lock_path(&store.sidecars_root());
     let inner = Arc::new(Mutex::new((Scheduler::new(store, settings), machine)));
     let task = handle;
+    // Held for the life of the loop; a second loop on the same store waits for it. Asked for here first, so
+    // the API of the only scheduler accepts a run as soon as this returns.
+    let mut admitted = Admitted::try_new(&lock_path, api.as_ref());
     tokio::spawn(async move {
-        // Held for the life of the loop; a second loop on the same store waits for it.
-        let mut instance_lock: Option<std::fs::File> = None;
         loop {
-            if instance_lock.is_none() {
-                instance_lock = crate::host::acquire_instance_lock(&lock_path);
-                if instance_lock.is_none() {
+            if admitted.is_none() {
+                admitted = Admitted::try_new(&lock_path, api.as_ref());
+                if admitted.is_none() {
                     tokio::select! {
                         () = tokio::time::sleep(std::time::Duration::from_millis(MAX_SLEEP_MS.unsigned_abs())) => {}
+                        () = task.wake.notified() => {}
                         () = task.stop.notified() => break,
                     }
                     continue;
@@ -86,6 +119,18 @@ fn spawn_with_handle(codex_home: PathBuf, settings: Settings, machine: HostMachi
                 () = task.stop.notified() => break,
             }
         }
+        if admitted.is_some() {
+            let control = task.control.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let mut guard = inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let (scheduler, machine) = &mut *guard;
+                if let Err(err) = scheduler.put_away(machine, &control, now_ms()) {
+                    eprintln!("ragon automations: an accepted run could not be kept for the next start: {err}");
+                }
+            })
+            .await;
+        }
+        drop(admitted);
     })
 }
 
@@ -141,14 +186,7 @@ impl PreparedScheduler {
     }
 
     fn start(self, machine: HostMachine) -> Handle {
-        let ticks = spawn_with_handle(self.codex_home, self.settings, machine, self.handle.clone());
-        self.api.set_dispatch_available(true);
-        let api = self.api;
-        tokio::spawn(async move {
-            // However the loop ended, nothing runs automations any more.
-            let _ = ticks.await;
-            api.set_dispatch_available(false);
-        });
+        spawn_with_handle(self.codex_home, self.settings, machine, self.handle.clone(), Some(self.api));
         self.handle
     }
 }
@@ -205,7 +243,7 @@ async fn run_machine_until_stopped(
     let settings = Settings::load(&codex_home, crate::host::machine_name(home), crate::host::local_timezone());
     machine.require_executable_runner()?;
     let handle = Handle::default();
-    let task = spawn_with_handle(codex_home, settings, machine, handle.clone());
+    let task = spawn_with_handle(codex_home, settings, machine, handle.clone(), None);
     let result = stop.await;
     handle.stop();
     task.await.map_err(std::io::Error::other)?;
