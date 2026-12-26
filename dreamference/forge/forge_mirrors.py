@@ -16,9 +16,10 @@ created on the record reaches the mirrors within the hour.
 import contextlib
 import json
 import sys
+import time
 from collections.abc import Iterator
 from http import HTTPStatus
-from typing import Any, Final
+from typing import IO, Any, Final
 
 from dreamference.config.file_lock import FileLock
 from dreamference.forge.forge_accounts import ForgeAccounts
@@ -43,6 +44,9 @@ OTHER: Final[str] = "other"
 DESCRIPTION: Final[str] = "Read-only mirror of "
 # What the forge says of a pull that never happened: no mirror row behind the repository.
 NEVER: Final[str] = "0001-01-01T00:00:00Z"
+REMOVED: Final[str] = "its half-made copy was removed; the next apply makes the mirror"
+# How long an apply waits for another one on this node before it refuses.
+APPLY_WAIT_S: Final[float] = 60.0
 
 
 class ForgeMirrors:
@@ -134,7 +138,9 @@ class ForgeMirrors:
             return [
                 "❌ this node's forge has no `forge-admin` token; run `ragon-admin forge on` on it"
             ]
-        with cls._one_apply():
+        with cls._one_apply() as alone:
+            if not alone:
+                return ["refused: another apply of the mirror plan is running on this node"]
             return [cls._mirror(name, plan, admin) for name in plan.get("repositories", [])]
 
     @staticmethod
@@ -194,13 +200,19 @@ class ForgeMirrors:
         Returns:
             str: Its line: mirrored, mirror created, not mirrored or refused.
         """
-        found = cls._look(full_name, admin)
+        found, unanswered = cls._look(full_name, admin), cls._unanswered()
+        if found in (WORKING, ABSENT) and full_name in unanswered:
+            cls._write_unanswered(unanswered - {full_name})
         if found == WORKING:
             return f"{full_name}: mirrored"
+        if found == HALF_MADE and full_name in unanswered:
+            return (
+                f"{full_name}: refused: its first pull gave no answer and may still be running; "
+                "it is left as it is (remove it on this forge when it stays empty)"
+            )
         if found == HALF_MADE:
-            if left := cls._remove(full_name, admin):
-                return f"{full_name}: not mirrored: {left}"
-        elif found != ABSENT:
+            return f"{full_name}: not mirrored: {cls._remove(full_name, admin) or REMOVED}"
+        if found != ABSENT:
             return (
                 f"{full_name}: refused: this forge holds a repository by that name that is not a "
                 "working mirror of the record; it is left as it is"
@@ -226,9 +238,22 @@ class ForgeMirrors:
         message = answer.get("message") if isinstance(answer, dict) else answer
         line = f"{full_name}: not mirrored (HTTP {status}: {message})"
         # A migration that answered keeps what it began; one that did not may still be running.
-        if status and cls._look(full_name, admin) == HALF_MADE:
-            line += f"; {cls._remove(full_name, admin) or 'its half-made copy was removed'}"
+        if not status:
+            cls._write_unanswered(cls._unanswered() | {full_name})
+        elif cls._look(full_name, admin) == HALF_MADE:
+            line += f"; {cls._remove(full_name, admin) or REMOVED}"
         return line
+
+    @staticmethod
+    def _unanswered() -> set[str]:
+        """Name the repositories whose migration gave no answer: their pull may still run."""
+        path = ForgeSettings.secrets_dir() / "mirrors-unanswered"
+        return set(path.read_text().split()) if path.exists() else set()
+
+    @staticmethod
+    def _write_unanswered(names: set[str]) -> None:
+        path = ForgeSettings.secrets_dir() / "mirrors-unanswered"
+        path.write_text("".join(f"{name}\n" for name in sorted(names)))
 
     @staticmethod
     def _remove(full_name: str, admin: str) -> str:
@@ -240,16 +265,35 @@ class ForgeMirrors:
 
     @staticmethod
     @contextlib.contextmanager
-    def _one_apply() -> Iterator[None]:
-        """Apply one plan at a time on this node: a migration under way looks half-made."""
+    def _one_apply() -> Iterator[bool]:
+        """Apply one plan at a time on this node: a migration under way looks half-made.
+
+        Yields:
+            bool: True holding the lock; False when another apply kept it for APPLY_WAIT_S.
+        """
         folder = ForgeSettings.secrets_dir()
         folder.mkdir(parents=True, exist_ok=True)
         with (folder / "mirrors.lock").open("a") as handle:
-            FileLock.lock(handle)
+            if not ForgeMirrors._take(handle):
+                yield False
+                return
             try:
-                yield
+                yield True
             finally:
                 FileLock.unlock(handle)
+
+    @staticmethod
+    def _take(handle: IO[Any]) -> bool:
+        """Take the apply lock within APPLY_WAIT_S; False when another apply keeps it."""
+        deadline = time.monotonic() + APPLY_WAIT_S
+        while True:
+            try:
+                FileLock.lock(handle, wait=False)
+                return True
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(1)
 
     @classmethod
     def _record_here(cls, plan: dict[str, Any]) -> str:
