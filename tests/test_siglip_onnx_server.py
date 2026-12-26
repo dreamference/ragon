@@ -7,7 +7,6 @@ import io
 import json
 import socket
 import threading
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -291,23 +290,35 @@ def test_the_next_request_is_not_told_busy_while_the_last_one_closes(server_url,
 
     close = sidecar_http_server.SidecarHTTPServer.shutdown_request
 
+    # The handler's thread has no turn until the test says so, as on a loaded machine: no timing.
+    turn = threading.Event()
+
     def slow_to_end(server, request):
         close(server, request)
-        time.sleep(0.5)  # the handler's thread has no turn, as on a loaded machine
+        turn.wait(timeout=30)
 
     monkeypatch.setattr(sidecar_http_server.SidecarHTTPServer, "shutdown_request", slow_to_end)
     monkeypatch.setattr(siglip_onnx_server, "MAX_BODY_BYTES", 8)
-    test_body_limit_and_transfer_encoding_refused(server_url, monkeypatch)
+    try:
+        test_body_limit_and_transfer_encoding_refused(server_url, monkeypatch)
+    finally:
+        turn.set()
 
 
 def test_a_body_still_being_sent_does_not_lose_its_refusal(server_url, monkeypatch):
-    from dreamference.chat import siglip_onnx_server
+    from dreamference.chat import sidecar_http_server, siglip_onnx_server
 
     monkeypatch.setattr(siglip_onnx_server, "MAX_BODY_BYTES", 8)
+    # Neither the drain's one second nor the kernel's buffers decide this test: the drain gets
+    # time enough for a loaded machine, and the client's small send buffer keeps most of the
+    # body unsent when the refusal comes.
+    monkeypatch.setattr(sidecar_http_server, "DRAIN_SECONDS", 30.0)
     address = urllib.parse.urlsplit(server_url)
-    body = b"x" * (32 * 1024 * 1024)
+    body = b"x" * (2 * 1024 * 1024)
     for _ in range(3):
-        connection = http.client.HTTPConnection(address.hostname, address.port, timeout=10)
+        connection = http.client.HTTPConnection(address.hostname, address.port, timeout=30)
+        connection.connect()
+        connection.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
         try:
             connection.request("POST", "/embeddings", body)
             response = connection.getresponse()
