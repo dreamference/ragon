@@ -578,6 +578,25 @@ if [ "$5" = large ]; then head -c 17000 /dev/zero; else echo '{"results":[]}'; f
         }
     }
 
+    /// The cases every reader of the administrator's switch is held to (#2653, #2655, #2656).
+    #[test]
+    fn the_page_reads_every_case_of_the_shared_switch_table() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("requirements.toml");
+        let off = || !automations_enabled_in(std::slice::from_ref(&file));
+        let table: serde_json::Value = serde_json::from_str(include_str!("../../automations-sched/tests/fixtures/automation_switch.json")).unwrap();
+        assert!(!off(), "no file");
+        for case in table["files"].as_array().unwrap().iter().chain(table["bytes"].as_array().unwrap()) {
+            // Text, or bytes that need not be text.
+            let content = case[0].as_str().map_or_else(|| serde_json::from_value(case[0].clone()).unwrap(), |text| text.as_bytes().to_vec());
+            std::fs::write(&file, content).unwrap();
+            assert_eq!(off(), case[1].as_bool().unwrap(), "{}", case[0]);
+        }
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(off(), "a folder in place of the file");
+    }
+
     #[test]
     fn requirements_toml_can_disable_in_app_local_automation() {
         let home = scratch("requirements");
