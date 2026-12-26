@@ -1847,13 +1847,31 @@ function Get-Asset([string]$Name, [switch]$Quiet) {
     return $Path
 }
 
-function Expand-Gzip([string]$From, [string]$To) {
-    $In = [IO.File]::OpenRead($From)
+# Unpacks a download that has the checksum $Wanted and returns the SHA-256 of what is in it, or nothing
+# when the checksum is another. The archive stays open meanwhile, and nobody can write a file that is
+# open like this, so the bytes that were compared are the bytes that are unpacked and summed.
+function Expand-Checked([string]$From, [string]$Wanted, [string]$To) {
+    $In = [IO.File]::Open($From, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $Sha = [Security.Cryptography.SHA256]::Create()
     try {
+        $Hex = { param($Bytes) ([BitConverter]::ToString($Bytes) -replace "-", "").ToLower() }
+        if ((& $Hex $Sha.ComputeHash($In)) -ne $Wanted) { return }
+        $In.Position = 0
         $Gzip = New-Object IO.Compression.GZipStream($In, [IO.Compression.CompressionMode]::Decompress)
         $Out = [IO.File]::Create($To)
-        try { $Gzip.CopyTo($Out) } finally { $Out.Dispose(); $Gzip.Dispose() }
-    } finally { $In.Dispose() }
+        try {
+            $Summed = New-Object Security.Cryptography.CryptoStream($Out, $Sha, [Security.Cryptography.CryptoStreamMode]::Write)
+            $Gzip.CopyTo($Summed)
+            $Summed.FlushFinalBlock()
+            return (& $Hex $Sha.Hash)
+        } finally { $Out.Dispose(); $Gzip.Dispose() }
+    } finally { $Sha.Dispose(); $In.Dispose() }
+}
+
+# Holds a file open until the downloads are removed, so nobody can write it between its check and its use.
+$Held = @()
+function Lock-File([string]$Path) {
+    $script:Held += [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
 }
 
 try {
@@ -1918,6 +1936,8 @@ try {
             }
             # LF and no byte-order mark, which ssh-keygen reads as it reads a file written on Linux.
             [IO.File]::WriteAllText($Signers, (($Lines -join "`n") + "`n"))
+            Lock-File $Signers
+            Lock-File $SignedSums
             if (-not (Test-Signature $Keygen $Signers "ragon-release" $Signature $SignedSums)) {
                 Fail "release $Tag failed its signature check: SHA256SUMS is not signed by Ragon's release key ($VerifyOutput). Nothing was installed."
             }
@@ -2207,6 +2227,7 @@ try {
     Say $SignatureNote
 
     $SumsFile = Get-Asset $SumsName
+    Lock-File $SumsFile
     if ($null -ne $Signed) {
         if (-not $Signed.ContainsKey($SumsName)) { Fail "SHA256SUMS has no checksum for $SumsName; nothing was installed." }
         if ((Get-FileHash -Algorithm SHA256 -Path $SumsFile).Hash.ToLower() -ne $Signed[$SumsName]) {
@@ -2227,11 +2248,9 @@ try {
         $Asset = "$Name-$Target.gz"
         $Archive = Get-Asset $Asset
         if (-not $Sums.ContainsKey($Asset)) { Fail "$SumsName has no checksum for $Asset; nothing was installed." }
-        $Actual = (Get-FileHash -Algorithm SHA256 -Path $Archive).Hash.ToLower()
-        if ($Actual -ne $Sums[$Asset]) { Fail "$Asset does not match its checksum; nothing was installed." }
         $Binary = Join-Path $Work "$Name.exe"
-        Expand-Gzip $Archive $Binary
-        $NodeExpect.Binaries["$Name.exe"] = (Get-FileHash -Algorithm SHA256 -LiteralPath $Binary).Hash.ToLower()
+        $NodeExpect.Binaries["$Name.exe"] = Expand-Checked $Archive $Sums[$Asset] $Binary
+        if (-not $NodeExpect.Binaries["$Name.exe"]) { Fail "$Asset does not match its checksum; nothing was installed." }
         $Ready += $Name
     }
 
@@ -2371,6 +2390,7 @@ try {
         }
     }
 } finally {
+    $Held | ForEach-Object { $_.Dispose() }
     if (-not ($Uninstall -or $UndoSsh)) { Remove-Item -Recurse -Force -LiteralPath $Work -ErrorAction SilentlyContinue }
 }
 
@@ -2427,6 +2447,102 @@ function Test-SandboxSetUp([string]$CodexDir) {
     return $true
 }
 
+# The Administrator step. Its text is this constant, and it goes with the call: a file could be changed
+# while the prompt is open.
+$RaisedStep = @'
+$ErrorActionPreference = "Continue"
+# Modules, programs and temporary files: from the system and this step's own folder, never the user's.
+$env:PSModulePath = Join-Path $PSHOME "Modules"
+$env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine")
+$Values = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('@VALUES@')))
+if ($Values.Id -notmatch "^[0-9a-f]{32}$") { exit 1 }
+$Parent = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Ragon Setup"
+$Folder = Join-Path $Parent $Values.Id
+if (Test-Path -LiteralPath $Folder) { exit 1 }
+# What earlier steps left: their logs, and a program that was still running.
+Get-ChildItem -LiteralPath $Parent -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match "^[0-9a-f]{32}$" -and $_.CreationTime -lt (Get-Date).AddHours(-1) } |
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+# SYSTEM and Administrators write, users read (the log), nothing is inherited.
+$Acl = New-Object Security.AccessControl.DirectorySecurity
+$Acl.SetAccessRuleProtection($true, $false)
+$Acl.SetOwner((New-Object Security.Principal.SecurityIdentifier("S-1-5-32-544")))
+# S-1-3-4 (owner rights): the account that agreed owns what it makes here, and gets no more by that.
+foreach ($Entry in @(@("S-1-5-18", "FullControl"), @("S-1-5-32-544", "FullControl"), @("S-1-5-32-545", "ReadAndExecute"), @("S-1-3-4", "ReadAndExecute"))) {
+    $Sid = New-Object Security.Principal.SecurityIdentifier($Entry[0])
+    $Acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($Sid, $Entry[1], "ContainerInherit,ObjectInherit", "None", "Allow")))
+}
+try { [IO.Directory]::CreateDirectory($Folder, $Acl) | Out-Null } catch { exit 1 }
+$Log = Join-Path $Folder "step.log"
+function Note([string]$Text) { Add-Content -LiteralPath $Log -Value $Text -Encoding UTF8 }
+$Bin = Join-Path $Folder "bin"
+$env:TEMP = $env:TMP = Join-Path $Folder "temp"
+New-Item -ItemType Directory -Path $Bin, $env:TEMP | Out-Null
+# The release's programs, copied here and compared here: only these copies are run.
+$Same = $true
+foreach ($Program in $Values.Programs.PSObject.Properties) {
+    $Name = $Program.Name
+    if ($Name -notmatch "^[a-z0-9-]+\.exe$") { exit 1 }
+    $Copy = Join-Path $Bin $Name
+    Copy-Item -LiteralPath (Join-Path $Values.InstallDir $Name) -Destination $Copy -ErrorAction SilentlyContinue
+    $Sum = (Get-FileHash -Algorithm SHA256 -LiteralPath $Copy -ErrorAction SilentlyContinue).Hash
+    if ($Sum -ne $Program.Value) { $Same = $false; Note "changed=$Name" }
+}
+$Ragon = Join-Path $Bin "ragon.exe"
+# The rule of one program (section 16.4): the first 8 hex digits of the SHA-256 of its full path,
+# lowercased, in UTF-8.
+function RuleName([string]$Program) {
+    $Sha = [Security.Cryptography.SHA256]::Create()
+    try { $Hash = $Sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Program.ToLowerInvariant())) } finally { $Sha.Dispose() }
+    return "Ragon-mDNS-" + (($Hash[0..3] | ForEach-Object { $_.ToString("x2") }) -join "")
+}
+if ($Same) {
+    & $Ragon sandbox setup --elevated --user $Values.User --codex-home $Values.CodexHome 2>&1 | ForEach-Object { Note "$_" }
+    Note "sandbox-setup-exit=$LASTEXITCODE"
+}
+try {
+    # Only this install's rules go: those whose program is in its folders, whatever their name; a
+    # rule that points at another user's install stays.
+    $Mine = @($Values.InstallDir, $Values.AppDir) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd("\") + "\" }
+    Get-NetFirewallRule | Where-Object { $_.Name -like "Ragon-mDNS-*" } | ForEach-Object {
+        $Program = [string]($_ | Get-NetFirewallApplicationFilter).Program
+        $Ours = $false
+        foreach ($Dir in $Mine) { if ($Program.StartsWith($Dir, [StringComparison]::OrdinalIgnoreCase)) { $Ours = $true } }
+        if ($Ours) { $_ | Remove-NetFirewallRule -ErrorAction Stop }
+    }
+    foreach ($Program in $Values.Rules) {
+        New-NetFirewallRule -Name (RuleName $Program) -DisplayName "Ragon node discovery (mDNS, $Program)" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 5353 -Program $Program -Profile Private, Domain -ErrorAction Stop | Out-Null
+    }
+    Note "firewall=ok"
+} catch {
+    Note "firewall=failed: $($_.Exception.Message)"
+}
+if ($Same) {
+    # The audit as the user would run it: their CODEX_HOME (the remembered node), their home folder
+    # (the configuration file), and their variables, never the administrator's.
+    $env:CODEX_HOME = $Values.CodexHome
+    if ($Values.UserHome) { $env:HOME = $Values.UserHome }
+    foreach ($Pair in @(@("DREAMFERENCE_VLLM_HOST", $Values.VllmHost), @("RAGON_NODE", $Values.Node), @("DREAMFERENCE_CONFIG_PATH", $Values.ConfigPath))) {
+        if ($Pair[1]) { Set-Item -Path "Env:$($Pair[0])" -Value $Pair[1] } else { Remove-Item -Path "Env:$($Pair[0])" -ErrorAction SilentlyContinue }
+    }
+    & $Ragon audit egress 2>&1 | ForEach-Object { Note "$_" }
+    Note "audit-exit=$LASTEXITCODE"
+}
+# Only the log stays, for the installer to read; what still runs goes with the next step.
+Remove-Item -Recurse -Force -LiteralPath $Bin, $env:TEMP -ErrorAction SilentlyContinue
+'@
+
+# The arguments with which PowerShell runs the step. The values are in its text as JSON in base64, which
+# has no quote, so nothing in a path is ever read as PowerShell. A command line ends at 32767 characters
+# (tests/test_install_ps1.py keeps the text below that).
+function Get-RaisedStep($Values) {    $Json = $Values | ConvertTo-Json -Compress
+    $Packed = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Json))
+    # Comments stay here: they only make the command line longer.
+    $Lines = @($RaisedStep -split "`r?`n" | Where-Object { $_ -notmatch "^\s*#" })
+    $Command = ($Lines -join "`n").Replace("@VALUES@", $Packed)
+    return "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Command))
+}
+
 $Ragon = Join-Path $InstallDir "ragon.exe"
 if ($NoSandbox) {
     Say ""
@@ -2459,72 +2575,26 @@ if ($NoSandbox) {
         $Programs += Join-Path $AppDir "Ragon.exe"
         $Programs += Join-Path $AppDir "resources\ragon.exe"
     }
-    $Step = Join-Path ([IO.Path]::GetTempPath()) ("ragon-elevated-" + [Guid]::NewGuid().ToString("N"))
-    New-Item -ItemType Directory -Path $Step | Out-Null
-    $Script = Join-Path $Step "elevated.ps1"
-    $Log = Join-Path $Step "elevated.log"
-    Set-Content -Path $Script -Encoding ASCII -Value @'
-param([string]$Ragon, [string]$User, [string]$CodexHome, [string]$UserHome, [string]$VllmHost, [string]$Node,
-      [string]$ConfigPath, [string]$InstallDir, [string]$AppDir, [string]$Programs, [string]$Log)
-$ErrorActionPreference = "Continue"
-function Note([string]$Text) { Add-Content -Path $Log -Value $Text -Encoding UTF8 }
-# The rule of one program (section 16.4): the first 8 hex digits of the SHA-256 of its full path,
-# lowercased, in UTF-8.
-function RuleName([string]$Program) {
-    $Sha = [Security.Cryptography.SHA256]::Create()
-    try { $Hash = $Sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Program.ToLowerInvariant())) } finally { $Sha.Dispose() }
-    return "Ragon-mDNS-" + (($Hash[0..3] | ForEach-Object { $_.ToString("x2") }) -join "")
-}
-& $Ragon sandbox setup --elevated --user $User --codex-home $CodexHome 2>&1 | ForEach-Object { Note "$_" }
-Note "sandbox-setup-exit=$LASTEXITCODE"
-try {
-    # Only this install's rules go: those whose program is in its folders, whatever their name; a
-    # rule that points at another user's install stays.
-    $Mine = @($InstallDir, $AppDir) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd("\") + "\" }
-    Get-NetFirewallRule | Where-Object { $_.Name -like "Ragon-mDNS-*" } | ForEach-Object {
-        $Program = [string]($_ | Get-NetFirewallApplicationFilter).Program
-        $Ours = $false
-        foreach ($Dir in $Mine) { if ($Program.StartsWith($Dir, [StringComparison]::OrdinalIgnoreCase)) { $Ours = $true } }
-        if ($Ours) { $_ | Remove-NetFirewallRule -ErrorAction Stop }
-    }
-    foreach ($Program in ($Programs -split "\|" | Where-Object { $_ })) {
-        New-NetFirewallRule -Name (RuleName $Program) -DisplayName "Ragon node discovery (mDNS, $Program)" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 5353 -Program $Program -Profile Private, Domain -ErrorAction Stop | Out-Null
-    }
-    Note "firewall=ok"
-} catch {
-    Note "firewall=failed: $($_.Exception.Message)"
-}
-# The audit as the user would run it: their CODEX_HOME (the remembered node), their home folder
-# (the configuration file), and their variables, never the administrator's.
-$env:CODEX_HOME = $CodexHome
-if ($UserHome) { $env:HOME = $UserHome }
-foreach ($Pair in @(@("DREAMFERENCE_VLLM_HOST", $VllmHost), @("RAGON_NODE", $Node), @("DREAMFERENCE_CONFIG_PATH", $ConfigPath))) {
-    if ($Pair[1]) { Set-Item -Path "Env:$($Pair[0])" -Value $Pair[1] } else { Remove-Item -Path "Env:$($Pair[0])" -ErrorAction SilentlyContinue }
-}
-& $Ragon audit egress 2>&1 | ForEach-Object { Note "$_" }
-Note "audit-exit=$LASTEXITCODE"
-'@
-    # Each value quoted; an empty one is left out, since Windows PowerShell 5.1 can drop an empty
-    # quoted argument and take the next parameter's name for its value. A trailing backslash is
-    # doubled, so it does not escape the closing quote.
-    $Pass = [ordered]@{
-        Ragon = $Ragon; User = $User; CodexHome = $CodexHome; UserHome = $UserHome
+    # The step's folder: a new one under Program Files, where only administrators write. The step makes
+    # it, copies the programs into it, compares them there with the sums of the checked download, and
+    # leaves its log in it.
+    $StepId = [Guid]::NewGuid().ToString("N")
+    $Log = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Ragon Setup\$StepId\step.log"
+    $Values = [ordered]@{
+        Id = $StepId; InstallDir = $InstallDir; AppDir = $AppDir; Programs = $NodeExpect.Binaries; Rules = $Programs
+        User = $User; CodexHome = $CodexHome; UserHome = $UserHome
         VllmHost = $env:DREAMFERENCE_VLLM_HOST; Node = $env:RAGON_NODE; ConfigPath = $env:DREAMFERENCE_CONFIG_PATH
-        InstallDir = $InstallDir; AppDir = $AppDir; Programs = ($Programs -join "|"); Log = $Log
     }
-    $Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$Script`""
-    foreach ($Key in $Pass.Keys) {
-        $Value = [string]$Pass[$Key]
-        if ($Value.EndsWith("\")) { $Value += "\" }
-        if ($Value) { $Arguments += " -$Key `"$Value`"" }
-    }
+    # The system's own PowerShell: a name alone is looked up in folders and keys that the user can change.
+    $Shell = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"
+    $Arguments = Get-RaisedStep $Values
     $Principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
     $NoDesktop = $false
     Say ""
     try {
         if ($Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
             Say "Setting up the Windows sandbox and the firewall rule (already running as Administrator)..."
-            Start-Process -FilePath "powershell.exe" -ArgumentList $Arguments -Wait -NoNewWindow
+            Start-Process -FilePath $Shell -ArgumentList $Arguments -Wait -NoNewWindow
         } elseif (-not [Environment]::UserInteractive) {
             # Over SSH, or from a service, the session has no desktop (session 0, a window station
             # that is not visible): Windows cannot show the Administrator prompt there, and the
@@ -2534,14 +2604,19 @@ Note "audit-exit=$LASTEXITCODE"
         } else {
             Say "Windows will ask once for Administrator rights: to set up the sandbox that runs the agent's"
             Say "commands, to let ragon find nodes on Private networks, and to run the egress audit."
-            Start-Process -FilePath "powershell.exe" -ArgumentList $Arguments -Verb RunAs -Wait -WindowStyle Hidden
+            Start-Process -FilePath $Shell -ArgumentList $Arguments -Verb RunAs -Wait -WindowStyle Hidden
         }
     } catch {
         Say "The Administrator prompt was declined or failed ($($_.Exception.Message))."
     }
     $Lines = @()
-    if (Test-Path $Log) { $Lines = @(Get-Content -Path $Log -Encoding UTF8) }
-    Remove-Item -Recurse -Force -Path $Step -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $Log) { $Lines = @(Get-Content -LiteralPath $Log -Encoding UTF8) }
+    # Said whatever else holds: an earlier install's sandbox does not make the changed file right.
+    $Changed = @($Lines -match "^changed=" | ForEach-Object { $_.Substring(8) })
+    if ($Changed.Count -gt 0) {
+        Say "$($Changed -join ', ') in $InstallDir is not the release's any more: something changed it after it was"
+        Say "installed, so nothing of this install was run as Administrator. Find out what did that. Then: Run install.ps1 again."
+    }
     if ($Lines -contains "sandbox-setup-exit=0") {
         Say "Windows sandbox: set up for $User."
     } elseif (Test-SandboxSetUp $CodexHome) {
@@ -2549,7 +2624,7 @@ Note "audit-exit=$LASTEXITCODE"
         Say "Windows sandbox: set up for $User (by an earlier install; still in place)."
     } else {
         Say "Windows sandbox: NOT set up. Commands will run without one, and /airgapped on is refused."
-        foreach ($Line in $Lines) { if ($Line -notmatch "^(firewall|audit-exit)=" -and $Line -notmatch "^sandbox-setup-exit=") { Say "  $Line" } }
+        foreach ($Line in $Lines) { if ($Line -notmatch "^(firewall|audit-exit|changed)=" -and $Line -notmatch "^sandbox-setup-exit=") { Say "  $Line" } }
         if ($NoDesktop) {
             Say "  The sandbox setup needs a desktop session. At this PC's screen, run install.ps1 again and accept"
             Say "  the Administrator prompt; or ask an administrator to run, in an Administrator terminal:"
