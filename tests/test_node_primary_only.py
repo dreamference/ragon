@@ -1098,12 +1098,20 @@ def old_role_files(added, monkeypatch):
     return unit, advert
 
 
+def stored_token_tags():
+    try:
+        lines = NodeServe.wipe_tokens().read_text().splitlines()
+    except FileNotFoundError:
+        return set()
+    return {line.split()[0] for line in lines}
+
+
 def assert_membership_retired(added):
     from dreamference.node.service_key import ServiceKey
 
     assert NodeSettings.read_value("retiring_primary") is None
     assert added.tag not in NodeServe.paired_keys()
-    assert added.tag not in NodeServe.token_tags()
+    assert added.tag not in stored_token_tags()
     assert not any(path.exists() for path in NodeLeave.files(PRIMARY) if path != ServiceKey.path())
     assert not NodeAdminHop.primary_key_path().exists()
     assert ServiceKey.read() == "sk-ragon-new"
@@ -1262,7 +1270,7 @@ def test_open_retirement_precedes_the_next_role_command(machine, added, monkeypa
         with pytest.raises(OSError, match=added.tag):
             NodeAdminRuntime.choose_primary(new)
         assert added.tag in NodeSettings.read_value("retiring_primary")["tags"]
-        assert added.tag not in NodeServe.token_tags()
+        assert added.tag not in stored_token_tags()
         if next_choice == "leave":
             with NodeAdminRuntime.pin_lock() as pin, pytest.raises(OSError, match=added.tag):
                 NodeLeave.leave(pin, added.tag)
@@ -1280,11 +1288,11 @@ def test_open_retirement_precedes_the_next_role_command(machine, added, monkeypa
     replacement = member_key("BBBB", new, added.own)
     assert NodeServe.authorize(replacement)
     new_tag = NodeServe.key_tag(replacement)
-    assert new_tag in NodeServe.token_tags()
+    assert new_tag in stored_token_tags()
     NodeAdminRuntime.choose_primary(new)
     assert NodeSettings.read_value("retiring_primary") is None
     assert NodeServe.paired_keys() == {new_tag: new}
-    assert NodeServe.token_tags() == {new_tag}
+    assert stored_token_tags() == {new_tag}
     assert NodeAdminRuntime.read_pin(NodeAdminHop.primary_key_path())[0] == new
 
 
@@ -1349,3 +1357,41 @@ def test_primary_retirement_resumes_on_the_interrupted_disk(
             break
     else:
         pytest.fail("the switch never finished")
+
+
+def test_primary_switch_retries_a_refused_delete_beside_a_replaced_service_key(
+    machine, added, monkeypatch, primary_ca, capsys
+):
+    from pathlib import Path
+
+    from dreamference.accounts.accounts_secondary import AccountsSecondary
+    from dreamference.node.service_key import ServiceKey
+
+    new = "22222222-3333-4444-8555-666666666666"
+    args = SimpleNamespace(primary_self=False, primary_id=new)
+
+    def browse():
+        return [{"node": new, "address": "primary.example", "auth": "primary"}]
+
+    monkeypatch.setattr(AccountsSecondary, "ask", lambda *_: (200, {"key": "sk-ragon-new"}))
+    NodeSettings.set_pinned_primary(PRIMARY)
+    ServiceKey.write("sk-ragon-old")
+    trust = ClusterTls.directory() / TRUST_FILE
+    unlink = Path.unlink
+
+    def refuse(path, *args, **kwargs):
+        if path in (trust, ServiceKey.path()):
+            raise PermissionError("read-only mount")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as mount:
+        mount.setattr(Path, "unlink", refuse)
+        assert AccountsMigrate.run_primary(args, browse, lambda *_: primary_ca) == 1
+        assert trust.exists() and not NodeAdminHop.primary_key_path().exists()
+        assert added.tag not in NodeServe.paired_keys() and added.tag not in stored_token_tags()
+        text = capsys.readouterr().out
+        assert PRIMARY in text and added.tag in text and f"node primary {new}" in text
+    ServiceKey.write("sk-ragon-intervening")
+    assert AccountsMigrate.run_primary(args, browse, lambda *_: primary_ca) == 0
+    assert ServiceKey.read() == "sk-ragon-intervening" and not trust.exists()
+    assert NodeSettings.read_value("retiring_primary") is None
