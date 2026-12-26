@@ -932,7 +932,7 @@ def _watchdog_with_readings(monkeypatch, readings):
     socket_calls = []
 
     def _fake_socket_kill(self):
-        socket_calls.append(self._container_id or self.container_name)
+        socket_calls.append(self._container_id)
         return False
 
     monkeypatch.setattr(
@@ -952,6 +952,7 @@ def _watchdog_with_readings(monkeypatch, readings):
         sustained_pct=25.0,
         sample_interval_s=0.01,
     )
+    wd._container_id = "the-id"  # Bound while the host was healthy; without it nothing is killed.
     wd._socket_calls = socket_calls
     return wd, docker_calls
 
@@ -961,7 +962,7 @@ def test_watchdog_kills_container_on_sustained_pressure(monkeypatch):
     assert wd.start() is True
     wd._thread.join(timeout=5)
     assert wd.tripped is True
-    assert ["docker", "kill", "test-container"] in docker_calls
+    assert ["docker", "kill", "the-id"] in docker_calls
 
 
 def test_watchdog_ignores_pressure_that_does_not_persist(monkeypatch):
@@ -972,7 +973,7 @@ def test_watchdog_ignores_pressure_that_does_not_persist(monkeypatch):
     wd._thread.join(timeout=1)
     wd.stop()
     assert wd.tripped is False
-    assert ["docker", "kill", "test-container"] not in docker_calls
+    assert ["docker", "kill", "the-id"] not in docker_calls
 
 
 def test_watchdog_trips_on_sustained_avg60_that_never_spikes(monkeypatch):
@@ -983,7 +984,7 @@ def test_watchdog_trips_on_sustained_avg60_that_never_spikes(monkeypatch):
     assert wd.start() is True
     wd._thread.join(timeout=5)
     assert wd.tripped is True
-    assert ["docker", "kill", "test-container"] in docker_calls
+    assert ["docker", "kill", "the-id"] in docker_calls
 
 
 def test_watchdog_reports_which_rule_fired(monkeypatch):
@@ -1035,10 +1036,9 @@ def test_watchdog_kills_cgroup_pids_without_forking(monkeypatch, tmp_path):
     assert wd.tripped is True
     assert wd.killed is True
     assert signalled == [(4242, signal.SIGKILL), (4243, signal.SIGKILL)]
-    # No kill waits for Docker: looking the container up is all that was asked of it before.
-    assert [call for call in asked_before if call[:2] != ["docker", "inspect"]] == []
+    assert asked_before == []  # No kill waits for Docker.
     assert docker_calls.count(["api", "update"]) == 3
-    assert ["docker", "update", "--restart=no", "test-container"] in docker_calls
+    assert ["docker", "update", "--restart=no", "the-id"] in docker_calls
     assert wd._socket_calls == []
 
 
@@ -1087,7 +1087,7 @@ def test_watchdog_uses_docker_socket_when_it_cannot_signal(monkeypatch, tmp_path
     assert wd.killed is True
     assert wd._socket_calls == ["deadbeef"]
     # The CLI is the last resort and must not be reached once the socket has done the job.
-    assert ["docker", "kill", "test-container"] not in docker_calls
+    assert ["docker", "kill", "the-id"] not in docker_calls
 
 
 def test_watchdog_does_not_claim_a_kill_that_failed(monkeypatch, tmp_path):
@@ -1129,11 +1129,12 @@ def test_watchdog_does_not_claim_a_kill_that_failed(monkeypatch, tmp_path):
 
 
 def test_watchdog_stops_retrying_cgroup_resolution(monkeypatch):
-    # Resolution costs a fork and the loop runs for the life of the server, so a container whose
-    # cgroup never appears must not mean `docker inspect` once a second for hours.
+    # Resolution costs a fork and the loop runs for the life of the server, so a container that
+    # never appears must not mean `docker inspect` once a second for hours.
     from dreamference.vllm_server import psi_watchdog
 
     wd, _docker_calls = _watchdog_with_readings(monkeypatch, [(0.0, 0.0)] * 500)
+    wd._container_id = None
     # The helper patches `subprocess.run` for the whole process, so a watchdog thread an earlier
     # test left running also lands in `docker_calls`; only this watchdog's own calls count.
     ours = []
@@ -1154,13 +1155,13 @@ def test_watchdog_stops_retrying_cgroup_resolution(monkeypatch):
     # build) half a second was not always enough samples to reach it. Then let the loop run on
     # for as many samples again, so a retry past the cap would show.
     deadline = time.monotonic() + 15
-    while count() < psi_watchdog.MAX_CGROUP_RESOLVE_ATTEMPTS and time.monotonic() < deadline:
+    while count() < psi_watchdog.EAGER_RESOLVE_ATTEMPTS and time.monotonic() < deadline:
         time.sleep(0.02)
     reached = time.monotonic()
     while time.monotonic() - reached < 0.5:
         time.sleep(0.02)
     wd.stop()
-    assert count() == psi_watchdog.MAX_CGROUP_RESOLVE_ATTEMPTS
+    assert count() == psi_watchdog.EAGER_RESOLVE_ATTEMPTS
 
 
 def test_watchdog_survives_a_raising_sample(monkeypatch):
@@ -1184,6 +1185,7 @@ def test_watchdog_survives_a_raising_sample(monkeypatch):
         sustained_pct=25.0,
         sample_interval_s=0.01,
     )
+    wd._container_id = "the-id"
     monkeypatch.setattr(
         psi_watchdog.subprocess,
         "run",
@@ -1217,7 +1219,7 @@ def test_watchdog_thread_does_not_keep_the_process_alive():
         "from dreamference.vllm_server import psi_watchdog\n"
         "psi_watchdog.read_memory_pressure_full = lambda: (0.0, 0.0)\n"
         "guard = psi_watchdog.MemoryPressureWatchdog('test-container')\n"
-        "guard._ensure_cgroup_resolved = lambda: None\n"
+        "guard._resolve = lambda asked: None\n"
         "assert guard.start() and guard._thread.is_alive()\n"
     )
     ended = subprocess.run(

@@ -205,6 +205,8 @@ def test_a_stalled_report_does_not_hold_up_the_kill(monkeypatch, tmp_path, reque
         monkeypatch.setattr("subprocess.Popen", stall)
     monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: (0.0, 27.0))
     watchdog = MemoryPressureWatchdog("test-container")
+    watchdog._container_id = "container-id"
+    monkeypatch.setattr(watchdog, "_look_up", lambda container: None)
     monkeypatch.setattr(watchdog, "_kill", lambda: killed.set() or True)
 
     assert watchdog.start()
@@ -256,8 +258,7 @@ def test_every_report_starts_after_the_first_kill_action(monkeypatch, tmp_path, 
     assert reported() == {"journal": True, "file": True, "inbox": True}
 
 
-@pytest.mark.parametrize("known", [True, False], ids=["id", "name"])
-def test_the_container_calls_before_the_last_kill_share_one_time_limit(monkeypatch, known):
+def test_the_container_calls_before_the_last_kill_share_one_time_limit(monkeypatch):
     # Every call takes almost all the time it is given; the clock only moves by those times.
     clock = [0.0]
     kills = []
@@ -296,10 +297,10 @@ def test_the_container_calls_before_the_last_kill_share_one_time_limit(monkeypat
     monkeypatch.setattr(psi_watchdog.time, "monotonic", lambda: clock[0])
 
     watchdog = MemoryPressureWatchdog("test-container")
-    watchdog._container_id = "container-id" if known else None
-    assert watchdog._kill() is known
-    assert len(kills) == known  # By name the request was the last action.
-    assert (kills[0] if known else clock[0]) <= WORST_KILL_S
+    watchdog._container_id = "container-id"
+    assert watchdog._kill() is True
+    assert len(kills) == 1
+    assert kills[0] <= WORST_KILL_S
 
 
 GUARD_PROCESS = """
@@ -307,9 +308,17 @@ import sys, time
 from pathlib import Path
 from dreamference.vllm_server import psi_watchdog
 
+find, found = psi_watchdog.MemoryPressureWatchdog._find_cgroup, []
+
+def finds(guard, container_id):
+    find(guard, container_id)
+    found.append(container_id)
+
+psi_watchdog.MemoryPressureWatchdog._find_cgroup = finds
+
 def pressure():
-    trip, looked_up = Path(sys.argv[1]), Path(sys.argv[2])
-    if not looked_up.exists():
+    trip = Path(sys.argv[1])
+    if not found:
         return 0.0, 0.0
     if not trip.exists():
         trip.write_text(str(time.time()))
@@ -331,8 +340,8 @@ def test_the_guard_process_kills_in_time_when_nothing_answers(tmp_path, full_pip
     tools = tmp_path / "bin"
     tools.mkdir()
     scripts = {
-        "docker": f'[ "$1" = inspect ] && echo the-id && touch "{tmp_path}/looked-up" && exit 0\n'
-        f'[ "$*" = "kill the-id" ] && date +%s.%N > "{tmp_path}/killed"\nexit {status}\n',
+        "docker": f'[ "$1" = inspect ] && echo {"9a" * 32} && exit 0\n'
+        f'[ "$*" = "kill {"9a" * 32}" ] && date +%s.%N > "{tmp_path}/killed"\nexit {status}\n',
         "coord-inbox": "exec sleep 60\n",
     }
     for name, body in scripts.items():
@@ -353,7 +362,6 @@ def test_the_guard_process_kills_in_time_when_nothing_answers(tmp_path, full_pip
                 "-c",
                 GUARD_PROCESS,
                 str(tmp_path / "tripped"),
-                str(tmp_path / "looked-up"),
             ],
             stdin=subprocess.DEVNULL,
             stdout=full_pipe,
@@ -419,7 +427,14 @@ def scheduled(thread):
 
 signal.signal, UnwaitedThread.start = observed, scheduled
 psi_watchdog.read_memory_pressure_full = pressure
-psi_watchdog.MemoryPressureWatchdog._ensure_cgroup_resolved = lambda guard: None
+begin = psi_watchdog.MemoryPressureWatchdog.start
+
+def bound(guard):  # As after a healthy minute.
+    guard._container_id = "container-id"
+    return begin(guard)
+
+psi_watchdog.MemoryPressureWatchdog.start = bound
+psi_watchdog.MemoryPressureWatchdog._resolve = lambda guard, asked: None
 if case == "lost":
     psi_watchdog.MemoryPressureWatchdog._run = lambda guard: None
 raise SystemExit(psi_watchdog.main(["stand-in"]))
@@ -500,7 +515,7 @@ STEP_LIMIT_S, IDLE_S = 5.0, 2.0
 psi_watchdog.read_memory_pressure_full = lambda: (0.0, 0.0)
 psi_watchdog.SAMPLER_CHECK_S = 0.05
 guard = psi_watchdog.MemoryPressureWatchdog
-guard._ensure_cgroup_resolved = lambda watchdog: None
+guard._resolve = lambda watchdog, asked: None
 start, steps = guard.start, []
 
 
@@ -659,6 +674,7 @@ def no_room(thread):
 
 def attempt(cut):
     guard = psi_watchdog.MemoryPressureWatchdog("stand-in")
+    guard._container_id = "container-id"
     guard._unclaimed = dict.fromkeys(guard._unclaimed, lambda line: None)
     guard._report_outcome = lambda *_: None
     guard._trip_reading = ("avg60", 27.0, 60.0)
@@ -761,7 +777,8 @@ def attempt(skip):
     sent = []
     guard = psi_watchdog.MemoryPressureWatchdog("stand-in", sample_interval_s=0.01)
     guard._unclaimed = {name: lambda line, name=name: sent.append(name) for name in guard._unclaimed}
-    guard._ensure_cgroup_resolved = lambda: None
+    guard._resolve = lambda asked: None
+    guard._container_id = "container-id"
     guard._kill = lambda: True
     if sys.argv[1] == "reports":
         _testcapi.set_nomemory(skip, skip + 1)
@@ -896,6 +913,7 @@ def test_a_fallback_kill_that_hangs_does_not_hide_the_trip(monkeypatch, tmp_path
         "subprocess.Popen", lambda argv, **kwargs: SimpleNamespace(wait=hang, kill=lambda: None)
     )
     watchdog = MemoryPressureWatchdog("test-container")
+    watchdog._container_id = "container-id"
     monkeypatch.setattr(watchdog, "_look_up", lambda container: None)
     monkeypatch.setattr(watchdog, "_docker_api", lambda action, body=b"": False)
     monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: (0.0, 27.0))
@@ -910,7 +928,7 @@ def test_a_fallback_kill_that_hangs_does_not_hide_the_trip(monkeypatch, tmp_path
 def test_the_report_threads_end_with_a_watchdog_that_never_fired(monkeypatch):
     monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: (0.0, 0.0))
     watchdog = MemoryPressureWatchdog("test-container", sample_interval_s=0.01)
-    monkeypatch.setattr(watchdog, "_ensure_cgroup_resolved", lambda: None)
+    monkeypatch.setattr(watchdog, "_resolve", lambda asked: None)
     assert watchdog.start()
     deadline = time.monotonic() + 10
     while not all(threads := list(watchdog._report_threads.values())) or len(threads) < 3:

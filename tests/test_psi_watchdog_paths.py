@@ -23,6 +23,8 @@ from dreamference.vllm_server import psi_watchdog
 from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
 from dreamference.vllm_server.unwaited_thread import UnwaitedThread
 
+FULL_ID = "0c" * 32
+
 
 @pytest.fixture
 def pressure_file(tmp_path, monkeypatch):
@@ -47,6 +49,16 @@ def no_docker_cli(monkeypatch):
     monkeypatch.setattr(psi_watchdog.subprocess, "run", run)
     monkeypatch.setattr(psi_watchdog.subprocess, "Popen", popen)
     return calls
+
+
+def _resolve(monkeypatch, watchdog):
+    """Two healthy readings, with Docker's answer to the first one there before the second."""
+    with monkeypatch.context() as patch:
+        patch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: (0.0, 0.0))
+        watchdog._sample(None)
+        if watchdog._resolver is not None:
+            watchdog._resolver.join(5)
+        watchdog._sample(None)
 
 
 def _eperm(pid, sig):
@@ -97,7 +109,9 @@ def test_avg10_at_the_default_limit_starts_the_spike_clock(
 def test_avg60_at_the_default_floor_trips_at_once(pressure_file, monkeypatch, no_docker_cli):
     pressure_file.write_text("full avg10=0.00 avg60=25.00 avg300=0.00 total=1\n", encoding="utf-8")
     monkeypatch.setattr(MemoryPressureWatchdog, "_kill", lambda self: True)
+    monkeypatch.setattr(MemoryPressureWatchdog, "_look_up", lambda self, container: None)
     wd = MemoryPressureWatchdog("test-container")
+    wd._container_id = "abc123"
     assert wd._sample(None) is None
     assert wd.tripped is True
 
@@ -106,7 +120,9 @@ def test_the_spike_rule_trips_once_the_hold_reaches_its_duration(pressure_file, 
     pressure_file.write_text("full avg10=75.00 avg60=0.00 avg300=0.00 total=1\n", encoding="utf-8")
     monkeypatch.setattr(psi_watchdog, "time", SimpleNamespace(monotonic=lambda: 105.0))
     monkeypatch.setattr(MemoryPressureWatchdog, "_kill", lambda self: True)
+    monkeypatch.setattr(MemoryPressureWatchdog, "_look_up", lambda self, container: None)
     wd = MemoryPressureWatchdog("test-container", trip_duration_s=5.0)
+    wd._container_id = "abc123"
     assert wd._sample(100.0) == 100.0
     assert wd.tripped is True
 
@@ -114,14 +130,16 @@ def test_the_spike_rule_trips_once_the_hold_reaches_its_duration(pressure_file, 
 def test_the_sustained_rule_reports_avg60_over_its_minute(pressure_file, monkeypatch):
     pressure_file.write_text("full avg10=10.00 avg60=30.00 avg300=0.00 total=1\n", encoding="utf-8")
     monkeypatch.setattr(MemoryPressureWatchdog, "_kill", lambda self: True)
+    monkeypatch.setattr(MemoryPressureWatchdog, "_look_up", lambda self, container: None)
     seen = []
     wd = MemoryPressureWatchdog("test-container", on_trip=lambda *report: seen.append(report))
+    wd._container_id = "abc123"
     wd._sample(None)
     assert seen == [(psi_watchdog.TRIP_REASON_SUSTAINED, 30.0, 60.0)]
 
 
 def test_the_cgroup_is_found_from_the_container_id_and_probed(tmp_path, monkeypatch):
-    procs = tmp_path / "docker" / "abc123" / "cgroup.procs"
+    procs = tmp_path / "docker" / FULL_ID / "cgroup.procs"
     procs.parent.mkdir(parents=True)
     procs.write_text("4242\n", encoding="utf-8")
     monkeypatch.setattr(
@@ -133,18 +151,20 @@ def test_the_cgroup_is_found_from_the_container_id_and_probed(tmp_path, monkeypa
 
     def run(cmd, **kwargs):
         calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0, stdout="abc123\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"{FULL_ID}\n", stderr="")
 
     monkeypatch.setattr(psi_watchdog.subprocess, "run", run)
     monkeypatch.setattr(psi_watchdog.os, "kill", _eperm)
     wd = MemoryPressureWatchdog("test-container")
-    wd._ensure_cgroup_resolved()
-    assert calls == [["docker", "inspect", "--format", "{{.Id}}", "test-container"]]
-    assert wd._container_id == "abc123"
+    _resolve(monkeypatch, wd)
+    assert calls == [
+        ["docker", "inspect", "--type=container", "--format", "{{.Id}}", "test-container"]
+    ]
+    assert wd._container_id == FULL_ID
     assert wd._cgroup_procs == str(procs)
     assert wd._direct_kill_ok is False
     # Resolved once: later healthy samples do not fork again.
-    wd._ensure_cgroup_resolved()
+    _resolve(monkeypatch, wd)
     assert len(calls) == 1
 
 
@@ -154,6 +174,9 @@ def test_the_cgroup_is_found_from_the_container_id_and_probed(tmp_path, monkeypa
         OSError("docker not installed"),
         subprocess.TimeoutExpired(["docker"], 10),
         subprocess.CompletedProcess([], 0, stdout="  \n", stderr=""),
+        # Not a full container ID: Docker could take it for a name or for another container.
+        subprocess.CompletedProcess([], 0, stdout="9a9a9a9a9a9a\n", stderr=""),
+        subprocess.CompletedProcess([], 0, stdout=f"sha256:{'9a' * 32}\n", stderr=""),
     ],
 )
 def test_an_inspect_that_names_no_container_leaves_the_cgroup_unknown(monkeypatch, outcome):
@@ -164,9 +187,9 @@ def test_an_inspect_that_names_no_container_leaves_the_cgroup_unknown(monkeypatc
 
     monkeypatch.setattr(psi_watchdog.subprocess, "run", run)
     wd = MemoryPressureWatchdog("test-container")
-    wd._ensure_cgroup_resolved()
+    _resolve(monkeypatch, wd)
     assert wd._cgroup_procs is None and wd._container_id is None
-    assert wd._resolve_attempts == 1
+    assert wd._resolve_attempts == 2  # Asked again with the next healthy reading.
 
 
 def test_an_id_with_no_known_cgroup_layout_is_kept_for_the_socket(tmp_path, monkeypatch):
@@ -174,11 +197,11 @@ def test_an_id_with_no_known_cgroup_layout_is_kept_for_the_socket(tmp_path, monk
     monkeypatch.setattr(
         psi_watchdog.subprocess,
         "run",
-        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, stdout="abc123\n", stderr=""),
+        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, stdout=f"{FULL_ID}\n", stderr=""),
     )
     wd = MemoryPressureWatchdog("test-container")
-    wd._ensure_cgroup_resolved()
-    assert wd._container_id == "abc123"
+    _resolve(monkeypatch, wd)
+    assert wd._container_id == FULL_ID
     assert wd._cgroup_procs is None
     assert wd._direct_kill_ok is None
 
@@ -186,12 +209,13 @@ def test_an_id_with_no_known_cgroup_layout_is_kept_for_the_socket(tmp_path, monk
 @pytest.mark.parametrize(
     "layout",
     [
-        "/sys/fs/cgroup/system.slice/docker-abc123.scope/cgroup.procs",  # v2, systemd driver
-        "/sys/fs/cgroup/docker/abc123/cgroup.procs",  # v2, cgroupfs driver
-        "/sys/fs/cgroup/memory/docker/abc123/cgroup.procs",  # v1
+        "/sys/fs/cgroup/system.slice/docker-{id}.scope/cgroup.procs",  # v2, systemd driver
+        "/sys/fs/cgroup/docker/{id}/cgroup.procs",  # v2, cgroupfs driver
+        "/sys/fs/cgroup/memory/docker/{id}/cgroup.procs",  # v1
     ],
 )
 def test_each_known_cgroup_layout_is_found(monkeypatch, layout):
+    layout = layout.format(id=FULL_ID)
     exists = psi_watchdog.pathlib.Path.exists
     monkeypatch.setattr(
         psi_watchdog.pathlib.Path,
@@ -205,11 +229,11 @@ def test_each_known_cgroup_layout_is_found(monkeypatch, layout):
     monkeypatch.setattr(
         psi_watchdog.subprocess,
         "run",
-        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, stdout="abc123\n", stderr=""),
+        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, stdout=f"{FULL_ID}\n", stderr=""),
     )
     monkeypatch.setattr(MemoryPressureWatchdog, "_read_cgroup_pids", lambda self: [])
     wd = MemoryPressureWatchdog("test-container")
-    wd._ensure_cgroup_resolved()
+    _resolve(monkeypatch, wd)
     assert wd._cgroup_procs == layout
 
 
@@ -223,7 +247,7 @@ def test_a_failed_inspect_is_not_read_as_an_id(monkeypatch):
         ),
     )
     wd = MemoryPressureWatchdog("test-container")
-    wd._ensure_cgroup_resolved()
+    _resolve(monkeypatch, wd)
     assert wd._container_id is None and wd._cgroup_procs is None
 
 
@@ -347,8 +371,9 @@ def test_a_docker_cli_that_cannot_run_is_not_a_kill(monkeypatch):
 
     monkeypatch.setattr(psi_watchdog.subprocess, "Popen", run)
     monkeypatch.setattr(MemoryPressureWatchdog, "_kill_via_docker_socket", lambda self: False)
-    monkeypatch.setattr(MemoryPressureWatchdog, "_look_up", lambda self, container: None)
-    assert MemoryPressureWatchdog("test-container")._kill() is False
+    wd = MemoryPressureWatchdog("test-container")
+    wd._container_id = "abc123"
+    assert wd._kill() is False
 
 
 def test_a_raising_on_trip_does_not_undo_the_kill(monkeypatch):
@@ -375,7 +400,9 @@ def test_a_failed_kill_tells_the_operator_to_kill_it_by_hand(monkeypatch, capsys
 def test_a_remote_docker_host_is_not_the_socket_path(monkeypatch, fake_socket):
     # Nor is it a reason to fall back to the local socket, which names some other dockerd.
     monkeypatch.setenv("DOCKER_HOST", "tcp://127.0.0.1:2375")
-    assert MemoryPressureWatchdog("test-container")._kill_via_docker_socket() is False
+    wd = MemoryPressureWatchdog("test-container")
+    wd._container_id = "abc123"
+    assert wd._kill_via_docker_socket() is False
     assert fake_socket == []
 
 
@@ -433,7 +460,9 @@ def test_the_socket_kill_posts_sigkill_for_the_container_id(docker_socket, reply
 
 
 def test_no_listener_on_the_socket_is_not_a_kill(docker_socket):
-    assert MemoryPressureWatchdog("test-container")._kill_via_docker_socket() is False
+    wd = MemoryPressureWatchdog("test-container")
+    wd._container_id = "abc123"
+    assert wd._kill_via_docker_socket() is False
 
 
 @pytest.fixture
@@ -478,7 +507,9 @@ def test_without_docker_host_the_kill_goes_to_dockerds_socket_with_a_timeout(
 ):
     # A stalled dockerd must not hold the watchdog forever.
     monkeypatch.delenv("DOCKER_HOST", raising=False)
-    assert MemoryPressureWatchdog("test-container")._kill_via_docker_socket() is True
+    wd = MemoryPressureWatchdog("test-container")
+    wd._container_id = "abc123"
+    assert wd._kill_via_docker_socket() is True
     (limit, seconds), connected = fake_socket[:2]
     assert limit == "timeout" and 0 < seconds <= psi_watchdog.DOCKER_REQUEST_LIMIT_S
     assert connected == ("connect", "/var/run/docker.sock")
@@ -524,6 +555,10 @@ def test_a_direct_kill_is_written_down_where_the_update_record_starts_the_contai
     monkeypatch.setattr(container_restart, "STATE", tmp_path)
     stops = tmp_path / container_restart.STOPPED
     stops.write_text("dreamference-stt 2026-12-24T01:00:00Z\n")
+    monkeypatch.setattr(
+        MemoryPressureWatchdog, "_look_up", lambda self, container: (container, "test-container")
+    )
+    monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", ())  # Nobody listens there.
     assert _killed_directly(tmp_path, monkeypatch)._kill() is True
     before, line = stops.read_text().splitlines()
     assert before == "dreamference-stt 2026-12-24T01:00:00Z"
