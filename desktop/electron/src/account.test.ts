@@ -25,6 +25,12 @@ it("reads the company flag of the status and defaults it to false", () => {
 });
 
 describe("the window's account state", () => {
+  it("takes over which node and which API key it is, when the launcher says so", () => {
+    const line = (extra: object) => JSON.stringify({ lang: "en", text: {}, ...extra });
+    expect(parseState(line({ apiKey: true, primaryId: "node-1", apiKeyId: "0a" }))).toMatchObject({ primaryId: "node-1", apiKeyId: "0a" });
+    expect([parseState(line({ primaryId: null })).primaryId, parseState(line({ apiKeyId: 3 })).apiKeyId]).toEqual([undefined, undefined]);
+  });
+
   it("reads the last JSON line and keeps only what it knows", () => {
     const state = parseState(`a notice\n${JSON.stringify({ ...STATE, text: { ...STATE.text, Odd: 3 }, extra: "x" })}\n`);
     expect(state).toEqual({ ...STATE, text: STATE.text });

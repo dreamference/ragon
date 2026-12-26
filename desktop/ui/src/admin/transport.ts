@@ -139,12 +139,16 @@ export async function webSession(): Promise<Session | "refused" | null> {
     role: profile.role, user: profile.username };
 }
 
-/** Which account this browser's words belong to, as account.ts `windowOwner`: null when a sign-in is kept here but cannot be confirmed. */
+/**
+ * Which account this browser's words belong to, as account.ts `windowOwner`: null when no sign-in is confirmed (refused, or not
+ * answered for) and the node did not say that it has no accounts. The page's origin is its node.
+ */
 export async function webWindowOwner(session: Session | "refused" | null): Promise<string | null> {
-  if (session === "refused") return "";
-  if (session) return session.signedIn ? JSON.stringify(["web", session.user]) : "no accounts";
+  if (session === "refused") return null;
+  const node = globalThis.location?.origin ?? "";
+  if (session) return session.signedIn ? JSON.stringify(["account", node, session.user]) : JSON.stringify(["no accounts", node]);
   const token = (await accountToken()) ?? storedAccountToken();
-  return token === null ? "" : token.startsWith("sk-ragon-") ? "an API key" : null;
+  return token?.startsWith("sk-ragon-") ? JSON.stringify(["API key", node, token]) : null;
 }
 
 export type Inputs = Record<string, string | boolean | number | File | string[] | Record<string, number | boolean>>;

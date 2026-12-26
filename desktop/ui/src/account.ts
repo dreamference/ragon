@@ -23,6 +23,10 @@ export interface AccountState {
   user: string | null;
   role: string | null;
   apiKey: boolean;
+  /** The primary's own id, which its display name does not tell apart; absent while it does not answer, and from an older launcher. */
+  primaryId?: string;
+  /** Which API key is in use (a one-way mark of it, never the key); absent without one, and from an older launcher. */
+  apiKeyId?: string;
   error: string | null;
   /** Another authority at the remembered name (ragon-rs/src/auth/pin.rs); absent from an older launcher. */
   replaced?: { name: string; certificate: string } | null;
@@ -74,12 +78,15 @@ export function gateShut(state: AccountState | null, putAway: boolean, popout: b
   return isGate(view) && !(dismissible(view) && (putAway || popout));
 }
 
-/** What still goes to the app-server behind the gate: the start-up, reading, and ending what runs. Anything else, a new method too, does not. */
+/** What still goes to the app-server behind the gate: the start-up, reading, and ending what runs, each looked at and named. Anything else, a new method too, does not. */
 const BEHIND_THE_GATE: ReadonlySet<string> = new Set([
+  "app/list", "collaborationMode/list", "config/read", "configRequirements/read", "hooks/list", "mcpServerStatus/list", "model/list",
+  "permissionProfile/list", "plugin/list", "plugin/read", "project/list", "project/read", "skills/list",
+  "thread/list", "thread/queue/list", "thread/read", "thread/turns/list",
   "initialize", "thread/resume", "thread/unsubscribe", "thread/goal/get", "thread/search", "fs/getMetadata", "fs/readDirectory", "fs/readFile", "fs/watch", "fs/unwatch",
   "turn/interrupt", "thread/backgroundTerminals/clean", "thread/backgroundTerminals/terminate", "command/exec/terminate", "process/kill",
 ]);
-export const behindTheGate = (method: string): boolean => BEHIND_THE_GATE.has(method) || /\/(list|read)$/.test(method);
+export const behindTheGate = (method: string): boolean => BEHIND_THE_GATE.has(method);
 
 /** What the user is told when something waits for a sign-in. */
 export const SIGN_IN_FIRST = "Sign in first: nothing was sent or opened.";
@@ -89,14 +96,18 @@ export const ACCOUNT_UNREAD = "It could not be read which account is signed in, 
 export const OTHER_ACCOUNT = "It cannot be confirmed that this window still belongs to the account this was written for: it was not saved.";
 
 /**
- * Which account the window's words belong to: "" when nobody is signed in, null when that cannot be told.
- * The sign-in is kept on this computer, so it is known also while the node does not answer.
+ * Which account the window's words belong to, or null when that cannot be told: nobody is signed in, or the node did not say.
+ * An account, an API key and a node that has no accounts are each named with their node, so none is taken for another.
+ * A sign-in is kept on this computer, so it is known also while the node does not answer.
  */
 export function windowOwner(state: AccountState | null): string | null {
   if (!state || state.replaced) return null;
-  if (state.signedIn) return state.user ? JSON.stringify([state.primary ?? state.node, state.user]) : null;
-  if (state.apiKey) return "an API key";
-  return state.reachable && !state.accounts ? "no accounts" : "";
+  const node = state.primaryId ?? state.primary ?? state.node;
+  if (!node) return null;
+  if (state.signedIn) return state.user ? JSON.stringify(["account", node, state.user]) : null;
+  if (state.apiKey) return state.apiKeyId ? JSON.stringify(["API key", node, state.apiKeyId]) : null;
+  if (!state.reachable || (state.accounts && !state.setup)) return null;
+  return JSON.stringify([state.accounts ? "no account yet" : "no accounts", node]);
 }
 
 /** The English table, for a launcher too old to send its own and for a key it lacks. */

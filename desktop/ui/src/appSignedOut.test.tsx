@@ -33,6 +33,10 @@ let target: Record<string, unknown>;
 let sent: Message[];
 /** What the main process answers a message of one type, when the test says so. */
 let answers: Record<string, (message: Message) => unknown>;
+/** Runs before the app-server's answer to a request, when the test says so. */
+let beforeAnswer: (method: string) => void;
+/** What the page asked for by itself, not through the main process. */
+let fetched: string[];
 
 function mainProcess(): void {
   const results: Record<string, unknown> = {
@@ -62,6 +66,7 @@ function mainProcess(): void {
         case "night/list": return { tasks: [], reports: [] };
         case "work/send": {
           const request = message.message!;
+          if (request.method) beforeAnswer(request.method);
           if (request.id !== undefined) tell("work://message", { id: request.id, result: results[request.method] ?? {} });
           return null;
         }
@@ -88,10 +93,12 @@ beforeEach(() => {
   localStorage.clear();
   sent = [];
   answers = {};
+  beforeAnswer = () => {};
+  fetched = [];
   account = OUT;
   target = { cwd: FOLDER };
   window.location.hash = "#work";
-  vi.stubGlobal("fetch", async () => new Response("{}", { status: 404 }));
+  vi.stubGlobal("fetch", async (url: unknown) => { fetched.push(String(url)); return new Response("{}", { status: 404 }); });
   host = document.body.appendChild(Object.assign(document.createElement("div"), { id: "root" }));
   root = createRoot(host);
   mainProcess();
@@ -135,6 +142,15 @@ const write = (field: HTMLInputElement | HTMLTextAreaElement, text: string) => a
   Object.getOwnPropertyDescriptor(kind.prototype, "value")!.set!.call(field, text);
   field.dispatchEvent(new Event("input", { bubbles: true }));
 });
+const click = (button: HTMLElement) => act(async () => { button.click(); });
+const labelled = (words: string) => [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === words)!;
+const accountChanged = () => news("work://message", { method: "account/updated", params: {} });
+const pick = (files: File[]) => act(async () => {
+  const input = document.querySelector<HTMLInputElement>('.composer input[type="file"], input[type="file"]')!;
+  Object.defineProperty(input, "files", { configurable: true, value: files });
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+});
+const openChat = () => click(document.querySelector<HTMLElement>('.thread-row[data-thread-id="thread-1"] .thread-label')!);
 const composer = () => document.querySelector<HTMLTextAreaElement>(".composer textarea")!;
 
 describe("the window while nobody is signed in (#4314)", () => {
@@ -162,6 +178,23 @@ describe("the window while nobody is signed in (#4314)", () => {
     expect(left()).toEqual([]);
     await press("q", { ctrlKey: true });
     expect(sent.some((message) => message.type === "app/quit")).toBe(true);
+  });
+
+  it("does not go full screen by its key or from the menu bar, and does once somebody is signed in", async () => {
+    const asked = () => sent.filter((message) => message.type === "window/fullscreen").length;
+    await open();
+    expect(page(), "the start-up itself met the gate").not.toContain("Sign in first");
+    await press("F11");
+    await news("command", "fullScreen");
+    await settle();
+    expect(asked()).toBe(0);
+    account = ANN;
+    await accountChanged();
+    await vi.waitFor(() => expect(gate()).toBeNull());
+    await press("F11");
+    expect(asked()).toBe(1);
+    await news("command", "fullScreen");
+    await vi.waitFor(() => expect(asked()).toBe(2));
   });
 
   it("opens no settings and no other view for a link or the main process", async () => {
@@ -240,6 +273,134 @@ describe("the window while nobody is signed in (#4314)", () => {
     await vi.waitFor(() => expect(left()).toEqual(["thread/start", "turn/start"]));
   });
 
+  describe("an approval", () => {
+    const answered = () => sent.filter((message) => message.type === "work/send" && message.message!.id === 77);
+    async function asked(): Promise<void> {
+      await open();
+      await openChat();
+      await settle();
+      await news("work://message", {
+        id: 77, method: "item/commandExecution/requestApproval",
+        params: { threadId: "thread-1", turnId: "turn-1", itemId: "item-1", command: "rm -r build", cwd: FOLDER, reason: null, proposedExecpolicyAmendment: null, availableDecisions: ["accept", "decline"] },
+      });
+      await settle();
+      expect(page()).toContain("rm -r build");
+    }
+    const approve = async () => { await press("Enter", {}, document.body); await settle(); };
+
+    it("is not answered before the account was read once, and is after it", async () => {
+      let answer: (state: AccountState) => void = () => {};
+      account = new Promise<AccountState>((resolve) => { answer = resolve; });
+      await asked();
+      await approve();
+      expect(answered()).toEqual([]);
+      expect(page()).toContain("could not be read which account");
+      await act(async () => answer(ANN));
+      await settle();
+      await approve();
+      expect(answered()).toHaveLength(1);
+    });
+
+    it("is not answered while a changed account is being read again", async () => {
+      account = ANN;
+      await asked();
+      let answer: (state: AccountState) => void = () => {};
+      account = new Promise<AccountState>((resolve) => { answer = resolve; });
+      await accountChanged();
+      await approve();
+      expect(answered()).toEqual([]);
+      await act(async () => answer(ANN));
+      await settle();
+      await approve();
+      expect(answered()).toHaveLength(1);
+    });
+
+    it("is not answered after a reading of the account that failed", async () => {
+      account = ANN;
+      await asked();
+      account = new Error("busy");
+      await accountChanged();
+      await settle();
+      expect(gate()).toBeNull();
+      await approve();
+      expect(answered()).toEqual([]);
+    });
+  });
+
+  describe("every way out of a composer (#4355)", () => {
+    const PICTURE = () => new File(["pixels"], "plan.png", { type: "image/png" });
+    /** Runs `submit` and answers what left the window by any way meanwhile. */
+    async function leaving(submit: () => Promise<void>): Promise<string[]> {
+      await settle();
+      const [messages, requested] = [sent.length, fetched.length];
+      await submit();
+      await settle();
+      return [...sent.slice(messages).map((message) => message.message?.method ?? message.type), ...fetched.slice(requested)];
+    }
+
+    it.each([
+      ["words", "From the small window"], ["a command with words", "/night add Ship the plan"], ["a question to the advisor", "/advisor Is the plan sound?"],
+      ["a command", "/compact"], ["a shell command", "!ls"],
+    ])("is shut in a pop-out for %s, which stay there", async (_what, words) => {
+      await open("#popout=thread-1");
+      await write(composer(), words);
+      expect(await leaving(() => press("Enter", {}, composer()))).toEqual([]);
+      expect(composer().value).toBe(words);
+      expect(page()).toContain("Sign in first");
+    });
+
+    it("is shut in a pop-out for a picture, which stays there", async () => {
+      await open("#popout=thread-1");
+      await pick([PICTURE()]);
+      await write(composer(), "Look at this");
+      expect(page() + document.body.innerHTML).toContain("plan.png");
+      expect(await leaving(() => press("Enter", {}, composer()))).toEqual([]);
+      expect(composer().value).toBe("Look at this");
+      expect(document.body.innerHTML).toContain("plan.png");
+      expect(page()).toContain("Sign in first");
+      // The same picture goes once somebody is signed in.
+      answers["work/attach"] = () => ({ path: "/scratch/plan.png" });
+      account = ANN;
+      await accountChanged();
+      await settle();
+      const out = await leaving(() => press("Enter", {}, composer()));
+      expect(out.filter((what) => what === "work/attach" || what === "turn/start")).toEqual(["work/attach", "turn/start"]);
+    });
+
+    it("sends no file of a question whose account changed while its chat was made", async () => {
+      account = ANN;
+      await open();
+      await news("link", { page: "ask", prompt: "What is in it?" });
+      await settle();
+      await pick([new File(["private"], "notes.txt", { type: "text/plain" })]);
+      beforeAnswer = (method) => {
+        if (method !== "thread/start") return;
+        account = OUT;
+        tell("work://message", { method: "account/updated", params: {} });
+      };
+      const out = await leaving(() => press("Enter", {}, composer()));
+      expect(out).toContain("thread/start");
+      expect(sent.filter((message) => JSON.stringify(message).includes("notes.txt"))).toEqual([]);
+      expect(left()).toEqual(["thread/start"]);
+    });
+
+    it("keeps the words of a side chat", async () => {
+      account = ANN;
+      await open();
+      await openChat();
+      await settle();
+      await write(composer(), "/side");
+      await press("Enter", {}, composer());
+      await vi.waitFor(() => expect(document.querySelector(".side-chat textarea")).not.toBeNull());
+      const box = document.querySelector<HTMLTextAreaElement>(".side-chat textarea")!;
+      await write(box, "Beside the chat");
+      account = new Error("busy");
+      await accountChanged();
+      expect(await leaving(() => press("Enter", {}, box))).toEqual([]);
+      expect(box.value).toBe("Beside the chat");
+    });
+  });
+
   it("keeps the dialog up when the account cannot be read", async () => {
     await open();
     account = new Error("the launcher printed nothing");
@@ -298,8 +459,8 @@ describe("a reading of the account that fails (#4289)", () => {
 
 describe("a new project saved while another account signs in (#4288)", () => {
   /** Opens the dialog as ann, writes the project and presses Create; the folder is not made yet. */
-  async function create(): Promise<(folder: string) => Promise<void>> {
-    account = ANN;
+  async function create(who: Reading = ANN): Promise<(folder: string) => Promise<void>> {
+    account = who;
     let made: (folder: string) => void = () => {};
     answers["project/folder-create"] = () => new Promise((resolve) => { made = resolve; });
     await open();
@@ -319,6 +480,44 @@ describe("a new project saved while another account signs in (#4288)", () => {
     expect(requests("project/create")).toEqual([]);
     expect(sent.filter((message) => message.type === "project/folder-remove").map((message) => message.folder)).toEqual(["/projects/delta"]);
     expect(document.querySelector<HTMLTextAreaElement>(".project-instructions")!.value).toBe("Ann's private plan");
+  });
+
+  const KEY: AccountState = { ...OUT, apiKey: true, primaryId: "node-1", apiKeyId: "0a" };
+  const FREE: AccountState = { ...OUT, accounts: false, primaryId: "node-1" };
+  it.each<[string, AccountState, AccountState]>([
+    ["another API key", KEY, { ...KEY, apiKeyId: "0b" }],
+    ["an API key that is not named", KEY, { ...KEY, apiKeyId: undefined }],
+    ["the same name on another node", { ...ANN, primaryId: "node-1" }, { ...ANN, primaryId: "node-2" }],
+    ["another node without accounts", FREE, { ...FREE, primaryId: "node-2" }],
+    ["a node that has accounts by now", FREE, { ...OUT, primaryId: "node-1" }],
+    ["a node that does not answer", FREE, { ...FREE, reachable: false }],
+  ])("does not send it for %s", async (_who, before, now) => {
+    const finish = await create(before);
+    account = now;
+    await finish("/projects/delta");
+    expect(requests("project/create")).toEqual([]);
+    expect(document.querySelector<HTMLTextAreaElement>(".project-instructions")!.value).toBe("Ann's private plan");
+  });
+
+  it.each<[string, AccountState]>([["an API key", KEY], ["a node without accounts", FREE]])("sends it for %s that stays the same", async (_who, same) => {
+    const finish = await create(same);
+    account = { ...same };
+    await finish("/projects/delta");
+    expect(requests("project/create")).toHaveLength(1);
+  });
+
+  it("makes nothing for a window of which it is not known whose it is", async () => {
+    account = AWAY;
+    await open();
+    await click(labelled("Not now"));
+    await click(document.querySelector<HTMLButtonElement>('button[aria-label="Add new project"]')!);
+    await write(document.querySelector<HTMLInputElement>('.project-dialog input[aria-label="Name"]')!, "Delta");
+    await write(document.querySelector<HTMLTextAreaElement>(".project-instructions")!, "A private plan");
+    await click(document.querySelector<HTMLButtonElement>(".project-buttons .primary")!);
+    await settle();
+    expect(sent.filter((message) => message.type === "project/folder-create")).toEqual([]);
+    expect(requests("project/create")).toEqual([]);
+    expect(document.querySelector<HTMLTextAreaElement>(".project-instructions")!.value).toBe("A private plan");
   });
 
   it("sends it for the same account", async () => {
