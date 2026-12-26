@@ -1529,3 +1529,113 @@ def test_a_flipped_byte_in_an_installed_snapshot_fails_adapter_verify_with_the_f
     assert stopped.value.code == 1
     out = capsys.readouterr().out
     assert "rust" in out and "adapter_model.safetensors" in out
+
+
+# -- the check at a start, in a process that has checked before ----------------------------------------
+
+
+@pytest.fixture
+def second_start(monkeypatch, keys, remote):
+    """An installed signed adapter that this process has checked and served once."""
+    from test_adapter_serving import given, quiet_server
+
+    from dreamference.vllm_server.adapter_serving import AdapterServing
+    from dreamference.vllm_server.sglang_runtime_patcher import SGLangRuntimePatcher
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
+    monkeypatch.setattr(SGLangRuntimePatcher, "mount_args", classmethod(lambda _cls, _patches: []))
+    AdapterServing.checked.clear()
+    source, _ = remote
+    make_adapter(source, keys)
+    entry = AdapterInstaller.install(None, f"{ADAPTER_REPO}@{COMMIT}", served(base_snapshot()))
+    engines, real = {}, subprocess.run
+    mgr, _gates = quiet_server(monkeypatch, engines)
+    docker = subprocess.run
+
+    def run(command, *args, **kwargs):
+        """The stand-in is docker's alone: a signature is checked by the real ssh-keygen."""
+        return (docker if command[0] == "docker" else real)(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+    def start(engine):
+        mgr.start_server(model=DEFAULT_MODEL_ALIAS, engine=engine, background=False)
+        (command,) = engines.values()
+        return sorted(given(command))
+
+    return start, entry
+
+
+def deny(monkeypatch, path):
+    """Has every read of one file refused; its size and times are as they were."""
+    for name in ("open", "read_bytes"):
+        real = getattr(Path, name)
+
+        def refused(this, *args, real=real, **kwargs):
+            if this == path:
+                raise PermissionError(13, "Permission denied", str(this))
+            return real(this, *args, **kwargs)
+
+        monkeypatch.setattr(Path, name, refused)
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("engine", ["ragon", "sglang"])
+@pytest.mark.parametrize(
+    "file",
+    ["manifest.json", "manifest.json.sig", "adapter_model.safetensors", "adapter_config.json"],
+)
+@pytest.mark.parametrize("how", ["denied", "gone", "changed"])
+def test_a_later_start_checks_what_is_there_then(
+    monkeypatch, capsys, second_start, engine, file, how
+):
+    if os.name == "nt" and engine == "ragon":
+        pytest.skip("it needs the right to make symbolic links")
+    start, entry = second_start
+    assert start(engine) == ["rust"]
+    path = AdapterInstaller.folder_of(entry) / file
+    before, times = path.read_bytes(), path.stat()
+    with monkeypatch.context() as patch:
+        if how == "denied":
+            deny(patch, path)
+        elif how == "gone":
+            path.unlink()
+        else:
+            middle = len(before) // 2
+            other = b"A" if before[middle : middle + 1] != b"A" else b"B"
+            path.write_bytes(before[:middle] + other + before[middle + 1 :])
+            os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
+        capsys.readouterr()
+        assert start(engine) == []
+        assert "rust is not served" in capsys.readouterr().out.replace("\n", "")
+    path.write_bytes(before)
+    assert start(engine) == ["rust"], "a refusal outlived its cause"
+
+
+@pytest.mark.usefixtures("airgap_off")
+def test_a_later_start_holds_an_adapter_to_the_trust_its_entry_has_then(second_start):
+    start, entry = second_start
+    AdapterStore.put({**entry, "trust": "third-party"})
+    signature = AdapterInstaller.folder_of(entry) / "manifest.json.sig"
+    signature.write_bytes(b"not one")
+    assert start("sglang") == ["rust"]
+    AdapterStore.put(entry)
+    assert start("sglang") == []
+
+
+@pytest.mark.usefixtures("airgap_off")
+def test_a_file_that_changes_while_it_is_checked_is_not_served(monkeypatch, second_start):
+    start, entry = second_start
+    weights = AdapterInstaller.folder_of(entry) / "adapter_model.safetensors"
+    real = AdapterInstaller.verify
+
+    def verify(_cls, *args):
+        answer = real(*args)
+        weights.write_bytes(b"another")
+        return answer
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AdapterInstaller, "verify", classmethod(verify))
+        assert start("sglang") == []
+    assert start("sglang") == []
