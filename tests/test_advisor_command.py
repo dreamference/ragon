@@ -6217,7 +6217,9 @@ def test_a_failed_setup_keeps_an_installed_link_file_it_cannot_read(env, closed,
 
 
 @pytest.mark.parametrize("request_line", ["revoke-push", "cluster-leave", "certificate", "wipe"])
-def test_no_other_request_needs_an_unused_peer_file(inert, closed, request_line, monkeypatch):
+def test_no_other_request_needs_an_unused_peer_file(
+    inert, closed, request_line, monkeypatch, request
+):
     monkeypatch.setattr(NodeCertificateReceiver, "_authorised", lambda sent: ("", ""))
     monkeypatch.setattr(NodeCertificateReceiver, "install", lambda *_: None)
     closed.add(inert)
@@ -6228,6 +6230,7 @@ def test_no_other_request_needs_an_unused_peer_file(inert, closed, request_line,
     elif request_line == "certificate":
         assert _served(monkeypatch, "certificate-install")
     else:
+        request.getfixturevalue("windows_scm")
         assert _wipe(monkeypatch, PEER_TAG) == (0, ["data"])
     kept = request_line == "certificate"  # it ends no pairing
     assert (PEER_TAG in NodeServe.authorized_keys().read_text()) == kept
