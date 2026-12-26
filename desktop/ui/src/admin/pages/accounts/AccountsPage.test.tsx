@@ -128,7 +128,7 @@ describe("Admin Accounts page buttons", () => {
   it.each([
     ["no_link_address", /No link was made.*HTTPS.*web page for the network/],
     ["no_link_certificate", /No link was made.*HTTPS.*certificate/],
-    ["no_link_name", /No link was made.*HTTPS.*host name/],
+    ["no_link_name", /No link was made.*HTTPS.*no usable network name matching its certificate.*host name/],
     ["no_link_proxy", /No link was made.*proxy.*X-Forwarded-Proto/],
   ])("says why when the node has no HTTPS address for an invite link: %s", async (refused, why) => {
     const asked: unknown[] = [];
