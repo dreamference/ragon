@@ -1988,3 +1988,10 @@
 /tests/fixtures/sglang/http_server_v0.5.21_models_excerpt.py.txt @dreamference/quality
 /runs/4935.sh @dreamference/quality
 /tests/test_host_setup_transaction.py @dreamference/quality
+/dreamference/vllm_server/host_setup_store.py @dreamference/models
+/dreamference/vllm_server/host_setup_sysctl.py @dreamference/models
+/dreamference/vllm_server/host_setup_transaction.py @dreamference/models
+/dreamference/vllm_server/setup_target.py @dreamference/models
+/dreamference/vllm_server/setup_record.py @dreamference/models
+/dreamference/vllm_server/setup_change.py @dreamference/models
+/dreamference/vllm_server/setup_store.py @dreamference/models

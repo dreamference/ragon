@@ -61,6 +61,10 @@ except ImportError:  # Windows, where only the release builder imports this pack
 
 SWAP_FILE: Final[str] = "/swap.img"
 SYSCTL_FILE: Final[str] = "/etc/sysctl.d/99-dreamference.conf"
+SETUP_PROC_SYS: Final = Path("/proc/sys")
+SETUP_SYSCTL_DIR: Final = Path("/etc/sysctl.d")
+SETUP_STATE_DIR: Final = Path("/var/lib/ragon-host-setup")
+SETUP_TRUST_ROOT: Final = Path("/")
 EARLYOOM_DEFAULTS: Final[str] = "/etc/default/earlyoom"
 FSTAB: Final[str] = "/etc/fstab"
 # How long `sudo -n true` may take to say whether sudo would ask for a password.
@@ -119,6 +123,11 @@ ALLOWED_HELPER_VERBS: Final[frozenset[str]] = frozenset(
         "bwrap-profile",
     }
 )
+
+
+def _reversible_owner() -> int | None:
+    """The privileged Linux adapter requires an administrator invocation."""
+    return 0 if hasattr(os, "geteuid") and os.geteuid() == 0 else None
 
 
 class HostSafetySetup:
@@ -539,6 +548,57 @@ class HostSafetySetup:
         return False
 
     @classmethod
+    def setup_reversible(cls, *, yes: bool, dry_run: bool, restore: bool) -> bool:
+        """Preview, apply or restore the supported reversible Linux host settings.
+
+        Args:
+            yes: Explicit approval to apply the fresh preview without reading a terminal.
+            dry_run: Display the plan without changing the host or journal.
+            restore: Preview or apply the recorded inverse instead of setup.
+
+        Returns:
+            bool: Whether the requested operation completed.
+        """
+        from dreamference.vllm_server.host_setup_store import HostSetupStore
+        from dreamference.vllm_server.host_setup_sysctl import HostSetupSysctl
+        from dreamference.vllm_server.host_setup_transaction import (
+            HostSetupTransaction,
+            SetupTarget,
+        )
+
+        if not sys.platform.startswith("linux"):
+            cls._say("Reversible host setup currently supports Linux sysctls.")
+            return False
+        owner = _reversible_owner()
+        if owner is None:
+            cls._say("Run reversible host setup as an administrator to read the protected state.")
+            return False
+        store = HostSetupStore(SETUP_STATE_DIR, owner, SETUP_TRUST_ROOT)
+        targets: dict[str, SetupTarget] = {}
+        for name, floor, _ in cls._sysctl_requirements():
+            targets.update(
+                HostSetupSysctl(name, floor, SETUP_PROC_SYS, SETUP_SYSCTL_DIR, store).targets()
+            )
+        if not restore:
+            cls._say(
+                "This preview covers Linux sysctls. Other host setup checks are outside this mode."
+            )
+
+        def confirm() -> bool:
+            if yes:
+                return True
+            if not sys.stdin.isatty():
+                return False
+            try:
+                return input("Approve this host setup plan? [y/N] ").strip().lower() in {"y", "yes"}
+            except EOFError:
+                return False
+
+        return HostSetupTransaction(store, targets, cls._say).run(
+            dry_run=dry_run, restore=restore, confirm=confirm
+        )
+
+    @classmethod
     def setup(cls, yes: bool = False) -> bool:
         """Applies every fix that is safe to automate, then reads the host again.
 
@@ -842,9 +902,8 @@ class HostSafetySetup:
         return step
 
     @classmethod
-    def _sysctl_steps(cls) -> list[dict[str, Any]]:
-        steps = []
-        for name, wanted, why in (
+    def _sysctl_requirements(cls) -> tuple[tuple[str, int, str], ...]:
+        return (
             (
                 "vm.min_free_kbytes",
                 VLLMServerManager.min_free_kbytes(),
@@ -855,7 +914,12 @@ class HostSafetySetup:
                 WATERMARK_SCALE_FACTOR,
                 "background reclaim starts earlier and stays ahead of the loader",
             ),
-        ):
+        )
+
+    @classmethod
+    def _sysctl_steps(cls) -> list[dict[str, Any]]:
+        steps = []
+        for name, wanted, why in cls._sysctl_requirements():
             current = VLLMServerManager._sysctl_int(name)
             if current is None or current >= wanted:
                 continue
