@@ -952,7 +952,7 @@ fn fields_for_confirmation(body: &Value, new: &str) -> String {
         match (key.as_str(), value) {
             // Not set. `parse_call` puts no other null into an update.
             (_, Value::Null) => {}
-            ("prompt", value) => prompt = Some(prompt_for_confirmation(value.as_str().unwrap_or_default().trim())),
+            ("prompt", value) => prompt = Some(prompt_for_confirmation(value.as_str().unwrap_or_default())),
             ("cwds", Value::Array(list)) if list.is_empty() => lines.push(format!("{new}project: none")),
             ("cwds", Value::Array(list)) => lines.extend(list.iter().map(|folder| format!("{new}project: {}", text(folder)))),
             // The place it runs in is in both, under two names.
