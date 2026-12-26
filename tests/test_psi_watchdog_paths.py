@@ -21,6 +21,7 @@ import pytest
 from dreamference.config import container_restart
 from dreamference.vllm_server import psi_watchdog
 from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
+from dreamference.vllm_server.unwaited_thread import UnwaitedThread
 
 
 @pytest.fixture
@@ -744,18 +745,43 @@ def test_an_id_from_before_the_name_moved_does_not_split_the_trip(
         assert "'model' earlier stood for another container (guarded)" in record
 
 
-def test_without_any_id_one_action_goes_by_name_and_nothing_after_it(monkeypatch, dockerd):
+@pytest.mark.parametrize("listening", [True, False], ids=["silent", "no socket"])
+def test_without_any_id_one_action_goes_by_name_and_nothing_after_it(
+    monkeypatch, dockerd, listening
+):
     # Nothing says which container the name was, so a second call by name could reach another one.
+    # The one action is the request, which needs no fork, wherever it can be sent.
+    def move():
+        dockerd.names["model"] = "replacement"
+        dockerd.answer.set()
+        time.sleep(0.2)
+
     dockerd.mute = True
-    dockerd.at_command = lambda: (
-        dockerd.names.update(model="replacement"),
-        dockerd.answer.set(),
-        time.sleep(0.2),
-    )
+    dockerd.at_request = dockerd.at_command = move
+    if not listening:
+        monkeypatch.setenv("DOCKER_HOST", "unix:///nobody/listens/here")
     watchdog = _tripped(monkeypatch, dockerd)
-    assert dockerd.asked == [("command", "guarded")]
+    assert dockerd.asked == [("request" if listening else "command", "guarded")]
     assert dockerd.addressed == ["model"]
-    assert not watchdog.killed  # The command failed, and nobody else can say.
+    assert not watchdog.killed  # No answer or a failure, and nobody else can say.
+
+
+def test_the_file_says_that_the_name_moved_also_without_report_threads(
+    monkeypatch, dockerd, tmp_path
+):
+    start = UnwaitedThread.start
+
+    def limited(thread):
+        if thread.name == "psi-report":
+            raise RuntimeError("can't start new thread")
+        start(thread)
+
+    monkeypatch.setattr(UnwaitedThread, "start", limited)
+    dockerd.at_request = lambda: dockerd.names.update(model="replacement")
+    _tripped(monkeypatch, dockerd)
+    lines = (tmp_path / ".local/state/ragon/psi-trips.log").read_text().splitlines()
+    assert len(lines) == 2 and "memory stalled 27%" in lines[0]
+    assert "'model' now stands for another container (replacement)" in lines[1]
 
 
 @pytest.mark.parametrize("moved", [False, True], ids=["same name", "name moved"])
