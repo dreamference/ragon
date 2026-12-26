@@ -123,7 +123,7 @@ for count, item in enumerate(json.loads(line)["id"] for line in open(args["--pro
     if time.monotonic() - began > float(args["--max-seconds"]):
         left += 1
         continue
-    with open(here / "asked", "a") as asked:
+    with open(here.parent / "asked", "a") as asked:
         asked.write(item + "\\n")
     time.sleep(act.get("slow", {}).get(item, act.get("each", 0)))
     try:
@@ -133,6 +133,13 @@ for count, item in enumerate(json.loads(line)["id"] for line in open(args["--pro
         failed += 1
         continue
     data = (json.dumps(rows[item]) + "\\n").encode()
+    if item == act.get("fill_at"):
+        with open(here / "ballast", "wb", 0) as ballast:
+            try:
+                while ballast.write(bytes(4096)):
+                    pass
+            except OSError:
+                pass
     if item == act.get("full_at"):
         write(data[: len(data) // 2])
     elif not (act.get("full_at") in rows and count > list(rows).index(act["full_at"])):
@@ -228,7 +235,7 @@ class Spark(Kit):
         return [row["prompt_id"] for row in records.rows(path)]
 
     def asked(self) -> list[str]:
-        path = self.root / "spark0/quality/asked"
+        path = self.root / "spark0/asked"
         return path.read_text().splitlines() if path.exists() else []
 
     def processes(self, name: str, *words: str) -> list[int]:
@@ -462,12 +469,15 @@ def test_a_lost_network(pair: Spark) -> None:
         os.kill(pid, signal.SIGSTOP)
     pair.back(40)
     before = set(pair.kept())
+    made = {row["prompt_id"] for row in records.rows(pair.root / "spark0/quality/answers.jsonl")}
+    assert before <= made
     pair.act()
     (pair.root / "down").unlink()
     assert driver.wait(150) == 0, (pair.root / "said").read_text()
     assert "silent for 3 s" in (pair.root / "said").read_text()
-    assert before < set(pair.kept())
-    assert len(pair.asked()) <= len(ITEMS) + 1, "answers that were made without a link were lost"
+    assert [n for n in made if pair.asked().count(n) != 1] == [], (
+        "answers made without a link were lost"
+    )
     pair.complete()
 
 
@@ -479,6 +489,30 @@ def test_a_full_disk_is_noticed_at_the_first_lost_answer(pair: Spark) -> None:
     assert f"lost: {full} was answered and is not whole in the file" in said
     assert len(pair.kept()) == 40
     assert "two holds in a row failed" in said
+    pair.back(1)
+    pair.complete()
+
+
+def test_a_disk_that_is_really_full_does_not_keep_the_server_down(pair: Spark) -> None:
+    """The box's folder is a small file system of its own; the program fills it in the middle of its answers."""
+    box, copy = pair.root / "spark0/quality", pair.root / "copy"
+    pair.act(0, fill_at=ITEMS[40].split()[0], each=0.02)
+    shutil.copytree(box, copy)
+    script = (
+        f"mount -t tmpfs -o size=48m full {box} && cp -a {copy}/. {box} || exit 9\n"
+        f"{sys.executable} {pair.home}/spark.py run {booked(60)}; code=$?\n"
+        f"[ -e {box}/hold.json ] || echo no mark is left; [ -e {box}/ballast ] && echo it was full; exit $code"
+    )
+    env = {**os.environ, "PATH": f"{pair.root / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+    done = subprocess.run(
+        ["unshare", "-rm", "sh", "-c", script], env=env, capture_output=True, text=True, timeout=200
+    )
+    said = done.stdout + done.stderr
+    assert done.returncode == 1, said
+    assert re.search(r"lost: \S+ was answered and is not whole in the file", said), said
+    assert "stage 0: model server restored" in said, said
+    assert "no mark is left" in said and "it was full" in said
+    assert len(pair.kept()) >= 40
     pair.back(1)
     pair.complete()
 
@@ -565,10 +599,10 @@ def test_a_server_that_does_not_come_back_is_said_and_can_be_brought_back(
     assert f"stage {stage}: model server not restored" in (pair.root / "said").read_text()
     code, said = pair.run()
     assert code == 1 and "a hold left its model server stopped: spark.py restore" in said, said
-    pair.seen.clear()
     broken.unlink()
     code, said = pair("restore")
     assert code == 0, said
+    pair.seen.clear()  # a server that does not start cannot keep the lock for ever
     pair.complete()
 
 
