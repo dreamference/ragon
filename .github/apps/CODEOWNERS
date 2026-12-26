@@ -1506,6 +1506,7 @@
 /desktop/ui/src/admin/pages/jobs/retryable.test.ts @dreamference/desktop
 /desktop/ui/src/prefs.test.ts                  @dreamference/desktop
 /tests/test_hooks_certificate_journal.py @dreamference/nodes @dreamference/security
+/tests/test_remote_record_table.py @dreamference/nodes @dreamference/security
 /tests/test_remote_public_web_admin_branches.py @dreamference/nodes @dreamference/security
 /tests/test_cloud_store_write_failure.py @dreamference/models @dreamference/nodes
 /tests/test_remote_public_web_notice.py @dreamference/nodes @dreamference/security
