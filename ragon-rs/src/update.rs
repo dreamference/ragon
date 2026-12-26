@@ -914,16 +914,63 @@ pub(crate) fn recorded_app(install_dir: &Path) -> anyhow::Result<Option<PathBuf>
 /// The installers' record of the desktop app, when this is a Mac or Windows and the app is still
 /// where it says. A record whose app is gone (removed by the user) is deleted, so the app is not
 /// brought back.
+///
+/// With root's rights the record counts only if root alone can have written it: the update would remove
+/// and replace what it names. In a user's folder it is a hint, so it stays, and so does the app.
 pub(crate) fn installed_app(install_dir: &Path) -> Option<(PathBuf, AppRecord)> {
-    installed_app_with(install_dir, None)
+    installed_app_with(install_dir, root())
+}
+
+/// Root's user id, when this process has root's rights.
+#[cfg(unix)]
+fn root() -> Option<u32> {
+    // SAFETY: geteuid only reads this process's own user id.
+    (unsafe { libc::geteuid() } == 0).then_some(0)
+}
+
+/// Windows has no such user; an elevated update there is the user's own.
+#[cfg(not(unix))]
+fn root() -> Option<u32> {
+    None
+}
+
+/// Whether `file` is a plain file that nobody but `root` can write, replace or have put there: the file and
+/// every folder above it. Others may write in a sticky folder (`/tmp`): they cannot move what is not theirs.
+#[cfg(unix)]
+fn only_root_writes(file: &Path, root: u32) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(real) = file.canonicalize() else { return false };
+    std::fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file())
+        && real.ancestors().all(|path| {
+            std::fs::symlink_metadata(path).is_ok_and(|meta| {
+                let sticky = meta.is_dir() && meta.mode() & 0o1000 != 0;
+                (meta.uid() == root || meta.uid() == 0) && (meta.mode() & 0o022 == 0 || sticky)
+            })
+        })
+}
+
+#[cfg(not(unix))]
+fn only_root_writes(_file: &Path, _root: u32) -> bool {
+    false
 }
 
 /// [`installed_app`] with root's user id when the update has root's rights.
-fn installed_app_with(install_dir: &Path, _root: Option<u32>) -> Option<(PathBuf, AppRecord)> {
+fn installed_app_with(install_dir: &Path, root: Option<u32>) -> Option<(PathBuf, AppRecord)> {
     if !(cfg!(target_os = "macos") || cfg!(windows) || cfg!(target_os = "linux")) {
         return None;
     }
     let file = install_dir.parent()?.join(APP_RECORD);
+    if let Some(root) = root
+        && std::fs::symlink_metadata(&file).is_ok()
+        && !only_root_writes(&file, root)
+    {
+        println!(
+            "ℹ️  The desktop app was left as it is: {} is not root's alone to change, so this update does not \
+             take the app's place from it. Run `ragon update` again without sudo to update the app",
+            file.display()
+        );
+        return None;
+    }
     let record = parse_app_record(&std::fs::read_to_string(&file).ok()?)?;
     if !record.path.exists() {
         println!(
