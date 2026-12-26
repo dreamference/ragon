@@ -2330,6 +2330,23 @@ mod tests {
                 write(runtime_dir().unwrap().join("socket"), "").unwrap();
                 assert!(open.still(), "no policy changed");
             }
+            #[cfg(windows)]
+            "busy-ancestor" => {
+                let open = now();
+                let note = home.join("unrelated");
+                let worker = std::thread::spawn(move || {
+                    for _ in 0..2000 {
+                        write(&note, "").unwrap();
+                        remove_file(&note).unwrap();
+                    }
+                });
+                let mut stayed = true;
+                while !worker.is_finished() {
+                    stayed &= open.still();
+                }
+                worker.join().unwrap();
+                assert!(stayed && open.still(), "only a sibling entry changed");
+            }
             "file-times" => {
                 write(&file, "ragon_airgapped = \"off\"\n").unwrap();
                 let open = now();
@@ -2508,6 +2525,12 @@ mod tests {
     #[test]
     fn a_change_beside_the_policy_folders_leaves_open() {
         in_a_home_of_its_own("hidden_change_probe", "busy");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unrelated_entries_changing_in_an_ancestor_leave_the_turn_open() {
+        in_a_home_of_its_own("hidden_change_probe", "busy-ancestor");
     }
 
     /// #2622: a program may set the time of the last write, not that of the last change.
