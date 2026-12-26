@@ -1247,14 +1247,19 @@ fn an_engine_that_never_answers_is_given_up_after_the_start_timeout() {
 }
 
 /// `server job` on a Mac: a job is submitted, run, read and another one cancelled (job_drills.rs
-/// is compiled out there). `RAGON_JOB_TEST_LAUNCHER` names a built `ragon` to go through instead.
+/// is compiled out there). `RAGON_JOB_TEST_LAUNCHER` names a built `ragon` to go through instead;
+/// under `RAGON_RELEASE_GATE` it must, or the launcher's Mac dispatch would go unrun.
 #[cfg(target_os = "macos")]
 #[test]
 fn server_job_submits_runs_reads_and_cancels_on_a_mac() {
     use std::io::Write as _;
     use std::process::Stdio;
 
-    let ragon = std::env::var("RAGON_JOB_TEST_LAUNCHER").unwrap_or_else(|_| SUPERVISOR.to_string());
+    let ragon = std::env::var("RAGON_JOB_TEST_LAUNCHER").unwrap_or_else(|_| {
+        let gated = std::env::var_os("RAGON_RELEASE_GATE").is_some();
+        assert!(!gated, "the release gate runs this through the built ragon: set RAGON_JOB_TEST_LAUNCHER");
+        SUPERVISOR.to_string()
+    });
     let dir = state_dir("macjob");
     let git = |at: &Path, args: &[&str]| {
         let out = Command::new("git")
