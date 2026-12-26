@@ -31,6 +31,14 @@ export const WINDOWS_PATHS: [name: string, path: string, names: Record<Folder, s
   ["drive-qualified, with steps", "C:\\src\\.\\b\\..\\a.txt", always("C:\\src\\a.txt")],
   ["UNC", "\\\\other\\share\\a.txt", always("\\\\other\\share\\a.txt")],
   ["UNC, forward slashes", "//other/share/a.txt", always("\\\\other\\share\\a.txt")],
+  ["WebDAV over TLS", "\\\\files.example.com@SSL\\DavWWWRoot\\src\\a.txt", always("\\\\files.example.com@SSL\\DavWWWRoot\\src\\a.txt")],
+  ["WebDAV over TLS with a port, forward slashes", "//files@SSL@8443/team/a.txt", always("\\\\files@SSL@8443\\team\\a.txt")],
+  ["WebDAV with a port", "\\\\files@8080\\team\\a.txt", always("\\\\files@8080\\team\\a.txt")],
+  ["WebDAV, a folder with signs no share has", "\\\\files@SSL\\a+b=c;d,e[1]\\a.txt", always("\\\\files@SSL\\a+b=c;d,e[1]\\a.txt")],
+  ["WebDAV, a folder longer than a share", `\\\\files@8080\\${"x".repeat(81)}\\a.txt`, always(`\\\\files@8080\\${"x".repeat(81)}\\a.txt`)],
+  ["WebDAV, a folder with a sign no name has", "\\\\files@SSL\\te*am\\a.txt", nowhere],
+  ["WebDAV, a folder with a point at the end", "\\\\files@SSL\\team.\\a.txt", nowhere],
+  ["WebDAV without a folder", "\\\\files@SSL", nowhere],
   ["UNC without a share", "\\\\other", nowhere],
   ["UNC with an empty share", "\\\\other\\\\a.txt", nowhere],
   ["UNC with a step for its share", "\\\\other\\..\\a.txt", nowhere],
@@ -61,36 +69,61 @@ export const UNCLEAR_FOLDERS = ["", "work", "C:work", "C:", "\\work", "/work", "
 export type Part = "server" | "share" | "folder" | "file";
 export const PARTS: Part[] = ["server", "share", "folder", "file"];
 
+/** What a folder has instead of a file of that name. A server or a share is none of them. */
+const DEVICES = ["con", "PRN", "aux", "Nul", "COM1", "com9", "com\u00b9", "com\u00b2", "com\u00b3", "LPT1", "lpt9", "lpt\u00b9", "lpt\u00b2", "lpt\u00b3", "CONIN$", "conout$"];
+/** What follows a server that is reached as a web folder (WebDAV): `[@SSL][@port]`. */
+const WEB = ["@SSL", "@ssl", "@SSL@443", "@SSL@8443", "@80", "@8080", "@1", "@65535"];
 /** Names that every part can have. */
-const PLAIN = ["a", "team-1", "team_1", "x.y.z", "com10", "console", "nul1", "auxiliary", "b\u00fcro", "\u6587\u66f8", "x".repeat(80)];
+const PLAIN = ["a", "team-1", "team_1", "x.y.z", "com10", "console", "nul1", "auxiliary", "com0", "LPT0.txt", "clock$", "b\u00fcro", "\u6587\u66f8", "x".repeat(80)];
 /** Names a folder or a file can have: also with a space inside or in front, a point in front, and signs a share cannot have. */
 const LOCAL = [...PLAIN, ".env", " a", "a b.txt", "a[1]+b=c;d,e.txt", "a'b&c%d@e#f!g~1$", "con-a.txt", "a.nul", "\u{1f600}", "x".repeat(255)];
 export const GOOD_NAMES: Record<Part, string[]> = {
-  server: [...PLAIN, "files.example.com", "192.0.2.7", "2001-db8--1.ipv6-literal.net", "wsl$", "wsl.localhost"],
-  share: [...PLAIN, "C$", "print$", "Ubuntu-24.04", "my files", "a&b", "pipes", "a pipe"],
+  server: [
+    ...PLAIN, ...DEVICES, "con.example.com", "localhost", "files.example.com", "files.example.com.", "a.", "a.txt.",
+    "192.0.2.7", "2001-db8--1.ipv6-literal.net", "fe80--1s4.ipv6-literal.net", "wsl$", "wsl.localhost",
+    ...["files", "files.example.com", "files.example.com.", "192.0.2.7", "2001-db8--1.ipv6-literal.net", "b\u00fcro"].flatMap((host) => WEB.map((web) => `${host}${web}`)),
+    // Every sign the documentation of computer names leaves open.
+    ...[..."!#$%&'()+-;=[]^_`{}~ "].map((sign) => `aa${sign}bb`),
+  ],
+  share: [...PLAIN, ...DEVICES, "C$", "print$", "Ubuntu-24.04", "my files", "a&b", "pipes", "a pipe"],
   folder: LOCAL,
   file: LOCAL,
 };
 
 /** One sign at the front, inside, and at the end. */
 const around = (signs: string[]) => signs.flatMap((sign) => [`${sign}aa`, `aa${sign}bb`, `aa${sign}`]);
-const DEVICES = ["con", "PRN", "aux", "Nul", "com0", "COM1", "com9", "com\u00b9", "com\u00b2", "com\u00b3", "lpt0", "LPT1", "lpt9", "lpt\u00b9", "lpt\u00b2", "lpt\u00b3", "CONIN$", "conout$", "clock$"];
 /** Names that no part can have, by what is wrong with them. */
-const NEVER: Record<string, string[]> = {
+const NEVER = {
   "a sign no name has": around(["<", ">", ":", '"', "|", "?", "*"]),
   "a control character": around(["\0", "\x01", "\t", "\n", "\x1f"]),
   "half a character": around(["\ud83d", "\ude00"]),
-  "a point or a space at the end": ["a.", "a ", "a.txt.", "a.txt ", "a..", "a .", "...", " ", ". ", ".. "],
-  "a device": DEVICES,
-  "a device with an ending": DEVICES.flatMap((name) => [`${name}.txt`, `${name}.tar.gz`, `${name} .txt`, `${name}  .x`]),
+  "a space, or more than a point, at the end": ["a ", "a.txt ", "a..", "a .", "...", " ", ". ", ".. "],
   "a stream": ["a.txt:more", "a.txt::$DATA", "a::$INDEX_ALLOCATION"],
   "too long": ["x".repeat(256)],
 };
+const POINT = { "a point at the end": ["a.", "a.txt."] };
+/** Names that no folder and no file can have. */
+const NEVER_LOCAL = {
+  ...NEVER, ...POINT,
+  "a device": DEVICES,
+  "a device with an ending": DEVICES.flatMap((name) => [`${name}.txt`, `${name}.tar.gz`, `${name} .txt`, `${name}  .x`]),
+};
 const BAD: Record<Part, Record<string, string[]>> = {
-  server: { ...NEVER, "a sign no server has": around(["@", "%", "&", "=", "[", " ", ","]), "a point too many": [".a", "a..b"], "a step": [".", ".."], "nothing": [""] },
-  share: { ...NEVER, "a sign no share has": around(["[", "]", "+", "=", ";", ","]), "what is no share of files": ["pipe", "PIPE", "mailslot", "IPC$"], "a step": [".", ".."], "too long for a share": ["x".repeat(81)], "nothing": [""] },
-  folder: NEVER,
-  file: NEVER,
+  server: { ...NEVER, 
+    "a sign no server has": around([","]),
+    "a point too many": [".a", "a..b", "..a", "a..@SSL", ".a@SSL"],
+    // What stands behind the first `@` is `SSL`, a port, or both in that order.
+    "no web folder": [
+      ...around(["@"]), "@", "@SSL", "@SSL@443", "@8080", "files@@SSL", "files@SSL@", "files@SSL@@443", "files@SSL@SSL", "files@443@SSL", "files@SSL@443@443",
+      "files@TLS", "files@SSLx", "files@SSL443", "files@SSL@x", "files@SSL@44x", "files@SSL ", "files@SSL.", "files @SSL", "files@ SSL", "files@SSL@ 443", "files@http",
+    ],
+    "a number that is no port": ["files@0", "files@SSL@0", "files@65536", "files@SSL@65536", "files@999999", "files@-1", "files@+1", "files@1.5", "files@0x50", "files@\u0661"],
+    "a port behind a colon": ["files:8080", "[2001:db8::1]", "2001:db8::1"],
+    "a step": [".", ".."], "nothing": [""],
+  },
+  share: { ...NEVER, ...POINT, "a sign no share has": around(["[", "]", "+", "=", ";", ","]), "what is no share of files": ["pipe", "PIPE", "mailslot", "IPC$"], "a step": [".", ".."], "too long for a share": ["x".repeat(81)], "nothing": [""] },
+  folder: NEVER_LOCAL,
+  file: NEVER_LOCAL,
 };
 const each = (part: Part) => Object.entries(BAD[part]).flatMap(([fault, names]) => names.map((name): [fault: string, name: string] => [fault, name]));
 export const BAD_NAMES = { server: each("server"), share: each("share"), folder: each("folder"), file: each("file") };
