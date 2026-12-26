@@ -102,7 +102,8 @@ class Answers:
         self.recorded = {f"{row['prompt_id']} {row['effort']}": row for row in recorded}
         self.run, self.stops = recorded[0]["run"], read(HERE / "kit.json")["stop"]
         self.lines: dict[str, tuple[str, Row]] = {}
-        self.wrong: list[str] = []
+        self.rejection = FOLDER / "rejected.txt"
+        self.wrong = [self.rejection.read_text()] if self.rejection.exists() else []
         if KEPT.exists():
             self.take(KEPT.read_text(encoding="utf-8").splitlines())
 
@@ -113,7 +114,7 @@ class Answers:
             try:
                 row = json.loads(line)
             except ValueError:
-                say(f"a cut row is left out: {line[:60]!r}")
+                self.wrong.append("unreadable complete answer row")
                 continue
             if faults := records.reference_faults(row, self.jobs, self.run, self.stops):
                 self.wrong += faults
@@ -126,6 +127,8 @@ class Answers:
             else:
                 fresh += name not in self.lines
                 self.lines.setdefault(name, (line, row))
+        if self.wrong and not self.rejection.exists():
+            replace(self.rejection, self.wrong[0].encode())
         if fresh:
             replace(KEPT, self.data())
         return fresh

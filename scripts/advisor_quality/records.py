@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -146,6 +147,10 @@ def answer_faults(row: Row, job: Row, stops: list[int], seconds: float) -> list[
         return ["no tokens"]
     if not isinstance(digests, list) or len(digests) != len(ids):
         out.append("not one digest for each token")
+    elif any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{16}", value) for value in digests):
+        out.append("invalid token digest")
+    if any(token in stops for token in ids[:-1]):
+        out.append("tokens after the first stop")
     stopped = ids[-1] in stops
     if end not in ("stop", "max_new") or stopped != (end == "stop") or len(ids) > job["max_new"]:
         out.append(f"the end {end!r} after {len(ids)} tokens")

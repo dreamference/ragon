@@ -138,7 +138,7 @@ def spark(name: str, ids: list[int]) -> dict[str, Any]:
     item, effort = name.split()
     return {
         "prompt_id": item, "effort": effort, "run": {"build": "b"}, "max_new": 2048, "ids": ids, "end": "stop",
-        "prompt_sha256": records.ids_sha256(job(name)["tokens"]), "gaps": [1.0] * len(ids), "digests": ["0"] * len(ids),
+        "prompt_sha256": records.ids_sha256(job(name)["tokens"]), "gaps": [1.0] * len(ids), "digests": ["0" * 16] * len(ids),
         "n_prompt": len(job(name)["tokens"]), "prefill_ms": 1.0, "decode_ms": 2.0,
     }  # fmt: skip
 
@@ -543,7 +543,7 @@ CASES: dict[str, tuple[Callable[[Kit], None], str, str]] = {
         "the block ended as 'done'",
     ),
     "digest count": (
-        lambda k: k.edit("gate-1", 0, "lines.jsonl", _said(GATE[0], digests=["1"])),
+        lambda k: k.edit("gate-1", 0, "lines.jsonl", _said(GATE[0], digests=["1" * 16])),
         "FAIL",
         "one digest",
     ),
@@ -553,13 +553,13 @@ CASES: dict[str, tuple[Callable[[Kit], None], str, str]] = {
         "no tokens",
     ),
     "a stop that is none": (
-        lambda k: k.edit("gate-1", 0, "lines.jsonl", _said(GATE[0], ids=[5], digests=["1"])),
+        lambda k: k.edit("gate-1", 0, "lines.jsonl", _said(GATE[0], ids=[5], digests=["1" * 16])),
         "FAIL",
         "the end 'stop' after 1",
     ),
     "a limit that is none": (
         lambda k: k.edit(
-            "gate-1", 0, "lines.jsonl", _said(GATE[0], ids=[5], digests=["1"], end="max_new")
+            "gate-1", 0, "lines.jsonl", _said(GATE[0], ids=[5], digests=["1" * 16], end="max_new")
         ),
         "FAIL",
         "cut at 1 of 2048",
@@ -749,7 +749,7 @@ def test_a_repeated_question_must_get_the_same_answer(copy: Kit) -> None:
 
     again("gate-2", lambda lines: lines)
     assert last(copy("verdict", "gate")[1]) == "PASS"
-    again("gate-3", _said(GATE[9], digests=["1"] * len(text("B"))))
+    again("gate-3", _said(GATE[9], digests=["1" * 16] * len(text("B"))))
     code, said = copy("verdict", "gate")
     assert (code, last(said)) == (1, "FAIL"), said
     assert f"{GATE[9]}: another answer than before" in said
