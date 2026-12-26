@@ -31,6 +31,14 @@ describe("the window's account state", () => {
     expect([parseState(line({ primaryId: null })).primaryId, parseState(line({ apiKeyId: 3 })).apiKeyId]).toEqual([undefined, undefined]);
   });
 
+  it("does not confirm an incomplete account decision from the launcher", () => {
+    const complete = { ...STATE, primaryId: "node-1" };
+    expect(parseState(JSON.stringify(complete)).reachable).toBe(true);
+    for (const field of ["accounts", "setup", "signedIn", "apiKey"] as const) {
+      expect(parseState(JSON.stringify({ ...complete, [field]: undefined })).reachable).toBe(false);
+    }
+  });
+
   it("reads the last JSON line and keeps only what it knows", () => {
     const state = parseState(`a notice\n${JSON.stringify({ ...STATE, text: { ...STATE.text, Odd: 3 }, extra: "x" })}\n`);
     expect(state).toEqual({ ...STATE, text: STATE.text });
