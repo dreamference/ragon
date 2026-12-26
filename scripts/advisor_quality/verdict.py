@@ -240,7 +240,7 @@ def judge(which: str) -> str:
     """Prints everything about one set and returns its verdict."""
     try:
         facts, found = read(HERE / "kit.json"), records.load(HERE, which)
-    except records.LedgerError as error:
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
         print(f"WRONG {error}")
         return "FAIL"
     try:
