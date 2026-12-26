@@ -90,15 +90,18 @@ function CatalogueForms({ actions, node, session, transport, openJob }: {
   const sources = [...new Set(actions.flatMap(action => Object.values(action.inputs)
     .flatMap(input => typeof input.kind === "string" && /^(?:list:)?pick:/.test(input.kind)
       ? [input.kind.replace(/^(?:list:)?pick:|\?$/g, "")] : [])))].sort().join(",");
-  const [, refresh] = useState(0);
+  // Why a pick list could not be read: without it an empty list looks like "there are none".
+  const [unread, setUnread] = useState<string[]>([]);
   useEffect(() => {
     if (!sources || !transport.fetchPicks) return;
     let active = true;
+    setUnread(old => old.length ? [] : old);
     void Promise.allSettled(sources.split(",").map(source => transport.fetchPicks!(node.id, source)))
-      .then(() => { if (active) refresh(count => count + 1); });
+      .then(reads => { if (active) setUnread([...new Set(reads.flatMap(read => read.status === "fulfilled" ? []
+        : [read.reason instanceof Error && read.reason.message ? read.reason.message : en.failed]))]); });
     return () => { active = false; };
   }, [node.id, sources, transport]);
-  return <>{actions.map(action => action.catalogueForm
+  return <>{unread.map(reason => <p key={reason} role="alert">{reason}</p>)}{actions.map(action => action.catalogueForm
     ? <TypedActionCard key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }}
         picksOf={list => transport.picks(node.id, list)} />
     : <ActionForm key={JSON.stringify([node.id, action.id])} {...{ action, node, session, transport, openJob }} />)}</>;

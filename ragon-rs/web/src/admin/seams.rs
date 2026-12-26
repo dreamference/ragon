@@ -117,7 +117,24 @@ pub trait Runner: Send + Sync {
         Box::pin(async { None })
     }
 
+    /// [`Runner::choices`] of any node of the group, a paired member's asked of that member in
+    /// the name of `admin` (user id, user name). A list that could not be read is an error and
+    /// never an empty list.
+    fn read_choices(&self, node: String, list: String, _admin: (String, String)) -> Boxed<Result<Option<Vec<String>>, ChoicesError>> {
+        let values = self.choices(node, list);
+        Box::pin(async move { Ok(values.await) })
+    }
+
     fn run(&self, request: RunRequest) -> Boxed<RunAnswer>;
+}
+
+/// Why a node's pick list could not be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChoicesError {
+    /// Every place for a read of a member stayed taken; nothing was sent.
+    Busy,
+    /// What the node, or the way to it, said.
+    Failed(String),
 }
 
 /// The runner of a primary that has none connected.

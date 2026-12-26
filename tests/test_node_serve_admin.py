@@ -1376,3 +1376,39 @@ def test_member_inline_receipt_answers_past_the_lock_and_holds_its_request_id(
     assert _answer(retry) == kept
     changed = _envelope("labs.set", {**inputs, "on": False}, nonce="n-changed", request_key=key)
     assert _answer(changed)["refused"] == "intent_changed"
+
+
+def test_a_member_answers_its_own_pick_list_over_the_signed_hop(member, monkeypatch, tmp_path):
+    """The primary's web server asks for a member's choices; the member's own runner answers (#4273)."""
+    import os
+
+    child = tmp_path / "ragon-admin"
+    child.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "from dreamference.admin.runner import AdminRunner\n"
+        "assert sys.argv[1:] == ['admin-exec']\n"
+        "sys.exit(AdminRunner.main())\n",
+        encoding="utf-8",
+    )
+    child.chmod(0o700)
+    repo = str(Path(__file__).resolve().parents[1])
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([repo, os.environ.get("PYTHONPATH", "")]))
+    monkeypatch.setattr(Serve, "admin_executable", staticmethod(lambda: str(child)))
+    monkeypatch.setattr(Hop, "hop_run", classmethod(REAL_HOP_RUN))
+    monkeypatch.setattr(Hop, "_busy_holder", classmethod(lambda cls: Hop.hop_refused("busy_now")))
+    (Path.home() / ".cache/huggingface/hub/models--org--big").mkdir(parents=True)
+
+    answer = _answer(_envelope("choices", {"list": "model.list"}, nonce="models"))
+    assert answer["ok"] is True, answer
+    assert "org/big" in [item["id"] for item in answer["fields"]["items"]]
+
+    for number, inputs in enumerate([{}, {"list": 7}, {"list": "model.list", "op": "job.start"}]):
+        refused = _answer(_envelope("choices", inputs, nonce=f"bad-{number}"))
+        assert refused["ok"] is False, inputs
+    changed = _envelope("choices", {"list": "model.list"}, nonce="changed")
+    changed["inputs"] = {"list": "node.jobs"}
+    assert _answer(changed)["refused"] == "changed"
+    # A pick list is read inline; it is never a job.
+    start = _envelope("choices", {"list": "model.list"}, nonce="job", op="admin-job.start")
+    assert _answer(start, verb="start")["ok"] is False

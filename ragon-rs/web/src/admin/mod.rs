@@ -94,6 +94,7 @@ pub use seams::Receipt;
 pub use seams::Fleet;
 pub use seams::Keys;
 pub use seams::NodeInfo;
+pub use seams::ChoicesError;
 pub use seams::RunAnswer;
 pub use seams::RunRequest;
 pub use seams::SoleNode;
@@ -184,7 +185,7 @@ fn picker_choice_ok(value: &str) -> bool {
 /// The node's own lists for the picked values of a request that carry a `/`: the catalogue passes
 /// such a value only when its list holds exactly it. Every other value needs no list here (the
 /// node checks it), and a list that does not come leaves the value refused.
-async fn lists_for_slashes(catalogue: &AdminCatalogue, parts: &Parts, node: &str, action: &str, inputs: &Value) -> AdminLists {
+async fn lists_for_slashes(catalogue: &AdminCatalogue, parts: &Parts, node: &str, action: &str, inputs: &Value, caller: &Caller) -> AdminLists {
     let mut lists = AdminLists::new();
     let (Some(entry), Some(inputs)) = (catalogue.actions().get(action), inputs.as_object()) else { return lists };
     if !parts.fleet.nodes().iter().any(|known| known.id == node) {
@@ -201,7 +202,8 @@ async fn lists_for_slashes(catalogue: &AdminCatalogue, parts: &Parts, node: &str
         if matches!(list, "node.list" | "cert.list" | "admin.keys") || is_accounts_pick(list) || lists.contains_key(list) {
             continue;
         }
-        if let Some(items) = parts.runner.choices(node.to_string(), list.to_string()).await {
+        let admin = (caller.user_id.clone(), caller.username.clone());
+        if let Ok(Some(items)) = parts.runner.read_choices(node.to_string(), list.to_string(), admin).await {
             lists.insert(list.to_string(), items.into_iter().filter(|item| picker_choice_ok(item)).collect());
         }
     }
@@ -3005,13 +3007,15 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
     let (collection, key) = match list.as_str() {
         "labs.list" => ("switches", "name"),
         // Every other catalogue picker: the node's own `choices` operation. A source this node
-        // does not hold (a member, or a list it has no values for) is a structured empty list.
+        // has no values for is a structured empty list; one that could not be read is an error.
         _ => {
-            let items: Vec<String> = parts
-                .runner
-                .choices(node, list)
-                .await
-                .unwrap_or_default()
+            let admin = (caller.user_id.clone(), caller.username.clone());
+            let values = match parts.runner.read_choices(node, list, admin).await {
+                Ok(values) => values.unwrap_or_default(),
+                Err(ChoicesError::Busy) => return failure(StatusCode::SERVICE_UNAVAILABLE, text::MEMBER_BUSY, json!({})),
+                Err(ChoicesError::Failed(reason)) => return answer(StatusCode::BAD_GATEWAY, json!({ "error": reason })),
+            };
+            let items: Vec<String> = values
                 .into_iter()
                 .filter(|item| picker_choice_ok(item))
                 .collect();
@@ -3259,7 +3263,7 @@ async fn run(
     }
     message.insert("type".to_string(), json!("admin/run"));
     let named = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or_default();
-    let lists = lists_for_slashes(catalogue, &parts, named("node"), named("action"), body.get("inputs").unwrap_or(&Value::Null)).await;
+    let lists = lists_for_slashes(catalogue, &parts, named("node"), named("action"), body.get("inputs").unwrap_or(&Value::Null), caller).await;
     if let Err(why) = catalogue.vet_message(&Value::Object(message), &lists) {
         return bad("admin/run", "invalid_message", &why);
     }
