@@ -476,6 +476,15 @@ def test_a_setup_without_the_docker_client_loads_nothing(box, monkeypatch, no_do
 
 def test_a_mac_without_docker_loads_its_stage(box, monkeypatch, no_docker):
     """No model server of a Mac is a container, so a missing Docker leaves nothing unknown."""
+    original = subprocess.run
+
+    def without_native_model(argv, *args, **kwargs):
+        if list(argv[1:]) == ["server", "status"]:
+            report = "service_state: not installed\nsupervisor: absent\nprobe: no answer\n"
+            return subprocess.CompletedProcess(argv, 3, report, "")
+        return original(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", without_native_model)
     monkeypatch.setattr("sys.platform", "darwin")
     monkeypatch.setattr(box.engine, "load", load := Mock())
     assert box.setup() == 0
