@@ -821,6 +821,75 @@ mod registered {
         assert_ne!(profiles(&setup).contains(&own_profile(&night)), !told, "{said}");
     }
 
+    /// Tracker #4139. The account a primary logs in as may come after the node, and may lose its entry: an
+    /// elevated start gives it back, with the service already there, and to nobody else.
+    #[test]
+    #[ignore = "makes and removes Windows services and two local accounts: needs an administrator on a machine without a node"]
+    fn the_account_that_sends_night_tasks_gets_its_folder_back() {
+        const JOB: &str = ragon_supervisor::night_inbox::JOB_ACCOUNT;
+        const OTHER: &str = "RagonDrillOther";
+        const PASSWORD: &str = "aA1-drill-only-9f3c";
+        let user = |args: &[&str]| Command::new("net").arg("user").args(args).output().unwrap().status.success();
+        assert!(!user(&[JOB]), "this machine has a node; the drill would remove its account");
+        let setup = Setup::new("nightsender", |s| {
+            let _ = s.run("uninstall", false);
+            clear(s);
+            for name in [JOB, OTHER] {
+                let _ = Command::new("net").args(["user", name, "/delete"]).output();
+            }
+        });
+        let path = |name: &str| setup.root.join(name).display().to_string();
+        let inbox = path(r"jobs\night-inbox");
+        let icacls = |args: &[&str]| {
+            let out = Command::new("icacls").arg(&inbox).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stdout));
+            String::from_utf8_lossy(&out.stdout).to_string()
+        };
+        // Whether `name` can write `text` in a file of the inbox.
+        let writes = |name: &str, file: &str, text: &str| {
+            let target = format!(r"{inbox}\{file}");
+            powershell_ok(
+                &setup,
+                &format!(
+                    "$c = New-Object Management.Automation.PSCredential '.\\{name}', (ConvertTo-SecureString '{PASSWORD}' -AsPlainText -Force); \
+                     Start-Process -Wait -WindowStyle Hidden -WorkingDirectory C:\\ -Credential $c cmd.exe '/d /c echo {text}> \"{target}\"'"
+                ),
+            );
+            std::fs::read_to_string(&target).is_ok_and(|now| now.trim() == text)
+        };
+        std::fs::create_dir_all(setup.root.join("jobs")).unwrap();
+        // Everyone stands for the accounts of the jobs' sandbox, which may change the jobs folder.
+        assert!(Command::new("icacls").args([&path("jobs"), "/grant", "*S-1-1-0:(OI)(CI)(M)"]).output().unwrap().status.success());
+        let mut words = setup.words("install", true);
+        let engine_at = words.iter().position(|w| w == "--").unwrap();
+        words.splice(engine_at..engine_at, ["--jobs-dir".to_string(), path("jobs")]);
+        let install = Command::new(setup.supervisor()).args(&words).output().unwrap();
+        assert!(install.status.success(), "{}", String::from_utf8_lossy(&install.stderr));
+        for name in [JOB, OTHER] {
+            assert!(user(&[name, PASSWORD, "/add"]));
+        }
+        assert!(!writes(JOB, "early", "one"), "the folder was open before the account had its entry");
+        let night = format!("{}-night", setup.name);
+        let made = String::from_utf8_lossy(&sc(&["qc", &night]).stdout).to_string();
+        // It came after the node; its entry was lost; the list is an earlier version's, inherited.
+        for (round, broken) in [None, Some(vec!["/remove:g", JOB]), Some(vec!["/reset"])].into_iter().enumerate() {
+            if let Some(args) = broken {
+                icacls(&args);
+            }
+            let said = setup.ok("start", false);
+            assert!(said.contains("has its access list again"), "{said}");
+            let file = format!("request{round}");
+            assert!(writes(JOB, &file, "mine"), "round {round}: the sender is still shut out");
+            assert!(!writes(OTHER, &file, "changed"), "round {round}: another account changed a request");
+            assert!(!writes(OTHER, &format!("new{round}"), "x"), "round {round}: another account made a request");
+        }
+        let rights = icacls(&[]);
+        assert!(!setup.ok("start", false).contains("access list again"), "a right folder was changed");
+        assert_eq!(icacls(&[]), rights);
+        assert_eq!(String::from_utf8_lossy(&sc(&["qc", &night]).stdout), made);
+        setup.ok("uninstall", false);
+    }
+
     /// Tracker #1463: a service that another program made under the job service's name is neither
     /// replaced by an install nor removed by an uninstall, also when it is started with our words.
     #[test]

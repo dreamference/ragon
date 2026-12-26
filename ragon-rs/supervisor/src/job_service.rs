@@ -212,7 +212,7 @@ pub enum Removal {
 }
 
 #[cfg(windows)]
-pub use windows::{ensure, hold, installed, program, remove};
+pub use windows::{ensure, hold, installed, program, remove, undone};
 
 #[cfg(windows)]
 mod windows {
@@ -257,7 +257,8 @@ mod windows {
     }
 
     /// Makes the service that does `work` for the installed node service `service`, or sets one right that starts
-    /// something else. `Ok(None)` when there was nothing to do; the text says what was made.
+    /// something else; of one that is right, the folder of the Night Shift requests. `Ok(None)` when
+    /// there was nothing to do; the text says what was made.
     ///
     /// # Errors
     /// It could not be made; needs an administrator. None is left behind half made. `AlreadyExists`:
@@ -268,15 +269,22 @@ mod windows {
         let wanted = command_line(work, service, &exe, &jobs_dir);
         let account = format!(r"NT SERVICE\{own}");
         let there = installed(work, service, &exe.display().to_string())?;
-        if there.as_ref().is_some_and(|line| line.to_lowercase() == wanted.to_lowercase()) {
+        let right = there.as_ref().is_some_and(|line| line.to_lowercase() == wanted.to_lowercase());
+        if right && work == Work::Jobs {
             return Ok(None);
         }
+        // Before anything is changed: without an answer the folder would be closed to that account.
+        let job = if work == Work::Night { job_account()? } else { None };
         let node = services::account(service)?.unwrap_or_default();
         let node = if node.eq_ignore_ascii_case(&format!(r"NT SERVICE\{service}")) {
             service_sid(service)
         } else {
             crate::sidecar_run::account_sid(&crate::sidecar_run::service_account_name(&node)).map_err(io::Error::other)?
         };
+        if right {
+            let repaired = close_inbox(&jobs_dir, &[&service_sid(&own), &node], job.as_deref())?;
+            return Ok(repaired.then(|| "Night Shift: the folder of the requests has its access list again".to_string()));
+        }
         if there.is_some() {
             services::uninstall(&own)?;
         }
@@ -284,7 +292,7 @@ mod windows {
         let sid = service_sid(&own);
         let granted = match work {
             Work::Jobs => std::fs::create_dir_all(&jobs_dir).and_then(|()| icacls(&jobs_dir, &["/grant", &format!("*{sid}:(OI)(CI)M")])),
-            Work::Night => grant_night(&jobs_dir, &sid, &node),
+            Work::Night => grant_night(&jobs_dir, &sid, &node, job.as_deref()),
         };
         let id = jobs_dir.with_file_name("node-id");
         let granted = granted.and_then(|()| if id.is_file() { icacls(&id, &["/grant", &format!("*{sid}:R")]) } else { Ok(()) });
@@ -301,10 +309,8 @@ mod windows {
     /// The folders of the Night Shift tasks for the account `sid`: the queue, with what one task
     /// keeps closed to every other account (an earlier version closed it to the node's own), and of
     /// the jobs folder the senders' repositories, their requests and the attempts' worktrees.
-    fn grant_night(jobs_dir: &Path, sid: &str, node: &str) -> io::Result<()> {
+    fn grant_night(jobs_dir: &Path, sid: &str, node: &str, job: Option<&str>) -> io::Result<()> {
         let queue = jobs_dir.with_file_name("night");
-        // An earlier service's tasks, and the jobs, write in these folders.
-        let folder = |dir: &Path| std::fs::create_dir_all(dir).and_then(|()| refuse_link(dir));
         folder(&queue)?;
         folder(jobs_dir)?;
         icacls(&queue, &["/grant", &format!("*{sid}:(OI)(CI)M")])?;
@@ -315,19 +321,46 @@ mod windows {
             icacls(&dir, &["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "/grant:r", &own])?;
             icacls(&dir, &["/remove:g", &format!("*{node}")])?;
         }
-        for name in ["repos", "night-inbox", "night-worktrees"] {
+        for name in ["repos", "night-worktrees"] {
             let dir = jobs_dir.join(name);
             folder(&dir)?;
             icacls(&dir, &["/grant", &format!("*{sid}:(OI)(CI)M")])?;
         }
-        // The jobs folder's own entries stop before the requests (#4139). The node's service keeps its
-        // right: a version before this one works the queue itself.
-        let job = night_inbox::sid(night_inbox::JOB_ACCOUNT);
-        for args in night_inbox::access(&[sid, node], job.as_deref()) {
-            icacls(&jobs_dir.join("night-inbox"), &args.iter().map(String::as_str).collect::<Vec<_>>())?;
-        }
+        // The node's service keeps its right: a version before this one works the queue itself.
+        close_inbox(jobs_dir, &[sid, node], job)?;
         // The folder itself, for a path that is followed through it; not what is in it.
         icacls(jobs_dir, &["/grant", &format!("*{sid}:RX")])
+    }
+
+    /// An earlier service's tasks, and the jobs, write in these folders.
+    fn folder(dir: &Path) -> io::Result<()> {
+        std::fs::create_dir_all(dir).and_then(|()| refuse_link(dir))
+    }
+
+    fn job_account() -> io::Result<Option<String>> {
+        night_inbox::account(night_inbox::JOB_ACCOUNT)
+            .map_err(|e| io::Error::new(e.kind(), format!("the account {} could not be looked up, and its requests need it: {e}", night_inbox::JOB_ACCOUNT)))
+    }
+
+    /// The jobs folder's own entries stop before the requests (#4139). Whether something was changed.
+    fn close_inbox(jobs_dir: &Path, services: &[&str], job: Option<&str>) -> io::Result<bool> {
+        let inbox = jobs_dir.join("night-inbox");
+        folder(jobs_dir)?;
+        folder(&inbox)?;
+        let (protected, _) = crate::sidecar_run::dacl(&inbox).map_err(io::Error::other)?;
+        let now = crate::sidecar_run::access(&inbox).map_err(io::Error::other)?;
+        let calls = night_inbox::repair(&now.owner, protected, &now.aces, services, job);
+        for args in &calls {
+            icacls(&inbox, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        }
+        Ok(!calls.is_empty())
+    }
+
+    /// Why [`ensure`] left `work` undone, for the one who starts the node.
+    pub fn undone(work: Work, service: &str, error: &io::Error) -> String {
+        // One that is there is not made by another start, and what keeps it from its work is the error.
+        let there = error.kind() == io::ErrorKind::AlreadyExists || installed(work, service, &program(service)).is_ok_and(|line| line.is_some());
+        if there { format!("{}: {error}", work.undone()) } else { format!("{}: {error}", missing(work, service)) }
     }
 
     fn icacls(path: &Path, args: &[&str]) -> io::Result<()> {

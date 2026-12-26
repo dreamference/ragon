@@ -869,6 +869,24 @@ function Set-NodeTree($Path, $Tools, [string[]]$Grants) {
     Invoke-NodeTool $Tools.Icacls $Cmd | Out-Null
 }
 
+# Puts the Night Shift requests that wait in jobs\night-inbox in the queue, and removes that folder. Who
+# sent one is told by its owner alone (ragon-rs/src/night_node.rs), and both an uninstall that keeps the
+# data and an install give every file another owner: so ragon.exe takes those of the job account first,
+# and nothing it did not take is left to be given one. Exit 1: some could not be taken now, so nothing is
+# removed. Any other: a ragon.exe that does not know the command, or none, cannot tell whose they are.
+function Save-NodeNightRequests($Paths, $Tools) {
+    $Inbox = Join-Path $Paths.Jobs "night-inbox"
+    if (-not (Test-Path -LiteralPath $Inbox)) { return }
+    $Code = 2
+    if (Test-Path -LiteralPath $Tools.Ragon) { $Code = Invoke-NodeNative $Tools.Ragon @("night", "node", "--take-requests", "--jobs-dir", $Paths.Jobs) }
+    if ($Code -eq 1) {
+        throw "Night Shift requests from other machines wait in $Inbox and could not be taken now ($($script:NodeNativeOutput -join ' ')). They were left as they are; run this again."
+    }
+    $Left = @(Get-ChildItem -Force -LiteralPath $Inbox).Count
+    if ($Left -gt 0) { Write-Host "Removed $Left files in $Inbox that are not known to be requests of the job account. A task that another machine sent and that is not listed there any more has to be sent again." }
+    Remove-NodeTree $Inbox
+}
+
 # Shuts one folder to everyone but SYSTEM and Administrators, this folder only (no /T): its own
 # entries are dropped (/reset), it stops inheriting, and the two are granted. Used on kept data at
 # uninstall so no account but an administrator can write in it any more.
@@ -1075,6 +1093,8 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
         Where-Object { -not (Test-Path -LiteralPath $_) }
     $PriorWebAdvert = if (Test-Path -LiteralPath $WebAdvertPath) { [IO.File]::ReadAllBytes($WebAdvertPath) } else { $null }
     $WebWriteAttempted = $false
+    # Until then the kept data is as it was found, and a clean-up leaves it so.
+    $StateTaken = $false
     $Created = @()
     # Models the sidecar archive replaced, kept until the node is healthy.
     $ModelsPending = $false
@@ -1085,6 +1105,17 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
     $Save = { Save-NodeRecord $Paths $Tag $Created $Port $SshdRecorded $JobsDir $ChoiceRecorded $PairingV2 }
     try {
         New-Item -ItemType Directory -Force -Path $Paths.Bin | Out-Null
+        foreach ($File in $ClientBinaries) {
+            $Name = Split-Path -Leaf $File
+            $Placed = Join-Path $Paths.Bin $Name
+            Copy-Item -Force -Path $File -Destination $Placed
+            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Placed).Hash.ToLower() -ne $Expect.Binaries[$Name]) {
+                throw "$Name changed after it was checked; nothing was installed."
+            }
+        }
+        # What an earlier node's senders left in kept data, while its owner still tells who sent it.
+        Save-NodeNightRequests $Paths $Tools
+        $StateTaken = $true
         # Taken over before anything is written in it; closed to users until the table opens it.
         Set-NodeTree $Paths.State $Tools @("*S-1-5-18:(OI)(CI)(F)", "*S-1-5-32-544:(OI)(CI)(F)")
         # The link folder too, before the long steps: owner, reset and the junction.
@@ -1096,14 +1127,6 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
         New-Item -ItemType Directory -Force -Path $Paths.NodeState | Out-Null
         & $Save
         foreach ($Dir in @($Paths.Models, $Paths.Advert, $Paths.Jobs)) { New-Item -ItemType Directory -Force -Path $Dir | Out-Null }
-        foreach ($File in $ClientBinaries) {
-            $Name = Split-Path -Leaf $File
-            $Placed = Join-Path $Paths.Bin $Name
-            Copy-Item -Force -Path $File -Destination $Placed
-            if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Placed).Hash.ToLower() -ne $Expect.Binaries[$Name]) {
-                throw "$Name changed after it was checked; nothing was installed."
-            }
-        }
         # The zip is copied where users cannot write and checked again there, then unpacked from it.
         $Zip = Join-Path $Paths.Root "engine.zip"
         Copy-Item -Force -Path $EngineZip -Destination $Zip
@@ -1226,7 +1249,7 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
                 }
             } catch { $Message += " (and the web state could not be restored: $($_.Exception.Message))" }
         }
-        try { Uninstall-RagonNode $Paths $Tools $Hooks $SshdConfig $NewState | Out-Null } catch { $Message += " (and the clean-up failed: $($_.Exception.Message))" }
+        try { Uninstall-RagonNode $Paths $Tools $Hooks $SshdConfig $NewState $false (-not $StateTaken) | Out-Null } catch { $Message += " (and the clean-up failed: $($_.Exception.Message))" }
         throw $Message
     }
 }
@@ -1313,8 +1336,9 @@ function Remove-NodeWatchdog($Paths, $Tools, $Hooks, [bool]$RemoveData) {
 }
 
 # $WithWatchdog: also remove the primary's watchdog. The clean-up of an install that failed leaves it: it
-# did not come with that install.
-function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]$RemoveData, [bool]$WithWatchdog = $false) {
+# did not come with that install. $LeaveData: the kept data keeps its owners too, as that install had not
+# taken it over yet.
+function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]$RemoveData, [bool]$WithWatchdog = $false, [bool]$LeaveData = $false) {
     Remove-NodeRollback $Paths $Tools
     # Before the services it watches: it would start them again.
     $NoWatchdog = $WithWatchdog -and (Remove-NodeWatchdog $Paths $Tools $Hooks $RemoveData)
@@ -1386,6 +1410,7 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
     if ($Busy.Count -gt 0) {
         throw "these still run as the job or sandbox accounts: $(@($Busy | Select-Object -First 5) -join ', '). Close the desktop clients' agent sessions and any ssh session of the job account, then run the uninstall again (the service and the sshd block are already gone)."
     }
+    if (-not $RemoveData -and -not $LeaveData) { Save-NodeNightRequests $Paths $Tools }
     if ($Paths.LinkBin) {
         & $Hooks.RemovePath $Paths.LinkBin
         Remove-NodeLink $Paths
@@ -1402,7 +1427,7 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
     if ($AdvisorHere) { Remove-NodeTree (Join-Path $env:SystemRoot "RagonAdvisor") }
     # Kept data passes to Administrators first: files the job account wrote would otherwise be
     # owned by a deleted account's SID, which the next install refuses to adopt.
-    if (-not $RemoveData -and (Test-Path $Paths.State)) {
+    if (-not $RemoveData -and -not $LeaveData -and (Test-Path $Paths.State)) {
         # No writer but an administrator first (this folder and the job folder, no /T), then the
         # links again (a first walk can be overtaken), then the owner.
         Remove-NodeLinks $Paths.State

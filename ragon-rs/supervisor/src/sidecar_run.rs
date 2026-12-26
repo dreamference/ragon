@@ -510,6 +510,12 @@ mod win {
 
     /// The SID of an account name (`NT SERVICE\ragon-node`).
     pub fn account_sid(account: &str) -> Result<String, String> {
+        find_sid(account).map_err(|e| format!("{account}: {e}"))
+    }
+
+    /// [`account_sid`] with the system's own error, which tells an account that is not there from a
+    /// look that failed.
+    pub fn find_sid(account: &str) -> std::io::Result<String> {
         use windows_sys::Win32::Security::{LookupAccountNameW, SID_NAME_USE};
         let name = wide(account);
         let mut sid = vec![0u8; 256];
@@ -520,9 +526,9 @@ mod win {
         // SAFETY: sized buffers with their sizes.
         unsafe {
             if LookupAccountNameW(std::ptr::null(), name.as_ptr(), sid.as_mut_ptr().cast(), &mut sid_len, domain.as_mut_ptr(), &mut domain_len, &mut kind) == 0 {
-                return Err(format!("{account}: {}", std::io::Error::last_os_error()));
+                return Err(std::io::Error::last_os_error());
             }
-            sid_string(sid.as_mut_ptr().cast()).ok_or_else(|| format!("{account}: its SID cannot be read"))
+            sid_string(sid.as_mut_ptr().cast()).ok_or_else(|| std::io::Error::other("its SID cannot be read"))
         }
     }
 

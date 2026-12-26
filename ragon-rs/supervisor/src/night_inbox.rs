@@ -36,12 +36,36 @@ pub fn own() -> io::Result<Vec<String>> {
     system::own()
 }
 
-/// The SID of an account; one named alone is this machine's, never a domain's of that name.
+/// The SID of an account, `None` when there is no such account; one named alone is this machine's,
+/// never a domain's of that name.
+///
+/// # Errors
+/// The system could not tell: the account may well be there.
+#[cfg(windows)]
+pub fn account(name: &str) -> io::Result<Option<String>> {
+    let machine = || std::env::var("COMPUTERNAME").map_err(io::Error::other);
+    let named = if name.contains('\\') { name.to_string() } else { format!(r"{}\{name}", machine()?) };
+    found(crate::sidecar_run::find_sid(&named))
+}
+
+/// [`account`] for a caller that takes nothing without an answer and asks again.
 #[cfg(windows)]
 pub fn sid(account: &str) -> Option<String> {
-    let named = if account.contains('\\') { account.to_string() } else { format!(r"{}\{account}", std::env::var("COMPUTERNAME").ok()?) };
-    crate::sidecar_run::account_sid(&named).ok()
+    self::account(account).ok().flatten()
 }
+
+/// Only this one answer says that an account is not there.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn found(answer: io::Result<String>) -> io::Result<Option<String>> {
+    const ERROR_NONE_MAPPED: i32 = 1332;
+    match answer {
+        Err(e) if e.raw_os_error() == Some(ERROR_NONE_MAPPED) => Ok(None),
+        answer => answer.map(Some),
+    }
+}
+
+const SYSTEM: &str = "S-1-5-18";
+const ADMINISTRATORS: &str = "S-1-5-32-544";
 
 /// The icacls arguments, one call each, that give the folder of the requests to the administrators and
 /// close it to every account but SYSTEM, them, `services` and `job`: SIDs, `job` none where a node has
@@ -49,11 +73,27 @@ pub fn sid(account: &str) -> Option<String> {
 pub fn access(services: &[&str], job: Option<&str>) -> Vec<Vec<String>> {
     let words = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
     let mut closed = words(&["/inheritance:r"]);
-    for (sid, rights) in [("S-1-5-18", "F"), ("S-1-5-32-544", "F")].into_iter().chain(services.iter().copied().chain(job).map(|sid| (sid, "M"))) {
+    for (sid, rights) in [(SYSTEM, "F"), (ADMINISTRATORS, "F")].into_iter().chain(services.iter().copied().chain(job).map(|sid| (sid, "M"))) {
         closed.extend(["/grant:r".to_string(), format!("*{sid}:(OI)(CI){rights}")]);
     }
     // First the owner, who could change the list again; then every entry somebody wrote in it.
     vec![words(&["/setowner", "*S-1-5-32-544"]), words(&["/reset"]), closed]
+}
+
+/// The calls of [`access`] that a folder still needs, none for one that is right: it belongs to `owner`
+/// and has these entries (`(ace_type, SID, mask)`). While it is closed to every other account it is not
+/// opened again (`/reset`) for an entry that is missing.
+pub fn repair(owner: &str, protected: bool, aces: &[(u8, String, u32)], services: &[&str], job: Option<&str>) -> Vec<Vec<String>> {
+    /// What icacls writes for `M`.
+    const MODIFY: u32 = 0x0013_01BF;
+    let ours: Vec<&str> = [SYSTEM, ADMINISTRATORS].into_iter().chain(services.iter().copied()).chain(job).collect();
+    let closed = owner == ADMINISTRATORS && protected && aces.iter().all(|(kind, sid, _)| *kind == 0 && ours.contains(&sid.as_str()));
+    let whole = ours.iter().all(|who| aces.iter().any(|(_, sid, mask)| sid == who && mask & MODIFY == MODIFY));
+    let mut calls = access(services, job);
+    if closed {
+        calls.drain(..if whole { calls.len() } else { calls.len() - 1 });
+    }
+    calls
 }
 
 #[cfg(unix)]
@@ -255,6 +295,47 @@ mod tests {
             assert_eq!(sids, expected, "{}", path.display());
         }
         let _ = std::fs::remove_dir_all(jobs);
+    }
+
+    /// A look that failed must not pass for a machine without the account: the folder would be closed to it.
+    #[test]
+    fn only_the_answer_that_there_is_none_says_that_an_account_is_not_there() {
+        assert_eq!(found(Ok("S-job".into())).unwrap().as_deref(), Some("S-job"));
+        assert_eq!(found(Err(io::Error::from_raw_os_error(1332))).unwrap(), None);
+        // The domain does not answer, the lookup service does not, access is denied, memory is short.
+        for code in [1789, 1722, 5, 8] {
+            assert_eq!(found(Err(io::Error::from_raw_os_error(code))).unwrap_err().raw_os_error(), Some(code));
+        }
+        assert!(found(Err(io::Error::other("its SID cannot be read"))).is_err());
+    }
+
+    #[test]
+    fn a_folder_is_repaired_as_far_as_it_is_wrong() {
+        const FULL: u32 = 0x001F_01FF;
+        const M: u32 = 0x0013_01BF;
+        let services = ["S-night", "S-node"];
+        let entries = |list: &[(&str, u32)]| list.iter().map(|(sid, mask)| (0u8, sid.to_string(), *mask)).collect::<Vec<_>>();
+        let right = entries(&[(SYSTEM, FULL), (ADMINISTRATORS, FULL), ("S-night", M), ("S-node", M), ("S-job", M)]);
+        let all = access(&services, Some("S-job"));
+        let grants = all[2..].to_vec();
+        let calls = |owner: &str, protected: bool, aces: &[(u8, String, u32)]| repair(owner, protected, aces, &services, Some("S-job"));
+        assert!(calls(ADMINISTRATORS, true, &right).is_empty());
+        // Made while the account was not there or could not be found: only the grants, never open meanwhile.
+        assert_eq!(calls(ADMINISTRATORS, true, &right[..4]), grants);
+        let mut reads = right.clone();
+        reads[4].2 = 0x0012_00A9;
+        assert_eq!(calls(ADMINISTRATORS, true, &reads), grants);
+        // The list of an earlier version (inherited), another owner, another account, an entry that denies.
+        assert_eq!(calls(ADMINISTRATORS, false, &right), all);
+        assert_eq!(calls("S-job", true, &right), all);
+        let mut more = right.clone();
+        more.push((0, "S-sandbox".into(), M));
+        assert_eq!(calls(ADMINISTRATORS, true, &more), all);
+        more[5] = (1, "S-job".into(), M);
+        assert_eq!(calls(ADMINISTRATORS, true, &more), all);
+        // The account was removed, or made anew under the same name: its old entry goes.
+        assert_eq!(repair(ADMINISTRATORS, true, &right, &services, None), access(&services, None));
+        assert_eq!(repair(ADMINISTRATORS, true, &right, &services, Some("S-new")), access(&services, Some("S-new")));
     }
 
     #[test]

@@ -980,3 +980,116 @@ fn the_service_takes_only_the_job_accounts_requests() {
     assert!(log().contains("not taken: 1 in"), "{}", log());
     assert!(!places.task_path(ID).exists());
 }
+
+/// A part of a request is none, and does not keep its task's id; one that nobody finishes goes.
+#[test]
+fn a_part_of_a_request_waits_for_its_end_and_not_for_ever() {
+    let (_root, places, base) = node("partial");
+    std::fs::create_dir_all(&places.inbox).unwrap();
+    let partial = places.inbox.join(format!("{ID}{PARTIAL}1"));
+    std::fs::write(&partial, "{\"id\"").unwrap();
+    assert!(import(&places).is_empty());
+    assert!(partial.exists() && !places.task_path(ID).exists());
+    assert_eq!(ask(&places, "night-submit", &encoded(&request(ID, &base, "t"))).1["status"], "queued");
+    let file = OpenOptions::new().write(true).open(&partial).unwrap();
+    file.set_modified(std::time::SystemTime::now() - KEEP_PARTIAL - Duration::from_secs(60)).unwrap();
+    drop(file);
+    assert_eq!(import(&places), [format!("{ID}: queued")]);
+    assert!(!partial.exists());
+}
+
+/// A request that the queue does not take is the sender's only copy.
+#[test]
+fn a_request_stays_until_it_is_in_the_queue() {
+    let (_root, places, base) = node("stays");
+    assert_eq!(ask(&places, "night-submit", &encoded(&request(ID, &base, "t"))).0, 0);
+    std::fs::create_dir_all(&places.queue).unwrap();
+    std::fs::write(places.queue.join("tasks"), "no folder").unwrap();
+    let mut left = BTreeSet::new();
+    let lines = super::import(&places, &mut left);
+    assert!(lines.len() == 1 && lines[0].contains("not in the queue yet"), "{lines:?}");
+    assert!(super::import(&places, &mut left).is_empty(), "said again");
+    std::fs::remove_file(places.queue.join("tasks")).unwrap();
+    assert_eq!(super::import(&places, &mut left), [format!("{ID}: queued")]);
+}
+
+const SECOND: &str = "20261214-0901-def";
+
+fn job() -> std::io::Result<Option<String>> {
+    Ok(this_account(""))
+}
+
+/// What install.ps1 does around [`take_requests`]: the folder goes, and the job account is another one.
+fn installed_again(places: &Places) -> Places {
+    std::fs::remove_dir_all(&places.inbox).unwrap();
+    Places { writers: Writers::Service(others), ..places.clone() }
+}
+
+#[test]
+fn a_request_that_waits_is_worked_after_the_node_is_installed_again() {
+    let (_root, places, base) = node("again");
+    ask(&places, "night-submit", &encoded(&request(SECOND, &base, "worked before")));
+    import(&places);
+    ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
+    ask(&places, "night-cancel", SECOND);
+    let lines = take_requests(&places, job()).unwrap();
+    assert_eq!(lines, [format!("{ID}: queued"), format!("{SECOND}: cancelled at the sender's request")]);
+    let after = installed_again(&places);
+    assert!(import(&after).is_empty());
+    assert_eq!(ask(&after, "night-status", ID).1["status"], "queued");
+    assert_eq!(ask(&after, "night-status", SECOND).1["status"], "cancelled");
+    // Neither a second uninstall nor a node without the folder is an error.
+    assert_eq!(take_requests(&after, job()), Ok(vec![]));
+}
+
+#[test]
+fn a_foreign_request_is_not_taken_with_them() {
+    for (name, sid) in [("foreign", others("RagonJob")), ("removed-account", None)] {
+        let (_root, places, base) = node(name);
+        ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
+        let lines = take_requests(&places, Ok(sid)).unwrap();
+        assert!(lines.len() == 1 && lines[0].contains("not taken: 1 in"), "{lines:?}");
+        let after = installed_again(&places);
+        import(&after);
+        assert_eq!(ask(&after, "night-status", ID).0, 1);
+    }
+    // One of the job account's name in a folder that is a link is none either.
+    let (root, places, base) = node("foreign-folder");
+    ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
+    std::fs::rename(&places.inbox, root.path().join("elsewhere")).unwrap();
+    lead(&root.path().join("elsewhere"), &places.inbox);
+    assert!(take_requests(&places, job()).unwrap()[0].contains("not taken"));
+    assert!(!places.task_path(ID).exists());
+}
+
+/// Then the caller may not remove the folder: the request would be lost, or nobody's.
+#[test]
+fn a_request_that_cannot_be_taken_now_is_an_error_and_stays() {
+    let (_root, places, base) = node("not-now");
+    ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
+    let waits = |answer: Result<Vec<String>, String>, why: &str| {
+        let error = answer.unwrap_err();
+        assert!(error.contains(why), "{error}");
+        assert!(places.drop_path(ID, "submit.json").exists() && !places.task_path(ID).exists());
+    };
+    waits(take_requests(&places, Err(std::io::Error::other("no answer"))), "could not be looked up: no answer");
+    std::fs::create_dir_all(&places.queue).unwrap();
+    let worker = lock_worker(&places).unwrap();
+    waits(take_requests(&places, job()), "still runs");
+    drop(worker);
+    std::fs::create_dir_all(places.task_path(ID).with_file_name(format!(".{ID}.json.{}.tmp", std::process::id()))).unwrap();
+    waits(take_requests(&places, job()), "not in the queue yet");
+}
+
+/// An administrator takes them, and a repository's configuration, which the jobs may write, names commands.
+#[test]
+fn taking_the_requests_asks_no_repository() {
+    let (_root, places, base) = node("no-git");
+    ask(&places, "night-submit", &encoded(&request(ID, &base, "t")));
+    std::fs::remove_dir_all(places.jobs.join("repos")).unwrap();
+    assert_eq!(take_requests(&places, job()).unwrap(), [format!("{ID}: queued")]);
+    // The worker itself still asks.
+    ask(&places, "night-submit", &encoded(&request(SECOND, &base, "t")));
+    std::fs::write(places.drop_path(SECOND, "submit.json"), request(SECOND, &base, "t").to_string()).unwrap();
+    assert!(import(&places)[0].contains("the base commit was not pushed"));
+}

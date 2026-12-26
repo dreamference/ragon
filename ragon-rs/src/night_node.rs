@@ -142,6 +142,8 @@ pub enum Writers {
     /// The installed service: the job account's requests and the scheduled task's ticks. The function
     /// tells an account's SID; without an answer nothing is taken, and the next look asks again.
     Service(fn(&str) -> Option<String>),
+    /// These accounts ([`take_requests`]).
+    These(Vec<String>),
 }
 
 impl Writers {
@@ -157,9 +159,15 @@ impl Writers {
         match self {
             Writers::ThisAccount => night_inbox::own().unwrap_or_default(),
             Writers::Service(sid) => sid(account).into_iter().collect(),
+            Writers::These(sids) => sids.clone(),
         }
     }
 }
+
+/// What a request is called while it is written, after its task's id: no name with a dot, which
+/// [`import`] takes for a request. One that nobody finished goes after `KEEP_PARTIAL`.
+const PARTIAL: &str = "-partial-";
+const KEEP_PARTIAL: Duration = Duration::from_secs(3600);
 
 /// The folders the two halves share.
 #[derive(Debug, Clone)]
@@ -307,12 +315,8 @@ fn submit(places: &Places, request: &Value, now: DateTime<Local>) -> Result<Valu
     if let Some(existing) = places.remote_task(&id) {
         return held(&existing, &record);
     }
-    std::fs::create_dir_all(&places.inbox).map_err(|error| format!("the node could not queue it: {error}"))?;
-    let path = places.drop_path(&id, "submit.json");
-    match OpenOptions::new().write(true).create_new(true).open(&path) {
-        Ok(mut file) => {
-            file.write_all(request.to_string().as_bytes()).map_err(|error| format!("the node could not queue it: {error}"))?;
-        }
+    match put_request(places, &id, &request.to_string()) {
+        Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             let pending = places.dropped(&id, "submit.json").ok().and_then(read_request).and_then(|request| check(places, &request).ok());
             return match pending {
@@ -323,6 +327,29 @@ fn submit(places: &Places, request: &Value, now: DateTime<Local>) -> Result<Valu
         Err(error) => return Err(format!("the node could not queue it: {error}")),
     }
     Ok(json!({ "status": "queued", "note": window_note(places, now.time()) }))
+}
+
+/// Leaves a request for the worker: whole under its name, or not at all (tracker #4254), and in a
+/// folder that the worker reads. `AlreadyExists`: there is one of that name.
+fn put_request(places: &Places, id: &str, text: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(&places.inbox).and_then(|()| refuse_link(&places.inbox)).map_err(std::io::Error::other)?;
+    let partial = places.inbox.join(format!("{id}{PARTIAL}{}", std::process::id()));
+    // An earlier process of this number may have left one.
+    match std::fs::remove_file(&partial) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let written = OpenOptions::new().write(true).create_new(true).open(&partial).and_then(|mut file| file.write_all(text.as_bytes()));
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&partial);
+        return Err(std::io::Error::other(error));
+    }
+    night::place_new(&partial, &places.drop_path(id, "submit.json"))?;
+    // Asked as the worker will ask; it may have taken the request already.
+    match places.dropped(id, "submit.json") {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(std::io::Error::other(error)),
+        _ => Ok(()),
+    }
 }
 
 /// The same task sent again after its answer was lost (ssh 255) is answered; another one under the
@@ -365,6 +392,23 @@ fn cancelled(status: &str) -> String {
 /// the id, the job repository it names, a base commit that was pushed there, the task text, the
 /// test command, and an air-gap level this node can honour.
 pub fn check(places: &Places, request: &Value) -> Result<Value, String> {
+    accept(places, request, is_pushed)
+}
+
+/// Whether the repository `repo` holds the commit `base`.
+fn is_pushed(repo: &Path, base: &str) -> bool {
+    ragon_supervisor::job_exec::git_command()
+        .arg("-C")
+        .arg(repo)
+        .args(["cat-file", "-e", &format!("{base}^{{commit}}")])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// [`check`] with `pushed` to say whether the base commit is there.
+fn accept(places: &Places, request: &Value, pushed: fn(&Path, &str) -> bool) -> Result<Value, String> {
     if !request.is_object() {
         return Err("a task is a JSON object".into());
     }
@@ -388,15 +432,7 @@ pub fn check(places: &Places, request: &Value) -> Result<Value, String> {
     if request["airgapped"].as_str().is_some_and(|level| level != "off") {
         return Err(AIRGAP_REFUSAL.into());
     }
-    let known = ragon_supervisor::job_exec::git_command()
-        .arg("-C")
-        .arg(&repo)
-        .args(["cat-file", "-e", &format!("{base}^{{commit}}")])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if !known {
+    if !pushed(&repo, &base) {
         return Err("the base commit was not pushed to this node before the task was sent".into());
     }
     let clip = |value: &Value, limit: usize| value.as_str().unwrap_or_default().chars().take(limit).collect::<String>();
@@ -473,6 +509,13 @@ fn window_note(places: &Places, now: NaiveTime) -> String {
 /// A file that is not the job account's own ([`Writers`]) is no request: it stays where it is, and one
 /// line names those that `left`, the ones of the look before, did not hold yet.
 pub fn import(places: &Places, left: &mut BTreeSet<String>) -> Vec<String> {
+    take(places, left, is_pushed)
+}
+
+/// Marks in `left` a request of the job account that could not be put in the queue yet.
+const NOT_YET: char = '!';
+
+fn take(places: &Places, left: &mut BTreeSet<String>, pushed: fn(&Path, &str) -> bool) -> Vec<String> {
     let before = std::mem::take(left);
     let entries = match refuse_link(&places.inbox).and_then(|()| std::fs::read_dir(&places.inbox)) {
         Ok(entries) => entries,
@@ -489,6 +532,9 @@ pub fn import(places: &Places, left: &mut BTreeSet<String>) -> Vec<String> {
         .map(|entry| entry.path())
         .filter_map(|path| {
             let name = path.file_name()?.to_str()?.to_string();
+            if let Some((id, _)) = name.split_once(PARTIAL) {
+                return Some((id.to_string(), 4, path));
+            }
             let (id, kind) = name.split_once('.')?;
             let order = match kind {
                 "submit.json" => 0,
@@ -513,12 +559,30 @@ pub fn import(places: &Places, left: &mut BTreeSet<String>) -> Vec<String> {
                 continue;
             }
         };
+        if order == 4 {
+            let written = file.metadata().and_then(|meta| meta.modified()).ok();
+            if written.and_then(|at| at.elapsed().ok()).is_some_and(|age| age > KEEP_PARTIAL) {
+                let _ = std::fs::remove_file(&path);
+            }
+            continue;
+        }
         if !known || order == 3 {
             let _ = std::fs::remove_file(&path);
             continue;
         }
         let line = match order {
-            0 => import_submit(places, &id, file),
+            0 => match import_submit(places, &id, file, pushed) {
+                Ok(line) => line,
+                // It is the sender's only copy.
+                Err(error) => {
+                    let name = format!("{NOT_YET}{id}");
+                    if !before.contains(&name) {
+                        lines.push(format!("{id}: not in the queue yet: {error}"));
+                    }
+                    left.insert(name);
+                    continue;
+                }
+            },
             1 => update(places, &id, |task| {
                 let before = night::text(task, "status");
                 let after = cancelled(&before);
@@ -537,11 +601,54 @@ pub fn import(places: &Places, left: &mut BTreeSet<String>) -> Vec<String> {
         let _ = std::fs::remove_file(&path);
         lines.extend(line);
     }
-    let fresh = left.difference(&before).count();
-    if fresh > 0 {
-        lines.push(format!("not taken: {} in {}, not plain files of the job account", left.len(), places.inbox.display()));
+    let others = |name: &&String| !name.starts_with(NOT_YET);
+    if left.difference(&before).any(|name| others(&name)) {
+        lines.push(format!("not taken: {} in {}, not plain files of the job account", left.iter().filter(others).count(), places.inbox.display()));
     }
     lines
+}
+
+/// Puts what waits in the inbox in the queue, for a machine whose node is installed again: that gives
+/// every file another owner and may make the job account anew, and then nothing tells a request of
+/// `job`, the account's SID, from another file. The caller removes the folder afterwards, so whatever
+/// is still in it is lost.
+///
+/// Runs as an administrator, so it starts no git in a repository that the jobs write: its
+/// configuration can name commands. The forced command has looked for the base commit.
+///
+/// # Errors
+/// A request may still wait there; the caller keeps the folder and every owner, and asks again.
+pub fn take_requests(places: &Places, job: std::io::Result<Option<String>>) -> Result<Vec<String>, String> {
+    // A link is none of ours.
+    match refuse_link(&places.inbox) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Ok(vec![format!("not taken: {error}")]),
+        Ok(()) => {}
+    }
+    let job = job.map_err(|error| format!("the job account could not be looked up: {error}"))?;
+    let places = Places { writers: Writers::These(job.into_iter().collect()), ..places.clone() };
+    std::fs::create_dir_all(places.queue.join("tasks")).map_err(|error| format!("the queue cannot be made: {error}"))?;
+    let _owner = lock_worker(&places).map_err(|error| format!("the night worker still runs: {error}"))?;
+    let mut left = BTreeSet::new();
+    let lines = take(&places, &mut left, |_, _| true);
+    // One another program has open for a moment, a virus scanner for one, was not looked at.
+    if left.iter().any(|name| name.is_empty() || name.starts_with(NOT_YET) || is_held(&places.inbox.join(name))) {
+        return Err(lines.join("; "));
+    }
+    Ok(lines)
+}
+
+/// Whether another program keeps the file from being opened.
+fn is_held(path: &Path) -> bool {
+    const SHARING_OR_LOCK: [i32; 2] = [32, 33];
+    cfg!(windows) && std::fs::File::open(path).is_err_and(|error| error.raw_os_error().is_some_and(|code| SHARING_OR_LOCK.contains(&code)))
+}
+
+/// Recovery, imports and the active run share one owner, including a manual --once.
+fn lock_worker(places: &Places) -> std::io::Result<std::fs::File> {
+    let file = OpenOptions::new().create(true).truncate(false).write(true).open(places.queue.join("worker.lock"))?;
+    file.try_lock()?;
+    Ok(file)
 }
 
 /// What the opened request says; none when it is no JSON object.
@@ -551,12 +658,12 @@ fn read_request(mut file: std::fs::File) -> Option<Value> {
     serde_json::from_str::<Value>(&text).ok().filter(Value::is_object)
 }
 
-fn import_submit(places: &Places, id: &str, file: std::fs::File) -> Option<String> {
+fn import_submit(places: &Places, id: &str, file: std::fs::File, pushed: fn(&Path, &str) -> bool) -> std::io::Result<Option<String>> {
     if places.task_path(id).exists() {
-        return None;
+        return Ok(None);
     }
     let request = read_request(file).unwrap_or(Value::Null);
-    let (record, line) = match check(places, &request) {
+    let (record, line) = match accept(places, &request, pushed) {
         Ok(record) if night::text(&record, "id") == id => (record, format!("{id}: queued")),
         outcome => {
             let reason = outcome.err().unwrap_or_else(|| "the request names another id".into());
@@ -572,7 +679,7 @@ fn import_submit(places: &Places, id: &str, file: std::fs::File) -> Option<Strin
             (record, format!("{id}: refused ({reason})"))
         }
     };
-    create(&places.task_path(id), &record).ok().map(|()| line)
+    create(&places.task_path(id), &record).map(|()| Some(line))
 }
 
 /// Writes a new task's record, never over an existing one.
@@ -734,7 +841,7 @@ fn timer_due(places: &Places, now: DateTime<Local>) -> std::io::Result<bool> {
     Ok(due(places, now.time()))
 }
 
-const USAGE: &str = "Usage: ragon night node (--scheduled-tick | --install-timer | --remove-timer | --host <model server URL> [--once] | --service <name>) [--jobs-dir D]";
+const USAGE: &str = "Usage: ragon night node (--scheduled-tick | --install-timer | --remove-timer | --take-requests | --host <model server URL> [--once] | --service <name>) [--jobs-dir D]";
 
 /// `ragon night node`: the Windows node's worker half, which the service manager starts with
 /// `--service`. Imports the job account's requests every few seconds, and works the queue inside the
@@ -746,6 +853,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     let mut once = false;
     let mut tick = false;
     let mut configure = None;
+    let mut requests = false;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -754,6 +862,7 @@ pub fn run_cli(args: &[String]) -> i32 {
             "--jobs-dir" => jobs = rest.next().map(PathBuf::from),
             "--once" => once = true,
             "--scheduled-tick" => tick = true,
+            "--take-requests" => requests = true,
             "--install-timer" | "--remove-timer" => configure = Some(arg == "--install-timer"),
             _ => {
                 eprintln!("{USAGE}");
@@ -762,6 +871,10 @@ pub fn run_cli(args: &[String]) -> i32 {
         }
     }
     let places = jobs.map_or_else(Places::node, |jobs| Places::for_jobs(&jobs));
+    if requests {
+        if host.is_some() || service.is_some() || once || tick || configure.is_some() { eprintln!("{USAGE}"); return 2; }
+        return take_requests_here(&places);
+    }
     if let Some(install) = configure {
         if host.is_some() || service.is_some() || once || tick { eprintln!("{USAGE}"); return 2; }
         return night_timer::configure(&places.queue, &places.jobs, TIMER, install)
@@ -781,6 +894,27 @@ pub fn run_cli(args: &[String]) -> i32 {
     // By hand it runs as the user who typed it, at that user's level.
     let airgapped = crate::airgapped::resolve(None).level == ragon_airgapped::Level::On;
     work(&places, &Handed { host, airgapped }, once, &AtomicBool::new(false), &|line| eprintln!("night node: {line}"))
+}
+
+/// [`take_requests`] for install.ps1, which reads the exit code: 1 when it has to ask again.
+#[cfg(windows)]
+fn take_requests_here(places: &Places) -> i32 {
+    match take_requests(places, night_inbox::account(night_inbox::JOB_ACCOUNT)) {
+        Ok(lines) => {
+            lines.iter().for_each(|line| println!("{line}"));
+            0
+        }
+        Err(error) => {
+            eprintln!("night node: {error}");
+            1
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn take_requests_here(_places: &Places) -> i32 {
+    eprintln!("night node --take-requests is Windows only");
+    2
 }
 
 /// The worker under the service manager: with what the node's service handed over, and a log in the
@@ -836,9 +970,7 @@ fn work(places: &Places, node: &Handed, once: bool, stop: &AtomicBool, say: &dyn
         }
     };
     let mut closed = close_or_say(true);
-    // Recovery, imports and the active run share one owner, including a manual --once.
-    let owner = OpenOptions::new().create(true).truncate(false).write(true).open(places.queue.join("worker.lock"));
-    let _owner = match owner.and_then(|file| { file.try_lock()?; Ok(file) }) {
+    let _owner = match lock_worker(places) {
         Ok(lock) => lock,
         Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return 0,
         Err(err) => { say(&format!("cannot lock the night worker: {err}")); return 1; }

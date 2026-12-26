@@ -868,6 +868,38 @@ try {
     Uninstall-RagonNode $P $Tools $Hooks $Sshd $true | Out-Null
     Check "-RemoveData removes the state folder" (Test-Path $P.State) $false
 
+    # --- Night Shift requests that wait while the node is installed again (tracker #4139) ---
+    # The fake ragon.exe takes them (exit 0) or cannot (RAGON's exit code is FAKE_RAGON_EXIT).
+    $PQ = New-Prefix "requests"
+    $Waits = Join-Path $PQ.Jobs "night-inbox"
+    function Add-Request { New-Item -ItemType Directory -Force -Path $Waits | Out-Null; Set-Content -Path (Join-Path $Waits "a.submit.json") -Value "{}" }
+    Install-RagonNode $PQ "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
+    Add-Request
+    Reset-Log
+    Uninstall-RagonNode $PQ $Tools $Hooks "" $false | Out-Null
+    $Order = Read-Log
+    $TakenAt = [array]::FindIndex([string[]]$Order, [Predicate[string]]{ param($l) $l -like "ragon night node --take-requests --jobs-dir $($PQ.Jobs)*" })
+    $OwnedAt = [array]::FindIndex([string[]]$Order, [Predicate[string]]{ param($l) $l -like "icacls $($PQ.State) /setowner*" })
+    Check "an uninstall takes the waiting requests before any owner is changed" (($TakenAt -ge 0) -and ($TakenAt -lt $OwnedAt)) $true
+    Check "and what was not taken is not kept" (Test-Path $Waits) $false
+    Add-Request
+    Reset-Log
+    Install-RagonNode $PQ "v0.9.10" $Binaries $Zip $Tools $Hooks @() @() "" 8000 5 (Expect $Zip) | Out-Null
+    $Order = Read-Log
+    $TakenAt = [array]::FindIndex([string[]]$Order, [Predicate[string]]{ param($l) $l -like "ragon night node --take-requests*" })
+    $OwnedAt = [array]::FindIndex([string[]]$Order, [Predicate[string]]{ param($l) $l -like "icacls $($PQ.State) /setowner*" })
+    Check "so does an install over kept data" (($TakenAt -ge 0) -and ($TakenAt -lt $OwnedAt)) $true
+    Check "which leaves none either" (Test-Path $Waits) $false
+    # Requests that cannot be taken now: the uninstall stops, with every owner as it was.
+    Add-Request
+    Reset-Log
+    $env:FAKE_RAGON_EXIT = "1"
+    Throws "an uninstall that cannot take them stops" { Uninstall-RagonNode $PQ $Tools $Hooks "" $false } "could not be taken now.*run this again"
+    Check "they are still there, with their owner" ((Test-Path (Join-Path $Waits "a.submit.json")), @(Read-Log | Where-Object { $_ -like "icacls*/setowner*" }).Count) "True 0"
+    Remove-Item Env:\FAKE_RAGON_EXIT
+    Uninstall-RagonNode $PQ $Tools $Hooks "" $true | Out-Null
+    Reset-Log
+
     # --- a supervisor without --advertise is installed without it ---
     $env:FAKE_NO_ADVERTISE = "1"
     $PA = New-Prefix "noadv"

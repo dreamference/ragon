@@ -122,7 +122,7 @@ function Get-InstallerSigner([string]$InstallerText, [string]$RepositoryText) {
 #   leave-node  the clean-up after a failure does not run
 function Add-RollbackSabotage([string]$Source, [string]$Kind) {
     if ($Kind -eq "none") { return $Source }
-    $Anchor = 'try { Uninstall-RagonNode $Paths $Tools $Hooks $SshdConfig $NewState | Out-Null }'
+    $Anchor = 'try { Uninstall-RagonNode $Paths $Tools $Hooks $SshdConfig $NewState $false (-not $StateTaken) | Out-Null }'
     if ([regex]::Matches($Source, [regex]::Escape($Anchor)).Count -ne 1) {
         throw "Expected one rollback clean-up call in the installer"
     }

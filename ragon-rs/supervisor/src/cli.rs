@@ -1202,8 +1202,7 @@ fn start(opts: &Options) -> i32 {
         for work in Work::ALL {
             match crate::job_service::ensure(work, &opts.name) {
                 Ok(made) => made.iter().for_each(|line| println!("{line}")),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => eprintln!("server start: {}: {e}", work.undone()),
-                Err(e) => eprintln!("server start: {}: {e}", crate::job_service::missing(work, &opts.name)),
+                Err(e) => eprintln!("server start: {}", crate::job_service::undone(work, &opts.name, &e)),
             }
         }
         #[cfg(windows)]
