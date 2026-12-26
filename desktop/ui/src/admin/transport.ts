@@ -143,9 +143,13 @@ export async function webSession(): Promise<Session | "refused" | null> {
  * answered for) and the node did not say that it has no accounts. The page's origin is its node.
  */
 export async function webWindowOwner(session: Session | "refused" | null): Promise<string | null> {
-  if (session === "refused") return null;
-  const node = globalThis.location?.origin ?? "";
-  if (session) return session.signedIn ? JSON.stringify(["account", node, session.user]) : JSON.stringify(["no accounts", node]);
+  const node = globalThis.location?.origin;
+  if (!node || node === "null" || session === "refused") return null;
+  if (session) {
+    if (!session.reachable) return null;
+    if (session.signedIn) return session.user?.trim() ? JSON.stringify(["account", node, session.user]) : null;
+    return session.accounts === false && session.local ? JSON.stringify(["no accounts", node]) : null;
+  }
   const token = (await accountToken()) ?? storedAccountToken();
   return token?.startsWith("sk-ragon-") ? JSON.stringify(["API key", node, token]) : null;
 }

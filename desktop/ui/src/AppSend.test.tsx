@@ -3,6 +3,7 @@
 // composer and sent, and the app-server requests that must leave the window for it.
 // Its shortcuts too (#3067 #3160 #3049 #3055 #3109): a key pressed the way a keyboard delivers it, from
 // the focused element up to the window, and what the user gets for it.
+import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -49,6 +50,7 @@ function fakeBridge({ stallFirstInitialize = false, answers: more = {} }: { stal
   window.ragonWindowType = "electron";
   window.electronBridge = {
     sendMessageFromView: async (message: { type: string; message?: unknown }) => {
+      if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
       if (message.type === "work/target") return { cwd: null };
       if (message.type === "work/send") {
@@ -604,6 +606,7 @@ describe("Settings and the worktree header", () => {
     window.ragonWindowType = "electron";
     window.electronBridge = {
       sendMessageFromView: async (message: Sent) => {
+        if (message.type === "account/state") return ACCOUNT_FREE_NODE;
         if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
         if (message.type === "work/target") return { cwd: FOLDER, thread: CHAT.id };
         if (message.type === "prefs/read") return { ...stored };
@@ -855,6 +858,7 @@ function mainProcess(folder: string) {
     sendMessageFromView: async (message: Message) => {
       if (message.type !== "work/send") messages.push(message);
       switch (message.type) {
+        case "account/state": return ACCOUNT_FREE_NODE;
         case "work/start": return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
         case "work/target": return { cwd: folder, thread: null };
         case "prefs/read": return { ...prefs };

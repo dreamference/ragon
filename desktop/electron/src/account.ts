@@ -70,7 +70,7 @@ export function parseState(stdout: string): AccountState {
   return {
     lang: str(value.lang) ?? "en",
     text,
-    reachable: value.reachable === true,
+    reachable: value.reachable === true && ["accounts", "setup", "signedIn", "apiKey"].every((key) => typeof value[key] === "boolean"),
     accounts: value.accounts === true,
     passwordLogin: value.passwordLogin === true || (value.passwordLogin === undefined && value.local === true),
     setup: value.setup === true,

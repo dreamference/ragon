@@ -98,15 +98,15 @@ export const OTHER_ACCOUNT = "It cannot be confirmed that this window still belo
 /**
  * Which account the window's words belong to, or null when that cannot be told: nobody is signed in, or the node did not say.
  * An account, an API key and a node that has no accounts are each named with their node, so none is taken for another.
- * A sign-in is kept on this computer, so it is known also while the node does not answer.
+ * Only a reachable primary can confirm its identity. Its display names may be shared by other nodes.
  */
 export function windowOwner(state: AccountState | null): string | null {
-  if (!state || state.replaced) return null;
-  const node = state.primaryId ?? state.primary ?? state.node;
-  if (!node) return null;
-  if (state.signedIn) return state.user ? JSON.stringify(["account", node, state.user]) : null;
-  if (state.apiKey) return state.apiKeyId ? JSON.stringify(["API key", node, state.apiKeyId]) : null;
-  if (!state.reachable || (state.accounts && !state.setup)) return null;
+  if (!state?.reachable || state.error || state.replaced) return null;
+  const node = state.primaryId;
+  if (!node?.trim()) return null;
+  if (state.signedIn) return state.user?.trim() ? JSON.stringify(["account", node, state.user]) : null;
+  if (state.apiKey) return state.apiKeyId?.trim() ? JSON.stringify(["API key", node, state.apiKeyId]) : null;
+  if (state.accounts && !state.setup) return null;
   return JSON.stringify([state.accounts ? "no account yet" : "no accounts", node]);
 }
 
