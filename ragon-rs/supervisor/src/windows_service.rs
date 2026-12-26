@@ -61,11 +61,11 @@ fn last_error(what: &str) -> io::Error {
 /// Read creation time and, for a bound stop, terminate through that same process handle.
 pub(super) fn worker_process(pid: u32, expected: Option<u64>) -> io::Result<u64> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, FILETIME};
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
     };
-    let rights = PROCESS_QUERY_LIMITED_INFORMATION | if expected.is_some() { PROCESS_TERMINATE } else { 0 };
+    let rights = PROCESS_QUERY_LIMITED_INFORMATION | if expected.is_some() { PROCESS_TERMINATE | PROCESS_SYNCHRONIZE } else { 0 };
     let raw = unsafe { OpenProcess(rights, 0, pid) };
     if raw == 0 {
         let e = io::Error::last_os_error();
@@ -83,19 +83,30 @@ pub(super) fn worker_process(pid: u32, expected: Option<u64>) -> io::Result<u64>
     let time = (u64::from(born.dwHighDateTime) << 32) | u64::from(born.dwLowDateTime);
     if let Some(expected) = expected {
         if expected != time { return Err(io::Error::new(io::ErrorKind::NotFound, "worker creation time changed; process left alone")); }
-        if unsafe { TerminateProcess(handle.as_raw_handle() as HANDLE, 0) } == 0 { return Err(last_error("stop observed worker")); }
+        let process = handle.as_raw_handle() as HANDLE;
+        if unsafe { WaitForSingleObject(process, 0) } != WAIT_OBJECT_0 {
+            if unsafe { TerminateProcess(process, 0) } == 0 {
+                let error = last_error("stop observed worker");
+                if unsafe { WaitForSingleObject(process, 0) } != WAIT_OBJECT_0 { return Err(error); }
+            }
+            match unsafe { WaitForSingleObject(process, 10_000) } {
+                WAIT_OBJECT_0 => {}
+                WAIT_TIMEOUT => return Err(io::Error::new(io::ErrorKind::TimedOut, "observed worker is still ending")),
+                _ => return Err(last_error("wait for observed worker")),
+            }
+        }
     }
     Ok(time)
 }
 
-/// Grant the node's service SID the two process rights needed for an identity-bound stop.
+/// Grant the node's service SID the process rights needed for an identity-bound stop.
 fn allow_bound_stop(node: &str) -> io::Result<()> {
     use std::ptr::null_mut;
     use windows_sys::Win32::Security::Authorization::{
         EXPLICIT_ACCESS_W, GRANT_ACCESS, GetSecurityInfo, SE_KERNEL_OBJECT, SetEntriesInAclW, SetSecurityInfo,
         TRUSTEE_IS_NAME, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
     };
-    use windows_sys::Win32::System::Threading::{PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE};
+    use windows_sys::Win32::System::Threading::{PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
     let process = unsafe { GetCurrentProcess() };
     let mut existing = null_mut();
     let mut descriptor = null_mut();
@@ -109,7 +120,7 @@ fn allow_bound_stop(node: &str) -> io::Result<()> {
     }
     let mut account = wide(format!(r"NT SERVICE\{node}"));
     let entry = EXPLICIT_ACCESS_W {
-        grfAccessPermissions: PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+        grfAccessPermissions: PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE,
         grfAccessMode: GRANT_ACCESS,
         grfInheritance: 0,
         Trustee: TRUSTEE_W {
