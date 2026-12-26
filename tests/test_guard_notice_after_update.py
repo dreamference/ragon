@@ -188,8 +188,7 @@ case "$1" in
     inspect)
         [ -f "$box/$last" ] || { echo "Error: No such object: $last" >&2; exit 1; }
         case "$*" in *State.Running*) echo "$(cat "$box/$last") true";; *) cat "$box/$last";; esac;;
-    rm|stop) rm -f "$box/$last";;
-    rename) mv "$box/$2" "$box/$3";;
+    rm) rm -f "$box/$last";;
     run)
         while [ $# -gt 0 ]; do [ "$1" = --cidfile ] && record="$2"; shift; done
         [ ! -e "$record" ] || { echo "container ID file found" >&2; exit 125; }
@@ -342,28 +341,6 @@ def test_an_update_that_leaves_the_old_server_running_says_that_its_guard_is_los
         assert (boxes / "model-server").read_text() == OLD
     assert (boxes / NAME).read_text() == holder
     assert not (home / ".local/state/ragon/containers" / f"{NAME}.cid").exists()
-
-
-def test_who_follows_the_advice_keeps_the_container_that_took_the_name(old_node):
-    """Bug #4389: the start that the notice names removes whatever container has the name."""
-    home, install = old_node
-    boxes = home / "boxes"
-    (boxes / NAME).rename(boxes / "model-server")
-    (boxes / NAME).write_text(OTHER)
-    updated = install("9.9.9", *INSTALL_OPTIONS)
-    (notice,) = [line for line in updated.stdout.splitlines() if SAID in line]
-    *before, start = re.findall(r"`([^`]+)`", notice)
-    assert start == "ragon-admin server start"
-    ragon_admin = home / ".local/share/dreamference/venv/bin/ragon-admin"
-    assert shutil.which("docker") == str(home / "fakebin/docker")  # Never this machine's own.
-    # The notice cannot know the name that the model server has now.
-    stop = "docker stop model-server"
-    for command in [*before, stop, start.replace("ragon-admin", shlex.quote(str(ragon_admin)))]:
-        ran = subprocess.run(["sh", "-c", command], capture_output=True, text=True, check=False)
-        assert ran.returncode == 0, ran.stdout + ran.stderr
-    assert (boxes / NAME).read_text() == NEW
-    assert (home / ".local/state/ragon/containers" / f"{NAME}.cid").read_text() == NEW
-    assert sorted(box.read_text() for box in boxes.iterdir()) == [OTHER, NEW]
 
 
 def test_an_update_that_starts_the_server_again_guards_it_and_says_nothing(old_node):

@@ -306,8 +306,7 @@ class NodeAdvertiser:
             if elsewhere := NodeSettings.web_elsewhere_line():
                 reach = f"sends browsers to the primary ({reach}). {elsewhere}"
             lines.append(f"Web UI (ragon web, port {WEB_PORT}): {reach}")
-        if unpaired := UnpairedNode.line():
-            lines.append(unpaired)
+        lines.extend(cls.reach_notices(settings["advertise"], settings["web"], web_page))
         # Not at the top: that package takes a while to load, and its gate imports this module.
         from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 
