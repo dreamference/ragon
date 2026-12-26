@@ -761,6 +761,23 @@ mod tests {
         assert!(!left, "process {pid} still runs after its step ended");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn containment_failure_stops_the_suspended_command() {
+        let dir = std::env::temp_dir().join(format!("ragon-step-start-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = File::create(dir.join("log")).unwrap();
+        let argv = ["cmd.exe", "/d", "/c", "echo step-started"].map(String::from);
+        crate::windows_job::fixture::REFUSE_CREATION.set(true);
+        let result = run(&argv, &dir, None, &log, "step", &dir.join("stop"), &mut None);
+        crate::windows_job::fixture::REFUSE_CREATION.set(false);
+        drop(log);
+        let output = std::fs::read_to_string(dir.join("log")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!output.lines().any(|line| line.trim() == "step-started"));
+        assert!(matches!(result, Ended::Stopped(_)));
+    }
+
     #[test]
     fn the_unelevated_sandbox_wraps_the_command() {
         let sandbox = Sandbox::Unelevated { ragon: PathBuf::from("ragon"), profile: ":workspace".into() };

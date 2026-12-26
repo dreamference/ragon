@@ -785,6 +785,42 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn job_exec_requires_a_mode_that_can_enforce_the_level() {
+        let root = std::env::temp_dir().join(format!("ragon-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let work = root.join("work");
+        let jobs = root.join("jobs");
+        let repos = jobs.join("repos");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&repos).unwrap();
+        let git = |args: &[&str]| {
+            let out = job_exec::git_command().current_dir(&work)
+                .args(["-c", "user.name=Tests", "-c", "user.email=tests@example.invalid"])
+                .args(args).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "fixture"]);
+        let commit = git(&["rev-parse", "HEAD"]);
+        git(&["clone", "-q", "--bare", ".", repos.join("demo.git").to_str().unwrap()]);
+        let store = Store::new(&jobs);
+        for (row, (requested, on)) in [("off", false), ("off", true), ("on", false)].into_iter().enumerate() {
+            let id = format!("20261226-0200-{row:03}");
+            let request = format!(r#"{{"id":"{id}","repo":"demo","commit":"{commit}","command":["true"],"memory":"1G","airgapped":"{requested}"}}"#);
+            assert_eq!(submit(&store, &mut request.as_bytes(), None, false), 0);
+            let args = ["exec", &id, "--jobs-dir", jobs.to_str().unwrap(), "--sandbox", "none"].map(String::from);
+            let code = run(&args, Some(std::sync::Arc::new(move || on)));
+            let record = store.read(&id).unwrap();
+            let refused = on || requested == "on";
+            assert_eq!(jobs::status_of(&record), if refused { "refused" } else { "done" }, "{record:?}");
+            assert_eq!(code, i32::from(refused));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// Tracker #3657: `server job exec`, by hand or by the runner, where a job cannot run without the
     /// network. What the record says by then gives no permission.
     #[test]

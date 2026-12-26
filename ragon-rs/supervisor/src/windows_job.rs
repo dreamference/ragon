@@ -173,8 +173,19 @@ impl Drop for LimitedJob {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod fixture {
+    std::thread_local! {
+        pub(crate) static REFUSE_CREATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+}
+
 impl Job {
     pub fn new() -> io::Result<Self> {
+        #[cfg(test)]
+        if fixture::REFUSE_CREATION.get() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         // SAFETY: plain Win32 calls; the handle is owned by the returned value and closed in Drop.
         unsafe {
             let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
