@@ -675,7 +675,7 @@ async fn a_typed_yes_on_discord_never_falls_through_to_an_older_approval() {
 /// `/whoami` names the account and the node of a paired chat; a chat nobody paired is told how to pair.
 #[tokio::test]
 async fn whoami_names_the_account_and_node_of_the_chat_that_asks() {
-    let mut rig = rig("whoami", Some("ada"), &BOUND, ok_script(), |_| {});
+    let mut rig = rig("whoami-named", Some("ada"), &BOUND, ok_script(), |_| {});
     // The primary of the rig confirms both pairings: without its answer no account is named (#3860).
     for chat in ["matrix:!a:x", "matrix:!b:x", "matrix:!nobody:x"] {
         rig.inbound.send(text(chat, "/whoami")).unwrap();
