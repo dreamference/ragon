@@ -508,6 +508,9 @@ function nodesFrom(answer: ObjectValue): NodeInfo[] {
   });
 }
 
+// What concerns the whole fleet goes to the primary, so it is offered only when the node names which one that is.
+const FLEET_WIDE_RE = /^(fleet|placement|admin\.key|chat\.group|node\.(user|group|sso|signing-key))\.|^node\.(add|remove|migrate|primary|drain|undrain|upgrade)$/;
+
 // The shared shell renders forms only for actions with their own presentation. The
 // catalogue remains authoritative for which action ids are available on this primary.
 const mountedActions: Action[] = [
@@ -907,6 +910,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   let inventory: ObjectValue = { primary: "primary", nodes: [] };
   let nodes: NodeInfo[] = [{ id: "primary", name: "Primary", state: "unknown" }];
   let primary = "primary";
+  // False when the inventory names no primary among its nodes: `primary` is then only where reads go.
+  let primaryKnown = true;
   let telemetry = false;
   let messageLogOn = false;
   let actions: ObjectValue = {};
@@ -1027,7 +1032,8 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     setAskMode(nextInventory.askMode === "acting" ? "acting" : "advisor");
     telemetry = nextInventory.telemetry === true;
     messageLogOn = nextInventory.messageLog === true;
-    primary = nextNodes.some(node => node.id === nextInventory.primary)
+    primaryKnown = nextNodes.some(node => node.id === nextInventory.primary);
+    primary = primaryKnown
       ? String(nextInventory.primary)
       : nextNodes[0].id;
     actions = object(nextCatalogue.actions);
@@ -1152,6 +1158,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     known(node);
     if (action.startsWith("chat.group.") && node !== inventory.primary) throw new Error(en.failed);
     if (!Object.hasOwn(actions, action)) throw new Error(en.failed);
+    if (!primaryKnown && !ask && FLEET_WIDE_RE.test(action)) throw new Error(en.primaryUnknown);
     // A reviewed Ask request is sent exactly as it was reviewed: its node and its canonical inputs.
     const encoded = await encodeInputs(ask ? inputs : withBools(action, inputs), declaredInputsOf(action));
     return call({
@@ -1250,7 +1257,10 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
     get primary() {
       return primary;
     },
-    pairing: accounts ? pairingApi(send, () => primary) : undefined,
+    get primaryUnknown() {
+      return !primaryKnown;
+    },
+    pairing: accounts && primaryKnown ? pairingApi(send, () => primary) : undefined,
     sourceCapability: node => nodeSources.get(node) ?? null,
     watchSourceCapability(listener) {
       sourceListeners.add(listener);
@@ -1269,7 +1279,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       sourceInFlight.set(node, pending);
       return pending;
     },
-    catalogue: node => available.filter(action => (action.id !== ADMIN_KEY_MINT || node === primary) && (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.upgrade", "node.primary", "fleet.nodes", "fleet.run", "fleet.cap.set", "fleet.user-cap.set"].includes(action.id) || node === primary)
+    catalogue: node => available.filter(action => (primaryKnown || !FLEET_WIDE_RE.test(action.id)) && (action.id !== ADMIN_KEY_MINT || node === primary) && (!["placement.show", "placement.set", "node.drain", "node.undrain", "node.upgrade", "node.primary", "fleet.nodes", "fleet.run", "fleet.cap.set", "fleet.user-cap.set"].includes(action.id) || node === primary)
       && (!["node.drain", "node.undrain"].includes(action.id) || !object(actions[action.id]).planned)
       && (action.id !== "placement.set" || Object.hasOwn(actions, "placement.show")) && (!action.id.startsWith("chat.group.") || node === inventory.primary) && allowsDeveloperAction(action.id, nodeSources.get(node) ?? null)),
     adminKeyGrants: scope => Object.entries<AdminRoute>(ADMIN_ROUTES).filter(([id, route]) => {

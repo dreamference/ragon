@@ -110,6 +110,7 @@
   "admin.shell.en.startOtherPortEffect": "Fara sabar model a kan {node} a port {port} maimakon wanda ake amfani da shi. Dole a mayar da masu amfani da tsohon port zuwa sabon.",
   "admin.shell.en.startRetryNoGate": "Za a kashe ƙofar samfurin.",
   "admin.shell.en.serverControlsUnavailable": "Ayyukan rayuwar sabar ba su da alaƙa a kan wannan node ba.",
+  "admin.shell.en.primaryUnknown": "Wannan node bai faɗi wane node ne na farko ba, don haka ba a ba da ayyukan dukan rukunin ba.",
   "admin.shell.en.serverUnsafe": "Binciken tsaro na na'ura ya hana sarrafawa model.",
   "admin.shell.en.port": "Port na sabar",
   "admin.shell.en.name": "Asusu",

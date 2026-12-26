@@ -110,6 +110,7 @@
   "admin.shell.en.startOtherPortEffect": "Khởi động máy chủ mô hình trên {node} ở cổng {port} thay cho cổng đang bận. Các máy khách dùng cổng cũ phải được trỏ sang cổng mới.",
   "admin.shell.en.startRetryNoGate": "Cổng mô hình sẽ bị tắt.",
   "admin.shell.en.serverControlsUnavailable": "Các công việc vòng đời máy chủ không khả dụng trên nút này.",
+  "admin.shell.en.primaryUnknown": "Nút này không cho biết nút nào là nút chính, nên các thao tác cho toàn bộ cụm không được cung cấp.",
   "admin.shell.en.serverUnsafe": "Kiểm tra an toàn của máy chủ vật lý đã từ chối nạp mô hình.",
   "admin.shell.en.port": "Cổng máy chủ",
   "admin.shell.en.name": "Tài khoản",

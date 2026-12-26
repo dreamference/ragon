@@ -234,6 +234,8 @@ export function AdminPage({
   const heading = area === "dashboard" ? en.fleetOverview : area === "audit" ? en.fleetAudit
     : area === "keys" ? areas.keys : area === "usage" ? usageText.heading : area === "traces" ? areas.traces : en.page(areas[area], node.name);
   return <><h1>{heading}</h1>
+    {transport.primaryUnknown && ["dashboard", "nodes", "accounts", "keys"].includes(area) &&
+      <p role="status">{en.primaryUnknown}</p>}
     {area === "nodes" && transport.authority &&
       <AuthorityCard key={transport.primary} load={transport.authority} save={save} />}
     {area === "dashboard" ? <>

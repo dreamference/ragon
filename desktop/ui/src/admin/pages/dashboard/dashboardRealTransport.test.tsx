@@ -10,6 +10,7 @@ import { commandsFor } from "../../palette/commands";
 import { connectAdmin } from "../../production";
 import type { AdminTransport, NodeInfo, Session } from "../../transport";
 import { fakeNode, PRIMARY, type Risk } from "../fakeNode.testkit";
+import { fleetRunAction } from "./tagActions";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -25,6 +26,8 @@ let fake: ReturnType<typeof fakeNode>;
 let sent: { action: unknown; inputs: unknown }[];
 let opened: string[];
 let refuse: boolean;
+/** The `primary` of the node's inventory: the one node, unless a test says otherwise. */
+let named: unknown;
 let transport: AdminTransport;
 
 const button = (label: string, within: ParentNode = host) =>
@@ -43,6 +46,9 @@ async function show(risks = offered, area: "dashboard" | "nodes" = "dashboard"):
   });
   const send: typeof fake.send = async message => {
     const m = message as Record<string, unknown>;
+    if (m.type === "admin/nodes") {
+      return { status: 200, body: { primary: named, nodes: [{ id: PRIMARY, name: "Primary", state: "online" }] } };
+    }
     if (m.type !== "admin/run" || (m.action !== "fleet.run" && m.action !== "server.stop")) return fake.send(message);
     vetAdminInputs(m.action, m.inputs, { "node.list": [PRIMARY] });
     sent.push({ action: m.action, inputs: m.inputs });
@@ -56,6 +62,7 @@ beforeEach(() => {
   sent = [];
   opened = [];
   refuse = false;
+  named = PRIMARY;
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
 });
@@ -99,6 +106,26 @@ it("offers no run on a node that does not list it", async () => {
   expect(host.querySelector(`tr[data-node="${PRIMARY}"]`)).toBeTruthy();
   expect(host.querySelector(`tr[data-node="${PRIMARY}"] input[type="checkbox"]`)).toBeNull();
 });
+
+const fleetIds = ["fleet.run", "fleet.nodes", "fleet.tag.set", "node.user.list", "node.primary"];
+
+it.each([["no primary", null], ["a primary that is not in its list", "gone"]])(
+  "offers no action of the whole fleet when the node names %s, and says why", async (_, primary) => {
+    named = primary;
+    await show({ ...offered, "fleet.tag.set": "change", "node.user.list": "read", "node.primary": "danger" });
+    await until(() => expect(button("Table")).toBeTruthy());
+    await press("Table");
+    expect(host.querySelector(`tr[data-node="${PRIMARY}"]`)).toBeTruthy();
+    expect(host.querySelector(`tr[data-node="${PRIMARY}"] input[type="checkbox"]`)).toBeNull();
+    expect(host.textContent).toContain("This node does not say which node is the primary");
+    expect(transport.catalogue(PRIMARY).map(action => action.id).filter(id => fleetIds.includes(id))).toEqual([]);
+    expect(transport.pairing).toBeUndefined();
+    await expect(transport.run({ action: fleetRunAction, node: PRIMARY,
+      inputs: { action: "status", inputs: {}, nodes: [PRIMARY] } } as never)).rejects.toThrow();
+    expect(sent).toEqual([]);
+    // What concerns this node alone stays.
+    expect(button("Stop server")).toBeTruthy();
+  });
 
 it("stops the server from the memory warning after the confirmation", async () => {
   await show();

@@ -110,6 +110,7 @@
   "admin.shell.en.startOtherPortEffect": "Démarrer le serveur de modèles sur {node} sur le port {port} au lieu du port occupé. Les clients de l'ancien port doivent être redirigés vers le nouveau.",
   "admin.shell.en.startRetryNoGate": "La passerelle du modèle sera désactivée.",
   "admin.shell.en.serverControlsUnavailable": "Les tâches de cycle de vie du serveur ne sont pas disponibles sur ce nœud.",
+  "admin.shell.en.primaryUnknown": "Ce nœud n’indique pas quel nœud est le principal. Les actions sur l’ensemble de la flotte ne sont donc pas proposées.",
   "admin.shell.en.serverUnsafe": "La vérification de sécurité de l'hôte a refusé de charger le modèle.",
   "admin.shell.en.port": "Port du serveur",
   "admin.shell.en.name": "Compte",
