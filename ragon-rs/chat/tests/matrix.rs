@@ -287,6 +287,22 @@ async fn an_unbound_sender_is_told_to_pair_once_even_across_a_restart() {
     assert_eq!(notices[0].1["body"], ragon_chat::bindings::instruction("matrix"));
 }
 
+/// A pairing code the accounts server could not check (no primary reachable) is answered with the
+/// shared CODE_NOT_CHECKED wording, which says the try was not counted (bug #2627).
+#[tokio::test]
+async fn an_unreachable_accounts_server_answers_with_the_code_not_checked_wording() {
+    let (stand, root) = stand_in().await;
+    let (dir, config) = setup("code-not-checked", &root);
+    std::fs::remove_file(dir.join("bindings.json")).unwrap();
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let (syncer, _) = ragon_chat::matrix::pair_for_tests(MatrixApi::new(&root, "bot-token"), dir, BOT, hub);
+    syncer.handle(&config, &message("!dm:x", OWNER, "ABC234"), false).await;
+    assert!(inbound.try_recv().is_err());
+    let notices = stand.calls("PUT", "/send/");
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].1["body"], ragon_chat::bindings::CODE_NOT_CHECKED);
+}
+
 /// The bot never answers itself, even when its own account is on the allowed list by mistake: its
 /// answers would come back as questions and it would talk to itself without end.
 #[tokio::test]
