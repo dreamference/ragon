@@ -92,9 +92,9 @@ pub fn among(services: &[(String, String)]) -> Result<Option<FoundNode>, Unsure>
 }
 
 /// [`among`] where the guard of update rollback is the program `rescue`.
-fn among_guarded(_rescue: &str, services: &[(String, String)]) -> Result<Option<FoundNode>, Unsure> {
+fn among_guarded(rescue: &str, services: &[(String, String)]) -> Result<Option<FoundNode>, Unsure> {
     let entry = |(name, line): &(String, String)| {
-        let words = split_windows(line);
+        let words = split_windows(crate::start_guard::read(rescue, name, line).own);
         let at = words.windows(3).position(|three| three == ["server", "run", "--service"])?;
         Some(match crate::cli::parse(&words[at + 1..]) {
             Ok(options) => Entry::Node(FoundNode { name: name.clone(), program: PathBuf::from(&words[0]), state: options.state_dir }),
@@ -122,11 +122,11 @@ pub enum Registered {
 /// moves the program. `own_program` is the file name of the program that asks (a drill's, or a
 /// renamed one), `rescue` that of the guard that may stand before the line (src/start_guard.rs).
 /// Capitals make no difference to Windows.
-pub fn registered(service: &str, own_program: &str, _rescue: &str, line: Option<&str>, account: Option<&str>) -> Registered {
+pub fn registered(service: &str, own_program: &str, rescue: &str, line: Option<&str>, account: Option<&str>) -> Registered {
     let (Some(line), Some(account)) = (line, account) else {
         return if line.is_none() && account.is_none() { Registered::Nothing } else { Registered::Foreign };
     };
-    let line = line.trim_start().to_lowercase();
+    let line = crate::start_guard::read(rescue, service, line).own.trim_start().to_lowercase();
     let words = split_windows(&line);
     let service = service.to_lowercase();
     let [exe, rest @ ..] = words.as_slice() else { return Registered::Foreign };

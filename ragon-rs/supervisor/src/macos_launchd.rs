@@ -370,7 +370,7 @@ fn daemon_in(path: &Path) -> Option<Entry> {
     };
     let Some(written) = program_arguments(&text) else { return Some(Entry::Unclear(format!("{} does not say what it runs", path.display()))) };
     // Where update rollback is set up, `ragon-rescue` stands before the daemon's own command line.
-    let arguments = &written;
+    let arguments = crate::start_guard::read_words(&label_for(&name), &written);
     let at = arguments.windows(2).position(|two| two == ["server", "run"])?;
     Some(match crate::cli::parse(&arguments[at + 1..]) {
         Ok(options) => Entry::Node(FoundNode { name, program: PathBuf::from(&arguments[0]), state: options.state_dir }),

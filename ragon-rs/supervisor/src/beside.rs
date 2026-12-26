@@ -16,7 +16,8 @@
 use std::io;
 use std::path::Path;
 
-use crate::job_service::{Work, command_line, foreign, is_ours, missing, node_of};
+use crate::installed_node::{Registered, registered};
+use crate::job_service::{Work, command_line, foreign, foreign_node, is_ours, missing, node_of};
 use crate::start_guard;
 
 /// How a service is registered.
@@ -116,8 +117,10 @@ pub fn installed(manager: &dyn Manager, rescue: &str, work: Work, service: &str,
 pub fn ensure(manager: &dyn Manager, rescue: &str, own_program: &str, work: Work, service: &str) -> io::Result<Done> {
     let Some(node) = manager.registration(service)? else { return Ok(Done::Nothing) };
     let start = start_guard::read(rescue, service, &node.line);
-    let Some((exe, jobs_dir)) = node_of(&node.line) else { return Ok(Done::Nothing) };
-    let _ = own_program;
+    let Some((exe, jobs_dir)) = node_of(start.own) else { return Ok(Done::Nothing) };
+    if registered(service, own_program, rescue, Some(&node.line), Some(&node.account)) == Registered::Foreign {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, foreign_node(service)));
+    }
     let wanted = Beside {
         work,
         name: work.name(service),
@@ -129,7 +132,10 @@ pub fn ensure(manager: &dyn Manager, rescue: &str, own_program: &str, work: Work
     let there = installed(manager, rescue, work, service, &exe.display().to_string())?;
     let done = match &there {
         Some(own) if own.line.to_lowercase() == wanted.line.to_lowercase() => {
-            return Ok(Done::Nothing);
+            if own.guarded || !start.guarded {
+                return Ok(Done::Nothing);
+            }
+            Done::Guarded
         }
         _ => Done::Made,
     };
@@ -139,7 +145,7 @@ pub fn ensure(manager: &dyn Manager, rescue: &str, own_program: &str, work: Work
         }
         manager.make(&wanted)?;
     }
-    if false
+    if start.guarded
         && let Err(e) = manager.guard(&wanted.name)
     {
         if done == Done::Made {
@@ -166,7 +172,6 @@ pub fn waits(why: String) -> io::Error {
     io::Error::new(io::ErrorKind::WouldBlock, why)
 }
 
-#[cfg(test)]
 /// Whether an answer of [`Held::own`] says that no service of this node is registered.
 fn not_ours(e: &io::Error) -> bool {
     matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::AlreadyExists)
@@ -193,12 +198,26 @@ impl Held {
         }
     }
 
+    /// Stops the process that this supervisor saw as its own, under a registration that is not its own
+    /// any more or cannot be read. No other process is touched. Whether that one is gone now.
+    fn stop_seen(&mut self, manager: &dyn Manager) -> io::Result<bool> {
+        let Some(seen) = self.seen else { return Ok(false) };
+        if manager.process(&self.name())?.is_some_and(|now| seen == 0 || now == seen) {
+            manager.stop(&self.name())?;
+        }
+        self.seen = None;
+        Ok(true)
+    }
+
     /// Starts the worker anew. `prepare` runs when nothing runs any more, and may refuse the start.
     ///
     /// # Errors
     /// `WouldBlock` and `AlreadyExists`: there is no service of this node to start, or `prepare` waits. Else it did not start.
     pub fn start(&mut self, manager: &dyn Manager, prepare: impl FnOnce() -> io::Result<()>) -> io::Result<u32> {
-        self.own(manager)?;
+        if let Err(e) = self.own(manager) {
+            self.stop_seen(manager)?;
+            return Err(e);
+        }
         let name = self.name();
         // One that an earlier supervisor left running was started with what that one knew.
         if manager.process(&name)?.is_some() {
@@ -217,8 +236,11 @@ impl Held {
     /// # Errors
     /// It is not known, or it did not stop: it may run, so ask again.
     pub fn runs(&mut self, manager: &dyn Manager, must_stop: bool) -> io::Result<bool> {
-        if self.own(manager).is_err() {
-            return Ok(false);
+        match self.own(manager) {
+            Ok(()) => {}
+            Err(e) if not_ours(&e) => return self.stop_seen(manager).map(|_| false),
+            Err(_) if must_stop && self.stop_seen(manager)? => return Ok(false),
+            Err(e) => return Err(e),
         }
         self.seen = manager.process(&self.name())?;
         if self.seen.is_some() && must_stop {
@@ -241,7 +263,11 @@ impl Held {
                 self.seen = None;
                 Ok(())
             }
-            Err(_) => Ok(()),
+            Err(e) => {
+                let gone = self.stop_seen(manager)?;
+                // Without a service of this node nothing of it runs.
+                if gone || not_ours(&e) { Ok(()) } else { Err(e) }
+            }
         }
     }
 }

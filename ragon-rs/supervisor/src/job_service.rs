@@ -125,8 +125,8 @@ fn split_command_line(line: &str) -> Vec<String> {
 /// (src/start_guard.rs), changes nothing. Any other folder, the root of a drive or of a share may hold other
 /// programs. Capitals make no difference to Windows, in a path or in a service's name. install.ps1
 /// (`Test-NodeJobService`) has the same rule; tests/job-service-cases.json holds the cases of both.
-pub fn is_ours(work: Work, service: &str, program: &str, _rescue: &str, line: &str, account: &str) -> bool {
-    let line = line.trim_start().to_lowercase();
+pub fn is_ours(work: Work, service: &str, program: &str, rescue: &str, line: &str, account: &str) -> bool {
+    let line = crate::start_guard::read(rescue, &work.name(service), line).own.trim_start().to_lowercase();
     let words = split_command_line(&line);
     let [exe, fixed @ .., _] = words.as_slice() else { return false };
     let own = work.name(service).to_lowercase();
