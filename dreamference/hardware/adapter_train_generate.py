@@ -707,10 +707,35 @@ class AdapterTrainGenerate:
         return merged
 
     @classmethod
+    def system_text(cls, message: dict[str, Any]) -> str | None:
+        """A system message's text as ragon-serve reads it.
+
+        Args:
+            message: A system message.
+
+        Returns:
+            str | None: A string content as it is (even empty); a list's text parts joined by blank
+                lines; `None` when there is no text.
+        """
+        content = message.get("content")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts = [
+                part["text"]
+                for part in content
+                if isinstance(part, dict) and isinstance(part.get("text"), str)
+            ]
+            if parts:
+                return "\n\n".join(parts)
+        return None
+
+    @classmethod
     def one_system(cls, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Joins the leading system chunks into one system message, blank-line separated.
 
-        A system message after the first non-system one stays where it came, as the server keeps it.
+        A system message after the first non-system one stays where it came, as the server keeps
+        it, with its text as one string; one without text is dropped.
 
         Args:
             messages: The merged messages.
@@ -718,21 +743,21 @@ class AdapterTrainGenerate:
         Returns:
             list[dict[str, Any]]: The messages the template is given.
         """
-        chunks: list[str] = []
-        index = 0
-        while index < len(messages) and messages[index]["role"] == SYSTEM:
-            content = messages[index].get("content")
-            if isinstance(content, str):
-                chunks.append(content)
-            elif isinstance(content, list):
-                chunks += [
-                    part["text"]
-                    for part in content
-                    if isinstance(part, dict) and isinstance(part.get("text"), str)
-                ]
-            index += 1
-        head = [{"role": "system", "content": "\n\n".join(chunks)}] if chunks else []
-        return head + messages[index:]
+        result: list[dict[str, Any]] = []
+        leading = True
+        for message in messages:
+            if message["role"] != SYSTEM:
+                leading = False
+                result.append(message)
+                continue
+            text = cls.system_text(message)
+            if text is None:
+                continue
+            if leading and result:
+                result[0] = {"role": SYSTEM, "content": f"{result[0]['content']}\n\n{text}"}
+            else:
+                result.append({"role": SYSTEM, "content": text})
+        return result
 
     @classmethod
     def render(
