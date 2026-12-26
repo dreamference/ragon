@@ -99,6 +99,28 @@
       }
     },
     {
+      "name": "comments and windows line ends beside the equals sign",
+      "toml": "a = { b # one\r\n = # two\r\n 1 }\n",
+      "values": {
+        "a": {
+          "b": 1
+        }
+      }
+    },
+    {
+      "name": "line breaks beside the equals sign in a nested inline table",
+      "toml": "a = [ { b = { c\n =\n \"x = {\\n\" } } ]\n",
+      "values": {
+        "a": [
+          {
+            "b": {
+              "c": "x = {\n"
+            }
+          }
+        ]
+      }
+    },
+    {
       "name": "byte order mark at the start",
       "toml": "\ufeffa = 1\n",
       "values": {
@@ -107,6 +129,18 @@
     }
   ],
   "invalid": [
+    {
+      "name": "line break before the equals sign outside an inline table",
+      "toml": "a\n= 1\n"
+    },
+    {
+      "name": "line break after the equals sign outside an inline table",
+      "toml": "a =\n1\n"
+    },
+    {
+      "name": "line break after the equals sign in an array of an inline table",
+      "toml": "a = { b = [ c =\n 1 ] }\n"
+    },
     {
       "name": "only a comma",
       "toml": "a = { , }\n"

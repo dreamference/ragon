@@ -85,7 +85,7 @@ fn serve(configs: Vec<Arc<rustls::ServerConfig>>, minimum_reply_bytes: usize) ->
                 }
                 let text = String::from_utf8_lossy(&raw).to_string();
                 log.lock().unwrap().push(text.clone());
-                let mut body = if text.starts_with("GET /v1/models") {
+                let mut body = if text.starts_with("GET ") && text.contains("/v1/models ") {
                     r#"{"data":[{"id":"advisor-model","state":"ready"}]}"#.to_string()
                 } else {
                     serde_json::json!({"choices": [{"message": {"content": ADVICE}}]}).to_string()
@@ -216,4 +216,24 @@ fn a_streamed_question_never_reaches_a_former_primary() {
     std::thread::sleep(Duration::from_millis(200));
     let seen = node.seen.lock().unwrap();
     assert!(seen.len() == 1 && seen[0].starts_with("GET /v1/models"), "{seen:?}");
+}
+
+/// FRONTDOOR R34: the client asks the primary for the cluster's advisor, at the primary's own certificate
+/// and with the account, below a path of its own.
+#[test]
+fn the_advisor_of_a_cluster_is_asked_at_its_primary() {
+    let cluster = ca("cluster CA");
+    let dir = tempfile::tempdir().unwrap();
+    for stream in [false, true] {
+        let node = serve(vec![tls_config(&cluster, Some("primary-one"))], 0);
+        let mut env = paired_primary(&node, &cluster, "primary-one", &dir.path().join(stream.to_string()));
+        (env.door, env.stream) = (true, stream);
+        // The stand-in has no answer in pieces; the request is what counts then.
+        assert_eq!(ask(&env, "why?", dir.path()).is_ok(), !stream);
+        let seen = node.seen.lock().unwrap();
+        let first = |index: usize| seen[index].lines().next().unwrap().to_string();
+        assert_eq!(first(0), "GET /ragon/v1/advisor/v1/models HTTP/1.1");
+        assert_eq!(first(1), "POST /ragon/v1/advisor/v1/chat/completions HTTP/1.1");
+        assert!(seen.iter().all(|request| request.to_lowercase().contains("authorization: bearer tok-123")));
+    }
 }

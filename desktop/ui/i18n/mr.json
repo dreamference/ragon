@@ -2117,5 +2117,6 @@
   "admin.messageLog.messageLogText.older": "जुने संदेश",
   "admin.messageLog.messageLogText.newer": "नवे संदेश",
   "admin.messageLog.messageLogText.loading": "संदेश लॉग वाचत आहे…",
-  "admin.messageLog.messageLogText.failed": "संदेश लॉग वाचता आला नाही."
+  "admin.messageLog.messageLogText.failed": "संदेश लॉग वाचता आला नाही.",
+  "admin.shell.en.browserOnlyAdmin": "या नोडचे अ‍ॅडमिन नोडवरच ब्राउझरमध्ये उघडले जाते."
 }

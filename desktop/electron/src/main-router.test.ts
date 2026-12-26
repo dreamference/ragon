@@ -1234,6 +1234,18 @@ it.each(Object.entries(cases))("routes %s", async (type, scenario) => {
   }
 });
 
+it("open/editor starts the editor the message names, not the first one found", async () => {
+  const f = fixture();
+  // A second editor on the fixture's PATH, behind `code` where the app lists them.
+  fs.writeFileSync(path.join(f.home, binName("zed")), "", { mode: 0o700 });
+  const found = (await f.handle({ type: "editors/list" }, f.own)) as { id: string; command: string }[];
+  expect(found.map((editor) => editor.id)).toContain("zed");
+  expect(found[0]?.id).not.toBe("zed");
+  spawnFixture();
+  await expect(f.handle({ type: "open/editor", dir: f.home, editor: "zed" }, f.own)).resolves.toBeNull();
+  expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(path.join(f.home, binName("zed")), [f.home], expect.objectContaining({ cwd: f.home }));
+});
+
 it("forwards a vetted Admin action through the injected transport", async () => {
   const { handle, own, adminTransport } = fixture();
   const action = {

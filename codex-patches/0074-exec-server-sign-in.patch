@@ -1,0 +1,164 @@
+diff --git a/codex-rs/cli/src/exec_server_command.rs b/codex-rs/cli/src/exec_server_command.rs
+--- a/codex-rs/cli/src/exec_server_command.rs
++++ b/codex-rs/cli/src/exec_server_command.rs
+@@ -370,6 +370,7 @@ async fn load_exec_server_remote_auth_provider(
+ 
+     let (auth_manager, auth) = load_exec_server_remote_auth(
+         config,
++        base_url,
+         "remote exec-server registration requires ChatGPT authentication or API key authentication; run `codex login` or set CODEX_API_KEY",
+     )
+     .await?;
+@@ -469,17 +470,30 @@ async fn load_exec_server_config(
+     Ok(builder.build().await?)
+ }
+ 
++// Ragon: any credential but the caller's own key is the saved sign-in; the launcher says where it goes.
++fn check_saved_sign_in(manager: &AuthManager, auth: Option<&CodexAuth>, base_url: &str) -> anyhow::Result<()> {
++    let Some(auth) = auth.filter(|_| !manager.is_workload_identity_selected()) else { return Ok(()) };
++    let key = std::env::var(codex_login::CODEX_API_KEY_ENV_VAR).ok();
++    if auth.api_key().is_some_and(|own| key.as_deref().map(str::trim) == Some(own)) { return Ok(()); }
++    let id_token = auth.get_token_data().ok().map(|tokens| tokens.id_token.raw_jwt);
++    codex_http_client::ragon_check_sign_in(base_url, id_token.as_deref()).map_err(anyhow::Error::msg)
++}
++
+ async fn load_exec_server_remote_auth(
+     config: &codex_core::config::Config,
++    base_url: &str,
+     missing_auth_error: &'static str,
+ ) -> anyhow::Result<(Arc<AuthManager>, codex_login::CodexAuth)> {
+     let auth_manager =
+         AuthManager::shared_from_config(config, /*enable_codex_api_key_env*/ true).await?;
+ 
++    // Ragon: before `auth()`, which can renew it, and after, for the one it gave.
++    check_saved_sign_in(&auth_manager, auth_manager.auth_cached().as_ref(), base_url)?;
+     let auth = match auth_manager.auth().await {
+         Some(auth) => auth,
+         None => {
+             auth_manager.reload().await;
++            check_saved_sign_in(&auth_manager, auth_manager.auth_cached().as_ref(), base_url)?;
+             auth_manager
+                 .auth()
+                 .await
+@@ -487,5 +501,6 @@ async fn load_exec_server_remote_auth(
+         }
+     };
+ 
++    check_saved_sign_in(&auth_manager, Some(&auth), base_url)?;
+     Ok((auth_manager, auth))
+ }
+diff --git a/codex-rs/http-client/src/custom_ca.rs b/codex-rs/http-client/src/custom_ca.rs
+--- a/codex-rs/http-client/src/custom_ca.rs
++++ b/codex-rs/http-client/src/custom_ca.rs
+@@ -231,6 +231,11 @@ fn ragon_bound() -> Vec<(String, Vec<std::net::SocketAddr>)> {
+ 
+ pub(crate) fn ragon_apply_bound(mut builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+     if let Some(routes) = ROUTES.get() { builder = routes(builder); }
++    if let Some(tls) = crate::ragon_primary::tls() {
++        let mut tls = (*tls).clone();
++        tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
++        builder = builder.use_preconfigured_tls(tls);
++    }
+     let bound = ragon_bound();
+     if !bound.is_empty() {
+         builder = builder.tls_built_in_root_certs(false).redirect(reqwest::redirect::Policy::none());
+@@ -258,6 +263,7 @@ pub fn build_reqwest_client_for_subprocess_tests(
+ fn maybe_build_rustls_client_config_with_env(
+     env_source: &dyn EnvSource,
+ ) -> Result<Option<Arc<ClientConfig>>, BuildCustomCaTransportError> {
++    if let Some(tls) = crate::ragon_primary::tls() { return Ok(Some(tls)); }
+     let Some(bundle) = env_source.configured_ca_bundle() else {
+         return Ok(None);
+     };
+@@ -268,6 +274,7 @@ fn maybe_build_rustls_client_config_with_env(
+ fn build_rustls_client_config_with_env(
+     env_source: &dyn EnvSource,
+ ) -> Result<Arc<ClientConfig>, BuildCustomCaTransportError> {
++    if let Some(tls) = crate::ragon_primary::tls() { return Ok(tls); }
+     let bundle = env_source.configured_ca_bundle();
+     build_rustls_client_config(bundle.as_ref())
+ }
+@@ -334,7 +341,8 @@ fn build_reqwest_client_with_env(
+     mut builder: reqwest::ClientBuilder,
+ ) -> Result<reqwest::Client, BuildCustomCaTransportError> {
+     builder = ragon_apply_bound(builder);
+-    if let Some(bundle) = env_source.configured_ca_bundle() {
++    // Ragon: `use_rustls_tls` below would drop the primary's TLS rules, which hold the caller's CA.
++    if let Some(bundle) = env_source.configured_ca_bundle().filter(|_| crate::ragon_primary::tls().is_none()) {
+         ensure_rustls_crypto_provider();
+         info!(
+             source_env = bundle.source_env,
+diff --git a/codex-rs/http-client/src/lib.rs b/codex-rs/http-client/src/lib.rs
+--- a/codex-rs/http-client/src/lib.rs
++++ b/codex-rs/http-client/src/lib.rs
+@@ -7,6 +7,7 @@ mod custom_ca;
+ mod error;
+ mod network_policy;
+ mod outbound_proxy;
++mod ragon_primary;
+ mod request;
+ mod request_builder;
+ mod request_draft;
+@@ -55,6 +56,7 @@ pub use crate::outbound_proxy::RouteFailureClass;
+ pub use crate::outbound_proxy::cache_system_proxy_route_for_test;
+ #[cfg(target_os = "macos")]
+ pub use crate::outbound_proxy::macos_system_proxy_configuration;
++pub use crate::ragon_primary::{ragon_check_sign_in, ragon_set_primary, ragon_set_sign_in_check};
+ pub use crate::request::EncodedJsonBody;
+ pub use crate::request::PreparedRequestBody;
+ pub use crate::request::Request;
+diff --git a/codex-rs/http-client/src/outbound_proxy.rs b/codex-rs/http-client/src/outbound_proxy.rs
+--- a/codex-rs/http-client/src/outbound_proxy.rs
++++ b/codex-rs/http-client/src/outbound_proxy.rs
+@@ -280,6 +280,7 @@ impl HttpClientFactory {
+         &self,
+         request_url: String,
+     ) -> io::Result<OutboundProxyRoute> {
++        if crate::ragon_primary::is(&request_url) { return Ok(OutboundProxyRoute::Direct); }
+         if matches!(
+             self.outbound_proxy_policy,
+             OutboundProxyPolicy::ReqwestDefault
+@@ -344,6 +345,7 @@ fn resolve_proxy_route(
+     outbound_proxy_policy: OutboundProxyPolicy,
+     resolve_system_proxy: impl FnOnce(&str, &RequestOrigin) -> SystemProxyDecision,
+ ) -> OutboundProxyRoute {
++    if crate::ragon_primary::is(request_url) { return OutboundProxyRoute::Direct; }
+     if matches!(outbound_proxy_policy, OutboundProxyPolicy::ReqwestDefault) {
+         return OutboundProxyRoute::TransportDefault;
+     }
+diff --git a/codex-rs/http-client/src/ragon_primary.rs b/codex-rs/http-client/src/ragon_primary.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/http-client/src/ragon_primary.rs
+@@ -0,0 +1,31 @@
++//! Ragon: what `exec-server --remote` keeps to at the server it names. The launcher sets it.
++
++use std::sync::{Arc, Mutex, OnceLock, PoisonError};
++
++type Tls = Option<Arc<rustls::ClientConfig>>;
++static PRIMARY: Mutex<Option<(String, Tls)>> = Mutex::new(None);
++type Check = fn(&str, Option<&str>) -> Result<(), String>;
++static CHECK: OnceLock<Check> = OnceLock::new();
++
++/// No request to `host` (as in a URL) uses a proxy; with `tls`, every client of the process does.
++pub fn ragon_set_primary(host: &str, tls: Tls) {
++    *PRIMARY.lock().unwrap_or_else(PoisonError::into_inner) = Some((host.to_string(), tls));
++}
++
++/// `check` says whether the saved sign-in with this id token may go to a server.
++pub fn ragon_set_sign_in_check(check: Check) { let _ = CHECK.set(check); }
++
++/// Asked before the saved sign-in is renewed or sent; without the launcher's answer it stays here.
++pub fn ragon_check_sign_in(server: &str, id_token: Option<&str>) -> Result<(), String> {
++    CHECK.get().map_or_else(|| Err("the saved sign-in was not checked for this server".into()), |check| check(server, id_token))
++}
++
++fn primary() -> Option<(String, Tls)> {
++    PRIMARY.lock().unwrap_or_else(PoisonError::into_inner).clone()
++}
++
++pub(crate) fn tls() -> Tls { primary()?.1 }
++
++pub(crate) fn is(url: &str) -> bool {
++    primary().is_some_and(|(host, _)| reqwest::Url::parse(url).is_ok_and(|url| url.host_str() == Some(&host)))
++}

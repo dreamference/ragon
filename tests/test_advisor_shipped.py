@@ -3,6 +3,7 @@
 import json
 import socket
 import sys
+from dataclasses import replace
 from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
@@ -124,6 +125,7 @@ def paired(shipped, tmp_path: Path, monkeypatch) -> Path:
     """A box paired with "peer"; the network's far ends (ssh, the checkpoint) are fixtures."""
     from dreamference.advisor import hf_model_source, process_engine
     from dreamference.advisor.ssh_reply import SshReply
+    from dreamference.advisor.stage_layout import PAIR
     from dreamference.advisor.systemd_host import SystemdHost
     from dreamference.cli import advisor_command
     from dreamference.node.node_pairing import NodePairing
@@ -142,7 +144,7 @@ def paired(shipped, tmp_path: Path, monkeypatch) -> Path:
     (root / "model").mkdir(parents=True)
     _tokenizer_json(root / "model" / "tokenizer.json")
     pin = ModelStore.manifest_digest(HuggingFaceSource("r/m", fake_get).manifest())
-    monkeypatch.setattr(advisor_command, "MANIFEST_SHA256", pin)
+    monkeypatch.setattr(advisor_command, "PAIR", replace(PAIR, manifest=pin))
     monkeypatch.setattr(SystemdHost, "default_target", lambda self: "graphical.target")
     real_urlopen = hf_model_source.urllib.request.urlopen
 
@@ -249,7 +251,7 @@ def test_this_box_runs_the_native_node_when_its_paired_keys_reach_that_program()
         PEER_KEY, ASKED, windows_executable=r"C:\Program Files\Ragon\ragon-admin.exe"
     )
     linux = NodePairing.authorized_line(PEER_KEY, f"/home/u/.local/bin/ragon-admin {ASKED}")
-    assert (NativeNode.here("linux"), NativeNode.here("win32")) == (False, True)  # no key let in
+    assert not NativeNode.here("linux") and not NativeNode.here("win32")  # no key let in
     for lines, native in (
         (windows, False),
         (linux, False),
@@ -258,7 +260,7 @@ def test_this_box_runs_the_native_node_when_its_paired_keys_reach_that_program()
         (f"{linux}\n{NATIVE_LINE} # the user's own line", False),
     ):
         auth.write_text(lines + "\n")
-        assert (NativeNode.here("linux"), NativeNode.here("win32")) == (native, native), lines
+        assert (NativeNode.here("linux"), NativeNode.here("win32")) == (native, False), lines
 
 
 def _stopped(shipped, root: Path) -> None:

@@ -7,6 +7,7 @@
   "hero.requirements": "Prüfen, ob Ragon auf Ihrem Gerät läuft",
   "hero.intro": "Ragon führt KI auf Ihrem eigenen Rechner aus, ohne Cloud-Konto.",
   "hero.github": "GitHub",
+  "hero.whitepaper": "Whitepaper lesen",
   "hero.label": "Eine lokale KI-Engine, sofort einsatzbereit. Voll kompatibel mit Claude und Codex.",
   "hero.platforms": "Läuft vollständig auf Ihrem DGX Spark, Apple-silicon-Mac oder PC mit AMD Ryzen AI Max."
 }

@@ -31,6 +31,8 @@ import { inGitInternals, resolvedPath } from "./files";
 import { effectiveKeymap, keyAction, keyLabel, matches, setOverrides, macKeys, shortcutLabel } from "./keymap";
 import { renderMarkdown } from "./markdown";
 import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, loadPrefs, savePrefs, type Prefs, type WorktreeLink } from "./prefs";
+import { offeredPlugins, pluginMentions, type OfferedPlugin } from "./plugins";
+import type { PluginMarketplaceEntry } from "./protocol/v2/PluginMarketplaceEntry";
 import { theme, useShownTheme } from "./theme";
 import { RpcClient, type ParamsOf } from "./rpc";
 import { AdvisorAnswers } from "./AdvisorAnswers";
@@ -153,7 +155,7 @@ import { adminLocation, navigateAdmin, principalChanged, readAdminRoute, watchAd
 import { connectAdmin, webAdminMessage } from "./admin/production";
 import { connectAsk } from "./admin/ask/connect";
 import type { AskPorts } from "./admin/ask/port";
-import { canAdmin, mockPrimary, webSession, type AdminTransport, type Session } from "./admin/transport";
+import { adminOnlyInBrowser, canAdmin, mockPrimary, webSession, type AdminTransport, type Session } from "./admin/transport";
 import { AskFiles } from "./AskFiles";
 import { BrowserCard } from "./BrowserCard";
 import { type BrowserModeState, isBrowserToolCall, threadBrowserModes, vettedBrowserShotPath } from "./browserCardModel";
@@ -342,6 +344,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const webSignInRequired = HOST === "web" && webAccount === "refused";
   const adminSession = HOST === "web" ? (webAccount === "refused" ? null : webAccount) : account;
   const allowed = !POPOUT && canAdmin(adminSession);
+  // A node without accounts: the app asks the primary nothing and says where Admin is opened (adminOnlyInBrowser).
+  const adminInBrowser = allowed && adminOnlyInBrowser(HOST, adminSession);
   const canOpenAdmin = allowed || webSignInRequired;
   const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
   const previewTransport = useMemo(() => adminPreview && principal ? mockPrimary() : null, [adminPreview, principal]);
@@ -363,7 +367,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
   }, [accountResolved, adminSearch, allowed, principal, webSignInRequired]);
   useEffect(() => {
-    if (!adminOpen || !principal || adminPreview || !readAdminRoute(adminLocation())) return;
+    if (!adminOpen || !principal || adminPreview || adminInBrowser || !readAdminRoute(adminLocation())) return;
     let active = true;
     setConnectedAdmin(previous => previous?.principal === principal
       ? { ...previous, attempt: connectAttempt, transport: undefined } : undefined);
@@ -380,7 +384,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         }));
       });
     return () => { active = false; };
-  }, [adminOpen, principal, adminAccounts, adminPreview, connectAttempt]);
+  }, [adminOpen, principal, adminAccounts, adminPreview, adminInBrowser, connectAttempt]);
   // The question is about one node, account and session, which the name shown does not tell apart: when
   // another one is active at the next account read, what was typed goes and Admin asks for that one.
   const askedBinding = attempted && connectedAdmin?.transport === null && connectedAdmin.state?.wants ? connectedAdmin.state.binding : null;
@@ -1273,6 +1277,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       .catch(() => setSkills((known) => ({ ...known, [composeRoot]: [] })));
   }, [composeRoot, state.server, client, skills]);
   const rootSkills = composeRoot ? skills[composeRoot] ?? [] : [];
+  // The plugins "+" offers, read as the plugins page reads them, and again once that page is closed.
+  const [plugins, setPlugins] = useState<OfferedPlugin[]>([]);
+  useEffect(() => {
+    if (state.server !== "ready" || extensions !== null) return;
+    let current = true;
+    client.request("plugin/list", composeRoot ? { cwds: [composeRoot] } : {})
+      .then((answer) => { if (current) setPlugins(offeredPlugins((answer as { marketplaces?: PluginMarketplaceEntry[] }).marketplaces ?? [])); })
+      .catch(() => { if (current) setPlugins([]); });
+    return () => { current = false; };
+  }, [composeRoot, state.server, client, extensions]);
 
   const searchFiles = useCallback(async (query: string): Promise<FuzzyFileSearchResult[]> => {
     if (!composeRoot) return [];
@@ -1748,7 +1762,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       return;
     }
     // Long pastes go into the message itself: Work writes nothing into a project for them.
-    const typed = composeInput(messageForSend(message), rootSkills, images);
+    const sent = messageForSend(message);
+    const typed = [...composeInput(sent, rootSkills, images), ...pluginMentions(sent, plugins)];
     if (typed.length === 0) return;
     const shownActive = selected?.thread.id === target.id ? selected.activeTurnId : null;
     const { input, stamp } = shownActive ? { input: typed, stamp: null } : await withProjectContext(target, typed, starting);
@@ -1797,7 +1812,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         files.map(async (item) => ({ kind: item.kind, name: item.name, path: (await bridge.upload(thread.id, item.file, item.kind, item.name)).path })),
       );
       const active = selected?.thread.id === thread.id ? selected.activeTurnId : null;
-      const { input, stamp } = active ? { input: turnInput(message, attached), stamp: null } : await withProjectContext(thread, turnInput(message, attached), starting);
+      const typed = [...turnInput(message, attached), ...pluginMentions(message, plugins)];
+      const { input, stamp } = active ? { input: typed, stamp: null } : await withProjectContext(thread, typed, starting);
       await sendMessage(client, { threadId: thread.id, activeTurnId: active, input, followUp: mode === "default" ? prefs.followUp : mode, effort, model: modelFor(thread), collaborationMode: planFor(thread.id) });
       contextSent(thread.id, stamp);
       promptHistory.push(message);
@@ -2450,6 +2466,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       const home = await bridge.homeFolder();
       showView("work");
+      setNewProject(null);
       setNewCwd(home);
     } catch (error) {
       notice(error);
@@ -3498,7 +3515,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   if (adminOpen && allowed) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
     if (!adminTransport) {
-      return <AdminConnecting failed={adminTransport === null} modes={modes}
+      return <AdminConnecting failed={adminTransport === null} modes={modes} browserOnly={adminInBrowser}
         state={adminTransport === null ? connectedAdmin?.state : null} signIn={bridge.account.adminSignIn}
         lastSuccess={connectedAdmin?.principal === principal ? connectedAdmin?.lastSuccess : undefined}
         retry={() => setConnectAttempt(attempt => attempt + 1)} />;
@@ -4347,6 +4364,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             </>}
             incognito={view === "ask" && !selected && bridge.incognito.available() ? { on: incognitoNext, toggle: () => setIncognitoNext((on) => !on) } : null}
             onAttach={() => fileInput.current?.click()}
+            plugins={plugins.map((plugin) => ({ id: plugin.id, label: plugin.label, onPick: () => setDraft((text) => `${text}${text && !/\s$/.test(text) ? " " : ""}@${plugin.token} `) }))}
             onWorkInProject={() => setProjectDialog({ project: null })}
             trailing={<>
             {canDictate ? (

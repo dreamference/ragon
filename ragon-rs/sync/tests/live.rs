@@ -259,11 +259,14 @@ async fn a_phone_follows_a_turn_on_the_laptop_answers_its_approval_steers_and_st
     say.send(reason(T)).unwrap();
     // When the turn ends, the next message starts a turn, with the model chosen.
     say.send(json!({ "method": "turn/completed", "params": { "threadId": T, "turn": { "id": "turn-1" } } })).unwrap();
-    for _ in 0..50 {
+    // The mock's words reach the hub through the agent's own tick, so the phone looks every 100 ms
+    // for up to 10 s (fifty looks in a row without a pause ended before the first one arrived).
+    for _ in 0..100 {
         seen = follow(&base, &phone, 0).await;
         if seen["running"] == false {
             break;
         }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let told: Vec<&Value> = seen["events"].as_array().unwrap().iter().map(|e| &e["message"]).filter(|m| m["method"] == "warning").collect();
     assert_eq!(told, [&reason(T)]);

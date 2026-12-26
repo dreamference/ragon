@@ -70,13 +70,12 @@ def test_next_scaffold_writes_concatenated_css_and_js(
     src = WEBSITE / "src" / "next"
     css = (tmp_path / "next" / "next.css").read_text(encoding="utf-8")
     js = (tmp_path / "next" / "next.js").read_text(encoding="utf-8")
-    assert (
-        css
-        == "\n".join(
-            p.read_text(encoding="utf-8").rstrip("\n") for p in sorted((src / "css").glob("*.css"))
-        )
-        + "\n"
+    sources = "\n".join(
+        p.read_text(encoding="utf-8").rstrip("\n") for p in sorted((src / "css").glob("*.css"))
     )
+    # Comments are left out: they count against the page's size budget.
+    assert "/*" not in css
+    assert css == BUILDER.strip_css_comments(sources + "\n")
     assert css.strip() and js.strip()
     assert js == (
         "\n".join(

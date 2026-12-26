@@ -234,7 +234,7 @@ fn rig_full(
     }
     if accounts {
         let closed: Box<dyn Fn(&str) -> AgentHandle + Send + Sync> = Box::new(|_| AgentHandle::channel().0);
-        hub = hub.with_user_links(closed);
+        hub = hub.with_user_links(closed).with_owner_account(Box::new(|| Some("owner".to_string())));
     }
     let (tx, out) = mpsc::unbounded_channel();
     hub.add_adapter("telegram", tx);
@@ -736,6 +736,63 @@ fn owner_binding(dir: &std::path::Path) {
     let mut bindings = Bindings::default();
     bindings.bind("telegram", "1", Binding { username: "owner".into(), key: "k".into(), chat: "telegram:1".into() });
     bindings.save(dir).unwrap();
+}
+
+/// A stand-in primary named in `primary.json`; it answers the binding's key with the status in the
+/// returned cell.
+async fn primary(dir: &std::path::Path) -> Arc<std::sync::atomic::AtomicU16> {
+    let status = Arc::new(std::sync::atomic::AtomicU16::new(200));
+    let said = status.clone();
+    let bindings = axum::routing::get(move |headers: axum::http::HeaderMap| {
+        let said = said.clone();
+        async move {
+            assert_eq!(headers["authorization"], "Bearer k");
+            axum::http::StatusCode::from_u16(said.load(std::sync::atomic::Ordering::SeqCst)).unwrap()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    ragon_chat::bindings::write_primary(dir, &format!("http://{}", listener.local_addr().unwrap()), "node-one", None).unwrap();
+    tokio::spawn(async move { axum::serve(listener, axum::Router::new().route("/ragon/v1/bindings", bindings)).await.unwrap() });
+    status
+}
+
+/// #3645: the Account page revokes a binding on the primary only, so `bindings.json` still names
+/// the owner. The identity is a stranger in every group from then on: no turn, no waiting turn, no
+/// answer to a request, no stop. A primary that does not answer gives the role to no one either.
+#[tokio::test]
+async fn an_owner_unpaired_on_the_account_page_is_a_stranger_in_the_group() {
+    for gone in [401, 503] {
+        let mut rig = rig(&format!("unpaired-{gone}"), true);
+        rig.allow(&["42"]);
+        rig.set_folder("one");
+        owner_binding(&rig.dir);
+        let status = primary(&rig.dir).await;
+        let set = |code| status.store(code, std::sync::atomic::Ordering::SeqCst);
+        rig.say("1", true, "owner here").await;
+        assert_eq!(rig.texts("turn/start"), ["owner here"], "a paired owner is a member unnamed");
+        rig.say("1", true, "waiting").await;
+        rig.ask(5, "commandExecution", json!({ "command": "ls" })).await;
+        let (approval, _) = rig.approvals().pop().expect("the owner's task asks");
+
+        set(gone);
+        rig.press("1", &approval, 0).await;
+        assert_eq!(rig.answered().await, [], "an unpaired chat answers no request");
+        rig.hub.on_inbound(Inbound::GroupStop { chat: GROUP.into(), sender: "1".into() }).await;
+        assert!(rig.params("turn/interrupt").is_empty(), "nor stops a task");
+        rig.ask(6, "commandExecution", json!({ "command": "ls" })).await;
+        assert!(rig.approvals().is_empty(), "its running task asks no more");
+        assert_eq!(rig.answered().await, [(json!(6), json!("decline"))]);
+        rig.finish("th1", "done").await;
+        rig.say("1", true, "still me").await;
+        assert_eq!(rig.texts("turn/start"), ["owner here"], "{gone}: neither the waiting message nor a new one starts");
+
+        // A named member needs no pairing, and a binding that stands again counts again.
+        rig.say("42", true, "a member").await;
+        rig.finish("th1", "done").await;
+        set(200);
+        rig.say("1", true, "back").await;
+        assert_eq!(rig.texts("turn/start"), ["owner here", "a member", "back"]);
+    }
 }
 
 #[tokio::test]

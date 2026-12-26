@@ -1,12 +1,16 @@
 // The app-server's process as AppServer runs it, against a stand-in `ragon` (test-ragon.ts).
 
 import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
 import vectors from "../../../ragon-rs/web/vectors/approval-scope.json";
+import { ChildProcess } from "../../shared/server";
 import type { ForView } from "./api";
+import { command } from "./platform";
 import { AppServer } from "./server";
 import { nodeScript } from "./test-ragon";
 
@@ -17,6 +21,43 @@ describe("the app-server's process", () => {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
+  });
+
+  describe.skipIf(process.platform === "win32")("the update notice (tracker #3409)", () => {
+    /** Starts the server on a stand-in `ragon` that writes `lines` on its stderr; resolves with what the window was told. */
+    async function told(lines: string[], feature: boolean, appVersion: string | undefined): Promise<{ delivered: ForView[]; started: ReturnType<AppServer["start"]> }> {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-update-"));
+      const home = path.join(dir, "home");
+      fs.mkdirSync(home);
+      fs.writeFileSync(path.join(home, "config.toml"), `[features]\ndesktop_update_notice = ${feature}\n`);
+      process.env.CODEX_HOME = home;
+      // The node's side: what the launcher writes when a newer release is out, and the version the app asked about.
+      process.env.RAGON_BIN = nodeScript(dir, "ragon", `${lines.map((line) => `console.error(${JSON.stringify(line)});`).join("\n")}\nconsole.error("seen " + process.env.RAGON_DESKTOP_UPDATE_NOTICE_VERSION);\nsetTimeout(() => {}, 20000);\n`);
+      const delivered: ForView[] = [];
+      const server = new AppServer(null, { deliver: (message) => void delivered.push(message), busyChanged: () => {} }, { appVersion });
+      try {
+        const started = server.start();
+        for (let i = 0; i < 500 && !delivered.some((message) => String(message.payload).startsWith("seen ")); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+        return { delivered, started };
+      } finally {
+        server.stop();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    it("tells the window the newer version the server's line names, and asks the node only for this app's own version", async () => {
+      const { delivered } = await told(["ragon-desktop-update: 9.9.9"], true, "9.0.0");
+      expect(delivered).toContainEqual({ channel: "desktop/update", payload: "9.9.9" });
+      expect(delivered).toContainEqual({ channel: "work://stderr", payload: "seen 9.0.0" });
+      expect(delivered.map((message) => message.payload)).not.toContain("ragon-desktop-update: 9.9.9");
+    });
+
+    it("hands the line on as plain stderr, and asks nothing of the node, when the notice is switched off", async () => {
+      const { delivered } = await told(["ragon-desktop-update: 9.9.9"], false, "9.0.0");
+      expect(delivered.some((message) => message.channel === "desktop/update")).toBe(false);
+      expect(delivered).toContainEqual({ channel: "work://stderr", payload: "ragon-desktop-update: 9.9.9" });
+      expect(delivered).toContainEqual({ channel: "work://stderr", payload: "seen undefined" });
+    });
   });
 
   it.skipIf(process.platform === "win32")("closing its input throws nothing in this process", async () => {
@@ -334,4 +375,75 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
       await expect(ask("turn/start", turn(":approve-for-me"))).rejects.toThrow("feature switch");
     }, false);
   }, 60_000);
+});
+
+// On Windows a `.cmd` is started through cmd.exe, so the process held here is the shell: killing it
+// alone leaves the program behind it running (ragon-tracker#2533).
+describe("stopping a child that was started through a shell", () => {
+  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  afterEach(() => Object.defineProperty(process, "platform", realPlatform));
+
+  function started(platform: NodeJS.Platform, shell: boolean) {
+    const killed: string[] = [];
+    const child = Object.assign(new EventEmitter(), {
+      pid: 4321,
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: () => killed.push("child") > 0,
+    });
+    const process_ = new ChildProcess(
+      { file: "ragon", args: [] },
+      { line: () => {}, stderr: () => {}, exit: () => {} },
+      {
+        launcher: (file, args) => ({ file, args, shell }),
+        spawn: (() => child) as never,
+        killTree: (pid: number) => killed.push(`tree ${pid}`) > 0,
+      },
+    );
+    Object.defineProperty(process, "platform", { ...realPlatform, value: platform });
+    process_.start();
+    process_.stop();
+    return killed;
+  }
+
+  it("ends the whole tree on Windows", () => {
+    expect(started("win32", true)).toEqual(["tree 4321"]);
+  });
+
+  it("kills the child itself where no shell stands between", () => {
+    expect(started("win32", false)).toEqual(["child"]);
+    expect(started("linux", false)).toEqual(["child"]);
+  });
+
+  it.runIf(process.platform === "win32")("leaves no program behind a .cmd", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-tree-"));
+    const pidFile = path.join(dir, "pid");
+    const standIn = nodeScript(dir, "ragon", `require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);\n`);
+    const running = (pid: number) => {
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const server = new ChildProcess({ file: standIn, args: [] }, { line: () => {}, stderr: () => {}, exit: () => {} }, { launcher: command });
+    let pid = 0;
+    try {
+      server.start();
+      for (let i = 0; i < 500 && !pid; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        if (fs.existsSync(pidFile)) pid = Number(fs.readFileSync(pidFile, "utf8"));
+      }
+      expect(pid).toBeGreaterThan(0);
+      server.stop();
+      for (let i = 0; i < 250 && running(pid); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(running(pid)).toBe(false);
+    } finally {
+      server.stop();
+      if (pid && running(pid)) process.kill(pid);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -135,7 +135,12 @@ impl OverlayBinding {
     /// missing in the node's certificate.
     pub(crate) fn apply_named(&self, builder: reqwest::ClientBuilder, any_name: bool) -> reqwest::ClientBuilder {
         let builder = builder.resolve_to_addrs(&self.name, &self.addresses).redirect(reqwest::redirect::Policy::none());
-        trusting(builder, &Trust { pem: self.ca_pem.clone(), node: Some(self.node_id.clone()), at_door: false, system: false, any_name })
+        trusting(builder, &Trust { any_name, ..self.trust() })
+    }
+
+    /// What a client of the bound name trusts: the pin, for that one node.
+    pub(crate) fn trust(&self) -> Trust {
+        Trust { pem: self.ca_pem.clone(), node: Some(self.node_id.clone()), at_door: false, system: false, any_name: false }
     }
 
     /// Whether `url` is at the bound name.

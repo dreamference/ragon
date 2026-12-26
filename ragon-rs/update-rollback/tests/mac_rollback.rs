@@ -320,6 +320,9 @@ struct NotRoot<'a> {
 }
 
 impl Host for NotRoot<'_> {
+    fn trusted(&self, path: &Path) -> Result<()> {
+        self.machine.trusted(path)
+    }
     fn can_set_up(&self) -> Result<()> {
         Ok(())
     }

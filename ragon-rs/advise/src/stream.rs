@@ -206,7 +206,7 @@ pub(crate) fn consult(
                     } else {
                         ep.host.clone()
                     };
-                    let url = format!("{scheme}://{host}:{}/v1/chat/completions", ep.port);
+                    let url = format!("{scheme}://{host}:{}{}/v1/chat/completions", ep.port, ep.base);
                     let mut words = Words { out, sent: false, again: false };
                     let response = async {
                         let mut question = user.to_owned();

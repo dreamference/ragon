@@ -11,8 +11,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::node::Advert;
+use door::Door;
 use ragon_advise::resolve::{self, Peer, Source};
 use ragon_advise::search::Search;
+
+mod door;
+
+pub use door::{meet, meet_known};
 
 /// The key that ends an advisor's wait in the terminal app, with Alt (ruling 76).
 const SKIP_KEY: char = 's';
@@ -73,7 +78,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     let started = std::time::Instant::now();
     let first = args.first().map(String::as_str);
     let hook = first == Some("--hook");
-    let recorded = setup::state_dir().map(|dir| setup::read(&dir)).unwrap_or_default();
+    let recorded = recorded_setup(settings_now);
     // A hook compares the setup with what its session was handed at start, so a setup changed since
     // then is not consulted. A by-hand question and `--status` have no session: they take the
     // current setup.
@@ -96,6 +101,11 @@ pub fn run_cli(args: &[String]) -> i32 {
     env.set_short_context(&settings);
     env.set_effort_rule(&settings);
     env.stream = stream_enabled_in(&settings);
+    if recorded_advisor(&env, &recorded).is_none()
+        && let Some(door) = Door::handed()
+    {
+        door.bind(&mut env, ragon_airgapped::codex_home().as_deref(), crate::auth::local::current_bearer());
+    }
     match first {
         Some("--hook") => {
             let Some(event) = args.get(1).and_then(|name| ragon_advise::Event::parse(name)) else {
@@ -136,6 +146,15 @@ pub fn run_cli(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// The setup recorded on this box. A chain of Macs counts only while `[features] advisor_mac_chain` is
+/// on: without it nothing is registered, handed to a session or asked. The settings are read only
+/// when a chain is recorded.
+fn recorded_setup(settings: impl FnOnce() -> toml::Table) -> ragon_advise::setup::Setup {
+    let recorded = ragon_advise::setup::state_dir().map(|dir| ragon_advise::setup::read(&dir)).unwrap_or_default();
+    let on = |settings: toml::Table| settings.get("features").and_then(|f| f.get("advisor_mac_chain")).and_then(toml::Value::as_bool) == Some(true);
+    if recorded.chain && !on(settings()) { Default::default() } else { recorded }
 }
 
 /// The Dreamference settings, with the user's own `[advisor]` keys where the file chosen for this
@@ -380,6 +399,9 @@ fn on_this_box(setup: &ragon_advise::setup::Setup) -> bool {
 /// nothing to browse for. Any other setup must also be the paired node that resolves now, with the
 /// same address and the pin of its own identity; otherwise no address is left to call.
 pub fn bind_record(env: &mut ragon_advise::Env, setup: &ragon_advise::setup::Setup, config: Option<&str>, discover: impl FnOnce() -> Discovery) {
+    if env.door {
+        return; // `Door::bind` took them from the pin of the cluster's primary
+    }
     env.paired = false;
     env.ca_file = None;
     env.node = None;
@@ -433,6 +455,9 @@ fn recorded_advisor(env: &ragon_advise::Env, setup: &ragon_advise::setup::Setup)
 /// It says that a session asks a node only when [`session_advisor`] registers the hooks and, after a
 /// look at the network, that node is the recorded one: any other gets no question from the hooks.
 pub fn status(env: &ragon_advise::Env, setup: &ragon_advise::setup::Setup, config: Option<&str>, discover: impl FnOnce() -> Discovery) -> String {
+    if env.door {
+        return resolve::status(Some(&door::advisor(env)), env.level);
+    }
     let recorded = recorded_advisor(env, setup);
     if recorded.is_some() && on_this_box(setup) {
         return resolve::status(recorded.as_ref(), env.level);
@@ -488,20 +513,24 @@ fn session_advisor(env: &ragon_advise::Env, setup: &ragon_advise::setup::Setup) 
     if env.level == ragon_advise::Level::Off {
         return None;
     }
-    recorded_advisor(env, setup)
+    recorded_advisor(env, setup).or_else(|| env.door.then(|| door::advisor(env)))
 }
 
 /// Registers the advisor hooks for the session about to start (spec section 2: "the main session's
-/// launcher registers the hooks") when the setup recorded on this box has an advisor to ask. A consult
-/// takes the address, the pin and the paired flag from one record ([`bind_record`]). With no setup
-/// recorded, or `advisor.level` off, nothing is registered and the entries of an earlier session are
+/// launcher registers the hooks") when the setup recorded on this box has an advisor to ask, or when the
+/// cluster has one ([`meet`]). A consult
+/// takes the address, the pin and the paired flag from one record ([`bind_record`]). With neither,
+/// or `advisor.level` off, nothing is registered and the entries of an earlier session are
 /// removed (ADV-N2).
 pub fn register(codex_home: &Path, interactive: bool) {
-    let recorded = ragon_advise::setup::state_dir().map(|dir| ragon_advise::setup::read(&dir)).unwrap_or_default();
+    let recorded = recorded_setup(settings_now);
     let mut env = ragon_advise::Env::from_vars(Some(recorded.clone()), &|name| std::env::var(name).ok());
     let settings = settings_now();
     apply_config(&mut env, &settings, |name| std::env::var(name).ok());
     env.set_time_limit(&settings, std::time::Instant::now());
+    if let Some(door) = Door::handed() {
+        door.bind(&mut env, Some(codex_home), None);
+    }
     let resolved = session_advisor(&env, &recorded);
     let hooks = resolve::hook_registration(resolved.as_ref(), env.level, "ragon", env.hook_timeout_secs());
     let config = codex_home.join("config.toml");
@@ -557,7 +586,7 @@ pub fn export_setup_env_for(subcommand: Option<&str>) {
     if subcommand == Some("advise") {
         return;
     }
-    let recorded = setup::state_dir().map(|dir| setup::read(&dir)).unwrap_or_default();
+    let recorded = recorded_setup(settings_now);
     // SAFETY: called once at launcher start, before the session's child processes exist; the
     // variables are read only by `ragon advise` hooks that Codex starts afterwards.
     for name in setup::ALL {
@@ -597,6 +626,7 @@ mod tests {
             url: url.into(),
             ca_file: home.join(format!("{id}.pem")).to_string_lossy().into_owned(),
             pair: Some("pair-1".into()),
+            chain: false,
         }
     }
 
@@ -938,7 +968,7 @@ mod tests {
     fn a_session_with_the_advisor_of_this_box_asks_it() {
         let home = tempfile::tempdir().unwrap();
         let mut env = ragon_advise::Env::new(home.path());
-        let setup = ragon_advise::setup::Setup { installed: true, url: "http://127.0.0.1:8730".into(), ca_file: String::new(), pair: Some("pair-1".into()) };
+        let setup = ragon_advise::setup::Setup { installed: true, url: "http://127.0.0.1:8730".into(), ca_file: String::new(), pair: Some("pair-1".into()), chain: false };
         for airgap in [false, true] {
             env.airgap = airgap;
             let resolved = session_advisor(&env, &setup).unwrap();

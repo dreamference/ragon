@@ -2539,7 +2539,7 @@
      "kind": "model",
      "optional": true,
      "pageOnly": false,
-     "help": "Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, llama-3.3-70b)",
+     "help": "Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, qwen3.8-flash-next-nvfp4-mtp)",
      "helpKey": "server.start.model"
     },
     "port": {
@@ -2693,7 +2693,7 @@
      "kind": "int:1..64",
      "optional": true,
      "pageOnly": false,
-     "help": "Multi-step scheduling iterations per step",
+     "help": "Refused: no engine Ragon starts takes a scheduler-step count",
      "helpKey": "server.start.numSchedulerSteps"
     },
     "maxNumBatchedTokens": {
@@ -16020,7 +16020,7 @@
     {
      "name": "--model",
      "dest": "model",
-     "help": "Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, llama-3.3-70b)"
+     "help": "Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, qwen3.8-flash-next-nvfp4-mtp)"
     },
     {
      "name": "--port",
@@ -16074,7 +16074,7 @@
     {
      "name": "--num-scheduler-steps",
      "dest": "num_scheduler_steps",
-     "help": "Multi-step scheduling iterations per step"
+     "help": "Refused: no engine Ragon starts takes a scheduler-step count"
     },
     {
      "name": "--attention-backend",

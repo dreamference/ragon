@@ -2022,3 +2022,50 @@ async fn password_device_opens_only_its_home_until_the_account_revokes_it() {
     assert_eq!(call(&server, read(&format!("{}={paired}", auth::DEVICE_COOKIE))).await.0, StatusCode::UNAUTHORIZED);
     task.abort();
 }
+
+/// `GET /access/status` of the Admin web API is admitted as the `/status` page is: the served account's
+/// sign-in, never another account's, and it answers what the node's monitor says.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_access_status_route_answers_the_monitors_status_to_the_served_account_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Scratch(fresh_dir("access-status"));
+    // The node's monitor, a program of its own: it notes what it was asked.
+    let monitor = dir.0.join("ragon-node-monitor");
+    let asked = dir.0.join("asked");
+    std::fs::write(
+        &monitor,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in\nstatus) echo '{{\"node\":{{\"state\":\"degraded\"}},\"items\":[{{\"name\":\"disk\",\"state\":\"degraded\",\"detail\":\"93% full\"}}]}}' ;;\n*) echo '{{\"series\":[{{\"at\":1}},{{\"at\":2}}]}}' ;;\nesac\n",
+            asked.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&monitor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = Config { accounts_addr: accounts().await, monitor: Some(monitor), ..Config::for_test(&dir.0, dir.0.join("home"), 3100) };
+    let server = Server::new(config).unwrap();
+    std::fs::create_dir_all(&server.config.state_dir).unwrap();
+    std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id": "7", "username": "ann"}"#).unwrap();
+    let get = |token: Option<&str>| {
+        let mut builder = req("GET", "/api/admin/v1/access/status");
+        if let Some(token) = token {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        builder.body(Body::empty()).unwrap()
+    };
+
+    // Nobody, and another account's sign-in, get a 401 and the monitor is not run.
+    for token in [None, Some("bt1"), Some("made-up")] {
+        let (status, body) = call(&server, get(token)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{token:?}: {body}");
+        assert!(!body.contains("93% full"), "{body}");
+    }
+    assert!(!asked.exists());
+
+    let (status, body) = call(&server, get(Some("at1"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["status"], json!({ "node": { "state": "degraded" }, "items": [{ "name": "disk", "state": "degraded", "detail": "93% full" }], "history": [{ "at": 1 }, { "at": 2 }] }), "{body}");
+    assert_eq!(body["items"][0]["id"], "monitor", "{body}");
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), "status --json\nhistory\n");
+}

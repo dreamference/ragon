@@ -9,6 +9,10 @@
   const ELSEWHERE = ["item/permissions/requestApproval", "item/tool/requestUserInput", "mcpServer/elicitation/request"];
   const MAX_FRAME = 1 << 20, MAX_THREADS = 64, MAX_PENDING = 128, MAX_LOG = 64 << 10, MAX_ITEMS = 64;
   let connection = null, stopped = "";
+  // The public front's CSRF value: it goes with everything that changes something and, as a
+  // subprotocol, with the socket. The other routes have none.
+  let csrf = null;
+  const signed = (headers = {}) => (csrf === null ? headers : { ...headers, "x-ragon-csrf": csrf });
   let ws = null, calls = 1, rpc = 1, thread = null;
   const waiting = new Map(), pending = new Map();
   // Everything the node sends is filed by thread id: a log and the approvals still waiting. Only the
@@ -350,7 +354,7 @@
       const old = mine && new Uint8Array(mine.options.applicationServerKey || []);
       if (mine && (old.length !== bytes.length || old.some((b, i) => b !== bytes[i]))) { await mine.unsubscribe(); mine = null; }
       mine ||= await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes });
-      const kept = await fetch("/api/phone/push", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(mine) });
+      const kept = await fetch("/api/phone/push", { method: "POST", headers: signed({ "content-type": "application/json" }), body: JSON.stringify(mine) });
       if (!kept.ok) throw new Error((await jsonOr(kept, null))?.error || "the node refused");
       pushed = true;
     } catch (e) {
@@ -360,7 +364,7 @@
   async function unsubscribe() {
     notifying = pushed = false;
     localStorage.removeItem(NOTIFY_KEY);
-    const told = await fetch("/api/phone/push", { method: "DELETE" }).then((r) => r.ok, () => false);
+    const told = await fetch("/api/phone/push", { method: "DELETE", headers: signed() }).then((r) => r.ok, () => false);
     // Without its subscription the browser takes no push, whatever the node still holds.
     const ended = worker?.pushManager ? await worker.pushManager.getSubscription().then((mine) => !mine || mine.unsubscribe()) : true;
     if (!told && !ended) throw new Error("Could not switch the notifications off. Try again.");
@@ -455,7 +459,8 @@
   function connect() {
     return new Promise((resolve, reject) => {
       const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-      ws = new WebSocket(scheme + "//" + location.host + "/ws");
+      const url = scheme + "//" + location.host + "/ws";
+      ws = csrf === null ? new WebSocket(url) : new WebSocket(url, ["ragon-csrf." + csrf]);
       ws.onerror = () => reject(new Error("no connection"));
       ws.onclose = () => {
         ws = connection = null;
@@ -609,7 +614,7 @@
 
   async function task() {
     const body = { environment_id: $("env").value.trim(), branch: $("branch").value.trim() || "main", prompt: $("prompt").value };
-    const r = await fetch("/api/phone/cloud-task", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const r = await fetch("/api/phone/cloud-task", { method: "POST", headers: signed({ "content-type": "application/json" }), body: JSON.stringify(body) });
     const j = await jsonOr(r, {});
     if (!r.ok || j?.error != null) {
       const why = typeof j?.error === "string" ? j.error : j?.error?.message;
@@ -634,6 +639,9 @@
       if (typeof j.risk !== "string" || !j.risk.trim()) { say($("route"), "The internet route cannot be used: no risk notice."); return; }
       say($("risk"), j.risk);
       $("risk").hidden = false;
+      const given = await fetch("/auth/csrf", { cache: "no-store" });
+      const value = given.ok ? (await jsonOr(given, null))?.csrf : null;
+      if (typeof value === "string" && value) csrf = value;
     }
     $("refresh").onclick = () => sessions().catch((e) => say($("route"), e.message));
     $("send").onclick = () => speak().catch((e) => say($("route"), e.message));

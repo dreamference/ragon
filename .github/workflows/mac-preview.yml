@@ -262,7 +262,7 @@ jobs:
           codesign --verify --deep --strict --verbose=2 Ragon.app
           echo "Gatekeeper (expected to reject an ad-hoc signed app):"
           spctl -a -t exec -vv Ragon.app 2>&1 || true
-          npx --prefix "$GITHUB_WORKSPACE/desktop/electron" @electron/fuses read --app "$APP" || true
+          npx --no-install --prefix "$GITHUB_WORKSPACE/desktop/electron" @electron/fuses read --app "$APP" || true
           du -sh Ragon.app Ragon.app/Contents/Resources/* Ragon.app/Contents/Frameworks
 
       # The app really starts: the audit's session (its one window hidden on Ask, the window's
@@ -283,8 +283,10 @@ jobs:
         if: ${{ env.BUNDLED == 'true' }}
         timeout-minutes: 10
         run: |
-          python -m pip install --no-deps -e .
-          python -m pip install --only-binary=:all: 'argon2-cffi>=23.1.0' 'cryptography>=42.0'
+          # The Developer ID is in this job's keychain: only the hashed files, and no build backend
+          # fetched for the checkout (tracker #3903).
+          python -m pip install --require-hashes '--only-binary=:all:' --no-deps -r .github/ci-requirements/build-clients.txt
+          python -m pip install --no-build-isolation --no-deps -e .
           python scripts/desktop_signin_release_check.py --app "$APP/Contents/MacOS/Ragon" --version "$RAGON_VERSION"
 
       # Apple's notary, then the ticket stapled into the app, so Gatekeeper accepts it offline too (a

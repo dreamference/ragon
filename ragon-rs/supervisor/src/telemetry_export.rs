@@ -67,6 +67,8 @@ impl Exporter {
                 command.env(name, value);
             }
         }
+        // It reads the air gap that Admin writes and, beside it, the one of this account.
+        command.envs(crate::node_home::for_parts());
         // The exporter reads the switches where the supervisor does.
         if let Some(home) = ragon_log::telemetry::chosen_home() {
             command.env("CODEX_HOME", home);

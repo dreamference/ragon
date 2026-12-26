@@ -4,6 +4,8 @@
 //! and `pmset` arguments) and compile everywhere, so their tests run on Linux.
 //! `footprint`, `job_socket` (unix) and `seatbelt` cover the Mac node jobs.
 
+pub mod advisor_answers;
+pub mod advisor_stage;
 pub mod advisor_pair;
 pub mod canary;
 pub mod cli;
@@ -37,6 +39,7 @@ pub mod macos_launchd;
 pub mod macos_power;
 pub mod model_inbox;
 pub mod named_pipe;
+pub mod node_home;
 pub mod private_file;
 pub mod probe;
 pub mod process;
