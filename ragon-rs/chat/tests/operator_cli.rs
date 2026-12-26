@@ -282,6 +282,15 @@ mod setup {
     use super::Home;
     use super::ended;
 
+    /// How long a setup command may run before the test calls it stuck at a prompt it was not meant to reach.
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// Runs `command` to its end and returns what it printed; a child still running after `limit` is killed and
+    /// reaped, and the answer is an error saying so.
+    fn output_within(mut command: std::process::Command, _limit: std::time::Duration) -> Result<std::process::Output, String> {
+        command.output().map_err(|error| error.to_string())
+    }
+
     /// What the stand-in was asked: `HOST METHOD PATH`, the `Authorization` header, the body.
     #[derive(Clone, Debug)]
     struct Asked {
@@ -367,7 +376,7 @@ mod setup {
             for name in ["https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_DIR"] {
                 child.env_remove(name);
             }
-            ended(child.output().unwrap())
+            ended(output_within(child, LIMIT).unwrap_or_else(|stuck| panic!("{stuck}")))
         }
 
         fn lines(&self) -> Vec<String> {
@@ -377,6 +386,16 @@ mod setup {
 
     fn mode(path: &std::path::Path) -> u32 {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn a_child_that_waits_for_input_is_killed_at_the_deadline() {
+        let began = std::time::Instant::now();
+        let mut waits = std::process::Command::new("sleep");
+        waits.arg("6");
+        let stuck = output_within(waits, std::time::Duration::from_millis(500)).expect_err("a child still running at the deadline is an error");
+        assert!(stuck.contains("did not end"), "{stuck}");
+        assert!(began.elapsed() < std::time::Duration::from_secs(4), "the wait outlived its deadline: {:?}", began.elapsed());
     }
 
     const GOOD_BOT: &str = "123456:good-telegram-token";
