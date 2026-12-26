@@ -1,0 +1,33 @@
+--- a/codex-rs/linux-sandbox/src/bwrap.rs
++++ b/codex-rs/linux-sandbox/src/bwrap.rs
+@@ -444,2 +444,3 @@
+         .collect::<Vec<_>>();
++    let granted_files = granted_file::open_all(&mut writable_roots);
+     if writable_roots.is_empty()
+@@ -645,5 +646,3 @@
+         let mount_root = symlink_target.as_deref().unwrap_or(root);
+-        bwrap_args.args.push("--bind".to_string());
+-        bwrap_args.args.push(path_to_string(mount_root));
+-        bwrap_args.args.push(path_to_string(mount_root));
++        granted_file::bind(&mut bwrap_args.args, granted_files.get(root), mount_root)?;
+         append_daemon_socket_masks(&mut bwrap_args.args, mount_root, &daemon_directories)?;
+@@ -792,2 +791,6 @@
+ 
++    // Last: the first of these is /dev/null for the masks above.
++    bwrap_args
++        .preserved_files
++        .extend(granted_files.into_values());
+     Ok(bwrap_args)
+@@ -1486,2 +1489,5 @@
+ 
++#[path = "../../ragon/granted_file.rs"]
++mod granted_file;
++
+ #[cfg(test)]
+--- a/codex-rs/linux-sandbox/src/launcher.rs
++++ b/codex-rs/linux-sandbox/src/launcher.rs
+@@ -64,3 +64,3 @@
+ 
+-fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<String>) -> Result<(), String> {
++pub(crate) fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<String>) -> Result<(), String> {
+     let command_separator = argv

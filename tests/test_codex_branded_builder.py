@@ -694,9 +694,9 @@ def test_the_patches_stay_small():
     # Tracker #3632: 0075 sets the inner sandbox stage's parent-death signal again, which Ubuntu's
     # bwrap AppArmor profile clears. Its allowance is its own size.
     assert sizes.pop("0075-sandbox-parent-death.patch") <= 1_590
-    # Tracker #2588: 0078 leaves out the masks below a writable root that is a file, where no mount can
-    # be made. Its allowance is its own size.
-    assert sizes.pop("0078-one-file-write-grant.patch") <= 525
+    # Tracker #2588: 0080 lets ragon-rs/granted_file.rs open and mount a writable root that is a file.
+    # Its allowance is its own size.
+    assert sizes.pop("0080-one-file-write-grant.patch") <= 1_972
     # Tracker #2772: 0001 rebrands the expected usage lines of the plugin marketplace help test, which
     # is inline in cli/src/main.rs, where the test patches of codex-tests/ cannot reach (815 bytes).
     assert sum(sizes.values()) - sign_in_growth - log_growth < 133_294
