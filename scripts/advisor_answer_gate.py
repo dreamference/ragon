@@ -10,14 +10,22 @@ questions at low and at high effort. An answer is the same only when its tokens,
 best token at each step, the digests, the end, the prompt and the limit are.
 
 `--minutes M` starts no further question after M minutes, and the same command goes on where it stopped.
-The stage program refuses an `--out` with answers of another program, model or stop set. `--compare-only`
-asks nothing: it judges the answers of three stages that `advisor_stage_answers.py` asked without a setup.
+The stage program refuses an `--out` with answers of another program, config, index or stop set. Before each
+run, hash the model folders of stages 1 and 2 on their machines with `advisor_answer_record.py`; stage 0's is
+hashed here. `--compare-only` asks nothing: it judges the answers of three stages that `advisor_stage_answers.py`
+asked without a setup.
+
+Both files of answers need their `.record.json`. The gate stays open when one file mixes two runs, when the two
+differ in a question, in the weights of a stage or in the model, stages, chunk or stop tokens of the run, and
+when `--out` is the reference itself or holds a copy of its answers. Two builds of the program may differ: the
+gate says so.
 
 Exit code: 0 all 120 are the same, 1 an answer differs, 2 not everything could be asked.
 """
 
 import argparse
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Final
@@ -25,7 +33,18 @@ from typing import Final
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from advisor_stage_answers import Key, ask, read_answers, read_questions
+from advisor_answer_record import (
+    AnswerRecord,
+    Key,
+    Row,
+    Weights,
+    hash_folders,
+    read_answers,
+    read_questions,
+    take_list,
+    the_run,
+)
+from advisor_stage_answers import ask
 
 from dreamference.advisor.env import AdvisorEnv
 from dreamference.advisor.process_engine import ProcessAdvisorEngine
@@ -49,8 +68,10 @@ class AnswerGate:
 
         Raises:
             ValueError: They are not 120 answers with everything the gate compares, a question is
-                missing.
+                missing, or `out` is the reference.
         """
+        if out.exists() and out.samefile(reference):
+            raise ValueError("--out is the reference itself: name another file")
         self.env, self.out = env, out
         self.reference = read_answers(reference)
         self.prompts = read_questions(prompts)
@@ -63,6 +84,9 @@ class AnswerGate:
                 raise ValueError(f"the reference of {' '.join(key)} has no {missing[0]}")
             if key[0] not in self.prompts:
                 raise ValueError(f"there is no question {key[0]}")
+        self.reference_run = the_run(reference, self.reference)
+        self.weights = AnswerRecord.weights_of(reference)
+        AnswerRecord(reference, self.prompts, self.weights).check()
 
     def _answering(self) -> bool:
         """Whether this is stage 0 of three and every stage answers; `status` names each one."""
@@ -72,35 +96,72 @@ class AnswerGate:
             return False
         return AdvisorService(self.env).status() == 0
 
-    def _ask(self, minutes: float | None) -> bool:
+    def _ask(self, until: float | None) -> bool:
         """Asks what is not answered yet; whether every answer is there."""
         engine, model = self.env.engine, self.env.root / "model"
         assert isinstance(engine, ProcessAdvisorEngine)
         first = engine.argv(model, 0)
+        for key, row in read_answers(self.out).items():
+            if key in self.reference and row.get("max_new") != self.reference[key]["max_new"]:
+                raise ValueError(
+                    f"{' '.join(key)} was asked with another limit than the reference's"
+                )
+        others = [take_list(self.out, stage) for stage in (1, 2)]
+        record = AnswerRecord(self.out, self.prompts, hash_folders([model]) + others)
+        self._same_weights(record.weights)
+        record.open()
 
         def command(asked: Path, key: Key) -> list[str]:
             limit = self.reference[key]["max_new"]
             return [*first, *StageGenerator.asking(model, asked, key[1], limit)]
 
         questions = {key: self.prompts[key[0]] for key in self.reference}
-        return ask(questions, self.out, command, minutes)
+        return ask(questions, record, command, until)
 
     def run(self, minutes: float | None) -> int:
         """Asks, compares and prints the verdict."""
-        return self.compare(self._answering() and self._ask(minutes) and self._answering())
+        until = None if minutes is None else time.monotonic() + minutes * 60
+        return self.compare(self._answering() and self._ask(until) and self._answering())
+
+    def _same_weights(self, weights: list[Weights]) -> None:
+        for stage, (own, other) in enumerate(zip(self.weights, weights, strict=True)):
+            if own != other:
+                raise ValueError(f"stage {stage} has other weights than the reference's")
+
+    def _check_origin(self, given: dict[Key, Row]) -> None:
+        """Refuses answers that say nothing about these questions and the reference's model.
+
+        Raises:
+            ValueError: What the answers were made with is unknown, mixed or not the reference's.
+        """
+        if other := [key for key in given if key not in self.reference]:
+            raise ValueError(f"{self.out} has an answer that was not asked: {' '.join(other[0])}")
+        if copied := [key for key, row in given.items() if row == self.reference[key]]:
+            raise ValueError(
+                f"{self.out} holds the reference's own answer to {' '.join(copied[0])}, also in its times"
+            )
+        run, wanted = the_run(self.out, given), self.reference_run
+        if wrong := [field for field in {**wanted, **run} if run.get(field) != wanted.get(field)]:
+            if wrong != ["build"]:
+                raise ValueError(f"the reference was made with another {wrong[-1]}")
+            print(f"The reference is of build {wanted['build']}, the answers of {run['build']}.")
+        weights = AnswerRecord.weights_of(self.out)
+        AnswerRecord(self.out, self.prompts, weights).check()
+        self._same_weights(weights)
 
     def compare(self, whole: bool) -> int:
         """Prints the verdict on the answers in `out`; `whole` is whether the asking went well."""
         given = read_answers(self.out)
+        if given:
+            self._check_origin(given)
         wrong = {
             key: [field for field in SAME if row.get(field) != self.reference[key][field]]
             for key, row in given.items()
-            if key in self.reference
         }
         wrong = {key: fields for key, fields in wrong.items() if fields}
         for key, fields in wrong.items():
             print(f"{' '.join(key)} differs in {', '.join(fields)}")
-        answered = len(self.reference.keys() & given.keys())
+        answered = len(given)
         print(f"{answered - len(wrong)} of {ANSWERS} answers are the same; {answered} were given.")
         verdict = FAIL if wrong else PASS if whole and answered == ANSWERS else OPEN
         print(("PASS", "FAIL", "OPEN")[verdict])
