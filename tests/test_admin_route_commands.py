@@ -552,12 +552,10 @@ def test_adding_a_matrix_user_is_greyed_because_it_prints_a_password(reached):
     raises=AssertionError,
     reason="bug #4098: the node is given no list to check a pick against",
 )
-def test_a_pick_sent_the_way_the_web_server_sends_it_reaches_its_command(
-    reached, monkeypatch, tmp_path
-):
+def test_a_pick_sent_the_way_the_web_server_sends_it_reaches_its_command(reached, monkeypatch):
     """The web server sends the action and its inputs only; the node knows its own models."""
-    monkeypatch.setenv("HOME", str(tmp_path))
-    (tmp_path / ".cache/huggingface/hub/models--small").mkdir(parents=True)
+    home = Path.home()  # the test's own (conftest), on every system
+    (home / ".cache/huggingface/hub/models--small").mkdir(parents=True)
     request = {"action": "main-model.set", "inputs": {"modelName": "small"}}
     answer = io.StringIO()
     AdminRunner.main(io.StringIO(json.dumps(request)), answer)
@@ -573,10 +571,10 @@ def test_a_pick_sent_the_way_the_web_server_sends_it_reaches_its_command(
 @pytest.mark.parametrize(
     ("action", "field"), [("main-model.set", "modelName"), ("node.sync-model", "model")]
 )
-def test_a_model_the_list_offers_can_be_picked(reached, monkeypatch, tmp_path, action, field):
+def test_a_model_the_list_offers_can_be_picked(reached, action, field):
     """Models from the download cache are named owner/model, and the list offers them so."""
-    monkeypatch.setenv("HOME", str(tmp_path))
-    (tmp_path / ".cache/huggingface/hub/models--org--big").mkdir(parents=True)
+    home = Path.home()  # the test's own (conftest), on every system
+    (home / ".cache/huggingface/hub/models--org--big").mkdir(parents=True)
     offered = _ask("model.list", {})["fields"]["models"]
     if "org/big" not in offered:
         pytest.fail(f"the list offers {offered}", pytrace=False)
@@ -677,20 +675,20 @@ def test_the_voice_route_tells_the_state_of_the_speech_container(
     assert (card["memoryBytes"], card["settings"]["port"]) == (memory, 8100)
 
 
-def test_the_desktop_route_tells_whether_the_app_is_installed(monkeypatch, tmp_path):
+def test_the_desktop_route_tells_whether_the_app_is_installed(monkeypatch):
     """GET sidecars/desktop: missing on an empty node, installed once its launcher is there."""
     assert _routes("desktop.status") == [("GET", "/nodes/{nodeId}/sidecars/desktop")]
     real = Path.is_file
     whole_machine = Path("/usr/bin/ragon-app")
     monkeypatch.setattr(Path, "is_file", lambda self: self != whole_machine and real(self))
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("RAGON_INSTALL_DIR", str(tmp_path / "ragon"))
+    home = Path.home()  # the test's own (conftest), on every system
+    monkeypatch.setenv("RAGON_INSTALL_DIR", str(home / "ragon"))
     before = _ask("desktop.status", {})
     assert (
         before["ok"] is True and before["summary"] == "Desktop app is not installed on this node."
     )
     assert (before["fields"]["enabled"], before["fields"]["state"]) == (False, "missing")
-    launcher = tmp_path / ".local" / "bin" / "ragon-app"
+    launcher = home / ".local" / "bin" / "ragon-app"
     launcher.parent.mkdir(parents=True)
     launcher.write_text("#!/bin/sh\n", encoding="utf-8")
     after = _ask("desktop.status", {})
@@ -698,17 +696,17 @@ def test_the_desktop_route_tells_whether_the_app_is_installed(monkeypatch, tmp_p
     assert after["fields"]["enabled"] is True and after["fields"]["settings"]["installed"] is True
 
 
-def test_the_models_route_lists_what_is_on_the_disk_and_in_the_settings(monkeypatch, tmp_path):
+def test_the_models_route_lists_what_is_on_the_disk_and_in_the_settings(monkeypatch):
     """GET models: Ragon's own folder, the download cache, and the model the settings name."""
     assert _routes("model.list") == [("GET", "/nodes/{nodeId}/models")]
-    settings = tmp_path / "config.json"
+    home = Path.home()  # the test's own (conftest), on every system
+    settings = home / "config.json"
     settings.write_text(json.dumps({"model": "org/from-settings"}), encoding="utf-8")
-    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(
         "dreamference.admin.local_reads.ConfigPathResolver.user_path", lambda: settings
     )
-    (tmp_path / ".local/share/dreamference/models/own-model").mkdir(parents=True)
-    hub = tmp_path / ".cache/huggingface/hub"
+    (home / ".local/share/dreamference/models/own-model").mkdir(parents=True)
+    hub = home / ".cache/huggingface/hub"
     (hub / "models--org--downloaded").mkdir(parents=True)
     (hub / ".locks").mkdir()
     out = _ask("model.list", {})
