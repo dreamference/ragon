@@ -7,9 +7,7 @@ the command that repairs it. An update that starts the server again leaves a rec
 
 from __future__ import annotations
 
-import re
 import shlex
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -37,7 +35,7 @@ from tests.test_release_install import release_keys  # noqa: F401 - installer fi
 
 NAME = "dreamference-vllm-8000"
 OLD, OTHER, NEW = "0c" * 32, "0d" * 32, "0e" * 32
-REPAIR = "`ragon-admin server start`"
+INSPECT = "`docker ps -a --no-trunc`"
 SAID = "has no memory guard"
 
 
@@ -69,7 +67,7 @@ def test_the_installers_own_question_is_answered_on_a_guarded_and_an_unguarded_n
     ask = ["--config", str(tmp_path / "d.toml"), "server", "guard"]
     DreamferenceCLIController.run_cli(ask)
     said = capsys.readouterr().out
-    assert SAID in said and REPAIR in said
+    assert SAID in said and INSPECT in said
     write_record(OLD, NAME)
     DreamferenceCLIController.run_cli(ask)
     assert capsys.readouterr().out == ""
@@ -93,7 +91,7 @@ def test_the_notice_after_an_update_names_the_lost_guard_on_every_machine(
     if role == "waits for its primary":
         NodeSettings.write_value("unpaired", True)
     said = _command(tmp_path, capsys, "node", "upgrade", "--notice")
-    assert SAID in said and REPAIR in said and NAME in said
+    assert SAID in said and INSPECT in said and NAME in said
 
 
 @pytest.mark.parametrize("words", [("node", "status"), ("status",)])
@@ -112,7 +110,7 @@ def test_the_nodes_status_names_the_lost_guard_until_the_server_was_started_agai
 
         return NodeAdvertiser.status()
 
-    assert SAID in shown() and REPAIR in shown()
+    assert SAID in shown() and INSPECT in shown()
     write_record(OLD, NAME)
     assert SAID not in shown()
 
@@ -139,12 +137,8 @@ def test_only_a_server_that_the_guard_can_act_on_goes_without_the_notice(
     notice = psi_guard_unit.PsiGuardUnit.notice()
     assert (notice is not None) is told
     if told:
-        assert SAID in notice and REPAIR in notice and "\n" not in notice
-        # The start removes whoever has the name, so that is settled first (tracker #4389).
-        look, clear = f"`docker ps -a --filter name={NAME}`", f"`docker rename {NAME} "
-        assert (
-            -1 < notice.find(look) < notice.find(clear) < notice.find("`ragon-admin server start")
-        )
+        assert "ragon-admin server start" not in notice
+        assert SAID in notice and INSPECT in notice and "\n" not in notice
     # Asking changes nothing: a name alone never makes a record.
     assert ContainerRecord.read(NAME) == (recorded if recorded == OLD else None)
 
@@ -158,15 +152,16 @@ def test_a_machine_that_never_had_a_guard_is_not_told_of_one(node, monkeypatch, 
     assert psi_guard_unit.PsiGuardUnit.notice() is None
 
 
-def test_the_command_names_the_port_of_a_server_on_another_one(node):
+def test_the_notice_identifies_the_name_on_a_nondefault_port(node):
     _unit(Path.home(), "dreamference-vllm-8001")
-    assert "`ragon-admin server start --port 8001`" in psi_guard_unit.PsiGuardUnit.notice()
+    notice = psi_guard_unit.PsiGuardUnit.notice()
+    assert "dreamference-vllm-8001" in notice and INSPECT in notice
 
 
 def test_an_update_from_the_admin_page_answers_with_the_notice(node, monkeypatch):
     monkeypatch.setattr(AdminUpdatePowerActions, "_installed_version", classmethod(lambda c: "2"))
     answer = AdminUpdatePowerActions._updated(True, "Installed 2.", "1")
-    assert answer["summary"].startswith("Installed 2.") and REPAIR in answer["summary"]
+    assert answer["summary"].startswith("Installed 2.") and INSPECT in answer["summary"]
     assert SAID not in AdminUpdatePowerActions._updated(False, "No network.", "1")["summary"]
     write_record(OLD, NAME)
     assert AdminUpdatePowerActions._updated(True, "Installed 2.", "1")["summary"] == "Installed 2."
@@ -188,7 +183,8 @@ case "$1" in
         [ ! -e "$record" ] || { echo "container ID file found" >&2; exit 125; }
         printf %s NEW_ID > "$box/dreamference-vllm-8000"
         [ -z "$record" ] || printf %s NEW_ID > "$record";;
-    logs|ps|info|version) ;;
+    ps) for entry in "$box"/*; do [ ! -f "$entry" ] || echo "$(cat "$entry") ${entry##*/}"; done;;
+    logs|info|version) ;;
     *) echo "Error: No such object" >&2; exit 1;;
 esac
 """
@@ -285,7 +281,19 @@ def test_an_update_that_leaves_the_old_server_running_says_that_its_guard_is_los
     extra = {"RAGON_JOINS_CLUSTER": "1"} if way == "sent by the primary" else {}
     updated = install("9.9.9", *INSTALL_OPTIONS, **extra)
     assert updated.returncode == 0, updated.stdout + updated.stderr
-    assert updated.stdout.count(SAID) == 1 and REPAIR in updated.stdout
+    assert updated.stdout.count(SAID) == 1 and INSPECT in updated.stdout
+    notice = next(line for line in updated.stdout.splitlines() if SAID in line)
+    assert "ragon-admin server start" not in notice
+    # Follow the notice using the install's Docker client. Identify the holder without changing it.
+    commands = notice.split("`")[1::2]
+    assert commands == [INSPECT.strip("`")]
+    checked = subprocess.run(
+        [home / "fakebin" / "docker", *shlex.split(commands[0])[1:]],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert f"{holder} {NAME}" in checked.stdout
     # The old server still runs, and nobody made it a target by its name.
     assert (home / "boxes" / NAME).read_text() == holder
     assert not (home / ".local/state/ragon/containers" / f"{NAME}.cid").exists()
