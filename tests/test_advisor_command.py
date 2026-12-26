@@ -4893,3 +4893,70 @@ def test_no_pairing_touches_what_a_cut_off_request_left(
         assert run(env, "remove") == 0
         assert box.scm.image is None and not OwnStage(env.root).left_over()
     assert 1 < number < 199
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+@pytest.mark.parametrize("outcome", ["remove", "failed", "cut-off", "still running", "unknown"])
+def test_native_server_and_stage_never_hold_the_model_together(
+    env, request, platform, outcome, monkeypatch, tmp_path
+):
+    """The real setup and removal drive the supervisor before and after the stage."""
+    if platform == "win32":
+        request.getfixturevalue("windows_scm")
+        stage, method = env.windows_service, "start"
+        argv = request.getfixturevalue("windows_setup")
+    else:
+        stage, method = env.engine, "load"
+        argv = ("setup", "--half", "0", "--peer", "stage-peer", "--keep-desktop")
+    monkeypatch.setattr(sys, "platform", platform)
+    original_run = subprocess.run
+    native = {"running": True}
+    actions = []
+    executable = tmp_path / "ragon"
+    executable.touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
+
+    def supervisor(words, *args, **kwargs):
+        if list(words[1:2]) != ["server"]:
+            return original_run(words, *args, **kwargs)
+        operation = words[2]
+        if operation == "stop":
+            assert AdvisorState.read(env.root).services_off
+            native["running"] = outcome == "still running"
+        elif operation == "start":
+            assert AdvisorState.read(env.root).half is None
+            native["running"] = True
+        actions.append(operation)
+        status = "running" if native["running"] else "stopped"
+        report = f"service_state: {status}\nsupervisor: {status}\nprobe: no answer\n"
+        if outcome == "unknown":
+            report = "service_state: unknown\nsupervisor: absent\nprobe: no answer\n"
+        return subprocess.CompletedProcess(words, 3 if operation == "status" else 0, report, "")
+
+    load = getattr(stage, method)
+
+    def start_stage(*args):
+        actions.append("stage")
+        assert not native["running"], "the stage loaded beside the native server"
+        if outcome == "failed":
+            raise OSError("stage did not start")
+        if outcome == "cut-off":
+            raise KeyboardInterrupt
+        return load(*args)
+
+    monkeypatch.setattr(subprocess, "run", supervisor)
+    monkeypatch.setattr(stage, method, start_stage)
+    if outcome == "cut-off":
+        with pytest.raises(KeyboardInterrupt):
+            run(env, *argv)
+    elif outcome == "remove":
+        assert run(env, *argv) == 0
+        assert run(env, "remove") == 0
+    else:
+        assert run(env, *argv) == 1
+    assert native["running"]
+    if outcome in ("unknown", "still running"):
+        assert "stage" not in actions
+    else:
+        assert [action for action in actions if action != "status"] == ["stop", "stage", "start"]
+        assert not AdvisorState.read(env.root).services_off
