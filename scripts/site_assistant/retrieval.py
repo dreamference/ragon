@@ -15,6 +15,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Final
 
+import figures
+
 # What the published site leaves out (mkdocs.yml exclude_docs), the release notes, whose old facts would be
 # answered as current ones, and the two pages that open with the site's slogans.
 EXCLUDED: Final[tuple[str, ...]] = (
@@ -63,6 +65,7 @@ SITE_PAGES: Final[tuple[tuple[str, str, str], ...]] = (
 FRONT_SECTIONS: Final[frozenset[str]] = frozenset({"fit", "benchmarks", "platforms", "faq"})
 # The companies page's opening (what is free, what is paid) and its plan cards are one passage.
 PLANS: Final[str] = "plans"
+PLAN_NAMES: Final[tuple[str, ...]] = ("community", "business", "enterprise")
 # "Free" as said of a program, not of disk or memory.
 FREE: Final[str] = (
     r"^free$|\bfree (?:and|of charge|to use|for|forever|software|plan|version|trial)\b|"
@@ -182,6 +185,10 @@ STOP: Final[frozenset[str]] = frozenset(
 )
 
 
+# Whole answers, whether or not a page has the word.
+REPLIES: Final[frozenset[str]] = frozenset({"yes", "no", "not"})
+
+
 @dataclass(frozen=True)
 class Passage:
     """One piece of a public page, word for word, with the pieces in other languages by language code."""
@@ -285,6 +292,18 @@ class Section:
     def digits(self) -> list[int]:
         """Return the digits of the text, sorted: a translation states the same figures."""
         return sorted(unicodedata.digit(one) for one in self.whole() if one.isdigit())
+
+    def agrees(self, style: figures.Style, other: Section, other_style: figures.Style) -> bool:
+        """Return True when a translation states the same prices and figures in the same places.
+
+        Args:
+            style: How this section's language, English, writes figures.
+            other: The translated section, cut into the same blocks.
+            other_style: How its language writes figures.
+        """
+        return self.digits() == other.digits() and figures.agree(
+            self.blocks, style, other.blocks, other_style
+        )
 
 
 def site_builder(root: Path) -> Any:
@@ -497,6 +516,19 @@ class SiteIndex:
             if word not in STOP
         ]
 
+    def in_their_words(self, text: str) -> bool:
+        """Return True when most words of a text are words of the English pages; a text of figures alone is."""
+        # A single letter is a word in too many languages to tell anything.
+        said = [w for w in WORD.findall(text.lower()) if len(w) > 1 and not w.isdigit()]
+        known = [
+            word
+            for word in said
+            if word in STOP
+            or word in REPLIES
+            or any(one in self._frequency for one in self.words(word))
+        ]
+        return not said or 2 * len(known) > len(said)
+
     @classmethod
     def from_repository(cls, root: Path) -> SiteIndex:
         """Build the index from a checkout's public docs and the pages as the site shows them.
@@ -534,15 +566,36 @@ class SiteIndex:
         )
 
     @classmethod
+    def styles(cls, root: Path) -> dict[str, figures.Style]:
+        """Return how each language of the site writes figures, from the builder and the plans' names."""
+        module = site_builder(root)
+        builder = module.WebsiteBuilder
+        languages = builder.languages()
+
+        def name(language: dict[str, Any], plan: str) -> str:
+            said = builder.fill_page(f"{{{{companies.{plan}}}}}", language, languages, "/")
+            return " ".join(html.unescape(said).split())
+
+        return {
+            language["code"]: figures.Style(
+                language["code"],
+                module.THOUSANDS_SEPARATORS.get(language["code"], figures.ENGLISH_MARK),
+                tuple(name(language, plan) for plan in PLAN_NAMES),
+            )
+            for language in languages
+        }
+
+    @classmethod
     def site(cls, root: Path) -> list[Passage]:
         """Return the passages of the site's own pages, each with its text in the site's other languages.
 
-        A page whose sections do not line up with the English page, and a section with other figures, is left
-        out for that language: the visitor is shown the English text.
+        A page whose sections do not line up with the English page, and a section with another price for a plan
+        or a period, or with other figures, is left out for that language: the visitor is shown the English text.
         """
         module = site_builder(root)
         builder = module.WebsiteBuilder
         languages = builder.languages()
+        styles = cls.styles(root)
         # The panel's own privacy text is on the page only when the panel is, which is when this runs.
         note = (module.NEXT_SRC_DIR / "assist" / "privacy.html").read_text(encoding="utf-8")
 
@@ -584,7 +637,7 @@ class SiteIndex:
                 same = {
                     code: sections[number]
                     for code, sections in others.items()
-                    if sections[number].digits() == section.digits()
+                    if section.agrees(styles["en"], sections[number], styles[code])
                 }
                 for piece in section.pieces():
                     local = {code: other.passage(piece) for code, other in same.items()}
