@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import type { TLSSocket } from "node:tls";
 import { stringify as stringifyToml } from "smol-toml";
+import { requirementsFault } from "./ask";
 import { parseToml } from "./toml";
 
 export type AutomationHttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
@@ -1506,5 +1507,8 @@ export async function automationsRequest(
   const answer = method === "GET"
     ? localAutomationsRequest(codexHome, homeDir, method, routePath, body)
     : await withStoreLockAsync(codexHome, () => localAutomationsRequest(codexHome, homeDir, method, routePath, body, Date.now(), true));
-  return why ? { ...(answer as JsonObject), not_run_here: why } : answer;
+  // The list says an unreadable requirements file before anything else, as `ragon web` does (api.rs).
+  const fault = method === "GET" && routePath === "/api/automations" ? requirementsFault(codexHome, platform) : null;
+  const said = fault ? `${fault.file} could not be read, so what it can restrict is off: ${fault.why}` : why;
+  return said ? { ...(answer as JsonObject), not_run_here: said } : answer;
 }

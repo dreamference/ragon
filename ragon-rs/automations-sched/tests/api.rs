@@ -1626,3 +1626,61 @@ async fn windows_says_nothing_runs_again_once_the_scheduler_has_ended() {
     assert_eq!(ask(&api, "PATCH", "/api/automations/was-paused", json!({ "status": "ACTIVE" })).status, 409);
     assert_eq!(ask(&api, "POST", "/api/automations/was-paused/run", Value::Null).status, 503);
 }
+
+#[test]
+fn the_list_says_why_when_a_requirements_file_cannot_be_read() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_path_buf();
+    let rig = rig_with_home(dir, &home);
+    std::fs::write(home.join("requirements.toml"), "[features\n").unwrap();
+    let listed = call(&rig, "GET", "/api/automations", &[], Value::Null);
+    assert!(listed.body["not_run_here"].as_str().is_some_and(|why| why.contains("could not be read")), "{:?}", listed.body);
+}
+
+/// Bug #4155: where the scheduler is not admitted either, the list still names the requirements file,
+/// as the desktop's own list does; the other answers go on saying that nothing runs.
+#[tokio::test]
+async fn the_list_names_an_unreadable_requirements_file_before_windows_admits_the_scheduler() {
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_path_buf();
+    let (_prepared, api) = ragon_automations_sched::serve::prepare_on("windows", home.clone(), home.clone(), Arc::new(|| false));
+    let says = |answer: ApiResponse| answer.body["not_run_here"].as_str().unwrap_or_default().to_owned();
+    let file = home.join("requirements.toml");
+    std::fs::write(&file, "[features\n").unwrap();
+    let why = says(ask(&api, "GET", "/api/automations", Value::Null));
+    assert!(why.starts_with(&format!("{} could not be read", file.display())), "{why}");
+    std::fs::remove_file(&file).unwrap();
+    let why = says(ask(&api, "GET", "/api/automations", Value::Null));
+    assert!(why.starts_with("Nothing on this PC runs"), "{why}");
+}
+
+/// Bug #4155: of two files that cannot be read, the list names the one of CODEX_HOME, as the
+/// desktop's own list does (`requirementsFiles` in ask.ts). It runs itself again, with a machine's
+/// file of its own in that process's environment.
+#[test]
+fn the_list_names_the_requirements_file_the_desktop_names() {
+    const VARIABLE: &str = "RAGON_REQUIREMENTS_TOML";
+    const NAME: &str = "the_list_names_the_requirements_file_the_desktop_names";
+    let dir = TempDir::new().unwrap();
+    let home = dir.path().to_path_buf();
+    if std::env::var_os("RAGON_TEST_LIST_CHILD").is_none() {
+        let machines = home.join("machine.toml");
+        std::fs::write(&machines, "[features\n").unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME])
+            .env(VARIABLE, &machines)
+            .env("RAGON_TEST_LIST_CHILD", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    let rig = rig_with_home(dir, &home);
+    let why = || call(&rig, "GET", "/api/automations", &[], Value::Null).body["not_run_here"].as_str().unwrap().to_owned();
+    let machines = std::env::var(VARIABLE).unwrap();
+    assert!(why().starts_with(&machines), "{}", why());
+    let own = home.join("requirements.toml");
+    std::fs::write(&own, "[features\n").unwrap();
+    assert!(why().starts_with(&own.display().to_string()), "{}", why());
+}

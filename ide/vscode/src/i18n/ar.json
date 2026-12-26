@@ -47,5 +47,6 @@
   "approvalGrant": "يسمح أيضًا بالكتابة في {folder} لبقية الجلسة.",
   "dirtyLanded": "غيّر Ragon الملفات {files} على القرص. تعديلاتك غير المحفوظة ما زالت في المحرر؛ حفظها سيستبدل ذلك التغيير.",
   "dirtyCompare": "مقارنة",
-  "dirtyCompareTitle": "{file} (على القرص ↔ تعديلاتك غير المحفوظة)"
+  "dirtyCompareTitle": "{file} (على القرص ↔ تعديلاتك غير المحفوظة)",
+  "requirementsUnread": "تعذّر على Ragon قراءة {file}، لذا فإن ما يمكنه تقييده متوقف: {why}"
 }

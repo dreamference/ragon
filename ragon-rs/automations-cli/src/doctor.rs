@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use ragon_automations::{AutomationStore, MEMORY_WARN_BYTES};
+use ragon_automations_sched::host::{read_requirements_file, requirements_table_disables_automations, requirements_unread};
 use serde::Serialize;
 
 use crate::{Environment, Output};
@@ -61,42 +62,38 @@ pub struct DoctorReport {
     pub issues: Vec<String>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 struct ParsedRequirements {
-    in_app_local_automation: Option<bool>,
+    automations_enabled: bool,
     allows_never: bool,
+    /// Why each requirements file that is there could not be read; what it can restrict is then off.
+    faults: Vec<String>,
 }
 
+/// Reads each requirements file once: the permissions and the faults shown come from that one read.
 fn read_requirements(env: &Environment) -> ParsedRequirements {
-    let mut disabled = false;
-    let mut allows_never = true;
-    let mut candidates = Vec::new();
-    if let Some(sys) = &env.system_requirements_path {
-        candidates.push(sys.clone());
-    }
-    candidates.push(env.codex_home.join("requirements.toml"));
-
-    for path in candidates {
-        let Ok(meta) = std::fs::symlink_metadata(&path) else { continue };
-        if !meta.file_type().is_file() {
-            continue;
-        }
-        let Ok(raw) = std::fs::read_to_string(&path) else { continue };
-        let Ok(table) = raw.parse::<toml::Table>() else { continue };
-        // The scheduler's own reading, so doctor never says on where nothing is fired.
-        disabled |= ragon_automations_sched::host::requirements_disable_automations(&path);
-        if let Some(policies) = table.get("allowed_approval_policies").and_then(toml::Value::as_array) {
-            let has_never = policies.iter().any(|v| v.as_str() == Some("never"));
-            if !has_never {
-                allows_never = false;
+    let mut found = ParsedRequirements { automations_enabled: true, allows_never: true, faults: Vec::new() };
+    for path in env.system_requirements_path.iter().cloned().chain([env.codex_home.join("requirements.toml")]) {
+        let table = match read_requirements_file(&path) {
+            Ok(None) => continue,
+            Ok(Some(table)) => table,
+            Err(why) => {
+                found.automations_enabled = false;
+                found.allows_never = false;
+                found.faults.push(requirements_unread(&path, &why));
+                continue;
             }
+        };
+        if requirements_table_disables_automations(&table) {
+            found.automations_enabled = false;
+        }
+        if let Some(policies) = table.get("allowed_approval_policies").and_then(toml::Value::as_array)
+            && !policies.iter().any(|policy| policy.as_str() == Some("never"))
+        {
+            found.allows_never = false;
         }
     }
-
-    ParsedRequirements {
-        in_app_local_automation: if disabled { Some(false) } else { None },
-        allows_never,
-    }
+    found
 }
 
 pub fn format_age(age_ms: i64) -> String {
@@ -114,7 +111,7 @@ pub fn format_age(age_ms: i64) -> String {
 
 pub fn diagnose(env: &Environment, store: &AutomationStore) -> Result<DoctorReport, String> {
     let reqs = read_requirements(env);
-    let automations_enabled = reqs.in_app_local_automation != Some(false);
+    let automations_enabled = reqs.automations_enabled;
     let is_node = env.home.join(".config/dreamference/node-id").is_file();
 
     let sched_state = store
@@ -185,8 +182,8 @@ pub fn diagnose(env: &Environment, store: &AutomationStore) -> Result<DoctorRepo
     );
     let runner_installed = env.find_runner().is_some();
 
-    let mut issues = Vec::new();
-    if !automations_enabled {
+    let mut issues = reqs.faults;
+    if issues.is_empty() && !automations_enabled {
         issues.push("automations are disabled by requirements.toml ([features] in_app_local_automation = false)".to_string());
     }
     for bad in &invalid {

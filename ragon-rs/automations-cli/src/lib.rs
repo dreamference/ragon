@@ -123,6 +123,7 @@ impl Environment {
             .ok()
             .map(|raw| raw.split_whitespace().map(str::to_string).collect::<Vec<_>>())
             .filter(|parts| !parts.is_empty());
+        // The scheduler's own answer: the doctor reports on the file the scheduler obeys.
         let system_requirements_path = ragon_automations_sched::host::system_requirements_path();
         let airgapped = ragon_airgapped::resolve_in(
             &[],
