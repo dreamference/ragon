@@ -2721,6 +2721,37 @@ mod tests {
         std::fs::remove_dir_all(&home).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_way_through_a_plain_file_or_a_slash_after_one_leads_nowhere() {
+        use std::os::unix::fs::symlink;
+        let name = format!("ragon-watched-notdir-{}", std::process::id());
+        let home = std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(name);
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("plain")).unwrap();
+        std::fs::write(home.join("plain/regular"), "").unwrap();
+        symlink("regular/", home.join("plain/slashed")).unwrap();
+        symlink("../gone/", home.join("plain/missing")).unwrap();
+        // The system fails each of these: ENOTDIR, or a folder that is not there.
+        for file in [
+            "plain/regular/../config.toml",
+            "plain/regular/",
+            "plain/slashed",
+            "plain/missing",
+        ] {
+            assert_eq!(watched(&home.join(file)), None, "{file}");
+        }
+        // A trailing slash after a folder, and a way through a folder, still lead to it.
+        std::fs::create_dir(home.join("plain/folder")).unwrap();
+        symlink("folder/", home.join("plain/kept")).unwrap();
+        assert!(watched(&home.join("plain/folder/")).is_some());
+        assert!(watched(&home.join("plain/folder/../regular")).is_some());
+        assert!(watched(&home.join("plain/kept")).is_some());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
     #[test]
     fn a_bridge_mark_holds_its_proof_until_the_turn_ends() {
         let dir = std::env::temp_dir().join(format!("ragon-bridge-marks-{}", std::process::id()));
