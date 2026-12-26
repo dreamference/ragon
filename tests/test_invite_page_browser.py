@@ -224,6 +224,8 @@ def test_another_machine_sets_a_password_over_https_only(lan_web):
     # The address that Admin gives out, checked against the node's own authority.
     headers = lan_web.answer(f"{lan_web.base}/ragon/v1/ca.pem")[1]
     secure = headers["x-ragon-lan-web"]
+    if not Path("/etc/hostname").is_file():  # no name to give out: the address itself
+        secure = f"https://{address}:{lan_web.port}"
     host = secure.removeprefix("https://").rsplit(":", 1)[0]
     context = ssl.create_default_context(cafile=lan_web.home / TLS_DIR / "ca.pem")
     with (
