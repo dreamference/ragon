@@ -152,6 +152,7 @@ SECRET_NAME: Final[re.Pattern[str]] = re.compile(
 # Every user-facing line of the job store, in one place for the translation table (row A3).
 TEXT: Final[dict[str, str]] = {
     "start_failed": "could not start the job's unit: {reason}",
+    "may_still_run": "the job was not contained: a process it started may still run",
     "stop_failed": "could not stop the job's unit (exit code {code})",
     "interrupted": "the job's unit ended without a result: the node restarted, or the job passed "
     "its time limit or its memory cap",
@@ -1820,7 +1821,8 @@ class AdminJobs:
             int: 0 when the job is done, 1 otherwise.
         """
         NativeJobUnits.limit_run_time()
-        NativeJobUnits.contain_children()
+        # On macOS launchd ends only the job's process group, so nothing there is contained.
+        uncontained = NativeJobUnits.needed() and not NativeJobUnits.contain_children()
         with cls.worker_lock(job_id) as held:
             if not held:
                 return 1
@@ -1831,6 +1833,9 @@ class AdminJobs:
             if claimed is None:
                 return 1
             record, hidden = claimed
+            if uncontained:
+                # A cancel reads this: a process the job started may outlive the stop.
+                cls.update(job_id, lambda current: current.update(uncontained=True) or True)
             inputs = {**record.get("inputs", {}), **hidden}
             log = (lambda line: None) if private_output else cls.log_hook(job_id, hidden)
             progress = (
@@ -2396,6 +2401,8 @@ class AdminJobs:
                 ended=cls.stamp(),
                 cancelled_by={"id": str(by.get("id", "")), "username": str(by.get("username", ""))},
             )
+            if record.get("uncontained"):
+                record["may_still_run"] = True
             return True
 
         record = cls.update(job_id, change)
@@ -2404,6 +2411,8 @@ class AdminJobs:
         if refused:
             raise ValueError(refused[0])
         cls.forget_secrets(job_id)
+        if record.get("may_still_run"):
+            cls._append_log(job_id, [TEXT["may_still_run"]])
         said = cls._stop_unit(job_id)
         if said is None:
             return record

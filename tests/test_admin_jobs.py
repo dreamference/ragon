@@ -1793,3 +1793,39 @@ def test_f7_present_attaches_scrubbed_log_lines_for_reloaded_job_drawer(manager)
     total_bytes = sum(len(line.encode("utf-8")) + 1 for line in bounded["log"])
     assert total_bytes <= jobs_module.PRESENT_LOG_TAIL_BYTES
     assert bounded["log"][-1].startswith("line-0249-")
+
+
+def test_cancel_of_an_uncontained_job_says_its_processes_may_still_run(manager, monkeypatch):
+    """#4385: a Windows job whose Job Object was refused is cancelled with a warning."""
+    units = jobs_module.NativeJobUnits
+    monkeypatch.setattr(units, "platform", classmethod(lambda cls: "win32"))
+    monkeypatch.setattr(units, "limit_run_time", classmethod(lambda cls: None))
+    monkeypatch.setattr(units, "contain_children", classmethod(lambda cls: False))
+    record = start(cancellable=True)
+
+    def function(inputs, progress, log):
+        cancelled = AdminJobs.cancel(record["id"], OTHER)
+        assert cancelled["state"] == "cancelled"
+        return {"ok": True}
+
+    assert AdminJobs.execute(record["id"], function) == 1
+    stored = AdminJobs.read(record["id"])
+    assert stored["state"] == "cancelled"
+    assert stored["may_still_run"] is True
+    log, _ = AdminJobs.read_log(record["id"])
+    assert "may still run" in log
+
+
+def test_cancel_of_a_contained_job_makes_no_such_claim(manager, monkeypatch):
+    units = jobs_module.NativeJobUnits
+    monkeypatch.setattr(units, "platform", classmethod(lambda cls: "win32"))
+    monkeypatch.setattr(units, "limit_run_time", classmethod(lambda cls: None))
+    monkeypatch.setattr(units, "contain_children", classmethod(lambda cls: True))
+    record = start(cancellable=True)
+
+    def function(inputs, progress, log):
+        AdminJobs.cancel(record["id"], OTHER)
+        return {"ok": True}
+
+    assert AdminJobs.execute(record["id"], function) == 1
+    assert "may_still_run" not in AdminJobs.read(record["id"])
