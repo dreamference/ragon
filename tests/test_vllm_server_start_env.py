@@ -189,13 +189,17 @@ def test_without_a_guard_the_launch_is_as_it_was(monkeypatch):
 
 
 def _inaccessible(kind):
-    """A place for the record that cannot be used; root may write to a closed folder, so none is only closed."""
+    """A place for the record that cannot be used."""
     folder = Path.home() / ".local/state/ragon/containers"
     folder.parent.mkdir(parents=True)
     if kind == "a file in the way":
         folder.write_text("in the way")
     elif kind == "a link":
         folder.symlink_to(folder.parent / "nowhere")
+    elif kind == "a closed folder":
+        folder.mkdir()
+        (folder / f"{NAME}.cid").write_text("0c" * 32)
+        folder.chmod(0o500)
     else:  # The record's own place is a folder, which no unlink removes.
         (folder / f"{NAME}.cid" / "x").mkdir(parents=True)
         (folder / f"{NAME}.cid.old").write_text("in the way")
@@ -204,7 +208,8 @@ def _inaccessible(kind):
 KINDS = ["a file in the way", "a link", "a folder as record"]
 
 
-@pytest.mark.parametrize("kind", KINDS)
+# With PSI the start opens a closed folder of its own again. Root can write to it either way.
+@pytest.mark.parametrize("kind", [*KINDS, "a closed folder"])
 def test_without_psi_a_start_needs_no_place_for_the_record(monkeypatch, kind):
     """Bug #4265: the old engine was removed, and then the start failed over a file that nobody reads."""
     _inaccessible(kind)
