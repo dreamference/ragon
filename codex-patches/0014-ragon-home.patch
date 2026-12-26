@@ -1,8 +1,10 @@
 diff --git a/codex-rs/cli/src/main.rs b/codex-rs/cli/src/main.rs
 --- a/codex-rs/cli/src/main.rs
 +++ b/codex-rs/cli/src/main.rs
-@@ -1019,2 +1019,7 @@
+@@ -1019,2 +1019,9 @@
  fn main() -> anyhow::Result<()> {
++    // SAFETY: process entry, before dotenv loading and runtime worker creation.
++    unsafe { ragon_launcher::browser_first_run::take_instance() };
 +    // Ragon: its own ~/.ragon, never upstream's ~/.codex with its ChatGPT login.
 +    ragon_launcher::home::use_ragon_home(MultitoolCli::command());
 +    // Ragon: no tool reaches `sudo`; set before the runtime builds its worker threads, which inherit it.

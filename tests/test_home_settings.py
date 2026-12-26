@@ -187,7 +187,7 @@ def _offers_the_browser(account, value: str) -> bool:
         "DREAMFERENCE_CONFIG_PATH": str(account / "ragon.toml"),
         "DREAMFERENCE_RAGON_GMAIL": "false",
         "NO_COLOR": "1",
-        "RAGON_APP_SERVER_INSTANCE": instance,
+        "CODEX_RAGON_APP_SERVER_INSTANCE": instance,
     }
     try:
         server = subprocess.Popen(
