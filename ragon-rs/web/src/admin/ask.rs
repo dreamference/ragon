@@ -2621,24 +2621,40 @@ pub(crate) fn checked_object(reference: &Reference, catalogue: &AdminCatalogue, 
 }
 
 /// `text` with each action id of the catalogue, which means nothing on any page, said as the page
-/// that holds it, or in the catalogue's own words when it has no page.
+/// that holds it, or in the catalogue's own words when it has no page. An id that is also a plain word
+/// (`status`, `init`) counts only where the text marks it as one: as code, or as "the status action".
 fn without_ids(reference: &Reference, text: &str) -> String {
-    static ID: OnceLock<regex::Regex> = OnceLock::new();
+    static IDS: OnceLock<[regex::Regex; 3]> = OnceLock::new();
     // "the `a.b` action" goes as a whole, so what replaces it is not wrapped in the model's words for an id.
-    let id = ID.get_or_init(|| regex::Regex::new(r"(?:\b[Tt]he\s+)?`?\b([a-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]*[A-Za-z0-9])+)\b`?(?:\s+(?:action|command)\b)?").expect("pattern"));
-    id.replace_all(text, |found: &regex::Captures<'_>| {
-        let Some(action) = reference.actions.get(&found[1]) else { return found[0].to_string() };
-        let held = action["pages"].as_array().and_then(|pages| pages.first()).and_then(Value::as_str)
-            .or_else(|| reference.controls.iter().find(|control| control.action.as_deref() == Some(&found[1])).map(|control| control.page.as_str()));
-        if let Some(label) = held.and_then(|page| reference.page_labels.get(page)) {
-            return format!("the {label} page");
-        }
-        match action["help"].as_str().map(|help| help.trim().trim_end_matches('.')).filter(|help| !help.is_empty()) {
-            Some(help) => format!("\u{201c}{help}\u{201d}"),
-            None => "that action".to_string(),
-        }
+    let ids = IDS.get_or_init(|| {
+        [
+            r"(?:\b[Tt]he\s+)?`?\b(?<id>[a-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]*[A-Za-z0-9])+)\b`?(?:\s+(?:action|command)\b)?",
+            // Code that names something else on a page ("the `status` control") is that thing's own name.
+            r"(?:\b[Tt]he\s+)?(?:\baction\s+)?`(?<id>[a-z][a-z0-9-]*)`(?:\s+(?:action|command)\b|(?<other>\s+(?:control|field|value|column|key|label|input|option|setting|switch|button|row|page|tab|section|file|folder|directory|branch)s?\b))?",
+            "(?:\\b[Tt]he\\s+)?(?:[\"'*_\u{201c}\u{2018}]{1,2}|\\b)(?<id>[a-z][a-z0-9-]*)[\"'*_\u{201d}\u{2019}]{0,2}\\s+action\\b",
+        ]
+        .map(|pattern| regex::Regex::new(pattern).expect("pattern"))
+    });
+    ids.iter().fold(text.to_string(), |text, id| {
+        id.replace_all(&text, |found: &regex::Captures<'_>| {
+            let known = reference.actions.get(&found["id"]).filter(|_| found.name("other").is_none());
+            known.map_or_else(|| found[0].to_string(), |action| words_for(reference, &found["id"], action))
+        })
+        .into_owned()
     })
-    .into_owned()
+}
+
+/// What an answer says in place of an action's id.
+fn words_for(reference: &Reference, id: &str, action: &Value) -> String {
+    let held = action["pages"].as_array().and_then(|pages| pages.first()).and_then(Value::as_str)
+        .or_else(|| reference.controls.iter().find(|control| control.action.as_deref() == Some(id)).map(|control| control.page.as_str()));
+    if let Some(label) = held.and_then(|page| reference.page_labels.get(page)) {
+        return format!("the {label} page");
+    }
+    match action["help"].as_str().map(|help| help.trim().trim_end_matches('.')).filter(|help| !help.is_empty()) {
+        Some(help) => format!("\u{201c}{help}\u{201d}"),
+        None => "that action".to_string(),
+    }
 }
 
 /// What the session's history keeps of an answer: the object the model is told to write, rebuilt from
@@ -3008,6 +3024,23 @@ mod tests {
         );
         assert_eq!(said("Press node.user.invite."), "Press the Accounts page.");
         assert_eq!(said("Press the `accounts.users` control. See config.toml."), "Press the `accounts.users` control. See config.toml.");
+        // An id of one word, named as an id.
+        for asked in ["Use the `status` action.", "Use `status`.", "Use the action `status`.", "Use the status action.", "Use the \u{201c}status\u{201d} action.", "Use the **status** action."] {
+            assert_eq!(said(asked), "Use the Dashboard page.", "{asked}");
+        }
+        assert_eq!(said("Run `logs`."), "Run \u{201c}Tail the model server Docker container logs\u{201d}.");
+        let first_run = said("Run the `init` command.");
+        assert!(first_run.starts_with("Run \u{201c}First run:") && !first_run.contains("init"), "{first_run}");
+        // The same words in prose, in a command line and as another thing's name.
+        for kept in [
+            "The status is good, and the logs and the index are complete.",
+            "Its init has ended; no action is needed.",
+            "Run `ragon-admin status` on the machine.",
+            "Read the `status` control and the `index` folder.",
+            "The `days` action does not exist.",
+        ] {
+            assert_eq!(said(kept), kept);
+        }
     }
 
     struct Canned(Result<String, ModelError>);
