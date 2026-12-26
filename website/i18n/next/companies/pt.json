@@ -42,7 +42,7 @@
   "companies.page_group_data": "Dados",
   "companies.page_group_support": "Suporte",
   "companies.page_f_accounts": "Contas com nome de usuário e senha no seu próprio nó",
-  "companies.page_f_oidc": "Login da empresa com o seu provedor OpenID Connect, no aplicativo de desktop e no terminal. A página web continua pedindo um usuário e uma senha do Ragon",
+  "companies.page_f_oidc": "Login da empresa com o seu provedor OpenID Connect, no aplicativo de desktop, no terminal e na página web",
   "companies.page_f_scim": "Usuários e grupos provisionados a partir do seu diretório (SCIM)",
   "companies.page_f_saml": "Login SAML, LDAP e Active Directory",
   "companies.page_f_kerberos": "Login sem digitar nada na rede da empresa (Kerberos)",

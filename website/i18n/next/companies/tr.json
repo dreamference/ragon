@@ -42,7 +42,7 @@
   "companies.page_group_data": "Veri",
   "companies.page_group_support": "Destek",
   "companies.page_f_accounts": "Kendi düğümünüzde kullanıcı adı ve parolalı hesaplar",
-  "companies.page_f_oidc": "Masaüstü uygulamasında ve terminalde OpenID Connect sağlayıcınızla şirket oturumu açma. Web sayfası hâlâ Ragon kullanıcı adı ve parolası ister",
+  "companies.page_f_oidc": "Masaüstü uygulamasında, terminalde ve web sayfasında OpenID Connect sağlayıcınızla şirket oturumu açma",
   "companies.page_f_scim": "Dizininizden sağlanan kullanıcılar ve gruplar (SCIM)",
   "companies.page_f_saml": "SAML ile oturum açma, LDAP ve Active Directory",
   "companies.page_f_kerberos": "Şirket ağında bir şey yazmadan oturum açma (Kerberos)",

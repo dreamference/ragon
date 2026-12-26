@@ -42,7 +42,7 @@
   "companies.page_group_data": "डेटा",
   "companies.page_group_support": "सपोर्ट",
   "companies.page_f_accounts": "आपके अपने नोड पर यूज़र नाम और पासवर्ड वाले खाते",
-  "companies.page_f_oidc": "आपके OpenID Connect प्रोवाइडर से कंपनी साइन-इन, डेस्कटॉप ऐप और टर्मिनल में। वेब पेज अब भी Ragon का यूज़र नाम और पासवर्ड माँगता है",
+  "companies.page_f_oidc": "आपके OpenID Connect प्रोवाइडर से कंपनी साइन-इन, डेस्कटॉप ऐप, टर्मिनल और वेब पेज में",
   "companies.page_f_scim": "आपकी डायरेक्टरी से प्रोविज़न किए गए यूज़र और समूह (SCIM)",
   "companies.page_f_saml": "SAML साइन-इन, LDAP और Active Directory",
   "companies.page_f_kerberos": "कंपनी के नेटवर्क पर बिना कुछ टाइप किए साइन-इन (Kerberos)",

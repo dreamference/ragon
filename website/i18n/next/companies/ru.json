@@ -42,7 +42,7 @@
   "companies.page_group_data": "Данные",
   "companies.page_group_support": "Поддержка",
   "companies.page_f_accounts": "Учётные записи с именем пользователя и паролем на вашем собственном узле",
-  "companies.page_f_oidc": "Корпоративный вход через вашего провайдера OpenID Connect в настольном приложении и терминале. Веб-страница по-прежнему запрашивает имя пользователя и пароль Ragon",
+  "companies.page_f_oidc": "Корпоративный вход через вашего провайдера OpenID Connect в настольном приложении, терминале и на веб-странице",
   "companies.page_f_scim": "Пользователи и группы, создаваемые из вашего каталога (SCIM)",
   "companies.page_f_saml": "Вход по SAML, LDAP и Active Directory",
   "companies.page_f_kerberos": "Вход без ввода данных в корпоративной сети (Kerberos)",

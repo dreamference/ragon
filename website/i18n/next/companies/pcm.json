@@ -42,7 +42,7 @@
   "companies.page_group_data": "Data dem",
   "companies.page_group_support": "Support and help",
   "companies.page_f_accounts": "Accounts with user name and password for your own node, no oda place",
-  "companies.page_f_oidc": "Company sign-in with your OpenID Connect provider, for di desktop app and di terminal. Di web page still dey ask for Ragon user name and password",
+  "companies.page_f_oidc": "Company sign-in with your OpenID Connect provider, for di desktop app, di terminal and di web page",
   "companies.page_f_scim": "Users and groups wey dem provision from your directory (SCIM)",
   "companies.page_f_saml": "SAML sign-in, LDAP and Active Directory dey too",
   "companies.page_f_kerberos": "Sign-in without to type anytin for di company network (Kerberos)",

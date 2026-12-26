@@ -42,7 +42,7 @@
   "companies.page_group_data": "డేటా",
   "companies.page_group_support": "సపోర్ట్",
   "companies.page_f_accounts": "మీ సొంత నోడ్‌లో యూజర్ నేమ్, పాస్‌వర్డ్ ఖాతాలు",
-  "companies.page_f_oidc": "డెస్క్‌టాప్ యాప్, టెర్మినల్‌లో మీ OpenID Connect ప్రొవైడర్‌తో కంపెనీ సైన్-ఇన్. వెబ్ పేజీ ఇంకా Ragon యూజర్ పేరు, పాస్‌వర్డ్ అడుగుతుంది",
+  "companies.page_f_oidc": "డెస్క్‌టాప్ యాప్, టెర్మినల్, వెబ్ పేజీలో మీ OpenID Connect ప్రొవైడర్‌తో కంపెనీ సైన్-ఇన్",
   "companies.page_f_scim": "మీ డైరెక్టరీ నుండి యూజర్లు, గ్రూపుల ప్రొవిజనింగ్ (SCIM)",
   "companies.page_f_saml": "SAML సైన్-ఇన్, LDAP, Active Directory",
   "companies.page_f_kerberos": "కంపెనీ నెట్‌వర్క్‌లో టైప్ చేయకుండా సైన్-ఇన్ (Kerberos)",

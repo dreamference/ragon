@@ -42,7 +42,7 @@
   "companies.page_group_data": "Daten",
   "companies.page_group_support": "Unterstützung",
   "companies.page_f_accounts": "Konten mit Benutzername und Passwort auf Ihrem eigenen Knoten",
-  "companies.page_f_oidc": "Unternehmensanmeldung mit Ihrem OpenID Connect-Anbieter, in der Desktop-App und im Terminal. Die Webseite verlangt weiterhin Benutzername und Passwort von Ragon",
+  "companies.page_f_oidc": "Unternehmensanmeldung mit Ihrem OpenID Connect-Anbieter, in der Desktop-App, im Terminal und auf der Webseite",
   "companies.page_f_scim": "Nutzer und Gruppen werden aus Ihrem Verzeichnis bereitgestellt (SCIM)",
   "companies.page_f_saml": "SAML-Anmeldung, LDAP und Active Directory",
   "companies.page_f_kerberos": "Anmeldung ohne Eingabe im Unternehmensnetz (Kerberos)",
