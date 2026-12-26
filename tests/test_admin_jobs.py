@@ -1795,37 +1795,54 @@ def test_f7_present_attaches_scrubbed_log_lines_for_reloaded_job_drawer(manager)
     assert bounded["log"][-1].startswith("line-0249-")
 
 
-def test_cancel_of_an_uncontained_job_says_its_processes_may_still_run(manager, monkeypatch):
-    """#4385: a Windows job whose Job Object was refused is cancelled with a warning."""
+def cancel_during_run(monkeypatch, platform, contained=None):
+    """Runs a cancellable job on `platform` and cancels it from inside; returns (answer, stored)."""
     units = jobs_module.NativeJobUnits
-    monkeypatch.setattr(units, "platform", classmethod(lambda cls: "win32"))
+    monkeypatch.setattr(units, "platform", classmethod(lambda cls: platform))
     monkeypatch.setattr(units, "limit_run_time", classmethod(lambda cls: None))
-    monkeypatch.setattr(units, "contain_children", classmethod(lambda cls: False))
+    if contained is not None:  # darwin and linux run the real contain_children
+        monkeypatch.setattr(units, "contain_children", classmethod(lambda cls: contained))
     record = start(cancellable=True)
+    answers = []
 
     def function(inputs, progress, log):
-        cancelled = AdminJobs.cancel(record["id"], OTHER)
-        assert cancelled["state"] == "cancelled"
+        answers.append(AdminJobs.cancel(record["id"], OTHER))
         return {"ok": True}
 
     assert AdminJobs.execute(record["id"], function) == 1
-    stored = AdminJobs.read(record["id"])
+    return answers[0], AdminJobs.read(record["id"])
+
+
+@pytest.mark.parametrize(
+    ("platform", "contained"), [("win32", False), ("darwin", None)], ids=["windows", "macos"]
+)
+def test_cancel_of_an_uncontained_job_says_its_processes_may_still_run(
+    manager, monkeypatch, platform, contained
+):
+    """#4385: the warning is the cancelled result's summary, as the native runner writes it."""
+    answer, stored = cancel_during_run(monkeypatch, platform, contained)
     assert stored["state"] == "cancelled"
-    assert stored["may_still_run"] is True
-    log, _ = AdminJobs.read_log(record["id"])
+    for shown in (answer, stored):
+        assert "may still run" in shown["result"]["summary"]
+    log, _ = AdminJobs.read_log(stored["id"])
     assert "may still run" in log
 
 
-def test_cancel_of_a_contained_job_makes_no_such_claim(manager, monkeypatch):
-    units = jobs_module.NativeJobUnits
-    monkeypatch.setattr(units, "platform", classmethod(lambda cls: "win32"))
-    monkeypatch.setattr(units, "limit_run_time", classmethod(lambda cls: None))
-    monkeypatch.setattr(units, "contain_children", classmethod(lambda cls: True))
+@pytest.mark.parametrize(
+    ("platform", "contained"), [("win32", True), ("linux", None)], ids=["windows", "linux"]
+)
+def test_cancel_of_a_contained_job_makes_no_such_claim(manager, monkeypatch, platform, contained):
+    answer, stored = cancel_during_run(monkeypatch, platform, contained)
+    assert stored["state"] == "cancelled"
+    assert "result" not in answer
+    assert "result" not in stored
+
+
+def test_a_cancel_right_after_the_claim_still_sees_the_job_uncontained(manager, monkeypatch):
+    """#4385: `uncontained` is written with the claim, so no cancel can slip in before it."""
+    monkeypatch.setattr(jobs_module.NativeJobUnits, "platform", classmethod(lambda cls: "darwin"))
+    monkeypatch.setattr(jobs_module.NativeJobUnits, "limit_run_time", classmethod(lambda cls: None))
     record = start(cancellable=True)
-
-    def function(inputs, progress, log):
-        AdminJobs.cancel(record["id"], OTHER)
-        return {"ok": True}
-
-    assert AdminJobs.execute(record["id"], function) == 1
-    assert "may_still_run" not in AdminJobs.read(record["id"])
+    claimed, _ = AdminJobs._claim_queued(record["id"], uncontained=True)
+    assert claimed["uncontained"] is True
+    assert AdminJobs.read(record["id"])["uncontained"] is True
