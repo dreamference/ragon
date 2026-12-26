@@ -3217,6 +3217,161 @@ fn what_stays_down_is_on_the_disk_before_the_version_is_back() {
     assert_eq!(linux.started(), (vec![], Ok(())));
 }
 
+/// The server `b1`, with these arguments, at the moment when its version is left.
+fn keeps(linux: &Linux, arguments: &[&str], environment: &[&str]) -> Result<Vec<String>> {
+    change(
+        &linux.base().join("docker/containers/b1"),
+        "config.v2.json",
+        |config| {
+            config["Config"]["Cmd"] = serde_json::json!(arguments);
+            config["Config"]["Env"] = serde_json::json!(environment);
+        },
+    );
+    let (layout, old) = (linux.layout(), linux.generation("old"));
+    linux.machine().keep_containers(&layout, &old)?;
+    let launch = linux.machine().kept_launch(&layout, &old)?.unwrap();
+    let models = launch.models.into_iter();
+    Ok(models
+        .map(|model| format!("{} {}", model.name, model.revision))
+        .collect())
+}
+
+/// #4157: the revision is read in the model cache and nowhere else. A cache that is a link to another disk is one.
+#[test]
+fn the_revision_of_a_model_is_read_only_in_its_cache() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    server(&linux, "b1");
+    let hub = linux.base().join("hub");
+    let elsewhere = linux.base().join("another-disk");
+    fs::rename(&hub, &elsewhere).unwrap();
+    symlink(&elsewhere, &hub).unwrap();
+    let kept = || keeps(&linux, &["serve", "b/named"], &[]);
+    assert_eq!(kept(), Ok(vec!["b/named r3".to_string()]));
+
+    let refuses = |what: &str| {
+        let why = kept().unwrap_err();
+        assert!(
+            why.contains("b--named") || why.contains("b/named"),
+            "{what}: {why}"
+        );
+        assert!(!why.contains("harmless-fixture"), "{what}: {why}");
+        assert!(
+            !linux
+                .layout()
+                .state
+                .join("saved/old/containers.json")
+                .exists()
+        );
+    };
+    fs::remove_dir_all(linux.layout().state.join("saved/old")).unwrap();
+    let outside = linux.base().join("outside");
+    fs::create_dir_all(outside.join("refs")).unwrap();
+    fs::write(outside.join("refs/main"), "harmless-fixture\n").unwrap();
+    let model = elsewhere.join("models--b--named");
+    let main = model.join("refs/main");
+
+    // By the file, by its folder, and by the folder of the model.
+    fs::remove_file(&main).unwrap();
+    symlink(outside.join("refs/main"), &main).unwrap();
+    refuses("the file");
+    fs::remove_dir_all(model.join("refs")).unwrap();
+    symlink(outside.join("refs"), model.join("refs")).unwrap();
+    refuses("its folder");
+    fs::rename(&model, linux.base().join("aside")).unwrap();
+    symlink(&outside, &model).unwrap();
+    refuses("the model");
+    fs::remove_file(&model).unwrap();
+    fs::rename(linux.base().join("aside"), &model).unwrap();
+    // A plain file in its place, which names nothing that is there.
+    fs::remove_file(model.join("refs")).unwrap();
+    fs::create_dir(model.join("refs")).unwrap();
+    fs::write(&main, "harmless-fixture\n").unwrap();
+    refuses("no such revision");
+    fs::write(&main, "r3").unwrap();
+    assert_eq!(kept(), Ok(vec!["b/named r3".to_string()]));
+}
+
+/// #4158: a model that the server needs and that is in no cache here refuses, however the arguments say it.
+#[test]
+fn a_model_that_is_not_there_refuses_before_the_version_is_left() {
+    let linux = Linux::new();
+    linux.record(State::Stable);
+    let folder = server(&linux, "b1");
+    let needs: [(&[&str], &[&str]); 9] = [
+        (&["serve", "c/none"], &[]),
+        (&["--model", "c/none"], &["HF_HUB_OFFLINE=0"]),
+        (&["--model=c/none"], &[]),
+        (&["--model-path", "c/none", "--revision", "r1"], &[]),
+        (&["serve", "b/named", "--revision", "r9"], &[]),
+        (&["serve", "b/named", "--draft-model", "c/none"], &[]),
+        (
+            &[
+                "serve",
+                "b/named",
+                "--speculative-config",
+                "{\"model\": \"c/none\"}",
+            ],
+            &[],
+        ),
+        (&["--model", "/elsewhere/models--c--none/snapshots/r1"], &[]),
+        (&["service.py"], &["DREAMFERENCE_DIFFUSION_MODEL_ID=c/none"]),
+    ];
+    for (arguments, environment) in needs {
+        let why = keeps(&linux, arguments, environment).unwrap_err();
+        let name = if arguments.contains(&"r9") {
+            "b/named"
+        } else {
+            "c/none"
+        };
+        assert!(
+            why.contains("dreamference-vllm-8000") && why.contains(name),
+            "{arguments:?}: {why}"
+        );
+    }
+    let drafter = "{\"model\": \"a/drafter\", \"revision\": \"r7\"}";
+    let both = [
+        "serve",
+        "b/named",
+        "--revision=r3",
+        "--speculative-config",
+        drafter,
+    ];
+    let both = keeps(&linux, &both, &[]);
+    assert_eq!(both, Ok(vec!["b/named r3".into(), "a/drafter r7".into()]));
+
+    // What is no model of this machine: a name that is served, a word with a slash, and a model of another server.
+    let words = [
+        "serve",
+        "b/named",
+        "--served-model-name",
+        "c/none",
+        "text/plain",
+    ];
+    assert_eq!(keeps(&linux, &words, &[]), Ok(vec!["b/named r3".into()]));
+    // One that stays down keeps no version from being left, and it never asks a hub.
+    docker(&["stop", "b1"]).unwrap();
+    assert_eq!(
+        keeps(&linux, &["--model", "c/none"], &["HF_HUB_OFFLINE=0"]),
+        Ok(vec![])
+    );
+    let list = json(&linux.layout().state.join("saved/old"), "containers.json");
+    let made = &list["containers"]["dreamference-vllm-8000"];
+    assert_eq!(
+        made["create"]["Env"],
+        serde_json::json!(["HF_HUB_OFFLINE=1"])
+    );
+    docker(&["start", "b1"]).unwrap();
+
+    // Docker keeps this cache itself, and the volume is what is checked. Without any cache, the variable names a
+    // model of another server.
+    change(&folder, "hostconfig.json", |host| {
+        host["Binds"] = serde_json::json!(["images-cache:/app/.cache"]);
+    });
+    let words = ["--model-id", "c/none"];
+    assert_eq!(keeps(&linux, &words, &["VISION_MODEL=c/none"]), Ok(vec![]));
+}
+
 /// Docker makes what a list says, with every right. One that a user could have written is not read, and the lock
 /// stays as it was.
 #[test]

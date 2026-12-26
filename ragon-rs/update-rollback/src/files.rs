@@ -84,18 +84,36 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     put(path, bytes, |_| Ok(()))
 }
 
-/// To read a file that can be behind a link. A pipe is not waited for, and it is refused as all that is no file.
+/// To read the file at `parts` below `root`, which a user can write. `root` itself can be a link to another disk.
+/// Below it no link is followed, so what is read is always in there. A pipe is not waited for, and it is refused
+/// as all that is no file.
 #[cfg(target_os = "linux")]
-pub(crate) fn open_plain(path: &Path) -> io::Result<File> {
+pub(crate) fn open_below(root: &Path, parts: &[&str]) -> io::Result<File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::fs::OpenOptionsExt;
-    let file = OpenOptions::new()
+    let mut now = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
+        .custom_flags(libc::O_DIRECTORY)
+        .open(root)?;
+    for part in parts {
+        let name = std::ffi::CString::new(*part)?;
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        // SAFETY: the folder is open and the name ends with a zero for as long as the call takes.
+        let next = unsafe { libc::openat(now.as_raw_fd(), name.as_ptr(), flags) };
+        if next < 0 {
+            let error = io::Error::last_os_error();
+            return Err(match error.raw_os_error() {
+                Some(libc::ELOOP) => io::Error::other("a link in the path"),
+                _ => error,
+            });
+        }
+        // SAFETY: the call has just opened it, and nothing else has it.
+        now = unsafe { File::from_raw_fd(next) };
+    }
+    if !now.metadata()?.is_file() {
         return Err(io::Error::other("not a file"));
     }
-    Ok(file)
+    Ok(now)
 }
 
 /// The text of a file that a user can write, read as root or SYSTEM: only a plain file of at most
