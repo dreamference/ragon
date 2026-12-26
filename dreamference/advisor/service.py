@@ -365,6 +365,9 @@ class AdvisorService:
         done = f"set up ({self.env.layout.called(state.half)}, link {state.link})"
         if state.machines:
             return self._chain_set_up(state, done)
+        if not state.half and not self.env.engine.healthy():
+            self.say(f"✅ This machine is {done}. The Advisor cannot answer until the other machine is.")
+            return 0
         self.say(f"✅ Advisor is {done}.")
         self.say(PREVIEW_NOTE)
         return 0

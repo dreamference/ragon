@@ -189,6 +189,16 @@ def test_setup_fetches_only_its_half_and_loads_the_engine(env, capsys):
     assert "Advisor is set up" in capsys.readouterr().out
 
 
+def test_setup_of_half_0_whose_pair_does_not_answer_yet_says_so(env, capsys):
+    """Bug #3304: 'Advisor is set up' while status says the engine does not answer."""
+    env.engine.fail_health = True
+    assert run(env, "setup", "--half", "0", "--peer", "peer-a") == 0
+    out = capsys.readouterr().out
+    assert "Advisor is set up" not in out
+    assert "This machine is set up" in out and "until the other machine is" in out
+    assert run(env, "status") == 1 and "NOT answering" in capsys.readouterr().out
+
+
 def test_status_before_and_after_setup(env, capsys):
     assert run(env, "status") == 3
     out = capsys.readouterr().out
