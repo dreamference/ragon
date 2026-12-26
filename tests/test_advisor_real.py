@@ -1456,26 +1456,57 @@ def test_a_purge_between_the_fetch_and_the_start_fails_the_setup(box) -> None:
     assert one.service.setup(0, "peer") == 0, one.lines
 
 
-def test_a_purge_during_the_download_ends_it(box, engine_stage, monkeypatch) -> None:
+def _refuse_open_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gives POSIX the rule of Windows: no file that is open is deleted, nor the folder it is in."""
+    unlink, held = os.unlink, set()
+    fdopen = os.fdopen
+
+    def opened(fd: int, *args: object, **kwargs: object):
+        handle = fdopen(fd, *args, **kwargs)
+        held.add(handle)
+        return handle
+
+    def refused(path, *args: object, dir_fd: int | None = None, **kwargs: object) -> None:
+        there = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
+        if any(not one.closed and os.path.samestat(os.fstat(one.fileno()), there) for one in held):
+            raise PermissionError(13, "the file is open", str(path))
+        unlink(path, *args, dir_fd=dir_fd, **kwargs)
+
+    monkeypatch.setattr(os, "fdopen", opened)
+    monkeypatch.setattr(os, "unlink", refused)
+
+
+@pytest.mark.parametrize("nth", [1, 2], ids=["first file", "later file"])
+@pytest.mark.parametrize("system", ["this system", "open files stay"])
+def test_a_purge_during_the_download_ends_it(
+    box, engine_stage, monkeypatch, nth: int, system: str
+) -> None:
     one = box()
     # The download ends before a stage would start, so no stage program has to run here.
     monkeypatch.setattr(one.engine, "unavailable", lambda: "")
+    if stays := system == "open files stay" and sys.platform != "win32":
+        _refuse_open_files(monkeypatch)
     source = one.service.env.source
-    opened, served, removed = source.open, [], []
+    opened, served, removed, loads = source.open, [], [], []
+    load = one.engine.load
+    monkeypatch.setattr(one.engine, "load", lambda *args: loads.append(args) or load(*args))
 
     def purged_midway(name: str):
         served.append(name)
-        if len(served) == 2:
+        if len(served) == nth:
             removed.append(one.service.remove(purge=True))
         return opened(name)
 
     source.open = purged_midway
     assert one.service.setup(0, "peer") == 1, one.lines
     # Windows deletes no open file: the one being written outlasts the purge, which says so (#3866).
-    assert removed == [1 if sys.platform == "win32" else 0], one.lines
-    assert len(served) == 2  # no hours of download for a model that cannot be complete
-    assert one.service.status() == 3 and one.engine._pid() is None
-    assert one.service.remove(purge=True) == 0, one.lines  # nothing holds it any more
+    assert removed == [1 if stays or sys.platform == "win32" else 0], one.lines
+    # The setup deletes what it held open: that one purge is enough.
+    assert not one.service.store.dir.exists()
+    assert any("deleted or changed" in line for line in one.lines), one.lines
+    assert len(served) == nth  # no hours of download for a model that cannot be complete
+    assert loads == [] and one.service.status() == 3 and one.engine._pid() is None
+    assert one.service.remove(purge=True) == 0, one.lines
     assert not one.service.store.dir.exists()
 
 

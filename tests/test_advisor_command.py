@@ -32,7 +32,8 @@ from dreamference.advisor import (
     windows_access_list,
 )
 from dreamference.advisor.link_authorization import LEFT_OVER, STATE_REL, LinkAuthorization
-from dreamference.advisor.link_binding import LINK_FILES, NEXT_NAME, PEERS_NAME, LinkBinding
+from dreamference.advisor.link_binding import LINK_FILES, PEERS_NAME
+from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.service import AdvisorService
 from dreamference.advisor.setup_snapshot import SetupSnapshot
@@ -539,6 +540,98 @@ def test_nothing_is_added_to_a_store_purged_during_a_download(tmp_path):
     with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
         store.fetch(source, 0)
     assert [path for path in store.dir.rglob("*") if path.is_file()] == []
+
+
+@pytest.mark.parametrize(
+    "when", ["before the manifest", "in the first file", "after its last byte"]
+)
+def test_a_purge_by_another_program_ends_a_download_into_an_empty_store(tmp_path, when):
+    """#3866: the first download has verified nothing yet, and Windows leaves its open file."""
+    store, source = ModelStore(tmp_path, pinned()), FakeSource()
+    manifest, opened = source.manifest, source.open
+
+    def purge():
+        # Another process: it shares the folder with the setup and nothing else.
+        for path in store.dir.rglob("*"):
+            if path.is_file() and not path.name.startswith(".w.bin."):
+                path.unlink()
+
+    def manifest_purged():
+        if when == "before the manifest":
+            assert ModelStore(tmp_path).purge()
+        return manifest()
+
+    def open_purged(name):
+        if when == "in the first file":
+            purge()
+        yield from opened(name)
+        if when == "after its last byte":
+            purge()
+
+    source.manifest, source.open = manifest_purged, open_purged
+    with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
+        store.fetch(source, 0)
+    assert len(source.served) <= 1 and not store.dir.exists()
+
+
+def test_a_purge_as_a_file_gets_its_name_leaves_nothing(tmp_path, monkeypatch):
+    """#3866: the purge has read the folder before the file is renamed in it, so it misses it."""
+    store, replace = ModelStore(tmp_path, pinned()), Path.replace
+
+    def replaced(path, target):
+        with monkeypatch.context() as patch:
+            patch.setattr(shutil, "rmtree", lambda *a, **k: None)
+            assert not ModelStore(tmp_path).purge()
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", replaced)
+    with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
+        store.fetch(FakeSource(), 0)
+    assert not store.dir.exists()
+
+
+def test_a_purge_while_a_stored_file_is_read_leaves_nothing(tmp_path, monkeypatch):
+    """#3866: the file whose hash is being checked is open too, so Windows leaves it."""
+    ModelStore(tmp_path, pinned()).fetch(FakeSource(), 0)
+    store, sha256 = ModelStore(tmp_path, pinned()), ModelStore._sha256
+
+    def purged(path):
+        for other in store.dir.rglob("*"):
+            if other.is_file() and other != path:
+                other.unlink()
+        return sha256(path)
+
+    monkeypatch.setattr(ModelStore, "_sha256", staticmethod(purged))
+    source = FakeSource()
+    with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
+        store.fetch(source, 0)
+    assert source.served == [] and not store.dir.exists()
+
+
+def test_a_cancelled_download_leaves_what_a_newer_setup_stored(tmp_path):
+    """#3866: a setup that was purged deletes only its own files, not those of the next setup."""
+    store, source = ModelStore(tmp_path, pinned()), FakeSource()
+    opened = source.open
+
+    def purged_and_set_up_again(name):
+        ModelStore(tmp_path).purge()
+        ModelStore(tmp_path, pinned()).fetch(FakeSource(), 0)
+        return opened(name)
+
+    source.open = purged_and_set_up_again
+    with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
+        store.fetch(source, 0)
+    left = {p.relative_to(store.dir).as_posix() for p in store.dir.rglob("*") if p.is_file()}
+    assert left == {"half0/w.bin", "common/tok.json"}
+
+
+@pytest.mark.parametrize("corrupt", [None, "half0/w.bin"])
+def test_a_download_leaves_only_the_model(tmp_path, corrupt):
+    store = ModelStore(tmp_path, pinned())
+    with pytest.raises(ModelHashError) if corrupt else contextlib.nullcontext():
+        store.fetch(FakeSource(corrupt), 0)
+    left = {p.relative_to(store.dir).as_posix() for p in store.dir.rglob("*") if p.is_file()}
+    assert left == (set() if corrupt else {"half0/w.bin", "common/tok.json"})
 
 
 # ---- the link files, the recorded endpoint and its binding ---------------------------------
