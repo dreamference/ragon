@@ -1862,8 +1862,19 @@ def _value_after(command: list[str], flag: str) -> str | None:
     return command[command.index(flag) + 1] if flag in command else None
 
 
-def test_server_start_enable_auto_tool_choice_reaches_the_engine(server_start):
+def test_server_start_enable_auto_tool_choice_reaches_the_engine(server_start, monkeypatch):
+    # The manager's own default is True too, so the engine's command alone cannot show that the
+    # controller passed the flag on: record what start_server was given.
+    given = []
+    start_server = VLLMServerManager.start_server
+
+    def record(self, *args, **kwargs):
+        given.append(kwargs.get("enable_auto_tool_choice"))
+        return start_server(self, *args, **kwargs)
+
+    monkeypatch.setattr(VLLMServerManager, "start_server", record)
     assert "--enable-auto-tool-choice" in server_start.start("--enable-auto-tool-choice")
+    assert given == [True]
 
 
 def test_server_start_reasoning_parser_reaches_the_engine(server_start):
