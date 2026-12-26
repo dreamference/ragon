@@ -186,6 +186,8 @@ def prepare(home, **env):
     return {
         "RAGON_MAC_STATE": str(Path(home) / "mac/state-root"),
         "RAGON_MAC_PREFIX": str(Path(home) / "mac/lib"),
+        # The stand-ins, where the installer looks for the system's own tools.
+        "RAGON_MAC_PATH": f"{bin_dir}:/usr/bin:/bin",
         **env,
     }
 
@@ -659,6 +661,96 @@ def test_a_release_without_the_telemetry_exporter_installs_over_an_older_node(
         assert result.returncode == 0, result.stdout + result.stderr
     assert not (tmp_path / "mac/lib/bin/ragon-telemetry-export").exists()
     assert "ragon-telemetry-export" not in (tmp_path / "mac/lib/ragon-install-record").read_text()
+
+
+# Writes `other bytes` over every file that $OTHER names (a pattern each, one a line) before the first
+# root command that writes in the node's folder: the user's folders are the user's to change.
+CHANGING_SUDO = """
+if [ -n "$OTHER" ] && [ ! -e "$HOME/changed.log" ]; then case "$*" in *"$RAGON_MAC_PREFIX"*)
+    printf '%s\\n' "$OTHER" | while IFS= read -r pattern; do
+        for file in $pattern; do
+            [ -f "$file" ] || continue
+            printf '%s' "$OTHER_BYTES" > "$file" && echo "$file" >> "$HOME/changed.log"
+        done
+    done;;
+esac; fi
+"""
+
+
+def installed_while_files_change(tmp_path, release_server, monkeypatch, *patterns, model=False):
+    """A node install during which the files of `patterns` get other bytes, once root's part began."""
+    monkeypatch.setitem(base.FAKE_TOOLS, "sudo", CHANGING_SUDO + MAC_SUDO)
+    work = tmp_path / "tmp"
+    work.mkdir()
+    result = installed(
+        tmp_path,
+        release_server,
+        *(() if model else ("--no-model",)),
+        release=mac_release(also=("ragon-telemetry-export",)),
+        TMPDIR=str(work),
+        OTHER="\n".join(str(tmp_path / pattern) for pattern in patterns),
+        OTHER_BYTES="other bytes",
+        **(serve_model(tmp_path) if model else {}),
+    )
+    assert logged(tmp_path, "changed.log"), "the stand-in changed no file"
+    return result
+
+
+def test_root_installs_the_releases_programs_whatever_the_users_folder_holds(
+    tmp_path, release_server, monkeypatch
+):
+    """#4170: root's copy comes from the checked download, not from the user's install folder."""
+    result = installed_while_files_change(
+        tmp_path,
+        release_server,
+        monkeypatch,
+        ".local/share/dreamference/ragon/bin/ragon",
+        ".local/share/dreamference/ragon/bin/ragon-telemetry-export",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    prefix = tmp_path / "mac/lib"
+    record = (prefix / "ragon-install-record").read_text(encoding="utf-8").splitlines()
+    for name in ("ragon", "ragon-telemetry-export"):
+        placed = (prefix / "bin" / name).read_bytes()
+        assert placed == f"#!/bin/sh\necho {name} from the release\n".encode(), name
+        assert f"file\t{sha(placed)}\t{prefix / 'bin' / name}" in record
+
+
+@pytest.mark.parametrize(
+    ("asset", "placed"),
+    [
+        (f"ragon-{MAC_TARGET}.gz", "bin/ragon"),
+        (f"ragon-telemetry-export-{MAC_TARGET}.gz", "bin/ragon-telemetry-export"),
+        (ENGINE, "engine"),
+        ("SHA256SUMS", "bin/ragon"),
+    ],
+)
+def test_root_uses_no_download_that_changed_after_its_check(
+    tmp_path, release_server, monkeypatch, asset, placed
+):
+    """#4170, #4203: root compares its own copy with the signed sums, right before it uses it."""
+    result = installed_while_files_change(tmp_path, release_server, monkeypatch, f"tmp/*/{asset}")
+    assert result.returncode != 0, result.stdout
+    assert not (tmp_path / "mac/lib" / placed).exists()
+    assert f"{asset} changed after it was checked" in result.stdout
+    assert "node daemon: not installed" in result.stdout
+    assert not (tmp_path / "mac/lib/.step").exists()
+
+
+def test_roots_model_download_reads_no_list_of_the_users(tmp_path, release_server, monkeypatch):
+    """#4203: the paths, addresses and sums are the ones the installer looked up."""
+    result = installed_while_files_change(
+        tmp_path, release_server, monkeypatch, "tmp/*/model.list", model=True
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "mac/state-root/node/model/model.safetensors").read_bytes() == b"w" * 4096
+
+
+def test_a_mac_node_install_finds_its_tools_in_the_systems_folders():
+    """Sudo on a Mac keeps the caller's PATH, where a folder of the user's may come first."""
+    text = INSTALL_SH.read_text(encoding="utf-8")
+    pinned = text.index('PATH="${RAGON_MAC_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}"')
+    assert text.index("MAC_NODE=1\n") < pinned < text.index("sudo -v")
 
 
 def run_with_dscl(tmp_path, release_server, answers):
