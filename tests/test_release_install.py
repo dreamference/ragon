@@ -2315,7 +2315,19 @@ def test_a_node_reinstalls_a_wheel_of_the_same_version(tmp_path, release_server)
 
 
 def _real_wheel(folder):
-    """The repository's real wheel, built by setuptools from setup.py (its dependencies not fetched)."""
+    """The repository's real wheel, built by setuptools from a copy of what setup.py packages.
+
+    The build writes `build/` and `*.egg-info/`; in the checkout they would make tests that run
+    beside this one read the package version as None, so it builds from a copy.
+    """
+    root = INSTALL_SH.parent
+    source = folder / "source"
+    source.mkdir(parents=True)
+    for name in ("setup.py", "pyproject.toml", "README.md"):
+        shutil.copy2(root / name, source / name)
+    shutil.copytree(
+        root / "dreamference", source / "dreamference", ignore=shutil.ignore_patterns("__pycache__")
+    )
     subprocess.run(
         [
             sys.executable,
@@ -2328,12 +2340,24 @@ def _real_wheel(folder):
             "--disable-pip-version-check",
             "-w",
             str(folder),
-            str(INSTALL_SH.parent),
+            str(source),
         ],
         check=True,
         capture_output=True,
     )
+    shutil.rmtree(source)
     return next(folder.glob("dreamference-*.whl"))
+
+
+def test_the_real_wheel_is_built_without_writing_into_the_checkout(tmp_path):
+    """Bug #4029: a build in the checkout left build/ and egg-info beside the importing workers."""
+    root = INSTALL_SH.parent
+    watched = [root / "build", root / "dreamference.egg-info"]
+    before = {path: path.stat().st_mtime_ns if path.exists() else None for path in watched}
+    wheel = _real_wheel(tmp_path / "wheel")
+    after = {path: path.stat().st_mtime_ns if path.exists() else None for path in watched}
+    assert wheel.name.startswith("dreamference-")
+    assert after == before, "the wheel build wrote into the checkout"
 
 
 def _installed_satisfies(metadata, requirement):
