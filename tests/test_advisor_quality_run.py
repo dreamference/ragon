@@ -908,7 +908,7 @@ def test_a_whole_night_with_a_fault_does_not_say_who_was_right(copy: Kit) -> Non
 def test_the_loop_stops_at_the_first_fault_of_the_program(kit: Kit) -> None:
     kit.act(0, fails_at=3)
     code, said = kit("loop", "gate")
-    assert code == 1 and "the records have a fault" in said, said
+    assert code == 1 and "the records have a fault; verdict.py names it" in said, said
     assert sum(line["what"] == "start" for line in records.ledger(kit.home)) == 1
 
 

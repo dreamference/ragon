@@ -307,6 +307,13 @@ class Spark(Kit):
         assert not self.faults()
 
 
+def command(pid: int) -> str:
+    """The command line of a process; empty when it has ended."""
+    with suppress(OSError):
+        return Path(f"/proc/{pid}/cmdline").read_text().split("\0")[1]
+    return ""
+
+
 def booked(minutes: float) -> str:
     return f"{datetime.now(UTC) + timedelta(minutes=minutes):%Y-%m-%dT%H:%M:%SZ}"
 
@@ -466,14 +473,14 @@ def test_a_holder_killed_while_the_server_stops_or_starts(pair: Spark, who: str,
 @pytest.mark.parametrize("stage", [0, 1])
 def test_a_holder_killed_whole_is_replaced_by_the_driver(pair: Spark, stage: int) -> None:
     driver = running(pair)
-    program = pair.processes("ragon-glm53-pair")
-    assert len(program) == 2
+    assert len(pair.processes("ragon-glm53-pair")) == 2
+    os.kill(driver.pid, signal.SIGSTOP)  # so that nobody but the box itself ends the program
     for pid in pair.holders(stage):
         os.kill(pid, signal.SIGKILL)
-    until(
-        lambda: len(pair.processes("ragon-glm53-pair")) < 2, 5
-    )  # the program ends with its worker
+    folder = str(pair.root / f"spark{stage}")
+    until(lambda: not [p for p in pair.processes("ragon-glm53-pair") if folder in command(p)], 2)
     pair.act()
+    os.kill(driver.pid, signal.SIGCONT)
     assert driver.wait(150) == 0, (pair.root / "said").read_text()
     pair.back(1)
     pair.seen.clear()  # nobody was left on the box to hold the lock
@@ -659,6 +666,17 @@ def test_a_server_that_does_not_come_back_is_said_and_can_be_brought_back(
     assert code == 0, said
     pair.seen.clear()  # a server that does not start cannot keep the lock for ever
     pair.complete()
+
+
+def test_a_box_that_another_job_holds_has_nothing_to_restore(pair: Spark) -> None:
+    pair.times(hold_s=2)
+    assert pair("ship")[0] == 0
+    with (pair.root / "spark0/.ling-gpu.lock").open("a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        code, said = pair("restore")
+    assert code == 0 and "stage 0: model server untouched the GPU lock is another job's" in said, (
+        said
+    )
 
 
 def test_a_box_without_a_model_server_is_left_without_one(pair: Spark) -> None:
