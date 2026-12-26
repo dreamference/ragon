@@ -50,6 +50,7 @@ class ChainBox(AdvisorBox):
     def __init__(self, homes: list[Path], stage: int, ports: dict[str, int]) -> None:
         super().__init__(homes[stage], homes[max(stage - 1, 0)], stage, ports)
         self.homes = homes
+        self.limits: dict[str, float] = {}  # the seconds that this machine's box.json sets
 
     def config(self) -> dict:
         others = {
@@ -62,6 +63,7 @@ class ChainBox(AdvisorBox):
             "name": f"{NAMES[self.half]}.local",
             "address": f"127.0.0.{self.half + 1}",
             "others": others,
+            **self.limits,
         }
 
     def switch(self, text: str) -> None:
@@ -164,6 +166,18 @@ def test_a_stage_of_another_program_is_named_and_the_chain_is_not_healthy(minis)
     assert minis[0].front() == "loading"
     assert "set up differently" in minis[0].lines()[1]
     assert minis[0].run("status").returncode == 1
+
+
+@needs_proc
+def test_a_stage_whose_load_took_long_still_says_that_the_next_one_is_not_there(minis) -> None:
+    """The stage waits for the next one after its load, so setup's own limit must cover both."""
+    middle = minis[1]
+    middle.limits = {"start_wait_s": 4, "load_s": 3, "next_wait_s": 3}
+    middle.write()
+    done = middle.chain()  # the last stage was never set up
+    assert done.returncode == 1
+    assert "the engine stopped at start: stage 1: stage 2 is not there: " in done.stdout, done.stdout
+    assert "did not listen" not in done.stdout
 
 
 def test_a_fourth_mini_stays_a_plain_node(minis) -> None:
