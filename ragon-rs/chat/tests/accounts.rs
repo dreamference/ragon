@@ -671,3 +671,62 @@ async fn a_typed_yes_on_discord_never_falls_through_to_an_older_approval() {
     let answers = rig.link("initial-key").unwrap().responses.lock().unwrap().clone();
     assert_eq!((answers.len(), &answers[0].0), (1, &json!(41)), "only the card whose button was pressed: {answers:?}");
 }
+
+/// `/whoami` names the account and the node of a paired chat; a chat nobody paired is told how to pair.
+#[tokio::test]
+async fn whoami_names_the_account_and_node_of_the_chat_that_asks() {
+    let mut rig = rig("whoami", Some("ada"), &BOUND, ok_script(), |_| {});
+    // The primary of the rig confirms both pairings: without its answer no account is named (#3860).
+    for chat in ["matrix:!a:x", "matrix:!b:x", "matrix:!nobody:x"] {
+        rig.inbound.send(text(chat, "/whoami")).unwrap();
+    }
+    pause(400).await;
+    let replies: Vec<(String, String)> = all(&mut rig.matrix)
+        .into_iter()
+        .filter_map(|out| match out {
+            Outbound::Notice { chat, text } => Some((chat, text)),
+            _ => None,
+        })
+        .collect();
+    let expected = [
+        ("matrix:!a:x", "Paired to ada on node-one".to_string()),
+        ("matrix:!b:x", "Paired to bob on node-one".to_string()),
+        (
+            "matrix:!nobody:x",
+            "This matrix chat is not paired to a Ragon account. On a machine where you are signed in to Ragon, run `ragon pair matrix`, then send me the code it shows.".to_string(),
+        ),
+    ];
+    assert_eq!(replies, expected.map(|(chat, text)| (chat.to_string(), text)));
+}
+
+/// `/sessions` lists the chats the primary holds for this account, numbered as `/sessions revoke <n>` takes
+/// them, asked with the chat's own key and without printing it.
+#[tokio::test]
+async fn sessions_lists_the_accounts_paired_chats_with_their_numbers() {
+    let seen: Seen = Seen::default();
+    let asked = seen.clone();
+    let app = Router::new().route(
+        "/ragon/v1/bindings",
+        get(move |headers: axum::http::HeaderMap| {
+            let asked = asked.clone();
+            async move {
+                asked.lock().unwrap().push(headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string());
+                Json(json!({ "bindings": [
+                    { "id": "b1", "chat_kind": "telegram", "chat_identity": "7" },
+                    { "id": "b2", "chat_kind": "matrix", "chat_identity": "@ada:x" },
+                ] }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let bound = [("telegram:7", "ada", "key-phone", "telegram:7"), ("matrix:@ada:x", "ada", "key-room", "matrix:!a:x")];
+    let mut rig = rig("sessions", Some("ada"), &bound, ok_script(), |_| {});
+    ragon_chat::bindings::write_primary(&rig.dir, &gate, "node-one", None).unwrap();
+    rig.inbound.send(text("telegram:7", "/sessions")).unwrap();
+    pause(500).await;
+    let replies = notices(&all(&mut rig.telegram));
+    assert_eq!(replies, ["Chats paired to ada:\n1. telegram 7\n2. matrix @ada:x\n/sessions revoke <n> unpairs one."]);
+    assert_eq!(*seen.lock().unwrap(), ["Bearer key-phone"]);
+}

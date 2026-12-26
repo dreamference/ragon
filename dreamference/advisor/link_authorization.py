@@ -94,7 +94,7 @@ class LinkAuthorization:
         cls,
         root: Path,
         removed: str,
-        recorded: Callable[[OwnStage], str],
+        recorded: Callable[[OwnStage], set[str]],
         *,
         end: bool,
         wipe: bool = False,
@@ -111,7 +111,7 @@ class LinkAuthorization:
         Args:
             root: The advisor directory.
             removed: The node whose pairing ends; "" when no stage can be set up with it.
-            recorded: Gives the node that the setup recorded, and "" when it kept none.
+            recorded: Gives the nodes that the setup recorded; empty when it kept none.
             end: Clear the setup too. Else it is kept and can be started again.
             wipe: This profile's data goes too, so its stage stops whichever node is the peer.
             pairing: The lock under which a new pairing with the node is saved, if this box keeps
@@ -272,7 +272,7 @@ class LinkAuthorization:
 
     @staticmethod
     def _proved(
-        root: Path, removed: str, recorded: Callable[[OwnStage], str], *, wipe: bool = False
+        root: Path, removed: str, recorded: Callable[[OwnStage], set[str]], *, wipe: bool = False
     ) -> tuple[OwnStage, bool]:
         """The setup and the stage here, and whether the removal takes them away.
 
@@ -283,22 +283,23 @@ class LinkAuthorization:
             stage = OwnStage(root)
         except OSError as error:
             raise StageStopError(f"Could not check the advisor stage: {error}") from error
-        peer, anothers = "", stage.anothers()
+        peers: set[str] = set()
+        anothers = stage.anothers()
         try:
             if stage.whole() and not wipe:
-                peer = recorded(stage)
+                peers = recorded(stage)
         except (OSError, UnicodeError) as error:
             if not anothers:
                 raise StageStopError(f"Could not check the advisor stage: {error}") from error
         if anothers:
             if wipe:
                 raise StageStopError(ANOTHERS_MODEL)
-        elif stage.here and not (stage.ours() and (peer or wipe)):
+        elif stage.here and not (stage.ours() and (peers or wipe)):
             raise StageUnprovenError
-        return stage, wipe or (bool(peer) and peer == removed and stage.whole())
+        return stage, wipe or (removed in peers and stage.whole())
 
     @classmethod
-    def _stop(cls, root: Path, removed: str, recorded: Callable[[OwnStage], str]) -> str:
+    def _stop(cls, root: Path, removed: str, recorded: Callable[[OwnStage], set[str]]) -> str:
         """Stops the stage if it is of the removed pairing, and keeps its setup.
 
         Returns:
@@ -313,7 +314,7 @@ class LinkAuthorization:
 
     @classmethod
     def _end(
-        cls, root: Path, removed: str, recorded: Callable[[OwnStage], str], *, wipe: bool
+        cls, root: Path, removed: str, recorded: Callable[[OwnStage], set[str]], *, wipe: bool
     ) -> None:
         """Stops the stage as `_stop` does, then clears its credentials and its record.
 

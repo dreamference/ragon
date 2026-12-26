@@ -1,0 +1,74 @@
+"""What each kind of advisor setup runs: the program, the model and the layers of each stage."""
+
+import re
+from dataclasses import dataclass
+from typing import Final
+
+LAYERS_RE: Final[re.Pattern[str]] = re.compile(r"(\d+)-(\d+)")
+
+
+@dataclass(frozen=True)
+class StageLayout:
+    """One stage per machine, in the order in which an answer passes through them.
+
+    Stage 0 takes the questions. Every other stage listens for the one before it. A manifest of None
+    refuses every download: this build does not say which files the model is made of.
+    """
+
+    program: str
+    model: str
+    layers: tuple[str, ...]  # "first-last" of each stage
+    repo: str
+    revision: str
+    manifest: str | None
+    environment: tuple[tuple[str, str], ...] = ()
+    text_only: bool = True  # whether setup switches the machine's desktop off
+
+    @property
+    def stages(self) -> int:
+        """How many machines the setup has."""
+        return len(self.layers)
+
+    @property
+    def split(self) -> str:
+        """The layers of every stage as one text, which the machines compare."""
+        return "/".join(self.layers)
+
+    @property
+    def firsts(self) -> tuple[int, ...]:
+        """The first layer of each stage."""
+        return tuple(int(LAYERS_RE.fullmatch(each)[1]) for each in self.layers)  # type: ignore[index]
+
+    def stage_of(self, layer: int) -> int:
+        """The stage that runs `layer`; a layer behind the last one counts as the last stage's."""
+        return max(stage for stage, first in enumerate(self.firsts) if layer >= first)
+
+    def called(self, stage: int | None) -> str:
+        """What a message calls `stage`."""
+        return f"{'half' if self.stages == PAIR.stages else 'stage'} {stage}"
+
+    @staticmethod
+    def of(stages: int) -> "StageLayout":
+        """The layout with that many stages."""
+        return MAC_CHAIN if stages == MAC_CHAIN.stages else PAIR
+
+
+PAIR = StageLayout(
+    program="ragon-glm53-pair",
+    model="glm-5.3-advisor",
+    layers=("0-23", "24-44"),
+    repo="nvidia/GLM-5.3-Flash-NVFP4",
+    revision="1d00738646cbb0c6d0a9eb403dac5f366f1473a7",
+    manifest="93cef40c71a66910ca1ad1bb547b1a922941eaf52bf10336811e33ca9a6dc984",
+)
+# Three Macs with 64 GB each, behind `[features] advisor_mac_chain`.
+MAC_CHAIN = StageLayout(
+    program="ragon-mac-stage",
+    model="qwen3.8-flash-next-advisor",
+    layers=("0-15", "16-31", "32-47"),
+    repo="local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
+    revision="6c01ac378d22f6652c9f392c87700496eca8e5dc",
+    manifest=None,
+    environment=(("RAGON_ADVISOR_MAC_CHAIN", "1"),),
+    text_only=False,
+)

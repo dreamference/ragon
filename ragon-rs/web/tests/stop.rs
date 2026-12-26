@@ -9,6 +9,7 @@
 
 use std::io::Read;
 use std::io::Write;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
@@ -88,6 +89,47 @@ fn new_process_group(command: &mut Command) {
 #[cfg(unix)]
 fn new_process_group(_command: &mut Command) {}
 
+/// The `server_child` of a `ragon web serve` in `dir`, with `dir/home` as its home, `dir/node-dir` as
+/// its supervisor's folder and nothing of this machine's: the state folder is named too, or the
+/// server would take its role from the installed node (a Mac or Windows node that follows a primary
+/// answers 403 here, dreamference/ragon-tracker#3978).
+fn server_child_command(dir: &Path, port: u16) -> Command {
+    let home = dir.join("home");
+    let node_dir = dir.join("node-dir");
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["server_child", "--exact", "--nocapture", "--test-threads", "1"])
+        .current_dir(dir)
+        .env(CHILD_HOME, &home)
+        .env(CHILD_PORT, port.to_string())
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("RAGON_NODE_DIR", &node_dir)
+        .env("RAGON_NODE_STATE_DIR", node_dir.join("node"))
+        .env_remove("RAGON_SIDECAR_ID")
+        .env_remove("RAGON_ACCOUNTS_URL")
+        .env_remove("DREAMFERENCE_CONFIG_PATH")
+        .env_remove("DREAMFERENCE_RAGON_AIRGAPPED")
+        .stdin(Stdio::null());
+    command
+}
+
+#[test]
+fn a_server_child_reads_neither_the_installed_node_nor_this_machines_settings() {
+    let dir = Path::new("scratch");
+    let command = server_child_command(dir, 1);
+    let given: std::collections::HashMap<_, _> = command.get_envs().collect();
+    let set = |name: &str| given.get(std::ffi::OsStr::new(name)).copied().flatten().map(PathBuf::from);
+    assert_eq!(set("RAGON_NODE_DIR"), Some(dir.join("node-dir")));
+    assert_eq!(set("RAGON_NODE_STATE_DIR"), Some(dir.join("node-dir").join("node")));
+    assert_eq!(set("HOME"), Some(dir.join("home")));
+    assert_eq!(set("USERPROFILE"), Some(dir.join("home")));
+    for name in ["RAGON_ACCOUNTS_URL", "DREAMFERENCE_CONFIG_PATH", "DREAMFERENCE_RAGON_AIRGAPPED"] {
+        assert_eq!(given.get(std::ffi::OsStr::new(name)), Some(&None), "{name} is not inherited");
+    }
+    assert_eq!(command.get_current_dir(), Some(dir), "no ./dreamference.toml of the checkout");
+}
+
 #[test]
 fn a_stop_request_from_the_supervisor_ends_the_server_cleanly_within_its_grace() {
     if std::env::var_os(CHILD_HOME).is_some() {
@@ -103,17 +145,10 @@ fn a_stop_request_from_the_supervisor_ends_the_server_cleanly_within_its_grace()
     let log_path = dir.join("server.log");
     let log = std::fs::File::create(&log_path).unwrap();
 
-    let mut command = Command::new(std::env::current_exe().unwrap());
+    let mut command = server_child_command(&dir, port);
     command
-        .args(["server_child", "--exact", "--nocapture", "--test-threads", "1"])
-        .env(CHILD_HOME, &home)
-        .env(CHILD_PORT, port.to_string())
-        // A sidecar of the supervisor, as web.json starts it; nothing of this user's is read.
-        .env("RAGON_NODE_DIR", &node_dir)
+        // A sidecar of the supervisor, as web.json starts it.
         .env("RAGON_SIDECAR_ID", "web")
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
-        .stdin(Stdio::null())
         .stdout(log.try_clone().unwrap())
         .stderr(log);
     new_process_group(&mut command);
@@ -178,16 +213,8 @@ fn a_served_node_hands_out_its_certificate_authority_to_a_client_with_no_sign_in
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let log_path = dir.path().join("server.log");
     let log = std::fs::File::create(&log_path).unwrap();
-    let mut command = Command::new(std::env::current_exe().unwrap());
+    let mut command = server_child_command(dir.path(), port);
     command
-        .args(["server_child", "--exact", "--nocapture", "--test-threads", "1"])
-        .env(CHILD_HOME, &home)
-        .env(CHILD_PORT, port.to_string())
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
-        .env_remove("RAGON_NODE_DIR")
-        .env_remove("RAGON_SIDECAR_ID")
-        .stdin(Stdio::null())
         .stdout(log.try_clone().unwrap())
         .stderr(log);
     let mut child = command.spawn().unwrap();

@@ -1447,6 +1447,23 @@ async fn latency_the_answer_is_sent_soon_after_the_turn_completes_and_typing_sto
 
 #[tokio::test]
 async fn wechat_off_deletes_the_token_the_cursor_and_its_bindings_and_stops_the_bridge_for_good() {
+    // The command reads a Windows node's service role under ProgramData, so the test runs again as a child
+    // whose ProgramData is scratch: the machine's own role must not reach it.
+    const ISOLATED: &str = "RAGON_TEST_WECHAT_OFF_ISOLATED";
+    if std::env::var_os(ISOLATED).is_none() {
+        let program_data = scratch("cli-off-program-data");
+        let name = "wechat_off_deletes_the_token_the_cursor_and_its_bindings_and_stops_the_bridge_for_good";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture", "--test-threads=1"])
+            .env(ISOLATED, "1")
+            .env("ProgramData", &program_data)
+            .output()
+            .unwrap();
+        let shown = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success() && shown.contains("1 passed"), "{shown}");
+        let _ = std::fs::remove_dir_all(&program_data);
+        return;
+    }
     let mut rig = rig("cli-off", false, true).await;
     let mut bindings = Bindings::default();
     bindings.bind("wechat", USER, Binding { username: "ada".into(), key: "sk-ada".into(), chat: format!("wechat:{USER}") });

@@ -5,7 +5,8 @@ release_check_admin_verdict.py CASE EXIT REPORT    EXIT: what the run of the cas
 exit 0   the case passed
 exit 10  FAIL: the case came as far as its last check, and that check is its only error. For restart, cli and
          company: Admin was pressed and does not show the primary. For local: the app shows its account state
-         (accounts off) and has no Admin button
+         (accounts off) and has no Admin button, or Admin was pressed and does not say that it is opened
+         in the browser on the node
 else     the case DID NOT RUN to that point: set-up, credentials, browser, app start, a time limit anywhere else,
          a second error, no report. Python's own exit for a crash of this script (1) is one of these
 
@@ -24,12 +25,14 @@ BUTTON, PRESSED, PRIMARY = (
     "Admin is pressed",
     "Admin shows the primary",
 )
+# a node without accounts: the app says Admin is opened in the browser on the node, it asks no primary
+BROWSER = "Admin says it is opened in the browser on the node"
 SIGNED_IN = [*STARTED, "the person is signed in", BUTTON, PRESSED, PRIMARY]
 STEPS = {
     "restart": SIGNED_IN,
     "cli": SIGNED_IN,
     "company": SIGNED_IN,
-    "local": [*STARTED, "the account state is shown", BUTTON, PRESSED, PRIMARY],
+    "local": [*STARTED, "the account state is shown", BUTTON, PRESSED, BROWSER],
 }
 GONE = re.compile(r"\b(?:closed|crashed|disconnected)\b", re.IGNORECASE)
 SPEC, LOCAL, OK = "admin-entry.e2e.ts", "local", "passed"
@@ -45,6 +48,11 @@ CHECKS = {
     PRIMARY: (
         "expect(locator).toHaveValue(expected) failed",
         """locator('[data-admin-control="target-node"]')""",
+        30_000,
+    ),
+    BROWSER: (
+        "expect(locator).toHaveText(expected) failed",
+        """locator('[data-admin-state="browser-only"]')""",
         30_000,
     ),
 }
@@ -92,7 +100,8 @@ def last_check(case: str, ended: str, result: dict) -> str:
         )
     error = errors[0]
     first = error.splitlines()[0] if error else "an error without words"
-    last = BUTTON if case == LOCAL else PRIMARY
+    # local has two checks that can fail for the product: no Admin button, or no sentence after it is pressed
+    last = PRIMARY if case != LOCAL else BROWSER if BROWSER in names else BUTTON
     expected = STEPS[case][: STEPS[case].index(last) + 1]
     if names != expected or any(s.get("error") or s["duration"] < 0 for s in steps[:-1]):
         raise NotRunError(f"stopped {where}: {first}")

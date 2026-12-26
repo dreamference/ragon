@@ -1191,6 +1191,7 @@ fn pdf_server(
         .env("RAGON_FETCH_BIN", fake_fetch(home))
         .env("TMPDIR", home.join("tmp"))
         .env_remove("DREAMFERENCE_RAGON_AIRGAPPED")
+        .env_remove("DREAMFERENCE_RAGON_DOCS_BM25_WEIGHT")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
     std::fs::create_dir_all(home.join("run")).unwrap();
@@ -2604,4 +2605,979 @@ fn a_background_run_logs_no_names_with_telemetry_on() {
     assert!(!text.contains("secretname"), "{text}");
     assert!(!text.contains("secretfolder"), "{text}");
     assert_eq!(text, "outcome=failed\n");
+}
+
+/// A collection's files: (name, content).
+type TestFiles<'a> = &'a [(&'a str, Vec<u8>)];
+
+/// Collections of the given files under `home`, saved to its `docs.toml` and indexed once with
+/// the test embedder; a file named `old-*` was last changed in 2001.
+fn indexed_collections(home: &Path, collections: &[(&str, TestFiles)]) {
+    let mut docs = DocsToml::default();
+    for (name, files) in collections {
+        let root = home.join(name);
+        for (file, content) in *files {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, content).unwrap();
+            if path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("old-")
+            {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+                    .unwrap();
+            }
+        }
+        docs.add(&root, Some(name), home).unwrap();
+    }
+    docs.save().unwrap();
+    let host = LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    };
+    for (name, outcome) in index::run(&env(&host, home, exe()), &docs, None, false).unwrap() {
+        assert_eq!(outcome, Outcome::Ok, "{name}");
+    }
+}
+
+/// `ragon-docs <args>` over the scratch home, as the user types it, with the test embedder.
+fn docs_cli(home: &Path, args: &[&str], extra: &[(&str, &str)]) -> String {
+    let mut command = Command::new(exe());
+    command
+        .args(args)
+        .current_dir(home)
+        .env("HOME", home)
+        .env("CODEX_HOME", home.join(".ragon"))
+        .env("DREAMFERENCE_CONFIG_PATH", home.join("no-config.toml"))
+        .env("XDG_RUNTIME_DIR", home.join("no-run"))
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+        .env("RAGON_DOCS_TEST_EMBEDDER", "hash")
+        .env_remove("DREAMFERENCE_RAGON_DOCS")
+        .env_remove("DREAMFERENCE_RAGON_DOCS_BM25_WEIGHT");
+    for (key, value) in extra {
+        command.env(key, value);
+    }
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// The hits of `ragon docs search <args> --json`, as (collection, path in it).
+fn cli_hits(home: &Path, args: &[&str]) -> Vec<(String, String)> {
+    let mut all = vec!["search"];
+    all.extend_from_slice(args);
+    all.push("--json");
+    let answer: serde_json::Value = serde_json::from_str(&docs_cli(home, &all, &[])).unwrap();
+    let mut hits: Vec<(String, String)> = answer["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| {
+            (
+                h["collection"].as_str().unwrap().to_string(),
+                h["rel"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    hits.sort();
+    hits
+}
+
+fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
+fn note(text: &str) -> Vec<u8> {
+    text.as_bytes().to_vec()
+}
+
+#[test]
+fn add_and_status_say_what_is_missing_when_the_indexer_is_not_set_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    for folder in ["papers", "no-lib", "no-model"] {
+        std::fs::create_dir_all(home.join(folder)).unwrap();
+    }
+    let (lib, model) = (home.join("no-lib"), home.join("no-model"));
+    let bare = [
+        ("RAGON_DOCS_TEST_EMBEDDER", ""),
+        ("RAGON_DOCS_LIB_DIR", lib.to_str().unwrap()),
+        ("RAGON_DOCS_MODEL_DIR", model.to_str().unwrap()),
+    ];
+    let missing = "PDFium, ONNX Runtime, the embedding model, the embedding model's tokenizer \
+                   not installed (run `ragon-admin docs setup`)";
+
+    let added = docs_cli(&home, &["add", "papers"], &bare);
+    assert!(added.contains("Added `papers`: "), "{added}");
+    assert!(
+        added.contains(&format!("Indexing waits: {missing}.\n")),
+        "{added}"
+    );
+    assert!(
+        !home.join(".ragon/docs/index.log").exists(),
+        "no indexing run was started"
+    );
+
+    let status = docs_cli(&home, &["status"], &bare);
+    assert!(
+        status.contains(&format!("Indexing waits: {missing}.\n")),
+        "{status}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&docs_cli(&home, &["status", "--json"], &bare)).unwrap();
+    assert_eq!(json["runtime_missing"], missing, "{json}");
+}
+
+#[test]
+fn search_k_limits_the_hits_and_json_prints_them() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    indexed_collections(
+        &home,
+        &[(
+            "papers",
+            &[
+                ("a.md", note("Volcanoes erupt basalt.\n")),
+                ("b.md", note("Volcanoes erupt pumice.\n")),
+                ("c.md", note("Volcanoes erupt ash.\n")),
+            ],
+        )],
+    );
+    assert_eq!(cli_hits(&home, &["volcanoes"]).len(), 3);
+    assert_eq!(cli_hits(&home, &["volcanoes", "--k", "2"]).len(), 2);
+
+    let answer: serde_json::Value = serde_json::from_str(&docs_cli(
+        &home,
+        &["search", "pumice", "--k", "1", "--json"],
+        &[],
+    ))
+    .unwrap();
+    let hits = answer["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{answer}");
+    assert_eq!(hits[0]["collection"], "papers");
+    assert_eq!(hits[0]["rel"], "b.md");
+    assert!(
+        hits[0]["doc_id"].as_str().unwrap().starts_with("papers:"),
+        "{answer}"
+    );
+    assert!(
+        hits[0]["snippet"].as_str().unwrap().contains("pumice"),
+        "{answer}"
+    );
+    assert!(answer["notes"].is_array(), "{answer}");
+}
+
+#[test]
+fn search_collection_searches_one_collection() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    indexed_collections(
+        &home,
+        &[
+            ("alpha", &[("one.md", note("Glaciers retreat.\n"))]),
+            ("beta", &[("two.md", note("Glaciers advance.\n"))]),
+        ],
+    );
+    assert_eq!(
+        cli_hits(&home, &["glaciers"]),
+        pairs(&[("alpha", "one.md"), ("beta", "two.md")])
+    );
+    assert_eq!(
+        cli_hits(&home, &["glaciers", "--collection", "beta"]),
+        pairs(&[("beta", "two.md")])
+    );
+    assert_eq!(
+        cli_hits(&home, &["glaciers", "--collection", "alpha"]),
+        pairs(&[("alpha", "one.md")])
+    );
+}
+
+#[test]
+fn search_type_path_and_after_narrow_the_results() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    indexed_collections(
+        &home,
+        &[(
+            "papers",
+            &[
+                ("new.md", note("Glaciers retreat in summer.\n")),
+                ("sub/deep.txt", note("Glaciers advance in winter.\n")),
+                ("old-survey.md", note("Glaciers were measured.\n")),
+            ],
+        )],
+    );
+    let (new, deep, old) = (
+        ("papers", "new.md"),
+        ("papers", "sub/deep.txt"),
+        ("papers", "old-survey.md"),
+    );
+    assert_eq!(cli_hits(&home, &["glaciers"]), pairs(&[new, old, deep]));
+    assert_eq!(
+        cli_hits(&home, &["glaciers", "--type", "txt"]),
+        pairs(&[deep])
+    );
+    assert_eq!(
+        cli_hits(&home, &["glaciers", "--path", "sub/**"]),
+        pairs(&[deep])
+    );
+    assert_eq!(
+        cli_hits(&home, &["glaciers", "--after", "2002-01-01"]),
+        pairs(&[new, deep])
+    );
+}
+
+#[test]
+fn read_page_lines_and_at_print_that_part() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let mail = "From a@x Tue Mar  4 09:30:00 2025\nFrom: A <a@kestrel.example>\nSubject: One\n\n\
+                The gripper parts are stuck.\n\nFrom b@x Wed Mar  5 09:30:00 2025\n\
+                From: B <b@kestrel.example>\nSubject: Two\n\nNew prices attached.\n";
+    let lines: String = (1..=60)
+        .map(|i| format!("row{i:02} of the log\n"))
+        .collect();
+    let mut files = vec![("log.txt", note(&lines)), ("inbox.mbox", note(mail))];
+    let with_pdf = lib_dir().is_some();
+    if with_pdf {
+        files.push((
+            "report.pdf",
+            pdf_pages(
+                &[
+                    &["Opening remarks about budgets."],
+                    &["The reactor output rose."],
+                ],
+                None,
+            ),
+        ));
+    } else {
+        eprintln!("skipped --page: RAGON_DOCS_LIB_DIR does not name PDFium");
+    }
+    indexed_collections(&home, &[("papers", &files)]);
+    let id_of = |word: &str| -> String {
+        let answer: serde_json::Value =
+            serde_json::from_str(&docs_cli(&home, &["search", word, "--json"], &[])).unwrap();
+        answer["hits"][0]["doc_id"].as_str().unwrap().to_string()
+    };
+
+    let part = docs_cli(&home, &["read", &id_of("row07"), "--lines", "20-22"], &[]);
+    assert!(part.contains("row20") && part.contains("row22"), "{part}");
+    assert!(!part.contains("row19") && !part.contains("row23"), "{part}");
+
+    let part = docs_cli(&home, &["read", &id_of("gripper"), "--at", "msg 2"], &[]);
+    assert!(part.contains("New prices attached."), "{part}");
+    assert!(!part.contains("gripper"), "{part}");
+
+    if with_pdf {
+        let part = docs_cli(&home, &["read", &id_of("reactor"), "--page", "2"], &[]);
+        assert!(part.contains("The reactor output rose."), "{part}");
+        assert!(!part.contains("Opening remarks"), "{part}");
+    }
+}
+
+#[test]
+fn the_docs_search_tool_argument_collection_searches_one_collection() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    indexed_collections(
+        &home,
+        &[
+            ("alpha", &[("one.md", note("Glaciers retreat.\n"))]),
+            ("beta", &[("two.md", note("Glaciers advance.\n"))]),
+        ],
+    );
+    let (mut server, mut ask) = pdf_server(&home, &home, &[]);
+    ask(serde_json::json!({ "method": "initialize", "params": {} }));
+    let every = text(&ask(call(
+        "docs_search",
+        serde_json::json!({ "query": "glaciers" }),
+    )));
+    assert!(
+        every.contains("one.md") && every.contains("two.md"),
+        "{every}"
+    );
+    let one = text(&ask(call(
+        "docs_search",
+        serde_json::json!({ "query": "glaciers", "collection": "beta" }),
+    )));
+    assert!(one.contains("two.md"), "{one}");
+    assert!(!one.contains("one.md"), "{one}");
+    server.kill().unwrap();
+    server.wait().unwrap();
+}
+
+#[test]
+fn docs_bm25_weight_changes_the_weight_of_keywords() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    // By meaning (the test embedder counts words) near.md is first, keyword.md second and
+    // both.md third; by keywords keyword.md is first, both.md second and near.md third. So the
+    // fusion puts near.md first at weight 0 and keyword.md first at weight 1.
+    indexed_collections(
+        &home,
+        &[(
+            "papers",
+            &[
+                ("near.md", note("zircon zircon zircon\n")),
+                (
+                    "keyword.md",
+                    note("zircon obsidian among maple harbor violin lantern meadow copper saddle walnut\n"),
+                ),
+                (
+                    "both.md",
+                    note("zircon obsidian beside river anchor pepper window garden pillow ticket engine bridge candle forest hammer island jacket kettle\n"),
+                ),
+                ("other1.md", note("Invoices are due.\n")),
+                ("other2.md", note("The meeting moved.\n")),
+                ("other3.md", note("Order new chairs.\n")),
+            ],
+        )],
+    );
+    let config = home.join("config.toml");
+    // The order of near.md and keyword.md, from the command line and from the MCP tool. Both
+    // must be there: an answer without them has no order.
+    let order = |weight: &str| -> (Vec<&'static str>, Vec<&'static str>) {
+        std::fs::write(&config, format!("docs_bm25_weight = {weight}\n")).unwrap();
+        let env = [("DREAMFERENCE_CONFIG_PATH", config.to_str().unwrap())];
+        let answer: serde_json::Value = serde_json::from_str(&docs_cli(
+            &home,
+            &["search", "zircon", "obsidian", "--json"],
+            &env,
+        ))
+        .unwrap();
+        let cli: Vec<&str> = answer["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["rel"].as_str().unwrap())
+            .collect();
+        let (mut server, mut ask) = pdf_server(&home, &home, &env);
+        ask(serde_json::json!({ "method": "initialize", "params": {} }));
+        let reply = ask(call(
+            "docs_search",
+            serde_json::json!({ "query": "zircon obsidian" }),
+        ));
+        server.kill().unwrap();
+        server.wait().unwrap();
+        assert_ne!(reply["result"]["isError"], true, "{reply}");
+        let tool = text(&reply);
+        let sorted = |from: &str, at: &dyn Fn(&str) -> Option<usize>| {
+            let mut found = ["near.md", "keyword.md"].map(|name| {
+                let at = at(name).unwrap_or_else(|| panic!("no hit for {name} from {from}"));
+                (at, name)
+            });
+            found.sort();
+            found.map(|(_, name)| name).to_vec()
+        };
+        (
+            sorted("the command line", &|name| {
+                cli.iter().position(|rel| *rel == name)
+            }),
+            sorted("the MCP tool", &|name| tool.find(name)),
+        )
+    };
+    let near_first = vec!["near.md", "keyword.md"];
+    let keyword_first = vec!["keyword.md", "near.md"];
+    assert_eq!(order("0"), (near_first.clone(), near_first));
+    assert_eq!(order("1"), (keyword_first.clone(), keyword_first));
+}
+
+/// `ragon-docs <args>` in a scratch home, its workers as plain children and OCR as the stand-in,
+/// with `<home>/config.toml` as the user's settings file. Its standard output.
+///
+/// The home, the settings file, the admission ledger (in the temporary folder) and every switch
+/// of ragon-docs are the test's own. The memory a run is admitted against is the fixture's too
+/// ([`TEST_AVAILABLE`], which only a test build reads, never the host's `/proc/meminfo`).
+fn cli(home: &Path, args: &[&str]) -> String {
+    let out = cli_command(home, args).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{args:?}: {text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    text
+}
+
+fn cli_command(home: &Path, args: &[&str]) -> Command {
+    let temporary = home.join("tmp");
+    std::fs::create_dir_all(&temporary).unwrap();
+    let mut command = Command::new(exe());
+    command.args(args).current_dir(home);
+    for (name, _) in std::env::vars_os() {
+        let text = name.to_string_lossy();
+        // PDFium is an installed asset, not a setting.
+        if (text.starts_with("DREAMFERENCE_") || text.starts_with("RAGON_DOCS_"))
+            && text != "RAGON_DOCS_LIB_DIR"
+        {
+            command.env_remove(&name);
+        }
+    }
+    command
+        .env("HOME", home)
+        .env("CODEX_HOME", home.join(".ragon"))
+        .env("DREAMFERENCE_CONFIG_PATH", home.join("config.toml"))
+        .env("XDG_RUNTIME_DIR", home.join("run"))
+        .env("TMPDIR", &temporary)
+        .env("TMP", &temporary)
+        .env("TEMP", &temporary)
+        .env("RAGON_DOCS_TEST_EMBEDDER", "1")
+        .env("RAGON_DOCS_TEST_HOST", "direct")
+        .env(TEST_AVAILABLE, "48")
+        .env("RAGON_DOCS_TEST_OCR", "fake");
+    command
+}
+
+/// The GiB of free memory, of 64, a test build's direct workers are admitted against.
+const TEST_AVAILABLE: &str = "RAGON_DOCS_TEST_MEM_AVAILABLE_GIB";
+
+/// Sets variables of this process, which its workers inherit, until dropped. Hold [`TURN`].
+struct OwnEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+impl OwnEnv {
+    fn set(values: &[(&'static str, &std::ffi::OsStr)]) -> OwnEnv {
+        let old = values
+            .iter()
+            .map(|(name, value)| {
+                let old = std::env::var_os(name);
+                // SAFETY: the tests of this file take turns (TURN).
+                unsafe { std::env::set_var(name, value) };
+                (*name, old)
+            })
+            .collect();
+        OwnEnv(old)
+    }
+}
+
+impl Drop for OwnEnv {
+    fn drop(&mut self) {
+        for (name, old) in &self.0 {
+            // SAFETY: the tests of this file take turns (TURN).
+            unsafe {
+                match old {
+                    Some(value) => std::env::set_var(name, value),
+                    None => std::env::remove_var(name),
+                }
+            }
+        }
+    }
+}
+
+/// Indexes the collections of the scratch `home` in this process: admitted against
+/// [`LocalHost`]'s fixed memory with a ledger in `home`, with the settings of the `settings` text
+/// alone (nothing from outside), and OCR as the stand-in.
+fn index_fixed(home: &Path, settings: &str, rebuild: bool) {
+    let _own = OwnEnv::set(&[
+        ("HOME", home.as_os_str()),
+        ("RAGON_DOCS_TEST_OCR", "fake".as_ref()),
+    ]);
+    let mut docs = DocsToml::load().unwrap();
+    docs.ensure_defaults(home);
+    docs.save().unwrap();
+    let host = LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    };
+    let mut env = env(&host, home, exe());
+    env.settings = settings_of(settings);
+    env.ocr_dir = home.join("no-ocr");
+    let outcomes = index::run(&env, &docs, None, rebuild).unwrap();
+    assert!(
+        outcomes.iter().all(|(_, outcome)| *outcome == Outcome::Ok),
+        "{outcomes:?}"
+    );
+}
+
+/// Asks `ready` until it holds, for at most `seconds`.
+fn wait_for(what: &str, seconds: u64, mut ready: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !ready() {
+        assert!(
+            started.elapsed() < Duration::from_secs(seconds),
+            "timed out after {seconds} s waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn png_file(path: &Path, shade: u8) {
+    image::RgbImage::from_pixel(8, 8, image::Rgb([shade, shade, shade]))
+        .save_with_format(path, image::ImageFormat::Png)
+        .unwrap();
+}
+
+/// The settings `text` in a config file give.
+fn settings_of(text: &str) -> Settings {
+    Settings::from_sources(&text.parse().unwrap(), &|_| None)
+}
+
+#[test]
+fn the_send_below_setting_decides_which_ocr_pages_status_counts_as_poorly_read() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    png_file(&home.join("Documents/receipt.png"), 200);
+    index_fixed(&home, "", false);
+    // The stand-in reads every page with confidence 0.9: below the default 0.92.
+    let status = cli(&home, &["status"]);
+    assert!(
+        status.contains("1 scanned pages and images read, 1 of them with low confidence"),
+        "{status}"
+    );
+    let lower = "docs_ocr_send_below = 0.5\n";
+    std::fs::write(home.join("config.toml"), lower).unwrap();
+    index_fixed(&home, lower, true);
+    let status = cli(&home, &["status"]);
+    assert!(
+        status.contains("1 scanned pages and images read, 0 of them with low confidence"),
+        "{status}"
+    );
+}
+
+#[test]
+#[ignore = "needs PDFium: set RAGON_DOCS_LIB_DIR and run with --ignored"]
+fn the_ocr_page_cap_leaves_the_later_pages_of_a_long_scan_unread() {
+    assert!(
+        lib_dir().is_some(),
+        "RAGON_DOCS_LIB_DIR does not name PDFium"
+    );
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    std::fs::write(
+        home.join("Documents/scan.pdf"),
+        pdf_pages(&[&[], &[], &[]], None),
+    )
+    .unwrap();
+    index_fixed(&home, "docs_ocr_max_pages = 1\n", false);
+    let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
+        .unwrap()
+        .unwrap();
+    let counts = ragon_docs::store::counts(&conn).unwrap();
+    assert_eq!(
+        (counts.ocr_pages, counts.needs_ocr_pages),
+        (1, 2),
+        "(pages read, pages left): {counts:?}"
+    );
+}
+
+/// A stand-in OCR worker: hangs on a file named `hang*`, and every other run is the real binary's.
+fn hanging_ocr_worker(dir: &Path) -> PathBuf {
+    let script = dir.join("hanging-ocr");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, time
+if sys.argv[1] == "ocr-worker":
+    for line in open(sys.argv[2]):
+        job = json.loads(line)
+        if os.path.basename(job["path"]).startswith("hang"):
+            with open(sys.argv[3], "a") as f:
+                f.write(json.dumps({{"event": "start", "id": job["id"]}}) + "\n")
+            time.sleep(40)
+os.execv({real:?}, [{real:?}] + sys.argv[1:])
+"#,
+            real = exe()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    script
+}
+
+#[test]
+#[cfg(unix)]
+fn the_ocr_timeout_setting_stops_a_hung_ocr_worker_and_the_other_scans_are_read() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let root = home.join("Documents");
+    std::fs::create_dir_all(&root).unwrap();
+    png_file(&root.join("hang.png"), 100);
+    png_file(&root.join("receipt.png"), 200);
+    // SAFETY: the tests of this file take turns (TURN).
+    unsafe { std::env::set_var("RAGON_DOCS_TEST_OCR", "fake") };
+    let mut docs = DocsToml::default();
+    docs.ensure_defaults(&home);
+    docs.save().unwrap();
+    let host = LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    };
+    let mut env = env(&host, &home, hanging_ocr_worker(&home));
+    env.settings = settings_of("docs_ocr_timeout_s = 1");
+    let outcome = index::run(&env, &docs, None, false);
+    unsafe { std::env::remove_var("RAGON_DOCS_TEST_OCR") };
+    assert_eq!(outcome.unwrap()[0].1, Outcome::Ok);
+    let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
+        .unwrap()
+        .unwrap();
+    let record = |path: &str| {
+        conn.query_row("SELECT ocr FROM documents WHERE path = ?", [path], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    assert!(
+        record("hang.png").contains("timed out: a page took over 1 s"),
+        "{}",
+        record("hang.png")
+    );
+    let counts = ragon_docs::store::counts(&conn).unwrap();
+    assert_eq!(
+        (counts.ocr_pages, counts.ocr_failed_documents),
+        (1, 1),
+        "{counts:?}"
+    );
+}
+
+#[test]
+// The two commands are what is under test, and they are admitted against the host's memory.
+#[cfg(target_os = "linux")]
+fn reindex_and_index_rebuild_drop_the_old_database_and_index_the_files_again() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    std::fs::write(home.join("Documents/note.md"), "The kettle is blue.\n").unwrap();
+    cli(&home, &["index"]);
+    let db = ragon_docs::config::db_path("documents");
+    // A row that only a new database is without.
+    let plant = || {
+        let conn = ragon_docs::store::open_rw(&db).unwrap();
+        ragon_docs::store::set_meta(&conn, "planted", "stale").unwrap();
+    };
+    let planted = || {
+        let conn = ragon_docs::store::open_ro(&db).ok().flatten()?;
+        ragon_docs::store::get_meta(&conn, "planted").ok().flatten()
+    };
+    let notes = || -> i64 {
+        let conn = ragon_docs::store::open_ro(&db).unwrap().unwrap();
+        conn.query_row(
+            "SELECT count(*) FROM documents JOIN chunks ON chunks.doc_id = documents.id \
+             WHERE path = 'note.md' AND status = 'ok'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    plant();
+    cli(&home, &["index"]);
+    assert_eq!(planted().as_deref(), Some("stale"), "a plain run keeps it");
+
+    cli(&home, &["index", "--collection", "documents", "--rebuild"]);
+    assert_eq!(planted(), None, "index --rebuild kept the old database");
+    assert_eq!(notes(), 1);
+
+    plant();
+    cli(&home, &["reindex", "documents"]);
+    let log = home.join(".ragon/docs/index.log");
+    wait_for("the background rebuild", 60, || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("documents: ")
+    });
+    assert_eq!(planted(), None, "reindex kept the old database");
+    assert_eq!(notes(), 1);
+}
+
+/// The commands above are admitted against the fixture's memory through the product's own
+/// admission: with too little of it, the same run defers and indexes nothing.
+#[test]
+fn the_index_worker_is_admitted_against_the_memory_the_test_gives_it() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    std::fs::write(home.join("Documents/note.md"), "The kettle is blue.\n").unwrap();
+    let out = cli_command(&home, &["index"])
+        .env(TEST_AVAILABLE, "4")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("documents: deferred: memory"), "{text}");
+    let text = cli(&home, &["index"]);
+    assert!(!text.contains("deferred"), "{text}");
+}
+
+/// Kills the child when the test ends, however it ends.
+struct Killed(Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Whether `ragon-docs search` answers `query` with the passage `text` of the file `rel`.
+#[cfg(target_os = "linux")]
+fn search_finds(home: &Path, query: &str, rel: &str, text: &str) -> bool {
+    let out = cli_command(home, &["search", query, "--json", "--k", "10"])
+        .output()
+        .unwrap();
+    serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok_and(|answer| {
+        answer["hits"].as_array().is_some_and(|hits| {
+            hits.iter().any(|hit| {
+                hit["rel"] == rel && hit["text"].as_str().is_some_and(|t| t.contains(text))
+            })
+        })
+    })
+}
+
+/// Whether the database of `collection` has the file `path`, indexed. Asking changes nothing;
+/// `search` asks a running session to index a collection that has no database yet.
+#[cfg(target_os = "linux")]
+fn indexed(collection: &str, path: &str) -> bool {
+    ragon_docs::store::open_ro(&ragon_docs::config::db_path(collection))
+        .ok()
+        .flatten()
+        .is_some_and(|conn| {
+            conn.query_row(
+                "SELECT count(*) FROM documents WHERE path = ? AND status = 'ok'",
+                [path],
+                |r| r.get::<_, i64>(0),
+            )
+            .is_ok_and(|n| n == 1)
+        })
+}
+
+/// A running `ragon-docs session` over a `Documents` folder holding `first.md`, once it has
+/// indexed that file.
+#[cfg(target_os = "linux")]
+fn session_after_its_first_scan(home: &Path, interval_min: u64) -> Killed {
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    std::fs::write(home.join("Documents/first.md"), "The kettle is blue.\n").unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        format!("docs_scan_interval_min = {interval_min}\n"),
+    )
+    .unwrap();
+    let session = Killed(
+        cli_command(home, &["session"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    wait_for("the session's first scan", 60, || {
+        indexed("documents", "first.md")
+    });
+    session
+}
+
+// Linux only: the session's index runs are admitted against the host's memory, and macOS has no
+// file watcher.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_session_indexes_a_new_file_as_it_appears() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    // No interval's scan can come within the test: only the watcher asks for the new file.
+    let _session = session_after_its_first_scan(&home, 100_000);
+    std::fs::write(home.join("Documents/second.md"), "The teapot is green.\n").unwrap();
+    wait_for("the new file", 45, || {
+        search_finds(&home, "teapot", "second.md", "The teapot is green.")
+    });
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn a_session_scans_again_after_the_scan_interval() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let _session = session_after_its_first_scan(&home, 1);
+    // A collection written into docs.toml asks for no run, and its files do not change: only the
+    // interval's scan finds them.
+    let late = home.join("late");
+    std::fs::create_dir_all(&late).unwrap();
+    std::fs::write(late.join("third.md"), "The mug is red.\n").unwrap();
+    DocsToml::update(|docs| docs.add(&late, Some("late"), &home)).unwrap();
+    wait_for("the interval's scan", 100, || indexed("late", "third.md"));
+    assert!(search_finds(&home, "mug", "third.md", "The mug is red."));
+}
+
+/// The records of a BIFF12 part (MS-XLSB 2.1.4): type and length as base-128 numbers, then data.
+fn biff12(records: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (kind, data) in records {
+        if *kind < 128 {
+            out.push(*kind as u8);
+        } else {
+            out.extend([(*kind & 0x7f) as u8 | 0x80, (*kind >> 7) as u8]);
+        }
+        let mut length = data.len();
+        loop {
+            let low = (length & 0x7f) as u8;
+            length >>= 7;
+            out.push(if length == 0 { low } else { low | 0x80 });
+            if length == 0 {
+                break;
+            }
+        }
+        out.extend(data);
+    }
+    out
+}
+
+/// A one-sheet `.xlsb` workbook (MS-XLSB) of text cells.
+fn xlsb(sheet: &str, rows: &[[&str; 2]]) -> Vec<u8> {
+    let number = |n: usize| (n as u32).to_le_bytes().to_vec();
+    let wide = |text: &str| {
+        let units: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        [number(units.len() / 2), units].concat()
+    };
+    let workbook = biff12(&[
+        (0x0083, Vec::new()),
+        (0x008F, Vec::new()),
+        (
+            0x009C,
+            [number(0), number(1), wide("rId1"), wide(sheet)].concat(),
+        ),
+        (0x0090, Vec::new()),
+        (0x009D, Vec::new()),
+        (0x0084, Vec::new()),
+    ]);
+    let mut records = vec![
+        (0x0081, Vec::new()),
+        (
+            0x0094,
+            [number(0), number(rows.len() - 1), number(0), number(1)].concat(),
+        ),
+        (0x0091, Vec::new()),
+    ];
+    for (row, cells) in rows.iter().enumerate() {
+        records.push((0x0000, [number(row), vec![0; 13]].concat()));
+        for (column, text) in cells.iter().enumerate() {
+            records.push((0x0006, [number(column), number(0), wide(text)].concat()));
+        }
+    }
+    records.push((0x0092, Vec::new()));
+    records.push((0x0082, Vec::new()));
+    let sheet_part = biff12(&records);
+
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.bin"/></Relationships>"#;
+    for (name, data) in [
+        ("xl/workbook.bin", workbook.as_slice()),
+        ("xl/_rels/workbook.bin.rels", rels.as_bytes()),
+        ("xl/worksheets/sheet1.bin", sheet_part.as_slice()),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn legacy_xls_and_binary_xlsb_workbooks_are_indexed_searched_and_read() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let root = home.join("Documents");
+    std::fs::create_dir_all(&root).unwrap();
+    // One sheet `fleet`: Robot, Site; RX-1 Depot; RX-2 Volvo Cars Torslanda.
+    std::fs::write(root.join("fleet.xls"), include_bytes!("fixtures/fleet.xls")).unwrap();
+    std::fs::write(
+        root.join("stock.xlsb"),
+        xlsb("Stock", &[["Part", "Shelf"], ["gearbox", "aisle seven"]]),
+    )
+    .unwrap();
+    index_fixed(&home, "", false);
+    for (query, file, loc, cell) in [
+        (
+            "Volvo Cars Torslanda",
+            "fleet.xls",
+            "sheet fleet, rows 1-3",
+            "Site: Volvo Cars Torslanda",
+        ),
+        (
+            "gearbox aisle seven",
+            "stock.xlsb",
+            "sheet Stock, rows 1-2",
+            "Shelf: aisle seven",
+        ),
+    ] {
+        let found = cli(&home, &["search", query, "--json", "--k", "1"]);
+        let answer: serde_json::Value = serde_json::from_str(&found).unwrap();
+        let hit = &answer["hits"][0];
+        assert_eq!(
+            (&hit["rel"], &hit["loc"]),
+            (&file.into(), &loc.into()),
+            "{found}"
+        );
+        assert!(hit["text"].as_str().unwrap().contains(cell), "{found}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn the_pdf_timeout_setting_stops_a_pdf_that_takes_too_long() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    // The call reads the user's home and resolves the protected folders in it.
+    let _own = OwnEnv::set(&[("HOME", home.as_os_str())]);
+    let work = home.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("slow.pdf"), pdf(&["Never extracted."])).unwrap();
+    // A stand-in extractor that hangs on the one PDF it is given.
+    let script = home.join("hanging-extract");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/usr/bin/env python3
+import json, os, sys, time
+if sys.argv[1] == "extract-worker":
+    for line in open(sys.argv[2]):
+        with open(sys.argv[3], "a") as f:
+            f.write(json.dumps({{"event": "start", "id": json.loads(line)["id"]}}) + "\n")
+    time.sleep(40)
+    sys.exit(0)
+os.execv({real:?}, [{real:?}] + sys.argv[1:])
+"#,
+            real = exe()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let host: &'static LocalHost = Box::leak(Box::new(LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    }));
+    let env_for = |settings: &Settings| -> anyhow::Result<Env<'static>> {
+        let mut env = env(host, &home, script.clone());
+        env.settings = settings.clone();
+        Ok(env)
+    };
+    let started = std::time::Instant::now();
+    let answer = ragon_docs::pdf_search::PdfSearch::default().call(
+        &serde_json::json!({ "source": "slow.pdf", "query": "anything" }),
+        &work,
+        std::process::id(),
+        &[],
+        &settings_of("docs_pdf_timeout_s = 1"),
+        &env_for,
+        None,
+    );
+    let error = format!(
+        "{:#}",
+        answer.expect_err("a hung extractor gives no answer")
+    );
+    assert!(error.contains("timed out after 1 s"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(30));
 }

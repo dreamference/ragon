@@ -369,6 +369,7 @@ export const en = localized({
   idleUnlocking: "Unlocking…",
   idleUnlockFailed: "The password was not accepted.",
   companyAccount: "Admin does not open in the app for company accounts yet.",
+  browserOnlyAdmin: "Admin of this node is opened in the browser on the node itself.",
 });
 
 export const unavailableArea = localized({

@@ -143,3 +143,69 @@ describe("files dropped on the message box (test gap #3468: images dropped with 
     expect(onFiles).not.toHaveBeenCalled();
   });
 });
+
+// An open approval takes Enter and Esc while nothing is typed (tracker #3462): the keys go to the approval,
+// not to what the composer does with the same keys (Enter sends; Esc Esc takes the last message back).
+describe("an open approval", () => {
+  const noop = () => {};
+
+  /** Presses `key` on the textarea; the event says whether the composer claimed it. */
+  const press = (area: HTMLTextAreaElement, key: string) => {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+    act(() => {
+      area.dispatchEvent(event);
+    });
+    return event;
+  };
+
+  /** The composer with an approval open or closed, and what it asked its handlers for. */
+  const mount = (approvalOpen: boolean) => {
+    const onApprovalKey = vi.fn<ComposerProps["onApprovalKey"]>();
+    const onSend = vi.fn<ComposerProps["onSend"]>();
+    const onEditPrevious = vi.fn();
+    act(() => root.render(
+      <DraftComposer
+        placeholder="" running={false} sending={false} enterBehaviour="enter" followUp="steer"
+        root="/project" browser={null} context={{ view: "work", hasThread: true }}
+        history={new PromptHistory()} threadTexts={[]} attachments={[]} onRemoveAttachment={noop}
+        queue={[]} onSteerQueued={noop} onDropQueued={noop} onEditQueued={noop} onMoveQueued={noop}
+        approvalOpen={approvalOpen} onApprovalKey={onApprovalKey} onSend={onSend} onStop={noop} onEditPrevious={onEditPrevious}
+        onCommand={noop} onFiles={noop} onPaste={noop} searchFiles={async () => []} skills={[]}
+        leading={null} onAttach={noop} onWorkInProject={null} models={[]} model={null} effort={null}
+        recentModels={[]} picker="closed" setPicker={noop} onPick={noop} plan={null} onTogglePlan={noop}
+      />,
+    ));
+    return { area: host.querySelector("textarea")!, onApprovalKey, onSend, onEditPrevious };
+  };
+
+  it("Enter on nothing typed approves the request and sends nothing", () => {
+    const { area, onApprovalKey, onSend } = mount(true);
+    expect(press(area, "Enter").defaultPrevented).toBe(true);
+    expect(onApprovalKey).toHaveBeenCalledExactlyOnceWith("approve");
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it("Esc on nothing typed declines the request, as often as it is pressed, and never takes the last message back", () => {
+    const { area, onApprovalKey, onEditPrevious } = mount(true);
+    expect(press(area, "Escape").defaultPrevented).toBe(true);
+    expect(press(area, "Escape").defaultPrevented).toBe(true);
+    expect(onApprovalKey.mock.calls).toEqual([["decline"], ["decline"]]);
+    expect(onEditPrevious).not.toHaveBeenCalled();
+  });
+
+  it("leaves the keys to the composer while something is typed", () => {
+    const { area, onApprovalKey, onSend } = mount(true);
+    typeDraft(area, "a note of my own");
+    press(area, "Escape");
+    press(area, "Enter");
+    expect(onSend).toHaveBeenCalledExactlyOnceWith("a note of my own", "default");
+    expect(onApprovalKey).not.toHaveBeenCalled();
+  });
+
+  it("takes no key while no approval is open", () => {
+    const { area, onApprovalKey } = mount(false);
+    press(area, "Enter");
+    press(area, "Escape");
+    expect(onApprovalKey).not.toHaveBeenCalled();
+  });
+});

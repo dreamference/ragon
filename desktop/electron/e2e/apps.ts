@@ -23,7 +23,12 @@ export async function launch(options: Parameters<typeof electron.launch>[0]): Pr
 /** Quits the app, and kills it when it has not quit within `ms`. */
 export async function closeApp(app: ElectronApplication, ms = 5_000): Promise<void> {
   open.delete(app);
-  const child = app.process();
+  let child: ReturnType<ElectronApplication["process"]>;
+  try {
+    child = app.process();
+  } catch {
+    return; // already gone: a test that quits the app has nothing left to close
+  }
   const closed = app.close().then(
     () => true,
     () => false,

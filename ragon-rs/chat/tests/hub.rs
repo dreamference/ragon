@@ -3090,3 +3090,44 @@ async fn kw6_old_messages_go_after_30_days_also_while_the_log_is_off() {
     }
     assert!(message_log(&rig.dir).is_empty());
 }
+
+/// `/status` answers with the chat's thread, whether it is answering, and the air gap: before a turn, while one
+/// runs, and at `/airgapped on`.
+#[tokio::test]
+async fn status_names_the_thread_whether_it_answers_and_the_air_gap() {
+    let gap = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let read = gap.clone();
+    let mut rig = rig_with("status-reply", default_script(), Box::new(move || read.load(std::sync::atomic::Ordering::SeqCst)), |_| {});
+    let status = async |rig: &mut Rig| {
+        rig.inbound.send(text("matrix:!s:x", "/status")).unwrap();
+        loop {
+            if let Outbound::Notice { chat, text } = next(&mut rig.matrix).await
+                && text.starts_with("Thread: ")
+            {
+                assert_eq!(chat, "matrix:!s:x");
+                break text;
+            }
+        }
+    };
+    assert_eq!(status(&mut rig).await, "Thread: none (the next message starts one)\nAnswering: no\nAir gap: off");
+
+    rig.inbound.send(text("matrix:!s:x", "Fix the parser")).unwrap();
+    settle().await;
+    assert_eq!(status(&mut rig).await, "Thread: Fix the parser\nAnswering: yes\nAir gap: off");
+
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": [] } }))).unwrap();
+    settle().await;
+    gap.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(status(&mut rig).await, "Thread: Fix the parser\nAnswering: no\nAir gap: on");
+}
+
+/// Without accounts on this node `/whoami` and `/sessions` say so.
+#[tokio::test]
+async fn whoami_and_sessions_say_that_this_node_has_no_accounts() {
+    let mut rig = rig("no-accounts", default_script(), false, |_| {});
+    let said = "This node has no accounts: everyone paired with this bot talks to it as its owner.";
+    for command in ["/whoami", "/sessions"] {
+        rig.inbound.send(text("matrix:!s:x", command)).unwrap();
+        assert_eq!(next(&mut rig.matrix).await, Outbound::Notice { chat: "matrix:!s:x".into(), text: said.into() }, "{command}");
+    }
+}
