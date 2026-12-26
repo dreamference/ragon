@@ -48,7 +48,7 @@ test("a project's page in Ask: instructions, knowledge made searchable, its ques
     await expect(project).toContainText("No files yet.");
     await project.getByRole("button", { name: "Add files…" }).click();
     await expect(project.locator(".project-files")).toContainText("checklist.md");
-    await expect(project.locator(".knowledge-reach")).toContainText("searches these files", { timeout: 10_000 });
+    await expect(project.locator(".knowledge-reach")).toContainText("searches these files", { timeout: 30_000 });
     await expect.poll(() => runs(home).filter((args) => args[0] === "docs").map((args) => args[1])).toEqual(expect.arrayContaining(["add", "reindex"]));
     const added = runs(home).find((args) => args[0] === "docs" && args[1] === "add") as string[];
     expect(added[2]).toMatch(/[\\/]projects[\\/]proj-1[\\/]knowledge$/);

@@ -65,7 +65,7 @@ fn tools_list(collections: bool, pdf: bool) -> Value {
 /// Whether PDFs can be read here: PDFium, and the embedder (or the tests' stand-in).
 pub fn pdf_available() -> bool {
     let lib = crate::config::lib_dir();
-    if std::env::var("RAGON_DOCS_TEST_EMBEDDER").as_deref() == Ok("hash") {
+    if crate::controls::stand_in_embedder("hash") {
         return lib.join("libpdfium.so").is_file();
     }
     crate::config::missing_runtime().is_none()
@@ -88,7 +88,7 @@ fn pdf_env(settings: &Settings) -> Result<crate::index::Env<'static>> {
         env.sandbox = false;
         env.poll = std::time::Duration::from_millis(20);
     }
-    if std::env::var("RAGON_DOCS_TEST_EMBEDDER").as_deref() == Ok("hash") {
+    if crate::controls::stand_in_embedder("hash") {
         env.worker_args = vec!["--test-embedder".into()];
     }
     Ok(env)
@@ -334,7 +334,7 @@ pub fn render_search(answer: &crate::search::Answer) -> String {
 
 /// The query-side embedder: the installed model with two threads, or the test stand-in.
 pub fn query_embedder() -> Result<Box<dyn Embed>> {
-    if std::env::var("RAGON_DOCS_TEST_EMBEDDER").as_deref() == Ok("hash") {
+    if crate::controls::stand_in_embedder("hash") {
         return Ok(Box::new(crate::embed::HashEmbedder { dim: 64 }));
     }
     let model = crate::config::model_dir();

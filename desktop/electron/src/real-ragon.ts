@@ -80,10 +80,15 @@ export function docsRuntimeInstalled(ragonDocs: string): boolean {
 }
 
 /**
- * Whether `ragon-docs` can index here: its workers run under bubblewrap in memory-capped scopes of the
- * user's systemd, and the program has no way round that. Fails closed when `RAGON_REAL_DOCS=1`.
+ * Whether `ragonDocs` can index here: `ragon-admin docs setup` installed what it loads, and its workers
+ * can run under bubblewrap in memory-capped scopes of the user's systemd. The program that ships has no
+ * way round either. Fails closed when `RAGON_REAL_DOCS=1`.
  */
-export function docsWorkersRun(): boolean {
+export function docsIndexes(ragonDocs: string): boolean {
+  if (!docsRuntimeInstalled(ragonDocs)) {
+    if (requireRealDocs()) throw new Error("RAGON_REAL_DOCS=1 but PDFium, ONNX Runtime or the embedding model is not installed (ragon-admin docs setup)");
+    return false;
+  }
   const scope = ["--user", "--scope", "--quiet", "--collect", "--", "bwrap", "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"];
   const tried = spawnSync("systemd-run", scope, { encoding: "utf8", timeout: 30_000 });
   if (tried.status === 0) return true;
@@ -180,7 +185,6 @@ export async function withCleanHome<T>(body: (home: string) => Promise<T>): Prom
     "DREAMFERENCE_CONFIG_PATH",
     "DREAMFERENCE_RAGON_NODE",
     "RAGON_DOCS_BIN",
-    "RAGON_DOCS_TEST_EMBEDDER",
   ];
   const saved = names.map((name) => [name, process.env[name]] as const);
   try {
@@ -201,13 +205,11 @@ export async function withCleanHome<T>(body: (home: string) => Promise<T>): Prom
   }
 }
 
-/** Runs `body` in a scratch home wired to the real `ragonDocs` binary, which indexes as it ships: see `docsWorkersRun`. */
+/** Runs `body` in a scratch home wired to the real `ragonDocs` binary, which indexes as it ships: see `docsIndexes`. */
 export async function withCleanDocsHome<T>(ragonDocs: string, body: (home: string, codexHome: string) => Promise<T>): Promise<T> {
-  const hasRuntime = docsRuntimeInstalled(ragonDocs);
   return withCleanHome(async (home) => {
     const codexHome = process.env.CODEX_HOME!;
     process.env.RAGON_DOCS_BIN = ragonDocs;
-    if (!hasRuntime) process.env.RAGON_DOCS_TEST_EMBEDDER = "1";
     return body(home, codexHome);
   });
 }

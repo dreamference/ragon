@@ -5,9 +5,9 @@
 //!
 //! Per document: `start`, then `progress` after each page, then `ocr` with the pages' units and
 //! confidences, or `ocrfailed` with the reason. A document's pages are read one at a time, from
-//! the first that has no text layer, at most `max_pages` of them. Under `RAGON_DOCS_TEST_OCR=fake`
-//! no model is loaded: each page reads as a fixed sentence naming it, for the tests of the
-//! plumbing.
+//! the first that has no text layer, at most `max_pages` of them. In a test build under
+//! `RAGON_DOCS_TEST_OCR=fake` no model is loaded: each page reads as a fixed sentence naming it, for the
+//! tests of the plumbing.
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -92,7 +92,7 @@ pub fn worker(
         sink.flush()?;
         Ok(())
     };
-    let fake = std::env::var("RAGON_DOCS_TEST_OCR").as_deref() == Ok("fake");
+    let fake = crate::controls::fake_ocr();
     // Loaded on the first job, so a worker started for nothing loads nothing.
     let mut engine: Option<std::result::Result<super::Ocr, String>> = None;
     let mut pdfium: Option<std::result::Result<crate::extract::pdf::Pdf, String>> = None;
