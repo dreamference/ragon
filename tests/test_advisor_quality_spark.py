@@ -88,6 +88,8 @@ import json, os, sys, time
 from pathlib import Path
 here = Path(__file__).resolve().parent
 args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+if not args:
+    sys.exit(64)
 act = json.loads((here / "act.json").read_text())
 def say(text):
     print(text, file=sys.stderr, flush=True)
@@ -650,6 +652,15 @@ def test_a_changed_file_or_a_wrong_time_starts_nothing(pair: Spark) -> None:
     code, said = pair.run()
     assert code == 1 and "stage 1: prod.sh is not the kit's file" in said, said
     assert not pair.asked()
+
+
+def test_a_program_without_its_libraries_stops_no_server(pair: Spark) -> None:
+    pair.script(pair.home / "spark/ragon-glm53-pair", "#!/bin/bash\nexit 127\n")
+    pair.reseal()
+    code, said = pair("ship")
+    assert code == 1 and said.count("the program does not start") == 2, said
+    assert pair.run()[0] == 1
+    assert not list(pair.root.glob("spark*/quality/facts.before"))
 
 
 def test_a_whole_hold_and_its_pause_keep_the_lanes_rule() -> None:
