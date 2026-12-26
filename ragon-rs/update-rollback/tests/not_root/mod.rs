@@ -99,6 +99,9 @@ impl Host for NotRoot<'_> {
     fn close_firewall(&mut self, gone: &[std::path::PathBuf], to: Option<&Path>) -> Result<()> {
         self.machine.close_firewall(gone, to)
     }
+    fn replace_rescue(&mut self, folder: &Path) -> Result<()> {
+        self.machine.replace_rescue(folder)
+    }
     fn guard_starts(&mut self, on: bool) -> Result<()> {
         self.machine.guard_starts(on)
     }
