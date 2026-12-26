@@ -552,7 +552,7 @@ class AdvisorService:
 
     def remove(self, purge: bool = False) -> int:
         """Unloads the engine, undoes the switch it made, keeps the model unless `purge`."""
-        if self._windows_has_none():
+        if self.windows_has_none():
             self.say(WINDOWS_DISABLED)
             return 0
         with LinkAuthorization.lock(self.env.root) as box_held:
@@ -755,7 +755,7 @@ class AdvisorService:
             state.write(self.env.root)
             raise
 
-    def _windows_has_none(self, *, stopping: bool = False) -> bool:
+    def windows_has_none(self, *, stopping: bool = False) -> bool:
         """Whether this is a Windows box with the preview off and nothing here to stop or to remove.
 
         Then the command does not take the lock, which makes files. The box's folder, a lock file and a
@@ -802,7 +802,7 @@ class AdvisorService:
             return 1
         actions = {"start": manager.start, _STOP: manager.stop, "restart": manager.restart}
         try:
-            if self._windows_has_none(stopping=True):
+            if self.windows_has_none(stopping=True):
                 self.say(f"{WINDOWS_DISABLED} {WITHOUT_ADVICE}")
                 return 1
             with LinkAuthorization.lock(self.env.root):

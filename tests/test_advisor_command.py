@@ -1941,13 +1941,13 @@ def windows_release(request, env, no_box_folder, monkeypatch, tmp_path, capsys):
     for module in (advisor_command, dreamference_cli_controller):
         monkeypatch.setattr(module, "_WINDOWS", sys.platform)
     monkeypatch.setattr(SshLinkProbe, "measure", lambda *_: pytest.fail("it asked the other box"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    run_cli = dreamference_cli_controller.DreamferenceCLIController.run_cli
 
-    def command(*words: str) -> tuple[int, str]:
+    def command(*words: str, start=run_cli, before: tuple[str, ...] = ()) -> tuple[int, str]:
         capsys.readouterr()
         with pytest.raises(SystemExit) as info:
-            dreamference_cli_controller.DreamferenceCLIController.run_cli(
-                ["--config", str(settings), "advisor", *words]
-            )
+            start(["--config", str(settings), *before, "advisor", *words])
         return info.value.code, "".join(capsys.readouterr())
 
     return command
@@ -2013,6 +2013,29 @@ def test_without_the_switch_windows_has_no_advisor_and_every_command_says_when_i
 CLEAN_UP = [("stop",), ("remove",), ("remove", "--purge")]
 
 
+@pytest.mark.parametrize("folder", ["no machine folder", "an empty one"])
+@pytest.mark.parametrize("words", CLEAN_UP, ids=" ".join)
+def test_without_the_switch_the_console_entry_leaves_an_unused_windows_machine_as_it_is(
+    windows_release, seen, no_box_folder, words, folder
+):
+    """The installed program keeps a log of every run; a clean-up with nothing to do makes none."""
+    if folder == "an empty one":
+        no_box_folder.mkdir()
+    before = seen()
+    code, said = windows_release(*words, start=dreamference_cli_controller.main)
+    assert code == (words == ("stop",)) and said.count(LATER) == 1, said
+    assert seen() == before
+
+
+@pytest.mark.parametrize("words", [("status",), *CLEAN_UP], ids=" ".join)
+def test_without_the_switch_every_other_run_of_the_console_entry_is_logged(
+    env, windows_release, windows_setup, tmp_path, words
+):
+    assert run(env, *windows_setup) == 0
+    code, _ = windows_release(*words, start=dreamference_cli_controller.main)
+    assert code == 0 and (tmp_path / "state/dreamference/logs/admin.log").is_file()
+
+
 @pytest.mark.parametrize("words", CLEAN_UP, ids=" ".join)
 def test_without_the_switch_a_removed_windows_setup_leaves_nothing_to_clean_up(
     env, windows_release, seen, windows_setup, words
@@ -2021,7 +2044,7 @@ def test_without_the_switch_a_removed_windows_setup_leaves_nothing_to_clean_up(
     assert run(env, *windows_setup) == 0
     assert run(env, "remove", "--purge") == 0
     before = seen()
-    code, said = windows_release(*words)
+    code, said = windows_release(*words, start=dreamference_cli_controller.main)
     assert code == (words == ("stop",))
     assert said.count(LATER) == 1 and "removed" not in said, said
     assert seen() == before
@@ -2043,15 +2066,22 @@ def test_without_the_switch_a_person_who_may_not_look_into_the_machine_folder_is
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "is_dir", denied)
-        code, said = windows_release(*words)
+        code, said = windows_release(*words, start=dreamference_cli_controller.main)
     assert code == 1
     assert said.count(LATER) == 1 and link_authorization.NOT_ALLOWED in said, said
     assert seen() == before
 
 
 VERBS = ("setup", "start", "stop", "restart", "status", "remove", "text-only")
+SHORT = [("-h",), ("--he",), ("setup", "--he"), ("remove", "--he")]
 ASKED_HOW = [((), 1), (("--help",), 0), *(((verb, "--help"), 0) for verb in VERBS)]
-MISTYPED = [("begin",), ("setup", "--half", "2"), ("text-only",)]
+ASKED_HOW += [(words, 0) for words in SHORT]
+MISTYPED = [("begin",), ("setup", "--half", "2"), ("setup", "--h"), ("text-only",)]
+UNKNOWN = [
+    *(("--all",), ("--all", "remove"), ("setup", "--machines", "a", "b", "c"), ("status", "now")),
+    *((verb, "--all") for verb in VERBS if verb != "text-only"),
+    ("text-only", "on", "--all"),
+]
 
 
 @pytest.mark.parametrize(
@@ -2068,6 +2098,60 @@ def test_without_the_switch_the_help_on_windows_says_when_the_advisor_comes(
     assert said.count(LATER) == 1, said
     assert not re.search(r"advisor_windows_pair|\[features\]", said), said
     assert seen() == before
+
+
+@pytest.mark.parametrize("words", UNKNOWN, ids=" ".join)
+def test_without_the_switch_an_unknown_option_of_the_advisor_says_when_it_comes(
+    windows_release, seen, words
+):
+    before = seen()
+    code, said = windows_release(*words)
+    assert code == 2 and said.count(LATER) == 1, said
+    assert "ragon-admin: error: unrecognized arguments: " in said, said
+    assert seen() == before
+
+
+def test_without_the_switch_an_unknown_option_before_the_advisor_says_when_it_comes(
+    windows_release,
+):
+    code, said = windows_release("remove", before=("--all",))
+    assert code == 2 and said.count(LATER) == 1, said
+    assert "error: unrecognized arguments: --all" in said
+
+
+@pytest.mark.parametrize(
+    "spelling", ["--config FILE", "--config=FILE", "--conf FILE", "--c FILE", "--co=FILE"]
+)
+@pytest.mark.parametrize("words", [("setup", "--help"), ("remove", "--all"), ()], ids=" ".join)
+@pytest.mark.parametrize("preview", [True, False])
+def test_the_help_on_windows_follows_the_settings_file_that_the_command_uses(
+    monkeypatch, tmp_path, capsys, spelling, words, preview
+):
+    """Another file, and one that is named after the subcommand, where no such option is, say the opposite."""
+    files = {name: tmp_path / f"{name}.toml" for name in ("used", "other")}
+    for name, path in files.items():
+        switch = str(preview == (name == "used")).lower()
+        path.write_text(f"[features]\nadvisor_windows_pair = {switch}\n", encoding="utf-8")
+    monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(files["other"]))
+    for module in (advisor_command, dreamference_cli_controller):
+        monkeypatch.setattr(module, "_WINDOWS", sys.platform)
+    controller = dreamference_cli_controller.DreamferenceCLIController
+    named = spelling.replace("FILE", str(files["used"])).split(" ")
+    assert controller.build_parser().parse_args([*named, "advisor"]).config == str(files["used"])
+    after = ["--config", str(files["other"])] if words else []
+    for argv in ([*named, "advisor", *words], [*named, "advisor", *words[:1], *after, *words[1:]]):
+        with pytest.raises(SystemExit):
+            controller.run_cli(argv)
+        assert (LATER in "".join(capsys.readouterr())) == (not preview), argv
+
+
+@pytest.mark.parametrize("words", [["remove", "--all"], ["--all"]], ids=" ".join)
+def test_an_unknown_option_of_the_advisor_is_elsewhere_refused_as_it_was(tmp_path, words, capsys):
+    controller = dreamference_cli_controller.DreamferenceCLIController
+    with pytest.raises(SystemExit) as info:
+        controller.run_cli(["--config", str(tmp_path / "none.toml"), "advisor", *words])
+    said = f"{controller.build_parser().format_usage()}ragon-admin: error: unrecognized arguments: "
+    assert info.value.code == 2 and capsys.readouterr().err == f"{said}--all\n"
 
 
 @pytest.mark.parametrize("system", ["another system", "Windows with the switch"])

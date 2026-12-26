@@ -219,6 +219,7 @@ _ARG_PROVISION: Final[str] = "provision"
 _ARG_REMOVE: Final[str] = "remove"
 _ARG_SEARXNG: Final[str] = "searxng"
 _ARG_ADVISOR: Final[str] = "advisor"
+_AGENT_CHOICES: Final = ("codex", "cline", "continue", "openhands")
 _WINDOWS: Final = "win32"
 _ADVISOR_SETUP: Final[str] = "setup"
 _ADVISOR_REMOVE: Final[str] = "remove"
@@ -2246,24 +2247,8 @@ class DreamferenceCLIController:
                 "the Ragon agent, the web chat and the desktop app; also drives Cline, Continue and OpenHands"
             ),
         )
-        agent_choices = ["codex", "cline", "continue", "openhands"]
-
-        parser.add_argument(
-            "--config",
-            default=None,
-            help="Path to custom Ragon config file (.toml, .yaml or .json)",
-        )
-        parser.add_argument(
-            "--agent",
-            choices=agent_choices,
-            default=None,
-            help="Select primary AI agent runner (default: codex)",
-        )
-        parser.add_argument(
-            "--hf-token",
-            default=None,
-            help="HuggingFace API access token (or set via HF_TOKEN env var)",
-        )
+        cls._add_global_options(parser)
+        agent_choices = _AGENT_CHOICES
         subparsers = parser.add_subparsers(dest="command", help="Available subcommands")
 
         # Command: ragon-admin init
@@ -3588,8 +3573,6 @@ class DreamferenceCLIController:
         advisor_text_parser.add_argument(
             "state", choices=("on", "off"), help="on for text-only, off to return to the desktop"
         )
-        advisor_parsers = [advisor_parser, *advisor_subparsers.choices.values()]
-        cls._say_advisor_comes_later(advisor_parsers if advisor_later else [])
 
         # Command: ragon-admin google (the service behind Gmail, Drive and Calendar in /apps)
         google_parser = subparsers.add_parser(
@@ -3953,7 +3936,30 @@ class DreamferenceCLIController:
                 diffusion_model_parser,
                 "diffusion_model_command",
             )
+        # The outer parser is the one that refuses an unknown option, also one of a subcommand.
+        advisor_parsers = [parser, advisor_parser, *advisor_subparsers.choices.values()]
+        cls._say_advisor_comes_later(advisor_parsers if advisor_later else [])
         return parser
+
+    @staticmethod
+    def _add_global_options(parser: argparse.ArgumentParser) -> None:
+        """Adds the options that come before the command."""
+        parser.add_argument(
+            "--config",
+            default=None,
+            help="Path to custom Ragon config file (.toml, .yaml or .json)",
+        )
+        parser.add_argument(
+            "--agent",
+            choices=_AGENT_CHOICES,
+            default=None,
+            help="Select primary AI agent runner (default: codex)",
+        )
+        parser.add_argument(
+            "--hf-token",
+            default=None,
+            help="HuggingFace API access token (or set via HF_TOKEN env var)",
+        )
 
     @staticmethod
     def _add_windows_advisor_commands(
@@ -5852,16 +5858,28 @@ class DreamferenceCLIController:
             return cls.build_parser()
         from dreamference.cli.advisor_command import AdvisorCommand
 
-        words = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
-        words.add_argument("--config", help="The settings file, as in the real parser")
+        words = argparse.ArgumentParser(add_help=False, exit_on_error=False)
+        cls._add_global_options(words)
+        words.add_argument("command", nargs=argparse.REMAINDER, help="The command and its words")
         try:
             known, _ = words.parse_known_args(raw_argv)
         except argparse.ArgumentError:
             return cls.build_parser()  # `--config` without a path: the real parser says so
+        if known.command[:1] != [_ARG_ADVISOR]:
+            return cls.build_parser()
         return cls.build_parser(
             advisor_chain=AdvisorCommand.chain_enabled(known.config),
             advisor_later=AdvisorCommand.windows_later(known.config),
         )
+
+    @staticmethod
+    def _leaves_no_trace(args: argparse.Namespace) -> bool:
+        """Whether these words are a clean-up of the advisor on a machine that has none of it."""
+        if args.command != _ARG_ADVISOR:
+            return False
+        from dreamference.cli.advisor_command import AdvisorCommand
+
+        return AdvisorCommand.leaves_no_trace(args.advisor_command, args.config)
 
     @classmethod
     def run_cli(
@@ -5911,7 +5929,7 @@ class DreamferenceCLIController:
                 if log_startup:
                     setup_logging("admin")
                 raise
-        if log_startup:
+        if log_startup and not cls._leaves_no_trace(args):
             setup_logging("admin")
         if args.command == _ARG_NODE and args.node_command == _ARG_FEATURES:
             import json

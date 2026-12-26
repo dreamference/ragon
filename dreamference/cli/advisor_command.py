@@ -35,6 +35,8 @@ from dreamference.config.config_file_storage_manager import ConfigFileStorageMan
 from dreamference.config.config_path_resolver import ConfigPathResolver
 
 _WINDOWS: Final = "win32"
+_STOP: Final = "stop"
+_REMOVE: Final = "remove"
 USAGE: Final[str] = (
     "usage: ragon-admin advisor {setup --half {0,1} --peer NAME [--keep-desktop],"
     "status,remove [--purge],text-only {on,off}}"
@@ -72,6 +74,20 @@ class AdvisorCommand:
     def windows_later(cls, config_path: str | None = None) -> bool:
         """Whether this is Windows without the preview, where this release has no advisor."""
         return sys.platform == _WINDOWS and not cls._enabled("advisor_windows_pair", config_path)
+
+    @classmethod
+    def leaves_no_trace(cls, verb: str | None, config_path: str | None) -> bool:
+        """Whether this is a stop or a removal that changes nothing, so that not even a log is made.
+
+        One that cannot tell what is here changes nothing either: it says why and ends.
+        """
+        if verb not in (_STOP, _REMOVE) or not cls.windows_later(config_path):
+            return False
+        try:
+            service = AdvisorService(cls.default_env(config_path))
+            return service.windows_has_none(stopping=verb == _STOP)
+        except OSError:
+            return True
 
     @classmethod
     def default_env(cls, config_path: str | None = None) -> AdvisorEnv:
