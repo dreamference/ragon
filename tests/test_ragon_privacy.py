@@ -51,6 +51,14 @@ def test_ragon_uses_its_own_home_before_codex_reads_one(tmp_path):
     ) < body.index("arg0_dispatch_or_else")
 
 
+@needs_source
+def test_the_browser_launch_identity_is_consumed_before_runtime_startup(tmp_path):
+    assert CodexBrandedBuilder.prepare_source(str(tmp_path / "src"))
+    main = (tmp_path / "src/codex-rs/cli/src/main.rs").read_text(encoding="utf-8")
+    body = main.split("fn main() -> anyhow::Result<()> {", 1)[1].split("\n}", 1)[0]
+    assert body.index("browser_first_run::take_instance()") < body.index("arg0_dispatch_or_else")
+
+
 def test_the_python_side_reads_the_same_home(monkeypatch):
     from dreamference.runner.codex_installer import CodexInstaller
 
