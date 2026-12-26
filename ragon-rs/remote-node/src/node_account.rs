@@ -50,8 +50,7 @@ use crate::primary_pin::{self, Pin};
 /// The socket in the service's state folder.
 #[cfg(unix)]
 pub const SOCKET_NAME: &str = "cluster.sock";
-/// The account sshd lets a primary into on a Windows node (install.ps1 `$NodeJobAccount`).
-pub const PAIRED_ACCOUNT: &str = "RagonJob";
+pub use ragon_supervisor::night_inbox::JOB_ACCOUNT as PAIRED_ACCOUNT;
 const FOLLOW: &str = "follow";
 const UNFOLLOW: &str = "unfollow";
 /// Which primary the node follows.

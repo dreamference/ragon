@@ -1,0 +1,210 @@
+//! Whose files the worker of a Windows node's Night Shift takes (tracker #4139). The requests of
+//! `jobs\night-inbox` come from the account a primary logs in as ([`JOB_ACCOUNT`]), but the jobs
+//! folder around it is written by the jobs, their sandbox and the services beside the node too. So each
+//! file is opened once ([`open`]), and what was opened is asked: a plain file with one name, owned by
+//! the account that writes such files. Its name and its text say nothing about that.
+
+use std::fs::{File, OpenOptions};
+use std::io;
+use std::path::Path;
+
+/// The account sshd lets a primary into on a Windows node (install.ps1 `$NodeJobAccount`).
+pub const JOB_ACCOUNT: &str = "RagonJob";
+
+/// Opens `path` for reading when it is a plain file with one name that one of `owners` owns: each
+/// a SID on Windows, a user id elsewhere. A link is opened as itself, never followed.
+///
+/// # Errors
+/// `NotFound`: there is none. Anything else: it is another kind of file, or that cannot be told.
+pub fn open(path: &Path, owners: &[String]) -> io::Result<File> {
+    let file = system::open(OpenOptions::new().read(true), path)?;
+    let (names, owner) = system::names_and_owner(&file)?;
+    if file.metadata()?.is_file() && names == 1 && owners.contains(&owner) {
+        return Ok(file);
+    }
+    Err(io::Error::new(io::ErrorKind::PermissionDenied, "not a plain file of the account that writes it"))
+}
+
+/// The owners of the files that this process makes.
+///
+/// # Errors
+/// The system does not tell who it runs as.
+pub fn own() -> io::Result<Vec<String>> {
+    system::own()
+}
+
+/// The SID of an account; one named alone is this machine's, never a domain's of that name.
+#[cfg(windows)]
+pub fn sid(account: &str) -> Option<String> {
+    let named = if account.contains('\\') { account.to_string() } else { format!(r"{}\{account}", std::env::var("COMPUTERNAME").ok()?) };
+    crate::sidecar_run::account_sid(&named).ok()
+}
+
+#[cfg(unix)]
+mod system {
+    use std::fs::{File, OpenOptions};
+    use std::io;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::path::Path;
+
+    #[cfg(target_os = "linux")]
+    const NOT_THROUGH_A_LINK: i32 = if cfg!(any(target_arch = "aarch64", target_arch = "arm")) { 0o100000 } else { 0o400000 };
+    #[cfg(not(target_os = "linux"))]
+    const NOT_THROUGH_A_LINK: i32 = 0x100;
+    /// A pipe in the file's place must not hold the caller.
+    const NOT_WAITING: i32 = if cfg!(target_os = "linux") { 0o4000 } else { 0x4 };
+
+    pub fn open(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+        options.custom_flags(NOT_THROUGH_A_LINK | NOT_WAITING).open(path)
+    }
+
+    pub fn names_and_owner(file: &File) -> io::Result<(u64, String)> {
+        let meta = file.metadata()?;
+        Ok((meta.nlink(), meta.uid().to_string()))
+    }
+
+    pub fn own() -> io::Result<Vec<String>> {
+        unsafe extern "C" {
+            fn geteuid() -> u32;
+        }
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        Ok(vec![unsafe { geteuid() }.to_string()])
+    }
+}
+
+#[cfg(windows)]
+mod system {
+    use std::fs::{File, OpenOptions};
+    use std::io;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, LocalFree, PSID};
+    use windows_sys::Win32::Security::Authorization::{ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, TOKEN_OWNER, TOKEN_QUERY, TokenOwner};
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    /// The link itself, whose metadata then says it is no file.
+    pub fn open(options: &mut OpenOptions, path: &Path) -> io::Result<File> {
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).open(path)
+    }
+
+    pub fn names_and_owner(file: &File) -> io::Result<(u64, String)> {
+        let handle = file.as_raw_handle() as HANDLE;
+        let (mut owner, mut descriptor): (PSID, PSECURITY_DESCRIPTOR) = (std::ptr::null_mut(), std::ptr::null_mut());
+        // SAFETY: the handle is open for reading, which includes its security; every out pointer is
+        // valid; the owner points into the descriptor, which is freed once, after it was read.
+        unsafe {
+            let mut info: BY_HANDLE_FILE_INFORMATION = std::mem::zeroed();
+            if GetFileInformationByHandle(handle, &mut info) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let (none, no_list) = (std::ptr::null_mut(), std::ptr::null_mut());
+            let status = GetSecurityInfo(handle, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &mut owner, none, no_list, std::ptr::null_mut(), &mut descriptor);
+            if status != 0 {
+                return Err(io::Error::from_raw_os_error(status as i32));
+            }
+            let sid = text(owner);
+            LocalFree(descriptor);
+            Ok((u64::from(info.nNumberOfLinks), sid?))
+        }
+    }
+
+    /// The account, and the owner Windows gives the files it makes: the administrators' group for an
+    /// elevated shell or SYSTEM.
+    pub fn own() -> io::Result<Vec<String>> {
+        // SAFETY: the token is closed once; the buffer is as large as the first call asks for, and
+        // holds a TOKEN_OWNER whose SID lies inside it.
+        let owner = unsafe {
+            let mut token: HANDLE = 0;
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let mut size = 0u32;
+            GetTokenInformation(token, TokenOwner, std::ptr::null_mut(), 0, &mut size);
+            let mut buffer = vec![0u64; (size as usize).div_ceil(8).max(1)];
+            let read = GetTokenInformation(token, TokenOwner, buffer.as_mut_ptr().cast(), size, &mut size);
+            let failed = io::Error::last_os_error();
+            CloseHandle(token);
+            if read == 0 {
+                return Err(failed);
+            }
+            text((*buffer.as_ptr().cast::<TOKEN_OWNER>()).Owner)?
+        };
+        Ok(vec![crate::windows_service::current_user_sid()?, owner])
+    }
+
+    /// `sid` as `S-1-...`.
+    ///
+    /// # Safety
+    /// It is null or a valid SID.
+    unsafe fn text(sid: PSID) -> io::Result<String> {
+        if sid.is_null() {
+            return Err(io::Error::other("the file has no owner"));
+        }
+        let mut text: *mut u16 = std::ptr::null_mut();
+        // SAFETY: a valid SID in; the text that comes out ends with a zero and is freed once.
+        unsafe {
+            if ConvertSidToStringSidW(sid, &mut text) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let length = (0..).take_while(|&at| *text.add(at) != 0).count();
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+            LocalFree(text.cast());
+            Ok(sid)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("night-inbox-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn refused(path: &Path, owners: &[String]) {
+        assert!(open(path, owners).is_err_and(|e| e.kind() != io::ErrorKind::NotFound), "{} was opened", path.display());
+    }
+
+    #[test]
+    fn only_a_plain_file_with_one_name_and_the_right_owner_is_opened() {
+        let dir = folder("open");
+        let (file, second, own) = (dir.join("file"), dir.join("second"), own().unwrap());
+        assert_eq!(open(&file, &own).unwrap_err().kind(), io::ErrorKind::NotFound);
+        std::fs::write(&file, "text").unwrap();
+        let mut text = String::new();
+        open(&file, &own).unwrap().read_to_string(&mut text).unwrap();
+        assert_eq!(text, "text");
+        // Another account's, and one of nobody we know.
+        refused(&file, &["S-1-5-80-1-2-3-4-5".to_string(), "4294967294".to_string()]);
+        refused(&file, &[]);
+        refused(&dir, &own);
+        std::fs::hard_link(&file, &second).unwrap();
+        refused(&file, &own);
+        refused(&second, &own);
+        std::fs::remove_file(&second).unwrap();
+        open(&file, &own).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_and_a_pipe_are_refused_at_once() {
+        let dir = folder("link");
+        let (file, link, pipe, own) = (dir.join("file"), dir.join("link"), dir.join("pipe"), own().unwrap());
+        std::fs::write(&file, "text").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        refused(&link, &own);
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        refused(&pipe, &own);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
