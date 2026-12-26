@@ -4,6 +4,7 @@ import base64
 import importlib.util
 import json
 import re
+import shutil
 import socket
 import subprocess
 from pathlib import Path
@@ -15,6 +16,7 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "qa" / "windows_airga
 # What PowerShell printed for every probe in the read-only sandbox of hosted run 51777692846.
 CONSTRAINED = "Method invocation is supported only on core types in this language mode."
 NO_SETUP = "windows sandbox failed: orchestrator_helper_launch_failed"
+POWERSHELL = shutil.which("powershell.exe") or shutil.which("pwsh")
 
 
 class Windows:
@@ -24,9 +26,21 @@ class Windows:
         self.sandboxed, self.filters, self.bare = sandboxed, filters, bare
         self.home = self.asked = None
 
+    @staticmethod
+    def powershell(text: str) -> str:
+        """What a real PowerShell prints for the probe script."""
+        encoded = base64.b64encode(text.encode("utf-16-le")).decode("ascii")
+        command = [POWERSHELL, "-NoProfile", "-EncodedCommand", encoded]
+        return subprocess.run(command, capture_output=True, text=True, timeout=120).stdout
+
     def probe(self, encoded: str, open_ports: set[str] | None, how: str) -> str:
         """Makes the probes of the encoded script: `open_ports` None opens every port."""
         text = base64.b64decode(encoded).decode("utf-16-le")
+        if self.sandboxed == "no socket" and open_ports is None:
+            return self.powershell(text)
+        if how == "no socket":
+            # A kind of address for which no machine gives out a socket.
+            return self.powershell(re.sub(r'(?m)^(Reach "\S+") "\S+"', r'\1 "AppleTalk"', text))
         calls = re.findall(r'^Reach "(\S+)" "\S+" "(\S+)" "\S+" (\d+)$', text, re.MULTILINE)
         assert len(calls) == 20
         lines = []
@@ -138,6 +152,13 @@ def test_the_check_passes_when_every_probe_was_made_and_none_arrived(check):
 @pytest.mark.parametrize("sandboxed", ["constrained", "one missing"])
 def test_a_row_in_which_a_probe_was_not_made_fails(check, sandboxed):
     code, rows = check(Windows(sandboxed))
+    assert {title for title, good in rows.items() if not good} == SEALED
+    assert code == 1
+
+
+@pytest.mark.skipif(POWERSHELL is None, reason="no PowerShell on this machine")
+def test_a_probe_that_got_no_socket_was_not_made(check):
+    code, rows = check(Windows("no socket"))
     assert {title for title, good in rows.items() if not good} == SEALED
     assert code == 1
 
