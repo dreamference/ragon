@@ -14,6 +14,8 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 const APP: &str = "app";
+/// The installer of Windows makes it, so the release cannot list it with the other files of the app.
+const UNINSTALLER: &str = "Uninstall Ragon.exe";
 /// Under these names an updater leaves the program that it replaced, and nothing starts it.
 const REPLACED: [&str; 2] = [".old", ".previous"];
 
@@ -21,8 +23,8 @@ const REPLACED: [&str; 2] = [".old", ".previous"];
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Release {
     pub version: String,
-    /// The SHA-256 of each file by its path in a generation, as `client/ragon`. The desktop app is not
-    /// among them: its installer changes the files.
+    /// The SHA-256 of each file by its path in a generation, as `client/ragon`. Of the desktop app only
+    /// those of Windows are among them: on a Mac it is signed again, and its seal shows the same.
     files: BTreeMap<String, String>,
 }
 
@@ -107,6 +109,7 @@ impl Release {
             };
             let same = match missing.remove(&name) {
                 Some(expected) => content(&file).map(|found| found == *expected),
+                None if name == format!("{APP}/{UNINSTALLER}") => Ok(true),
                 // No program, so it says nothing about a version: a lock, a record, a setting.
                 None => is_program(&file).map(|program| !program),
             };
@@ -124,8 +127,8 @@ impl Release {
         }
     }
 
-    /// An installer signs the app or adds to it, so its files are not those of the build. But it replaces
-    /// the app as a whole, and the build wrote its version into it.
+    /// The build wrote its version into the app. On a Mac the seal shows that everything else is of the
+    /// same build; Windows has no seal, so there the release lists the files.
     fn check_app(&self, path: &Path) -> Result<()> {
         let resources = if cfg!(target_os = "macos") {
             "Contents/Resources"
@@ -138,7 +141,17 @@ impl Release {
         if version.trim() != self.version {
             return Err(self.other(path));
         }
-        whole(app)
+        whole(app)?;
+        if self.files.keys().any(|file| is_of(file, APP)) {
+            return self.check_part(APP, path);
+        }
+        if cfg!(windows) {
+            return Err(format!(
+                "the release {} does not say which files its desktop app has",
+                self.version
+            ));
+        }
+        Ok(())
     }
 
     fn other(&self, path: &Path) -> String {
@@ -172,7 +185,7 @@ fn whole(app: &Path) -> Result<()> {
 /// The installer writes its uninstaller last.
 #[cfg(windows)]
 fn whole(app: &Path) -> Result<()> {
-    if app.join("Uninstall Ragon.exe").is_file() {
+    if app.join(UNINSTALLER).is_file() {
         Ok(())
     } else {
         Err(at(app, "the desktop app was not installed completely"))
@@ -351,7 +364,7 @@ mod tests {
     #[test]
     fn an_app_is_of_the_version_that_its_build_wrote_into_it() {
         let root = tempfile::tempdir().unwrap();
-        let (release, mut layout) = installed(root.path());
+        let (mut release, mut layout) = installed(root.path());
         layout.old.push(Old::new(root.path().join(APP), APP));
         let resources = if cfg!(target_os = "macos") {
             put(root.path(), "app/Contents/MacOS/Ragon", "#!/bin/sh\n");
@@ -360,6 +373,11 @@ mod tests {
             "app/Contents/Resources"
         } else {
             put(root.path(), "app/Uninstall Ragon.exe", "MZ");
+            put(root.path(), "app/Ragon.exe", "MZ of 0.9.12");
+            if cfg!(windows) {
+                release.add_bytes("app/Ragon.exe", b"MZ of 0.9.12");
+                release.add_bytes("app/resources/app.version", b"0.9.12\n");
+            }
             "app/resources"
         };
         let stamp = format!("{resources}/app.version");
@@ -390,6 +408,103 @@ mod tests {
             let why = answer(&release, &layout, root.path()).unwrap_err();
             assert!(why.contains("not installed completely"), "{why}");
         }
+    }
+
+    /// Tracker #1979. The stamp and the uninstaller are of this version all the time.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_missing_or_older_program_of_the_app_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut release, mut layout) = installed(root.path());
+        layout.old.push(Old::new(root.path().join(APP), APP));
+        put(root.path(), "app/Uninstall Ragon.exe", "MZ");
+        put(root.path(), "app/debug.log", "of no version");
+        let files = [
+            ("app/Ragon.exe", "MZ app"),
+            ("app/ffmpeg.dll", "MZ library"),
+            ("app/resources/app.version", "0.9.12\n"),
+            ("app/resources/ragon.exe", "MZ launcher"),
+        ];
+        for (name, text) in files {
+            put(root.path(), name, text);
+            release.add_bytes(name, text.as_bytes());
+        }
+        assert_eq!(answer(&release, &layout, root.path()), Ok(()));
+        for (name, text) in files {
+            if name.ends_with("app.version") {
+                continue;
+            }
+            let file = name.rsplit('/').next().unwrap();
+            put(root.path(), name, "MZ of 0.9.11");
+            let why = answer(&release, &layout, root.path()).unwrap_err();
+            assert!(
+                why.ends_with(&format!("{file} is not of version 0.9.12")),
+                "{why}"
+            );
+            fs::remove_file(root.path().join(name)).unwrap();
+            let why = answer(&release, &layout, root.path()).unwrap_err();
+            assert!(
+                why.contains(&format!("{name} of version 0.9.12 is missing")),
+                "{why}"
+            );
+            put(root.path(), name, text);
+        }
+        put(root.path(), "app/Later.exe", "MZ");
+        let why = answer(&release, &layout, root.path()).unwrap_err();
+        assert!(why.ends_with("Later.exe is not of version 0.9.12"), "{why}");
+    }
+
+    /// Without the digests nothing shows that its programs are of the version that its stamp names.
+    #[cfg(windows)]
+    #[test]
+    fn an_app_that_the_release_does_not_describe_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let (release, mut layout) = installed(root.path());
+        layout.old.push(Old::new(root.path().join(APP), APP));
+        for (name, text) in [
+            ("app/Ragon.exe", "MZ"),
+            ("app/Uninstall Ragon.exe", "MZ"),
+            ("app/resources/app.version", "0.9.12\n"),
+        ] {
+            put(root.path(), name, text);
+        }
+        let why = answer(&release, &layout, root.path()).unwrap_err();
+        assert!(why.contains("does not say which files"), "{why}");
+    }
+
+    /// The seal of a Mac app covers its program too.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_missing_or_older_program_of_the_app_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let (release, mut layout) = installed(root.path());
+        layout.old.push(Old::new(root.path().join(APP), APP));
+        let make = |root: &Path, app: &str, version: &str| {
+            fs::create_dir_all(root.join(app).join("Contents/MacOS")).unwrap();
+            fs::copy("/usr/bin/true", root.join(app).join("Contents/MacOS/Ragon")).unwrap();
+            let plist = format!(
+                "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Ragon</string><key>CFBundleIdentifier</key><string>test.ragon</string><key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"
+            );
+            put(root, &format!("{app}/Contents/Info.plist"), &plist);
+            let stamp = format!("{app}/Contents/Resources/app.version");
+            put(root, &stamp, &format!("{version}\n"));
+            let signed = std::process::Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(root.join(app))
+                .output();
+            assert!(signed.unwrap().status.success());
+            root.join(app).join("Contents/MacOS/Ragon")
+        };
+        let before = tempfile::tempdir().unwrap();
+        let program = make(root.path(), APP, "0.9.12");
+        let older = make(before.path(), APP, "0.9.11");
+        assert_eq!(answer(&release, &layout, root.path()), Ok(()));
+        fs::remove_file(&program).unwrap();
+        let why = answer(&release, &layout, root.path()).unwrap_err();
+        assert!(why.contains("not whole"), "{why}");
+        fs::copy(older, &program).unwrap();
+        let why = answer(&release, &layout, root.path()).unwrap_err();
+        assert!(why.contains("not whole"), "{why}");
     }
 
     /// Tracker #1980. A layout has only what is still at the old paths, so the copy is asked without one.
