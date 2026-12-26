@@ -5,8 +5,10 @@
 """
 
 import csv
+import hashlib
 import json
 import math
+import os
 from collections import Counter
 from dataclasses import dataclass, field
 from itertools import pairwise
@@ -20,7 +22,12 @@ LOST: Final = "advisor_peer_lost"
 RAN: Final = ("done", "time", "cut", "error")
 NOT_RUN: Final = ("refused", "load not seen", "no link", "broken")
 START_S: Final = 10
+SAME: Final = ("ids", "digests", "gaps", "end", "prompt_sha256", "max_new")
 Row = dict[str, Any]
+
+
+class LedgerError(ValueError):
+    """A line of the ledger, not its last one, cannot be read."""
 
 
 @dataclass
@@ -57,9 +64,37 @@ def broken_seal(kit: Path) -> str | None:
     return next((n for n in sorted({*named, *there}) if sha256(kit / n) != named.get(n)), None)
 
 
+def ledger_parts(kit: Path) -> tuple[bytes, bytes]:
+    """The ledger's whole lines, and what a writer that was stopped left after them."""
+    path = kit / LEDGER
+    data = path.read_bytes() if path.exists() else b""
+    whole = data.rfind(b"\n") + 1
+    return data[:whole], data[whole:]
+
+
 def ledger(kit: Path) -> list[Row]:
-    """Every start, end and pack reading, in their order."""
-    return rows(kit / LEDGER)
+    """Every start, end and pack reading, in their order; a last line that was cut is not one of them."""
+    out = []
+    for number, line in enumerate(ledger_parts(kit)[0].splitlines(), 1):
+        try:
+            out.append(json.loads(line))
+        except ValueError as error:
+            raise LedgerError(f"ledger.jsonl: line {number} cannot be read") from error
+    return out
+
+
+def mend_ledger(kit: Path) -> str:
+    """Moves a cut last line to ledger.torn, so that the next line starts on its own; returns that line."""
+    whole, torn = ledger_parts(kit)
+    if torn:
+        path = kit / LEDGER
+        with path.with_name("ledger.torn").open("ab") as aside:
+            aside.write(torn + b"\n")
+            aside.flush()
+            os.fsync(aside.fileno())
+        with path.open("r+b") as out:
+            out.truncate(len(whole))
+    return torn.decode(errors="replace")
 
 
 def missing(kit: Path, end: Row) -> list[str]:
@@ -89,6 +124,15 @@ def missing(kit: Path, end: Row) -> list[str]:
     return out
 
 
+def numbers(values: list[str]) -> list[float] | None:
+    """The values of a row of samples; none when one of them is not a number of 0 or more."""
+    try:
+        out = [float(value) for value in values]
+    except ValueError:
+        return None
+    return out if all(math.isfinite(value) and value >= 0 for value in out) else None
+
+
 def positive(value: object) -> bool:
     """Whether a time is a number above 0."""
     return type(value) in (int, float) and math.isfinite(value) and value > 0
@@ -114,6 +158,36 @@ def answer_faults(row: Row, job: Row, stops: list[int], seconds: float) -> list[
     return out
 
 
+def reference_faults(row: Row, jobs: dict[str, Row], run: Row, stops: list[int]) -> list[str]:
+    """What is wrong with one row of the DGX Spark pair by itself. Every row is checked, also one that is a repeat."""
+    try:
+        name = f"{row['prompt_id']} {row['effort']}"
+        if not (job := jobs.get(name)):
+            return [f"{name}: not a question of this set"]
+        out = answer_faults(row, job, stops, math.inf)
+        if row["run"] != run:
+            out.append("another program or other options than the recorded answers")
+        want = (ids_sha256(job["tokens"]), len(job["tokens"]), job["max_new"])
+        if (row["prompt_sha256"], row["n_prompt"], row["max_new"]) != want:
+            out.append("the reference answered another prompt or had another limit")
+        if len(row["gaps"]) != len(row["ids"]):
+            out.append("not one gap for each token")
+    except (KeyError, TypeError) as error:
+        return [f"a row cannot be read: {type(error).__name__} {error}"]
+    return [f"{name}: {fault}" for fault in out]
+
+
+def pack_faults(line: Row, readings: list[Row], pin: str) -> list[str]:
+    """Why a reading of both halves does not show the pack."""
+    out = []
+    for stage, record in enumerate(readings):
+        if record["pin"] != pin or record["bad"] or not record["files"]:
+            out.append(f"{line['block']}: stage {stage} is not the pack: {record['bad'][:3]}")
+        elif not record["stat"] or record["stat"] != record["stat_after"]:
+            out.append(f"{line['block']}: stage {stage}'s files changed while they were read")
+    return out
+
+
 class Reader:
     """Reads the blocks of one set."""
 
@@ -121,7 +195,12 @@ class Reader:
         """Loads the kit's facts and the ledger; reads no answer yet."""
         self.kit, self.which = kit, which
         self.facts, self.boxes = read(kit / "kit.json"), read(kit / "boxes.json")
-        self.found = Found({job["id"]: job for job in rows(kit / f"{which}.jsonl")})
+        lines = (kit / f"{which}.jsonl").read_bytes().splitlines()
+        self.found = Found({job["id"]: job for job in map(json.loads, lines)})
+        self.sealed = {
+            name: hashlib.sha256(line).hexdigest()
+            for name, line in zip(self.found.jobs, lines, strict=True)
+        }
         self.ledger = ledger(kit)
         self.packs: list[tuple[int, list[str]]] = []
 
@@ -148,15 +227,7 @@ class Reader:
             read_ = [
                 read(self.kit / "records" / line["block"] / str(i) / "pack.json") for i in (0, 1)
             ]
-            for stage, record in enumerate(read_):
-                if record["pin"] != self.facts["pack"] or record["bad"] or not record["files"]:
-                    self.found.wrong.append(
-                        f"{line['block']}: stage {stage} is not the pack: {record['bad'][:3]}"
-                    )
-                elif not record["stat"] or record["stat"] != record["stat_after"]:
-                    self.found.wrong.append(
-                        f"{line['block']}: stage {stage}'s files changed while they were read"
-                    )
+            self.found.wrong += pack_faults(line, read_, self.facts["pack"])
             self.packs.append((at, [record["stat"] for record in read_]))
 
     def _identity(self, at: int, start: Row, marks: list[Row]) -> list[str]:
@@ -218,9 +289,9 @@ class Reader:
             if "ask" in line:
                 if asked:
                     bad.append(f"{asked['ask']}: no answer, and the next question was asked")
-                asked, job = line, self.found.jobs.get(line["ask"])
-                if not job or line["prompt_sha256"] != ids_sha256(job["tokens"]):
-                    bad.append(f"{line['ask']}: not a prompt of this set")
+                asked = line
+                if line["job_sha256"] != self.sealed.get(line["ask"]):
+                    bad.append(f"{line['ask']}: not the sealed question of this set")
                     asked = None
             elif "id" in said or "error" in said:
                 if not asked or said.get("id") != asked["ask"]:
@@ -249,25 +320,28 @@ class Reader:
         return out, [f"{name}: {text}" for text in bad]
 
     def _memory(self, stage: int, mark: Row, samples: list[Row]) -> str | None:
-        """Keeps the peaks; says what is not covered. The rows are those of `typeperf`: a head, then numbers."""
-        table = [next(csv.reader([line["row"]]), []) for line in samples]
-        times = [line["t"] for line in samples]
-        if len(table) < 2 or times[0] > START_S or times[-1] < mark["ended_s"]:
+        """Keeps the block's peaks; says what is not covered. The rows are those of `typeperf`: a head, then numbers.
+
+        A row counts only when all its values are numbers, so a row of blanks or `nan` is a gap like a missing one.
+        """
+        width, table, times = len(self.facts["counters"]) + 1, [], []
+        for line in samples[1:]:
+            row = next(csv.reader([line["row"]]), [])
+            if len(row) != width:
+                return f"stage {stage}: {len(row) - 1} memory values, {width - 1} wanted"
+            if (values := numbers(row[1:])) is not None:
+                table.append(values)
+                times.append(line["t"])
+        if not table or times[0] > START_S or times[-1] < mark["ended_s"]:
             return f"stage {stage}: the memory samples do not reach from the load to the end"
         if any(b - a > 10 * self.facts["sample_s"] for a, b in pairwise(times)):
             return f"stage {stage}: a gap in the memory samples"
-        width, peaks = len(self.facts["counters"]) + 1, self.found.peaks[stage]
-        for row in table[1:]:
-            try:
-                values = [float(v) for v in row[1:]]
-            except ValueError:
-                continue  # typeperf's first row can have empty values
-            if len(values) + 1 != width:
-                return f"stage {stage}: {len(values)} memory values, {width - 1} wanted"
+        peaks = self.found.peaks[stage]
+        for values in table:
             for counter, value in zip(self.facts["counters"], values, strict=True):
                 pick = min if counter.startswith("least") else max
                 peaks[counter] = pick(peaks.get(counter, value), value)
-        return None if peaks else f"stage {stage}: no memory value"
+        return None
 
     def _block(self, at: int, start: Row, end: Row, last_reading: int) -> None:
         found, name = self.found, start["block"]
@@ -303,6 +377,10 @@ class Reader:
 
     def load(self) -> Found:
         """Reads everything; a record that cannot be read is a fault, not a crash."""
+        if torn := ledger_parts(self.kit)[1]:
+            self.found.open.append(
+                f"the last line of ledger.jsonl is cut: {torn[:80]!r}; `run.py mend` sets it aside"
+            )
         self._ledger()
         self._pack_readings()
         self.dropped: dict[str, Row] = {}
@@ -341,6 +419,20 @@ def rows_kept(path: Path, how: str) -> list[Row]:
 def load(kit: Path, which: str) -> Found:
     """The answers of a set, what is wrong and what is not there yet."""
     return Reader(kit, which).load()
+
+
+def not_ready(kit: Path, which: str) -> str | None:
+    """Why no block may start: no whole reading of the pack, or a fault that has already failed the set."""
+    reader = Reader(kit, which)
+    found = reader.load()
+    readings = [at for at, line in enumerate(reader.ledger) if line["what"] == "pack"]
+    if not readings:
+        return "run.py pack before comes first"
+    if found.wrong:
+        return f"the records have a fault: {found.wrong[0]}"
+    if not reader.packs or reader.packs[-1][0] != readings[-1]:
+        return "the last reading of the pack did not arrive whole; run.py fetch copies it again"
+    return None
 
 
 def left(kit: Path, which: str) -> list[str]:
