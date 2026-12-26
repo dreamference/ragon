@@ -571,3 +571,19 @@ def test_the_message_log_switch_is_named_with_the_file_it_belongs_in():
     section = _section("apps/messengers/overview.md", "Message log for the Admin")
 
     assert "`~/.config/dreamference/config.toml`" in section
+
+
+def test_browser_use_is_said_to_be_for_linux_and_macos_only():
+    """Windows has no agent browser use yet; the desktop preview is not that (tracker #2964)."""
+    browser = (ROOT / "ragon-rs/browser/src/lib.rs").read_text(encoding="utf-8")
+    assert (
+        'can_drive_browser() -> bool {\n    cfg!(any(target_os = "linux", target_os = "macos"))'
+        in browser
+    )
+    only = "on Linux and macOS only"
+
+    assert only in _section("apps/desktop/browser.md", "Ask Ragon to inspect a page")
+    assert only in _section("apps/desktop/browser.md", "Let scheduled tasks read web pages")
+    assert "On Linux and macOS" in _paragraph(
+        "terminal/commands.md", "`ragon browser status [--json]`"
+    )

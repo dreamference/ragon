@@ -6,6 +6,8 @@ Ask Ragon to inspect a web page from a Work chat, or open a page yourself in the
 
 ## Ask Ragon to inspect a page
 
+Ragon's own browser use is on Linux and macOS only. On Windows you can still [open a preview yourself](#open-a-preview-yourself).
+
 1. Open a [Work](use.md) chat on a computer with a supported Chromium-based browser.
 2. Give Ragon the page and what you want checked. For example, “Open the documentation page I linked and tell me whether the mobile menu obscures the heading.”
 3. If Ragon asks to open a site, check the address and approve it if you want the agent to proceed.
@@ -15,7 +17,7 @@ Browser tools are unavailable in air-gapped sessions. Your workspace's policy ca
 ## Let scheduled tasks read web pages
 
 [Scheduled tasks](../../night-shift/scheduled-tasks.md) run while nobody is there to approve a site, so they
-cannot use the browser unless you allow it. Add this to `~/.ragon/config.toml`:
+cannot use the browser unless you allow it. You can allow it on Linux and macOS only. Add this to `~/.ragon/config.toml`:
 
 ```toml
 [features]
