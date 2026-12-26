@@ -490,7 +490,7 @@ describe("I8-W: panel account router in extension.ts", () => {
     }
 
     // Pending server approval requests are tracked per window: tab cannot answer sidebar's server request.
-    harness.children[0].emit({ id: 99, method: "item/commandExecution/requestApproval", params: {} });
+    harness.children[0].emit({ id: 99, method: "item/commandExecution/requestApproval", params: { command: "ls" } });
     const { payload: asked } = view.webview.posted.at(-1) as { payload: object };
     await expect(
       tabConn.bridge.sendMessageFromView({ type: "work/send", message: { id: 99, result: { decision: "accept" } } }),
@@ -1281,6 +1281,165 @@ describe("native IDE diffs and undo", () => {
           await send(fixture, { id: 9, result, seen: card(fixture, 9) });
           expect(answers(fixture.child).at(-1)).toEqual({ id: 9, result });
         }
+      }, setting));
+    });
+
+    /** What an answer to each method looks like at the child, whatever is switched on in the editor. */
+    describe.each([["native diffs on", enabled], ["native diffs off", null]] as const)("the answers each request takes: %s", (_name, setting) => {
+      type Fixture = ReturnType<typeof withSurface>;
+      const at = { threadId: "thread", turnId: "turn", itemId: "patch" };
+      const older = { conversationId: "thread", callId: "patch" };
+      const wanted = { network: { enabled: true }, fileSystem: { read: null, write: ["/srv/out"] } };
+      const rule = { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["git", "status"] } };
+      const host = (action: string, name = "files.example") => ({ applyNetworkPolicyAmendment: { network_policy_amendment: { host: name, action } } });
+      const part = { type: "inputText", text: "done" };
+      const empty = { action: "accept", content: {}, _meta: null };
+      const olderAnswers = {
+        refuse: [{ decision: "abort" }, { decision: { denied: { rejection: "no" } } }],
+        take: [{ decision: "approved" }, { decision: "approved_for_session" }],
+        not: [{ decision: "accept" }, { decision: "decline" }, { decision: "denied" }, { decision: "timed_out" }, { decision: "abort", permissions: wanted }, { decision: "approved_mcp_policy_amendment" },
+          { decision: { denied: { rejection: "no" }, approved: {} } }, { decision: { denied: { rejection: "no", also: 1 } } }, { decision: { approved_execpolicy_amendment: { proposed_execpolicy_amendment: ["ls"] } } }],
+      };
+      interface Row { name: string; method: string; params: object; refuse: object[]; take: object[]; not: object[] }
+      const rows: Row[] = [
+        { name: "a file change", method: "item/fileChange/requestApproval", params: { ...at, startedAtMs: 1 },
+          refuse: [{ decision: "decline" }, { decision: "cancel" }], take: [{ decision: "accept" }, { decision: "acceptForSession" }],
+          not: [{}, { decision: "approved" }, { decision: "abort" }, { decision: "denied" }, { action: "decline" }, { permissions: {} }, { permissions: {}, scope: "turn" }, { decision: "decline", permissions: wanted },
+            { decision: "decline", action: "accept" }, { decision: "accept", action: "decline" }, { decision: "decline", permissions: null }, rule, { decision: rule }, { decision: ["decline"] }] },
+        { name: "a file change that takes one answer", method: "item/fileChange/requestApproval", params: { ...at, startedAtMs: 1, availableDecisions: ["accept", "decline"] },
+          refuse: [{ decision: "cancel" }], take: [{ decision: "accept" }], not: [{ decision: "acceptForSession" }] },
+        { name: "a file change that takes no approval", method: "item/fileChange/requestApproval", params: { ...at, startedAtMs: 1, availableDecisions: ["cancel"] },
+          refuse: [{ decision: "decline" }], take: [], not: [{ decision: "accept" }, { decision: "acceptForSession" }] },
+        { name: "a command", method: "item/commandExecution/requestApproval", params: { ...at, command: "git status", proposedExecpolicyAmendment: ["git", "status"], proposedNetworkPolicyAmendments: [{ host: "files.example", action: "allow" }, { host: "files.example", action: "deny" }] },
+          refuse: [{ decision: "decline" }, { decision: "cancel" }], take: [{ decision: "accept" }, { decision: "acceptForSession" }, { decision: rule }, { decision: host("allow") }, { decision: host("deny") }],
+          not: [{}, { decision: "denied" }, { decision: "abort" }, { permissions: {}, scope: "turn" }, { decision: "cancel", permissions: wanted }, { decision: host("allow", "other.example") }, { decision: { ...rule, ...host("deny") } },
+            { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["git"] } } }, { decision: { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["git", "status"], also: 1 } } }] },
+        { name: "a command that takes one answer", method: "item/commandExecution/requestApproval", params: { ...at, command: "ls", proposedExecpolicyAmendment: ["git", "status"], availableDecisions: ["accept", "cancel"] },
+          refuse: [{ decision: "decline" }, { decision: "cancel" }], take: [{ decision: "accept" }], not: [{ decision: "acceptForSession" }, { decision: rule }] },
+        { name: "a command whose list has a rule", method: "item/commandExecution/requestApproval", params: { ...at, command: "ls", availableDecisions: [rule, "cancel"] },
+          refuse: [{ decision: "cancel" }], take: [{ decision: rule }], not: [{ decision: "accept" }, { decision: host("allow") }] },
+        { name: "permissions", method: "item/permissions/requestApproval", params: { ...at, environmentId: null, startedAtMs: 1, cwd: "/work", reason: null, permissions: wanted },
+          refuse: [{ permissions: {}, scope: "turn" }, { permissions: {} }], take: [{ permissions: wanted, scope: "turn" }, { permissions: { network: { enabled: true } }, scope: "turn" }],
+          not: [{}, { decision: "decline" }, { decision: "accept" }, { decision: "decline", permissions: wanted }, { decision: "decline", permissions: wanted, scope: "session" }, { decision: "decline", permissions: {}, scope: "turn" },
+            { action: "cancel", permissions: wanted }, { permissions: wanted, scope: "session" }, { permissions: {}, scope: "session" }, { permissions: {}, scope: "turn", strictAutoReview: true },
+            { permissions: { fileSystem: { read: null, write: ["/"] } }, scope: "turn" }, { permissions: { ...wanted, clipboard: true }, scope: "turn" }, { permissions: null, scope: "turn" }, { permissions: [], scope: "turn" }] },
+        { name: "an older command", method: "execCommandApproval", params: { ...older, approvalId: null, command: ["ls", "-l"], cwd: "/work", reason: null, parsedCmd: [] }, ...olderAnswers },
+        { name: "an older change", method: "applyPatchApproval", params: { ...older, fileChanges: { "a.ts": { type: "add", content: "x" }, "b.ts": { type: "update", unified_diff: "@@", move_path: null } }, reason: null, grantRoot: null }, ...olderAnswers },
+        { name: "a form", method: "mcpServer/elicitation/request", params: { threadId: "thread", turnId: "turn", serverName: "s", mode: "form", _meta: null, message: "m", requestedSchema: { type: "object", properties: { decision: { type: "string" } } } },
+          refuse: [{ action: "decline", content: null, _meta: null }, { action: "cancel", content: null, _meta: null }, { action: "decline" }], take: [empty, { ...empty, content: { decision: "deny" } }],
+          not: [{}, { decision: "decline" }, { action: "decline", content: { decision: "allow" }, _meta: null }, { ...empty, _meta: { persist: "always" } }, { action: "decline", content: null, _meta: { persist: "always" } },
+            { ...empty, content: { other: 1 } }, { ...empty, content: "x" }, { ...empty, decision: "decline" }] },
+        { name: "a link", method: "mcpServer/elicitation/request", params: { threadId: "thread", turnId: null, serverName: "s", mode: "url", _meta: null, message: "m", url: "https://example.test", elicitationId: "e" },
+          refuse: [{ action: "decline", content: null, _meta: null }], take: [empty, { ...empty, content: null }], not: [{ ...empty, content: { token: "x" } }] },
+        { name: "an identity check", method: "mcpServer/elicitation/request", params: { threadId: "thread", turnId: null, serverName: "s", mode: "openai/userVerification", _meta: null, title: "t", description: "d", challenge: "c" },
+          refuse: [{ action: "decline", content: null, _meta: null }], take: [], not: [empty] },
+        { name: "a question", method: "item/tool/requestUserInput", params: { ...at, questions: [{ id: "q", header: "H", question: "Which?", options: null }], isBlocking: true },
+          refuse: [], take: [{ answers: { q: { answers: ["user_note: this"] } } }, { answers: { q: { answers: [] } } }],
+          not: [{}, { action: "decline" }, { decision: "decline" }, { answers: { other: { answers: [] } } }, { answers: { q: { answers: "x" } } }, { answers: {}, decision: "accept" }] },
+        { name: "a tool call", method: "item/tool/call", params: { threadId: "thread", turnId: "turn", callId: "c", namespace: null, tool: "t", arguments: {} },
+          refuse: [], take: [{ success: true, contentItems: [part] }, { success: false, contentItems: [part] }],
+          not: [{}, { decision: "decline" }, { success: true }, { success: true, contentItems: [{ ...part, imageUrl: "x" }] }, { success: true, contentItems: [part], decision: "accept" }] },
+        { name: "the time", method: "currentTime/read", params: { threadId: "thread" }, refuse: [], take: [{ currentTimeAt: 5 }], not: [{}, { decision: "decline" }, { currentTimeAt: "5" }, { currentTimeAt: 5, decision: "accept" }] },
+        ...["account/chatgptAuthTokens/refresh", "attestation/generate", "something/new"].map((method) => ({ name: method, method, params: {}, refuse: [], take: [], not: [{}, { decision: "decline" }, { action: "decline" }, { permissions: {} }, { token: "x" }] })),
+      ];
+      const begin = (fixture: Fixture, { method, params }: Row) => {
+        local(fixture, "file.txt");
+        fixture.start();
+        if (method === "item/fileChange/requestApproval") fixture.item([update("file.txt")], false);
+        fixture.child.emit({ id: 7, method, params });
+      };
+      const error = { code: -32601, message: "no" };
+
+      test.each(rows.flatMap((row) => row.refuse.map((result) => [row.name, JSON.stringify(result), row, result] as const)))("%s: a refusal passes without a word about its card: %s", (_row, _result, row, result) => surface(async (fixture) => {
+        begin(fixture, row);
+        await send(fixture, { id: 7, result });
+        expect(answers(fixture.child)).toEqual([{ id: 7, result }]);
+      }, setting));
+
+      test.each(rows.map((row) => [row.name, row] as const))("%s: an error refuses, an error with a result beside it does not pass", (_row, row) => surface(async (fixture) => {
+        begin(fixture, row);
+        const seen = card(fixture);
+        for (const result of [...row.take, ...row.refuse, {}]) await expect(send(fixture, { id: 7, result, error, seen })).rejects.toThrow();
+        for (const bad of [null, "no", {}, { ...error, result: {} }]) await expect(send(fixture, { id: 7, error: bad, seen })).rejects.toThrow();
+        expect(answers(fixture.child)).toEqual([]);
+        await send(fixture, { id: 7, error });
+        expect(answers(fixture.child)).toEqual([{ id: 7, error }]);
+      }, setting));
+
+      test.each(rows.flatMap((row) => row.take.map((result) => [row.name, JSON.stringify(result), row, result] as const)))("%s: a positive answer needs its card: %s", (_row, _result, row, result) => surface(async (fixture) => {
+        begin(fixture, row);
+        const seen = card(fixture);
+        for (const bad of [undefined, {}, { ...seen, arrival: "other" }, { ...seen, method: "other" }, { ...seen, params: { other: 1 } }]) await expect(send(fixture, { id: 7, result, seen: bad })).rejects.toThrow(STRINGS.approvalReplaced);
+        await expect(send(fixture, { id: 7, result, seen, method2: "x" })).rejects.toThrow(STRINGS.approvalNotOffered);
+        expect(answers(fixture.child)).toEqual([]);
+        await send(fixture, { id: 7, result, seen });
+        expect(answers(fixture.child)).toEqual([{ id: 7, result }]);
+      }, setting));
+
+      test.each(rows.flatMap((row) => row.not.map((result) => [row.name, JSON.stringify(result), row, result] as const)))("%s: what is no answer to it does not pass, with its card or without: %s", (_row, _result, row, result) => surface(async (fixture) => {
+        begin(fixture, row);
+        for (const seen of [undefined, null, {}]) await expect(send(fixture, { id: 7, result, seen })).rejects.toThrow();
+        await expect(send(fixture, { id: 7, result, seen: card(fixture) })).rejects.toThrow(STRINGS.approvalNotOffered);
+        expect(answers(fixture.child)).toEqual([]);
+        await send(fixture, { id: 7, error });
+        expect(answers(fixture.child)).toHaveLength(1);
+      }, setting));
+
+      /** The request, the answer and the files of the cases that the panel's cards are held to, at the child. */
+      type Shared = { name: string; method: string; params: Record<string, unknown>; changes?: unknown[]; ran?: string; approve: boolean; shown: { unshown: string[] } };
+      const filled = (changes: unknown[]) => changes.map((entry) => (typeof entry === "object" && entry !== null ? { diff: "text", ...entry } : entry));
+      test.each((APPROVAL_CASES as Shared[]).map((entry) => [entry.name, entry] as const))("a card's own case: %s", (_case, entry) => surface(async (fixture) => {
+        fixture.start("t1", "u1");
+        const params = { ...entry.params, threadId: "t1", turnId: "u1", itemId: "i1" };
+        const about = { threadId: "t1", turnId: "u1" };
+        if (entry.changes) fixture.emit("item/started", { ...about, item: { type: "fileChange", id: "i1", changes: filled(entry.changes) } });
+        if (entry.ran) fixture.emit("item/started", { ...about, item: { type: "commandExecution", id: "i1", command: entry.ran } });
+        fixture.child.emit({ id: 7, method: entry.method, params });
+        const seen = { ...card(fixture), ...(entry.ran && !entry.params.command ? { item: { command: entry.ran } } : {}) };
+        const accept = { id: 7, result: { decision: "accept" }, seen };
+        if (entry.approve) await send(fixture, accept);
+        else {
+          const listed = entry.shown.unshown.every((field) => field === "availableDecisions");
+          await expect(send(fixture, accept)).rejects.toThrow(listed && (entry.method === "item/fileChange/requestApproval" || !entry.shown.unshown.length) ? STRINGS.approvalNotOffered : STRINGS.approvalUnshown);
+          expect(answers(fixture.child)).toEqual([]);
+          await send(fixture, { id: 7, result: { decision: "decline" } });
+        }
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: entry.approve ? "accept" : "decline" } }]);
+      }, setting));
+
+      test("a command that only its item says is the one its card showed", () => surface(async (fixture) => {
+        fixture.start();
+        const item = (command: string) => fixture.emit("item/started", { threadId: "thread", turnId: "turn", item: { type: "commandExecution", id: "patch", command } });
+        item("ls");
+        const params = { ...at, networkApprovalContext: { host: "files.example", protocol: "https" } };
+        fixture.child.emit({ id: 7, method: "item/commandExecution/requestApproval", params });
+        const accept = (command: string) => send(fixture, { id: 7, result: { decision: "accept" }, seen: { ...card(fixture), item: { command } } });
+        await expect(accept("rm")).rejects.toThrow(STRINGS.approvalReplaced);
+        item("rm");
+        for (const command of ["ls", "rm"]) await expect(accept(command)).rejects.toThrow(STRINGS.approvalReplaced);
+        expect(answers(fixture.child)).toEqual([]);
+        await send(fixture, { id: 7, result: { decision: "accept" }, seen: { ...card(fixture), item: null } });
+        expect(answers(fixture.child)).toHaveLength(1);
+      }, setting));
+
+      test.each<[string, (fixture: Fixture) => void, object]>([
+        ["a change", (fixture) => {
+          fixture.item([update("file.txt")], false, "unknown");
+          ask(fixture, 7, { threadId: "unknown" });
+        }, { decision: "accept" }],
+        ["a move out of a file it can name", (fixture) => {
+          fixture.item([{ ...update(local(fixture, "file.txt")), kind: { type: "update", move_path: "new.txt" } }], false, "unknown");
+          ask(fixture, 7, { threadId: "unknown" });
+        }, { decision: "accept" }],
+        ["an older change", (fixture) => fixture.child.emit({
+          id: 7, method: "applyPatchApproval", params: { conversationId: "unknown", callId: "patch", fileChanges: { "file.txt": { type: "delete", content: "x" } } },
+        }), { decision: "approved" }],
+      ])("files the host cannot name are not accepted, though the card's list is the item's: %s", (_case, request, result) => surface(async (fixture) => {
+        request(fixture);
+        await expect(send(fixture, { id: 7, result, seen: card(fixture) })).rejects.toThrow(STRINGS.approvalUnshown);
+        expect(answers(fixture.child)).toEqual([]);
+        await send(fixture, { id: 7, error });
+        expect(answers(fixture.child)).toHaveLength(1);
       }, setting));
     });
 

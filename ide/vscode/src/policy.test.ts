@@ -59,7 +59,7 @@ function shownOf(filter: PolicyFilter, frame: object): { method: unknown; params
 /** A filter whose child has asked for an answer to each of `ids` (JSON ids), and what the card of each says of it. */
 function waitingOn(ids: string[]): { filter: PolicyFilter; cards: Map<string, object> } {
   const filter = new PolicyFilter();
-  return { filter, cards: new Map(ids.map((id) => [id, shownOf(filter, { id: JSON.parse(id), method: "item/commandExecution/requestApproval", params: {} })])) };
+  return { filter, cards: new Map(ids.map((id) => [id, shownOf(filter, { id: JSON.parse(id), method: "execCommandApproval", params: { conversationId: "t1", callId: id, command: ["ls"] } })])) };
 }
 
 const isAnswer = (message: unknown): message is { id: unknown } => typeof message === "object" && message !== null && "id" in message && !("method" in message);
@@ -227,7 +227,7 @@ describe("the extension's policy", () => {
     const filter = new PolicyFilter();
     const bare = { id: 7, result: { decision: "accept" } };
     expect(filter.fromPanel(bare, editor(false))).toHaveProperty("refuse");
-    const answer = { ...bare, seen: shownOf(filter, { id: 7, method: "item/commandExecution/requestApproval", params: { threadId: "t1" } }) };
+    const answer = { ...bare, seen: shownOf(filter, { id: 7, method: "item/commandExecution/requestApproval", params: { threadId: "t1", command: "ls" } }) };
     expect(filter.pendingRequests()).toEqual(["7"]);
     expect(sent(filter.fromPanel(answer, editor(false)))).toEqual(bare);
     expect(filter.pendingRequests()).toEqual([]);
@@ -251,8 +251,10 @@ describe("the extension's policy", () => {
     const change = (name: string, kind: object = { type: "update", move_path: null }, diff: unknown = "one") => ({ path: name, kind, diff });
     const item = (changes: unknown, of: object = {}) => ({ method: "item/started", params: { threadId: "t", turnId: "u", item: { type: "fileChange", id: "i", changes }, ...of } });
     const listed = (...changes: { path: string; kind: object }[]) => ({ changes: changes.map(({ path: name, kind }) => ({ path: name, kind })) });
+    const folder = { method: "thread/started", params: { thread: { id: "t", cwd: "/w" } } };
     const told = (...frames: object[]) => {
       const filter = new PolicyFilter();
+      filter.fromServer(JSON.stringify(folder));
       for (const frame of frames) expect(filter.fromServer(JSON.stringify(frame))).toHaveProperty("deliver");
       return filter;
     };
@@ -284,17 +286,20 @@ describe("the extension's policy", () => {
       expect(shownOf(filter, { ...file, id: 8, arrival: "mine" }).arrival).not.toBe("mine");
     });
 
-    it.each([["a file change", file], ["a command", command], ["a question", question], ["a tool call", { id: 7, method: "item/tool/call", params: about }],
-      ["the time", { id: 7, method: "currentTime/read", params: {} }]])("takes no positive answer without the value, the first time too: %s", (_name, request) => {
+    it.each<[string, { id: number; method: string; params: object }, object]>([
+      ["a file change", file, { decision: "accept" }], ["a command", command, { decision: "accept" }], ["a question", question, { answers: {} }],
+      ["a tool call", { id: 7, method: "item/tool/call", params: about }, { success: true, contentItems: [] }],
+      ["the time", { id: 7, method: "currentTime/read", params: {} }, { currentTimeAt: 1 }],
+    ])("takes no positive answer without the value, the first time too: %s", (_name, request, result) => {
       const filter = told(item([one]));
       const seen = { ...shownOf(filter, request), ...(request === file ? { item: listed(one) } : {}) };
       const { arrival, ...unmarked } = seen;
       for (const bad of [undefined, null, "x", 7, {}, unmarked, { ...seen, arrival: null }, { ...seen, arrival: `${String(arrival)}x` }, arrival]) {
-        expect(filter.fromPanel(accept(bad), editor(false)), JSON.stringify(bad)).toEqual(replaced);
+        expect(filter.fromPanel(accept(bad, result), editor(false)), JSON.stringify(bad)).toEqual(replaced);
       }
       // It still waits, takes one answer, and the child hears nothing of the value.
-      expect(sent(filter.fromPanel(accept(seen), editor(false)))).toEqual(accept());
-      expect(filter.fromPanel(accept(seen), editor(false))).toHaveProperty("refuse");
+      expect(sent(filter.fromPanel(accept(seen, result), editor(false)))).toEqual(accept(undefined, result));
+      expect(filter.fromPanel(accept(seen, result), editor(false))).toHaveProperty("refuse");
     });
 
     it("holds an approval to what its card says it asks, beside the value", () => {
@@ -307,7 +312,7 @@ describe("the extension's policy", () => {
     });
 
     it.each([["resolved", resolve], ["answered", (filter: PolicyFilter) => sent(filter.fromPanel({ id: 7, result: { decision: "decline" } }, editor(false)))],
-      ["gone with its child", (filter: PolicyFilter) => { filter.reset(); filter.fromServer(JSON.stringify(item([one]))); }]] as const)(
+      ["gone with its child", (filter: PolicyFilter) => { filter.reset(); for (const frame of [folder, item([one])]) filter.fromServer(JSON.stringify(frame)); }]] as const)(
       "does not take a card for a later request that is the same in every field: %s", (_name, over) => {
         for (const request of [file, command]) {
           const filter = told(item([one]));
@@ -387,7 +392,7 @@ describe("the extension's policy", () => {
       const filter = told();
       const seen = { ...shownOf(filter, file), item: listed(one) };
       filter.fromServer(JSON.stringify(item([one])));
-      expect(filter.fromPanel(accept(seen), editor(false))).toEqual(replaced);
+      expect(filter.fromPanel(accept(seen), editor(false))).toEqual({ refuse: { [FAILED]: stringsFor("en").approvalUnshown } });
     });
 
     it.each([[null], [undefined], ["b.ts"]])("reads a move target alike in the list and in the answer: %j", (target) => {
@@ -402,14 +407,19 @@ describe("the extension's policy", () => {
       }
     });
 
-    it.each([{ result: { decision: "decline" } }, { result: { decision: "cancel" } }, { result: { decision: "denied" } }, { result: { action: "decline" } },
-      { result: { action: "cancel" } }, { error: { code: -1, message: "no" } }])(
-      "sends a refusal whatever its card saw: %j", (answer) => {
-        for (const seen of [undefined, { arrival: "old" }, shownOf(new PolicyFilter(), file)]) {
-          const frame = { id: 7, ...answer, ...(seen === undefined ? {} : { seen }) };
-          expect(sent(told(file, command).fromPanel(frame, editor(false)))).toEqual({ id: 7, ...answer });
-        }
-      });
+    const denied = { decision: { denied: { rejection: "no" } } };
+    it.each<[object, object]>([
+      [file, { result: { decision: "decline" } }], [file, { result: { decision: "cancel" } }], [command, { result: { decision: "decline" } }], [command, { result: { decision: "cancel" } }],
+      ...["execCommandApproval", "applyPatchApproval"].flatMap((method): [object, object][] => [[{ id: 7, method, params: {} }, { result: { decision: "abort" } }], [{ id: 7, method, params: {} }, { result: denied }]]),
+      [{ id: 7, method: "mcpServer/elicitation/request", params: {} }, { result: { action: "decline" } }], [{ id: 7, method: "mcpServer/elicitation/request", params: {} }, { result: { action: "cancel", content: null, _meta: null } }],
+      [{ id: 7, method: "item/permissions/requestApproval", params: about }, { result: { permissions: {}, scope: "turn" } }],
+      [file, { error: { code: -1, message: "no" } }], [question, { error: { code: -1, message: "no" } }], [{ id: 7, method: "new/method", params: {} }, { error: { code: -1, message: "no" } }],
+    ])("sends a refusal whatever its card saw: %j %j", (request, answer) => {
+      for (const seen of [undefined, { arrival: "old" }, shownOf(new PolicyFilter(), file)]) {
+        const frame = { id: 7, ...answer, ...(seen === undefined ? {} : { seen }) };
+        expect(sent(told(file, request).fromPanel(frame, editor(false)))).toEqual({ id: 7, ...answer });
+      }
+    });
 
     it("does not take a word of refusal beside something else for a refusal", () => {
       for (const result of [{ decision: "accept", action: "decline" }, { permissions: {}, action: "decline" }]) {
