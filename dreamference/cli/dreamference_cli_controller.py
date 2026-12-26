@@ -2615,7 +2615,7 @@ class DreamferenceCLIController:
         # Command: ragon-admin server guard
         server_subparsers.add_parser(
             _ARG_GUARD,
-            help="Say if the running model server lost its memory guard, and how to guard it again",
+            help="Report a lost memory guard and how to check the container identity",
         )
 
         # Command: ragon-admin server logs
