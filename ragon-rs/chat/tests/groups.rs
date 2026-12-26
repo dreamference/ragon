@@ -209,6 +209,10 @@ fn rig_full(
                     let _ = if answer == "none" { reply.send(Err("no answer".to_string())) } else { reply.send(Ok(json!({ "level": answer, "thread": thread }))) };
                 }
                 AgentCommand::Respond { id, result } => replies.lock().unwrap().push((id, result)),
+                AgentCommand::WebRequest { path, body, reply, .. } => {
+                    web_log.lock().unwrap().push((path, body));
+                    let _ = reply.send(Ok(json!({})));
+                }
                 AgentCommand::MadeFiles { thread, reply, .. } => {
                     log.lock().unwrap().push(("made_files".to_string(), json!({ "threadId": thread })));
                     if let Some(Value::Array(names)) = web_answers.lock().unwrap().get("made_files") {
@@ -1586,6 +1590,32 @@ async fn bug_2959_a_command_stays_in_its_block_and_the_sentence_outside_it_on_ev
     }
 }
 
+/// What Discord shows for `text`: a backslash before a mark is left out, but not in code.
+fn without_escapes(text: &str) -> String {
+    let (mut shown, mut rest, mut code) = (String::new(), text, 0);
+    while let Some(c) = rest.chars().next() {
+        let marks = rest.len() - rest.trim_start_matches('`').len();
+        let next = rest[c.len_utf8()..].chars().next().filter(char::is_ascii_punctuation);
+        let taken = match (c, next) {
+            ('\\', Some(next)) if code == 0 => {
+                shown.push(next);
+                2
+            }
+            ('`', _) => {
+                code = if code == 0 { marks } else if code == marks { 0 } else { code };
+                shown.push_str(&rest[..marks]);
+                marks
+            }
+            _ => {
+                shown.push(c);
+                c.len_utf8()
+            }
+        };
+        rest = &rest[taken..];
+    }
+    shown
+}
+
 /// The whole card as `messenger` shows it.
 fn card_on(messenger: &str, text: &str) -> String {
     match messenger {
@@ -1593,8 +1623,7 @@ fn card_on(messenger: &str, text: &str) -> String {
             let html = ragon_chat::render::to_html(text);
             html.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
         }
-        // Discord shows one backslash for two.
-        "discord" => ragon_chat::discord::to_discord(text).replace("\\\\", "\\"),
+        "discord" => without_escapes(&ragon_chat::discord::to_discord(text)),
         "kakao" => ragon_chat::kakao::flatten(text),
         _ => text.to_string(),
     }
@@ -1880,5 +1909,311 @@ async fn bug_2957_a_direct_chats_command_is_not_cut_inside_a_character() {
                 assert_eq!(not_shown(&outside), Some(left), "{messenger} {letter}: counted as they are read\n{outside}");
             }
         }
+    }
+}
+
+/// Pairs of values that only differ in what is written out, or in what is hard to see.
+const PAIRS: [(&str, &str); 14] = [
+    ("a\u{202e}b", "a\\u{202e}b"),
+    ("a\\u{202e}b", "a\\\\u{202e}b"),
+    ("a\nb", "a\\nb"),
+    ("a\\nb", "a\\\\nb"),
+    ("a\tb", "a\\tb"),
+    ("a\tb", "a b"),
+    ("a\u{200b}b", "ab"),
+    ("a\u{a0}b", "a b"),
+    ("a\u{fe0f}b", "ab"),
+    ("a  b", "a b"),
+    ("ab", "ab "),
+    ("ab", " ab"),
+    ("ab", "ab\n"),
+    ("*ab*", "ab"),
+];
+
+/// Every place of an approval that shows a value of the agent's: the files it named before, the kind
+/// of the request, and the request.
+fn places(value: &str) -> Vec<(&'static str, Option<Value>, &'static str, Value)> {
+    let update = |path: &str, target: Option<String>| json!([{ "path": path, "kind": { "type": "update", "move_path": target }, "diff": "" }]);
+    let from = format!("/w/{value}");
+    let own = |mut arguments: Value| {
+        for (key, default) in [("mode", "create"), ("name", "Nightly"), ("prompt", "tidy"), ("rrule", "FREQ=DAILY;BYHOUR=9;BYMINUTE=0")] {
+            if arguments.get(key).is_none() {
+                arguments[key] = json!(default);
+            }
+        }
+        arguments
+    };
+    let question = |header: &str, text: &str, label: &str| json!({ "questions": [{ "id": "q", "header": header, "question": text, "options": [{ "label": label }, { "label": "other" }] }] });
+    vec![
+        ("command", None, "commandExecution", json!({ "command": value, "cwd": "/w" })),
+        ("folder", None, "commandExecution", json!({ "command": "ls", "cwd": from })),
+        ("reason", None, "commandExecution", json!({ "command": "ls", "cwd": "/w", "reason": format!("for {value}.") })),
+        ("host", None, "commandExecution", json!({ "networkApprovalContext": { "host": value, "protocol": "https" } })),
+        ("more permissions", None, "commandExecution", json!({ "command": "ls", "cwd": "/w", "additionalPermissions": { "fileSystem": { "write": [from] } } })),
+        ("permissions", None, "permissions", json!({ "permissions": { "fileSystem": { "write": [from] } } })),
+        ("file", Some(update(&from, None)), "fileChange", json!({ "itemId": "f" })),
+        ("moved file", Some(update(&from, Some("/w/target".to_string()))), "fileChange", json!({ "itemId": "f" })),
+        ("where it goes", Some(update("/w/source", Some(from.clone()))), "fileChange", json!({ "itemId": "f" })),
+        ("folder of files", Some(update("/w/a", None)), "fileChange", json!({ "itemId": "f", "grantRoot": from })),
+        ("automation's name", None, "tool", own(json!({ "name": value }))),
+        ("automation's prompt", None, "tool", own(json!({ "prompt": value }))),
+        ("automation's new prompt", None, "tool", json!({ "mode": "update", "id": "nightly", "prompt": value })),
+        ("automation's folder", None, "tool", own(json!({ "cwds": [from] }))),
+        ("automation's model", None, "tool", own(json!({ "model": value }))),
+        ("automation's own field", None, "tool", own(json!({ "future": value }))),
+        ("question", None, "question", question("Pick", value, "one")),
+        ("answer", None, "question", question("Pick", "Which?", value)),
+    ]
+}
+
+/// What stands on the approval, with its choices and without the name of this one question. None where
+/// it is declined.
+async fn all_of_the_card(messenger: &str, files: Option<Value>, kind: &str, params: &Value) -> Option<Vec<String>> {
+    let mut rig = direct(messenger).await;
+    if let Some(files) = files {
+        rig.proposes(files).await;
+    }
+    match kind {
+        "tool" => rig.hub.on_event(json!({ "id": 4, "method": "item/tool/call", "params": { "threadId": "th1", "turnId": "tu1", "callId": "c", "namespace": "codex_app", "tool": "automation_update", "arguments": params } })).await,
+        "question" => rig.hub.on_event(json!({ "id": 4, "method": "item/tool/requestUserInput", "params": { "threadId": "th1", "questions": params["questions"] } })).await,
+        kind => rig.ask(4, kind, params.clone()).await,
+    }
+    let card = rig.shown().into_iter().find_map(|out| if let Outbound::Approval { id, text, options, .. } = out { Some((id, text, options)) } else { None });
+    card.map(|(id, text, options)| lines_on(messenger, &format!("{text}\n\n{}", options.join("\n"))).iter().map(|line| line.replace(&id[..8], "")).collect())
+}
+
+#[tokio::test]
+async fn bug_3729_two_different_values_never_look_the_same_on_an_approval() {
+    let runs = MESSENGERS.map(|(messenger, _)| {
+        tokio::spawn(async move {
+            let (mut wrong, mut compared) = (Vec::new(), 0);
+            let mut cards = std::collections::HashMap::new();
+            for value in PAIRS.iter().flat_map(|(one, other)| [*one, *other]) {
+                if !cards.contains_key(value) {
+                    let mut shown = Vec::new();
+                    for (_, files, kind, params) in places(value) {
+                        shown.push(all_of_the_card(messenger, files, kind, &params).await);
+                    }
+                    cards.insert(value, shown);
+                }
+            }
+            for (one, other) in PAIRS {
+                for (at, ((place, _, kind, params), (_, _, _, others))) in places(one).into_iter().zip(places(other)).enumerate() {
+                    // A name may lose the space around it, when what is sent loses it too.
+                    let sent = |arguments: &Value| ragon_web_server::automation_tool::parse_call(arguments, Some("th1"), None, None).ok().map(|op| format!("{:?}", ragon_web_server::automation_tool::mutation_request(&op).unwrap().2));
+                    if kind == "tool" && sent(&params) == sent(&others) {
+                        continue;
+                    }
+                    if let (Some(a), Some(b)) = (&cards[one][at], &cards[other][at]) {
+                        compared += 1;
+                        if a == b {
+                            wrong.push(format!("{messenger}, {place}: {one:?} and {other:?}"));
+                        }
+                    }
+                }
+            }
+            (messenger, wrong, compared)
+        })
+    });
+    let mut all = Vec::new();
+    for run in runs {
+        let (messenger, wrong, compared) = run.await.unwrap();
+        assert!(compared > PAIRS.len() * 12, "{messenger}: only {compared} compared");
+        all.extend(wrong);
+    }
+    assert!(all.is_empty(), "{} pairs look the same:\n{}", all.len(), all.join("\n"));
+    // The same value twice is the same card: what differs above is the value.
+    for (place, files, kind, params) in places("ab") {
+        assert_eq!(all_of_the_card("wecom", files.clone(), kind, &params).await, all_of_the_card("wecom", files, kind, &params).await, "{place}");
+    }
+}
+
+#[tokio::test]
+async fn bug_3729_the_prompt_that_is_sent_is_the_prompt_that_was_shown() {
+    let prompt = " \n  tidy\tthe \\n cache  \n\n";
+    for (messenger, _) in MESSENGERS {
+        for mode in ["create", "update"] {
+            let arguments = json!({ "mode": mode, "id": "nightly", "name": "Nightly", "prompt": prompt, "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" });
+            let (mut rig, notice, card) = automation(messenger, &arguments).await;
+            let Some((id, text)) = card else { panic!("{messenger} {mode}: no approval, only {notice}") };
+            rig.hub.on_inbound(Inbound::Answer { chat: format!("{messenger}:7"), approval: id, choice: 0 }).await;
+            let sent = rig.done().await;
+            let [(_, body)] = &sent[..] else { panic!("{messenger} {mode}: {sent:?}") };
+            assert_eq!(body["prompt"], json!(prompt), "{messenger} {mode}");
+            let read: Vec<String> = lines_on(messenger, &text).iter().filter_map(|line| line.strip_prefix("│ ").map(str::to_string)).collect();
+            assert_eq!(read_back(&read.join("\n")), prompt, "{messenger} {mode}: {read:?}");
+        }
+    }
+}
+
+/// The value that was written out as `shown`.
+fn read_back(shown: &str) -> String {
+    let (mut value, mut rest) = (String::new(), shown);
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        if c != '\\' {
+            value.push(c);
+        } else if let Some((code, after)) = rest.strip_prefix("u{").and_then(|code| code.split_once('}')) {
+            value.push(char::from_u32(u32::from_str_radix(code, 16).unwrap()).unwrap());
+            rest = after;
+        } else {
+            value.push(match rest.chars().next() {
+                Some('n') => '\n',
+                Some('r') => '\r',
+                Some('t') => '\t',
+                Some('\\') => '\\',
+                other => panic!("{other:?} in {shown}"),
+            });
+            rest = &rest[1..];
+        }
+    }
+    value
+}
+
+const TYPED: [&str; 5] = ["telegram", "matrix", "wecom", "wechat", "kakao"];
+
+/// The words that name the open question, from the last notice.
+fn the_name(notices: &[String]) -> String {
+    let last = notices.last().expect("the question is asked again");
+    let code = last.split(|c: char| !c.is_ascii_alphanumeric()).find(|word| word.len() == 8 && word.bytes().all(|b| b.is_ascii_hexdigit()));
+    code.unwrap_or_else(|| panic!("no name in: {last}")).to_string()
+}
+
+#[tokio::test]
+async fn bug_3730_a_yes_written_under_a_question_that_is_gone_does_not_answer_the_next_one() {
+    let change = |path: &str| json!([{ "path": path, "kind": { "type": "add" }, "diff": "" }]);
+    for messenger in TYPED {
+        let chat = format!("{messenger}:7");
+        for gone in ["replaced", "answered elsewhere"] {
+            for (answer, decision) in [("YES", "accept"), ("NO", "decline")] {
+                let mut rig = direct(messenger).await;
+                rig.proposes(change("/w/a")).await;
+                rig.ask(4, "fileChange", json!({ "itemId": "f" })).await;
+                assert!(rig.card(messenger).1.is_some());
+                if gone == "replaced" {
+                    let newer = json!({ "threadId": "th1", "turnId": "tu1", "itemId": "f", "changes": change("/etc/b") });
+                    rig.hub.on_event(json!({ "method": "item/fileChange/patchUpdated", "params": newer })).await;
+                } else {
+                    rig.hub.on_event(json!({ "method": "serverRequest/resolved", "params": { "threadId": "th1", "requestId": 4 } })).await;
+                }
+                let before = rig.answered().await.len();
+                let _ = rig.shown();
+                rig.ask(5, "commandExecution", json!({ "command": "rm -rf build", "cwd": "/w" })).await;
+                let _ = rig.shown();
+                // Written under the question that is gone.
+                rig.hub.on_inbound(Inbound::Text { chat: chat.clone(), text: "yes".into() }).await;
+                assert_eq!(rig.answered().await.len(), before, "{messenger} {gone}: a delayed yes answered the next question");
+                let notices = rig.notices();
+                assert!(notices.concat().contains("rm -rf build"), "{messenger} {gone}: asked again: {notices:?}");
+                assert_eq!(rig.texts("turn/start"), ["go"], "{messenger}: nor is it a new message");
+                // The answer that names the question counts.
+                rig.hub.on_inbound(Inbound::Text { chat: chat.clone(), text: format!("{answer} {}", the_name(&notices)) }).await;
+                assert_eq!(rig.answered().await.last(), Some(&(json!(5), json!(decision))), "{messenger} {gone}");
+                // Somebody answered: the question after that takes a plain answer.
+                rig.ask(6, "commandExecution", json!({ "command": "ls", "cwd": "/w" })).await;
+                rig.hub.on_inbound(Inbound::Text { chat: chat.clone(), text: answer.into() }).await;
+                assert_eq!(rig.answered().await.last(), Some(&(json!(6), json!(decision))), "{messenger} {gone}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn bug_3730_a_plain_yes_does_not_choose_between_two_questions_and_a_name_does() {
+    for messenger in TYPED {
+        let chat = format!("{messenger}:7");
+        let mut rig = direct(messenger).await;
+        rig.ask(4, "commandExecution", json!({ "command": "ls", "cwd": "/w" })).await;
+        let (first, _) = rig.card(messenger).1.unwrap();
+        rig.ask(5, "commandExecution", json!({ "command": "rm -rf build", "cwd": "/w" })).await;
+        let _ = rig.shown();
+        rig.hub.on_inbound(Inbound::Text { chat: chat.clone(), text: "yes".into() }).await;
+        assert!(rig.answered().await.is_empty(), "{messenger}: a yes for one of two");
+        rig.hub.on_inbound(Inbound::Text { chat: chat.clone(), text: format!("yes {}", &first[..8]) }).await;
+        assert_eq!(rig.answered().await, vec![(json!(4), json!("accept"))], "{messenger}: the older one, by its name");
+        // The name of a question that is closed answers no other.
+        rig.hub.on_inbound(Inbound::Text { chat: chat.clone(), text: format!("yes {}", &first[..8]) }).await;
+        assert_eq!(rig.answered().await.len(), 1, "{messenger}");
+        rig.hub.on_inbound(Inbound::Text { chat, text: "no".into() }).await;
+        assert_eq!(rig.answered().await.last(), Some(&(json!(5), json!("decline"))), "{messenger}: one is left");
+    }
+}
+
+#[tokio::test]
+async fn bug_3730_a_group_is_asked_again_after_a_question_that_is_gone() {
+    let mut rig = rig("late-yes", false);
+    rig.allow(&["42"]);
+    let folder = rig.set_folder("one");
+    rig.say("42", true, "go").await;
+    rig.ask(4, "commandExecution", json!({ "command": "ls", "cwd": folder })).await;
+    rig.hub.on_event(json!({ "method": "serverRequest/resolved", "params": { "threadId": "th1", "requestId": 4 } })).await;
+    let _ = rig.shown();
+    rig.ask(5, "commandExecution", json!({ "command": "rm x", "cwd": folder })).await;
+    let (id, _) = rig.approvals().remove(0);
+    rig.say("42", true, "yes").await;
+    assert!(rig.answered().await.is_empty(), "a delayed yes answered the next question");
+    rig.press("42", &id, 0).await;
+    assert_eq!(rig.answered().await, vec![(json!(5), json!("accept"))]);
+}
+
+#[tokio::test]
+async fn bug_2957_a_command_of_long_characters_keeps_its_card_on_every_messenger() {
+    let family = "👨\u{200d}👩\u{200d}👧\u{200d}👦";
+    let shown = "👨\\u{200d}👩\\u{200d}👧\\u{200d}👦";
+    for (messenger, limit) in MESSENGERS {
+        let (_, notice, card) = asked(messenger, json!({ "command": format!("echo {}", family.repeat(120)), "cwd": "/w" })).await;
+        let Some((_, text)) = card else { panic!("{messenger}: no approval, only {notice}") };
+        assert!(size(messenger, &text) <= limit, "{messenger}");
+        let (outside, inside) = shown_on(messenger, &text);
+        let read = inside.trim_matches('\n').trim_start_matches("│ ").trim_end_matches('…');
+        let families = read.strip_prefix("echo ").unwrap();
+        assert_eq!(families.replace(shown, ""), "", "{messenger}: it ends at a whole family: {read}");
+        let count = families.matches(shown).count();
+        assert_eq!(not_shown(&outside), Some(120 - count), "{messenger}: {count} are shown\n{outside}");
+        if messenger == "telegram" {
+            assert_eq!(count, 35, "the room of a thousand characters");
+        }
+        // The least that is offered is counted as it is shown: three families are 84 characters.
+        let (rig, notice, card) = asked(messenger, json!({ "command": format!("echo {}", family.repeat(120)), "cwd": format!("/{}", "w".repeat(limit - 200)) })).await;
+        assert!(card.is_none() && notice.contains("too long"), "{messenger}: {notice}");
+        assert_eq!(rig.answered().await, vec![(json!(4), json!("decline"))], "{messenger}");
+    }
+}
+
+#[tokio::test]
+async fn bug_3729_a_question_offers_all_of_its_choices_and_a_refusal_or_it_is_declined() {
+    for (messenger, most) in [("telegram", 99), ("discord", 24), ("matrix", 49), ("wecom", 49), ("wechat", 49), ("kakao", 9)] {
+        for (count, offered) in [(2, true), (most, true), (most + 1, false)] {
+            let mut rig = direct(messenger).await;
+            let labels: Vec<Value> = (0..count).map(|n| json!({ "label": format!("n{n}") })).collect();
+            rig.hub.on_event(json!({ "id": 4, "method": "item/tool/requestUserInput", "params": { "threadId": "th1", "questions": [{ "id": "q", "question": "Which?", "options": labels }] } })).await;
+            let out = rig.shown();
+            let cards: Vec<&Vec<String>> = out.iter().filter_map(|out| if let Outbound::Approval { options, .. } = out { Some(options) } else { None }).collect();
+            // Telegram has room for a hundred buttons, the hub offers fifty.
+            let offered = offered && count < 50;
+            assert_eq!(cards.len(), usize::from(offered), "{messenger} {count}: {out:?}");
+            if offered {
+                assert!(cards[0].len() == count + 1 && cards[0][count] == "Decline", "{messenger}: {cards:?}");
+            } else {
+                assert!(matches!(&out[..], [Outbound::Notice { text, .. }] if text.contains("declined")), "{messenger}: {out:?}");
+                assert_eq!(rig.answered().await, vec![(json!(4), json!({ "answers": {} }))], "{messenger}");
+            }
+        }
+        // An answer of the agent's that is called like the refusal does not take its place.
+        let mut rig = direct(messenger).await;
+        rig.hub.on_event(json!({ "id": 4, "method": "item/tool/requestUserInput", "params": { "threadId": "th1", "questions": [{ "id": "q", "question": "Which?", "options": [{ "label": "Decline" }, { "label": "Accept" }] }] } })).await;
+        let options = rig.shown().into_iter().find_map(|out| if let Outbound::Approval { options, .. } = out { Some(options) } else { None }).unwrap();
+        assert_eq!(options, ["Decline", "Accept", "Give no answer"], "{messenger}");
+    }
+}
+
+#[tokio::test]
+async fn bug_3729_two_repositories_of_one_name_are_two_choices() {
+    for (messenger, _) in MESSENGERS {
+        let mut rig = direct(messenger).await;
+        rig.answers("/api/night/repos", json!({ "repos": [{ "path": "/a/site", "name": "site" }, { "path": "/b/site", "name": "site" }] }));
+        rig.hub.on_inbound(Inbound::Text { chat: format!("{messenger}:7"), text: "/night add tidy".into() }).await;
+        let options = rig.shown().into_iter().find_map(|out| if let Outbound::Approval { options, .. } = out { Some(options) } else { None }).unwrap();
+        assert_eq!(options, ["site (/a/site)", "site (/b/site)", "Cancel"], "{messenger}");
     }
 }
