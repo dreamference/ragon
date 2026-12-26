@@ -1253,6 +1253,27 @@ def test_a_start_that_fails_before_the_lock_leaves_the_other_starts_list(
     assert second == [True] and published().is_file()
 
 
+def test_a_start_that_cannot_open_the_lock_stops_advertising_the_adapters(
+    verified, ordinary_account, monkeypatch
+):
+    """#2212: the gate of a base-only engine lists only the base."""
+    install()
+    assert start() is True
+    real = pathlib.Path.open
+
+    def denied(path, *args, **kwargs):
+        if path.name == "adapter-library.lock":
+            refused(errno.EACCES)
+        return real(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pathlib.Path, "open", denied)
+        assert start() is False
+    assert not (AdapterServing.gate_dir() / LIST_FILE).exists()
+    assert AdapterServing.gate_mounts() == []
+    assert start() is True and published().is_file()
+
+
 def test_two_gates_on_one_hub_have_a_library_each(
     verified, ordinary_account, monkeypatch, tmp_path
 ):
@@ -1271,7 +1292,11 @@ def test_where_links_work_the_hub_is_the_library_as_before(verified, monkeypatch
     hub = ModelDownloader.get_hf_cache_dir()
     assert start() is True
     listing, line = (AdapterServing.gate_dir() / LIST_FILE).read_bytes(), launch_line()
-    assert {path.name for path in AdapterServing.gate_dir().iterdir()} == {LIST_FILE, KEY_FILE, "adapter-library.lock"}
+    assert {path.name for path in AdapterServing.gate_dir().iterdir()} == {
+        LIST_FILE,
+        KEY_FILE,
+        "adapter-library.lock",
+    }
     # The same on Windows once the right is there; a library of an earlier start goes.
     monkeypatch.setattr(adapter_serving, "WINDOWS_OS", os.name)
     (own_folder() / "earlier" / "lora.rust").mkdir(parents=True)
