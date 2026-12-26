@@ -116,11 +116,17 @@ describe("the administrator's automation switch (#2656)", () => {
   it("reads every case of the table the scheduler is held to", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-switch-"));
     try {
-      for (const [toml, off] of switchTable.files) {
-        fs.writeFileSync(path.join(home, "requirements.toml"), String(toml));
-        // win32 with an empty ProgramData folder: the machine's own file of the test box is not read.
-        expect(automationsEnabledByRequirements(home, "win32", path.join(home, "none")), String(toml)).toBe(!off);
+      const file = path.join(home, "requirements.toml");
+      // win32 with an empty ProgramData folder: the machine's own file of the test box is not read.
+      const off = () => !automationsEnabledByRequirements(home, "win32", path.join(home, "none"));
+      expect(off(), "no file").toBe(false);
+      for (const [content, refused] of [...switchTable.files, ...switchTable.bytes]) {
+        fs.writeFileSync(file, typeof content === "string" ? content : Buffer.from(content as number[]));
+        expect(off(), String(content)).toBe(refused);
       }
+      fs.rmSync(file);
+      fs.mkdirSync(file);
+      expect(off(), "a folder in place of the file").toBe(true);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }

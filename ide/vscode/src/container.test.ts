@@ -1,7 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import switchTable from "../../../ragon-rs/automations-sched/tests/fixtures/automation_switch.json";
 import { devContainersEnabled, INSTALL_COMMAND, offerInstall, placement } from "./container";
 
 const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -55,4 +56,19 @@ test("the offer copies the release's install command only when the action is cho
   expect(copied).toEqual([]);
   expect(await offerInstall(make("Copy"), "m", "Copy")).toBe(true);
   expect(copied).toEqual([INSTALL_COMMAND]);
+});
+
+// The administrator's switch for this feature is read by the rule of the automations switch (#2656).
+test("the administrator's switch reads every case of the table the scheduler is held to", () => {
+  const file = join(home, "requirements.toml");
+  writeFileSync(join(home, "config.toml"), "[features]\nide_dev_containers = true\n");
+  expect(devContainersEnabled(home), "no file").toBe(true);
+  for (const [content, refused] of [...switchTable.files, ...switchTable.bytes]) {
+    const text = typeof content === "string" ? content.replaceAll("in_app_local_automation", "ide_dev_containers") : Buffer.from(content as number[]);
+    writeFileSync(file, text);
+    expect(devContainersEnabled(home), String(text)).toBe(!refused);
+  }
+  rmSync(file);
+  mkdirSync(file);
+  expect(devContainersEnabled(home), "a folder in place of the file").toBe(false);
 });
