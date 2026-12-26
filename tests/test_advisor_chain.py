@@ -40,6 +40,9 @@ IDS = tuple(f"{letter * 8}-0000-4000-8000-000000000000" for letter in "abcd")
 ON = "[features]\nadvisor_mac_chain = true\n"
 OFF = "[features]\nadvisor_mac_chain = false\n"
 WITHOUT = "Sessions can continue without advice."
+FOREIGN = (
+    "token=made-up-for-this-test"  # starts a line that is none of the stage program's messages
+)
 
 
 class ChainBox(AdvisorBox):
@@ -179,6 +182,9 @@ def _failed_setup(box: ChainBox, **limits: float | str) -> str:
     assert not [name for name in (*LINK_FILES, "engine.pid") if (box.root / name).exists()]
     assert _running(box.program) == []
     assert "any earlier setup are as they were before" in done.stdout, done.stdout
+    # The message is copied into bug reports: it names no machine's address and no home folder.
+    assert not [text for text in (str(box.home), "127.0.0.") if text in done.stdout], done.stdout
+    assert "~/.local/share/dreamference/advisor/engine.log" in done.stdout, done.stdout
     return done.stdout
 
 
@@ -193,16 +199,29 @@ def test_a_stage_whose_load_took_long_still_says_that_the_next_one_is_not_there(
 
 @needs_proc
 @pytest.mark.parametrize("there", [False, True])
-def test_a_load_over_its_limit_is_called_that_and_a_missing_next_stage_is_named(
+def test_a_load_over_its_limit_is_called_that_and_the_next_stage_is_asked(
     minis, there: bool
 ) -> None:
     """The program never comes to its wait for the next stage, so setup asks for that one itself."""
     if there:
         assert minis[2].chain().returncode == 0
-    said = _failed_setup(minis[1], start_wait_s=2, load_s=100, next_wait_s=1, give_up_s=1)
-    assert "within 2 s: by its log it was still loading" in said, said
-    missing = f"stage 2 (127.0.0.3:{minis[1].ports['link']}) does not answer"
-    assert (missing in said) == (not there), said
+    limits = {"start_wait_s": 2, "load_s": 100, "next_wait_s": 1, "give_up_s": 1}
+    said = _failed_setup(minis[1], **limits, says=f"{FOREIGN} {minis[1].home} 127.0.0.3")
+    answer = "stage 2 answered" if there else "stage 2 does not answer"
+    assert f"within 2 s: by its log it was still loading, and {answer}; see ~/" in said, said
+    assert FOREIGN not in said and "The reason is in the log." in said, said
+
+
+@needs_proc
+def test_a_stage_that_stopped_at_start_shows_only_its_programs_own_message(minis) -> None:
+    home = minis[1].home
+    said = _failed_setup(minis[1], ends=True, says=f"{FOREIGN} {home} 127.0.0.3:7611")
+    assert "the engine stopped at start: the reason is in the log; see ~/" in said, said
+    assert FOREIGN not in said
+    own = f"ragon-mac-stage: cannot read {home}/.ssh/key for 127.0.0.3:7611"
+    said = _failed_setup(minis[1], ends=True, says=own)
+    shown = "ragon-mac-stage: cannot read ~/.ssh/key for <address>; see ~/"
+    assert f"the engine stopped at start: {shown}" in said, said
 
 
 @needs_proc

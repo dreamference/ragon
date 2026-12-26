@@ -34,7 +34,7 @@ pytestmark = pytest.mark.skipif(
 )
 MIB = 1 << 20
 PAGE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
-REFUSAL = "refused: the stage plans 99891 MiB and must leave 10240 MiB available"
+REFUSAL = "ragon-glm53-pair: refused: the stage plans 99891 MiB and must leave 10240 MiB available"
 RATIO = "256\t256\t32\t0\t0\n"
 STAGE = """#!{python}
 import re, socket, sys, time
