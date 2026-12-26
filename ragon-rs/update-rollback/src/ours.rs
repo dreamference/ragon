@@ -5,7 +5,7 @@
 
 #[cfg(target_os = "linux")]
 use crate::containers;
-use crate::files::{at, is_gone};
+use crate::files::{self, at, is_gone};
 use crate::{Result, os};
 use std::fs;
 use std::path::Path;
@@ -33,6 +33,24 @@ pub(crate) fn check(path: &Path, trusted: &dyn Fn(&Path) -> Result<()>) -> Resul
         for item in fs::read_dir(path).map_err(|error| at(path, error))? {
             check(&item.map_err(|error| at(path, error))?.path(), trusted)?;
         }
+    }
+    Ok(())
+}
+
+/// Refuses a file at `path` or below it that the set-up gives to the account of a service, and that is
+/// another file as well: its rights would change with it. The set-up asks this before it changes anything,
+/// also about what [`check`] lets pass. Whoever changes the rights asks again, on the open file.
+pub(crate) fn no_other_names(path: &Path) -> Result<()> {
+    let kind = match fs::symlink_metadata(path) {
+        Err(_) if is_gone(path) => return Ok(()),
+        found => found.map_err(|error| at(path, error))?.file_type(),
+    };
+    if kind.is_dir() {
+        for item in fs::read_dir(path).map_err(|error| at(path, error))? {
+            no_other_names(&item.map_err(|error| at(path, error))?.path())?;
+        }
+    } else if is_handed_over(path) && os::names_at(path).map_err(|error| at(path, error))? != 1 {
+        return Err(at(path, files::OTHER_NAME));
     }
     Ok(())
 }

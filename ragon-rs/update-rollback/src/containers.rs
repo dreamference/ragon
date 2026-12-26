@@ -264,8 +264,8 @@ pub(crate) fn open(data: &Path, state: &Path, account: Option<&str>, first: bool
     if account.is_some() {
         for name in [ASK, STOPPED] {
             let path = state.join(name);
-            files::open_lock(&path)
-                .and_then(|_| os::lock_belongs_to(&path, account, false))
+            files::open_to_give(&path)
+                .and_then(|file| os::lock_belongs_to(&file, account, false))
                 .map_err(|error| at(&path, error))?;
         }
     }
