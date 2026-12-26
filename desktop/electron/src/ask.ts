@@ -335,8 +335,9 @@ function requirementTables(file: string): Record<string, unknown>[] {
   if (!fs.statSync(file).isFile()) throw new Error("it is not a regular file");
   const text = new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(file));
   const parsed = parseToml(text) as Record<string, unknown>;
-  if (parsed.allowed_approval_policies !== undefined && !Array.isArray(parsed.allowed_approval_policies)) {
-    throw new Error("`allowed_approval_policies` is not a list");
+  const policies = parsed.allowed_approval_policies;
+  if (policies !== undefined && !(Array.isArray(policies) && policies.every((policy) => typeof policy === "string"))) {
+    throw new Error("`allowed_approval_policies` is not a list of names");
   }
   return ["features", "feature_requirements"].flatMap((name) => {
     const table = parsed[name];
