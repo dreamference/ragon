@@ -1479,3 +1479,9 @@ def test_retirement_on_a_primary_names_self_on_retry(machine, added, monkeypatch
     )
     with NodeAdminRuntime.pin_lock() as pin, pytest.raises(OSError, match="node primary --self"):
         NodeLeave.finish_retirement(pin)
+
+
+def test_the_gate_door_socket_fits_the_macos_unix_path_limit(gate):
+    # macOS holds 104 bytes in a unix socket path; the fixture must not depend on TMPDIR (#4145)
+    path = ModelGateDoor.socket_path(gate.state, 65535)
+    assert len(str(path).encode()) < 104, path
