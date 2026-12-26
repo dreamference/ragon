@@ -19,8 +19,8 @@ export const inflight = () => pending;
 
 type Other = (message: Sent) => Promise<unknown> | undefined;
 
-/** The worktree folder of a test: where `worktree/create` puts checkouts when the page names no root. */
-export function installMain(worktreeHome: string | null, other: Other = () => undefined): void {
+/** `worktreeHome`: where `worktree/create` puts checkouts when the page names no root. `first` may answer before the real code. */
+export function installMain(worktreeHome: string | null, other: Other = () => undefined, first: (message: Sent) => unknown = () => undefined): void {
   const rootOf = (given: unknown) => (typeof given === "string" && given ? worktree.checkWorktreeRoot(given) : worktree.defaultRoot(worktreeHome ?? ""));
   const checked = async (root: unknown) => git.checkRoot(root);
   window.ragonWindowType = "electron";
@@ -36,9 +36,12 @@ export function installMain(worktreeHome: string | null, other: Other = () => un
   } as unknown as typeof window.electronBridge;
   const answer = async (message: Sent): Promise<unknown> => {
       sent.push(message);
+      const stood = await first(message);
+      if (stood !== undefined) return stood;
       const text = (key: string) => String(message[key]);
       switch (message.type) {
         case "git/repos": return git.repositories(message.cwd);
+        case "git/enclosing": return git.enclosing(message.cwd);
         case "git/missing": return null;
         case "git/status": return git.status(await checked(message.root));
         case "git/diff": return git.diff(await checked(message.root), message.scope as git.Scope, (message.commit as string | null) ?? null);

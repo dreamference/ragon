@@ -1,0 +1,175 @@
+// @vitest-environment happy-dom
+// Which folder a chat of Work is in, through the whole window: the repository a turn is undone in (tracker #2804), the group
+// of a worktree chat started from a Windows link (#2944), the view saved for a folder (#2803, #2808) and a permanent
+// worktree after a restart (#4000). `git/*` and `worktree/*` are answered by the real code on real folders
+// (desktopMain.testkit.ts); the app-server is somewhere else, so it is a stand-in that records what it is asked.
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import * as realGit from "../../electron/src/git";
+import { installMain, sent, type Sent } from "./desktopMain.testkit";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-place-home-"));
+const saved = { HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM };
+beforeAll(() => {
+  process.env.HOME = scratchHome;
+  process.env.CODEX_HOME = path.join(scratchHome, "codex");
+  process.env.GIT_CONFIG_GLOBAL = path.join(scratchHome, ".gitconfig");
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+  fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, "[user]\n\tname = Test\n\temail = test@example.invalid\n[init]\n\tdefaultBranch = main\n");
+});
+afterAll(() => {
+  for (const [key, value] of Object.entries(saved)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  fs.rmSync(scratchHome, { recursive: true, force: true });
+});
+
+const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: realGit.gitEnv() });
+type Request = { id: number; method: string; params: Record<string, unknown> };
+type Main = (message: Sent) => unknown;
+
+let host: HTMLDivElement;
+let root: Root;
+let dir: string;
+let requests: Request[];
+let started: string[];
+/** What the main process keeps in the preferences file. */
+let stored: Record<string, unknown>;
+let refuseWrites: boolean;
+
+beforeEach(() => {
+  localStorage.clear();
+  vi.stubGlobal("fetch", async () => new Response("{}", { status: 404 }));
+  host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-place-")));
+  requests = [];
+  started = [];
+  stored = {};
+  refuseWrites = false;
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  delete window.electronBridge;
+  delete window.ragonWindowType;
+  sent.length = 0;
+  vi.unstubAllGlobals();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+/** A repository with one committed file. */
+function repository(folder: string, file = "a.txt"): string {
+  fs.mkdirSync(path.dirname(path.join(folder, file)), { recursive: true });
+  run(folder, "init", "-q");
+  fs.writeFileSync(path.join(folder, file), "alpha\n");
+  run(folder, "add", ".");
+  run(folder, "commit", "-q", "-m", "first");
+  return folder;
+}
+
+const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
+const done = (id: string) => ({ id, items: [], status: "completed", error: null });
+const thread = (id: string, cwd: string, turns: unknown[] = []) => ({ id, preview: id, cwd, createdAt: 1, updatedAt: 1, name: id, turns, status: { type: "idle" }, modelProvider: "ragon", source: "vscode" });
+type Chat = ReturnType<typeof thread>;
+
+/** The window with these chats; `main` answers a message before the real code does. */
+async function open({ chats, target = null, desktop = {}, main = () => undefined }: { chats: Chat[]; target?: Chat | null; desktop?: Record<string, unknown>; main?: Main }) {
+  const answers = (method: string, params: Record<string, unknown>): unknown => {
+    switch (method) {
+      case "thread/list": return { data: chats, nextCursor: null };
+      case "thread/resume": return { thread: chats.find((chat) => chat.id === params.threadId) };
+      case "thread/start": {
+        // The app server spells a Windows folder with backslashes.
+        const cwd = /^[A-Za-z]:/.test(String(params.cwd)) ? String(params.cwd).replaceAll("/", "\\") : String(params.cwd);
+        started.push(cwd);
+        return { thread: thread(`new-${started.length}`, cwd) };
+      }
+      case "turn/start": return { turn: { id: "turn-1", items: [], status: "inProgress", error: null } };
+      case "config/read": return { config: { desktop } };
+      case "permissionProfile/list": case "model/list": case "collaborationMode/list": return { data: [] };
+      case "configRequirements/read": return { requirements: null };
+      case "fs/readDirectory": return { entries: [] };
+      default: return {};
+    }
+  };
+  installMain(path.join(dir, "home"), async (message) => {
+    if (message.type === "prefs/read") return { ...stored };
+    if (message.type === "prefs/write") {
+      if (refuseWrites) throw new Error("the preferences cannot be written");
+      stored = { ...stored, ...(message.values as Record<string, unknown>) };
+      return { ...stored };
+    }
+    if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: path.join(dir, "ask") };
+    if (message.type === "work/target") return target ? { cwd: target.cwd, thread: target.id } : { cwd: null };
+    if (message.type === "env/list") return { found: [], problems: [] };
+    if (message.type.startsWith("cloud/")) return { enabled: false, environments: [], tasks: [] };
+    if (message.type === "work/send") {
+      const request = message.message as Request;
+      if (request.id === undefined || !request.method) return undefined;
+      requests.push(request);
+      queueMicrotask(() => say({ id: request.id, result: answers(request.method, request.params) }));
+      return undefined;
+    }
+    return null;
+  }, main);
+  window.location.hash = "#work";
+  vi.resetModules();
+  const { App } = await import("./App");
+  await act(async () => root.render(<App />));
+  await until(() => requests.some((request) => request.method === (target ? "thread/resume" : "thread/list")), "the window is connected");
+}
+const until = (check: () => unknown, what: string) => vi.waitFor(() => expect(check(), `${what}: ${host.textContent?.slice(0, 600)}`).toBeTruthy(), { timeout: 20_000 });
+const click = async (element: Element | null | undefined, what: string) => {
+  expect(element, `${what} is on screen: ${host.textContent?.slice(0, 600)}`).toBeTruthy();
+  await act(async () => { (element as HTMLElement).click(); });
+};
+const buttonNamed = (text: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((entry) => entry.textContent === text);
+
+describe("Revert the turn, in the repository the chat's folder is in (#2804)", { timeout: 60_000 }, () => {
+  /** The review pane's Revert the turn pressed for a turn with this diff. */
+  async function revert(cwd: string, diff: string): Promise<void> {
+    const only = thread("thread-1", cwd, [done("turn-1")]);
+    await open({ chats: [only], target: only });
+    await act(async () => { say({ method: "turn/diff/updated", params: { threadId: "thread-1", turnId: "turn-1", diff } }); });
+    await click(host.querySelector('button.bar-action[aria-label^="Review"]'), "Review");
+    await until(() => buttonNamed("Last turn"), "the scopes");
+    await click(buttonNamed("Last turn"), "Last turn");
+    window.confirm = () => true;
+    await until(() => buttonNamed("Revert the turn"), "the revert button");
+    await click(buttonNamed("Revert the turn"), "Revert the turn");
+  }
+  const edited = (folder: string, file: string) => {
+    fs.writeFileSync(path.join(folder, file), "alpha, edited\n");
+    return run(folder, "diff");
+  };
+
+  it("changes nothing in a repository below a folder that is in none", async () => {
+    const child = repository(path.join(dir, "folder", "child"));
+    const diff = edited(child, "a.txt");
+    await revert(path.join(dir, "folder"), diff);
+    await until(() => host.textContent?.includes("needs its folder in a git repository") || requests.some((request) => request.method === "thread/revert"), "an answer");
+    expect(fs.readFileSync(path.join(child, "a.txt"), "utf8")).toBe("alpha, edited\n");
+    expect(host.textContent).toContain("needs its folder in a git repository");
+    expect(requests.map((request) => request.method)).not.toContain("thread/revert");
+  });
+
+  it.skipIf(process.platform === "win32")("finds the chat's subfolder when the folder is spelled another way than git spells it", async () => {
+    const repo = repository(path.join(dir, "repo"), "web/a.txt");
+    fs.symlinkSync(repo, path.join(dir, "link"));
+    // The agent names the file from the chat's folder.
+    const diff = edited(repo, "web/a.txt").replaceAll("web/a.txt", "a.txt");
+    await revert(path.join(dir, "link", "web"), diff);
+    await until(() => requests.some((request) => request.method === "thread/revert"), "the turn is undone");
+    expect(fs.readFileSync(path.join(repo, "web", "a.txt"), "utf8")).toBe("alpha\n");
+  });
+});

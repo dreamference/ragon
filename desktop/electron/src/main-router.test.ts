@@ -816,6 +816,10 @@ const cases = {
     stubGit(f);
     return [{ cwd: f.home }, value([f.home])];
   },
+  "git/enclosing": (f) => {
+    stubGit(f);
+    return [{ cwd: f.home }, value({ root: f.home, inside: "" })];
+  },
   "git/missing": () => [{}, value(null)],
   "git/status": (f) => {
     stubGit(f, [[gitStatusArgs, gitStatus + "? fixture.txt\0"]]);

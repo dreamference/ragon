@@ -1237,6 +1237,8 @@ export function createMessageHandler({
         if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
         return git.repositories(message.cwd);
       }
+      case "git/enclosing":
+        return git.enclosing(message.cwd);
       case "git/missing":
         return git.gitToolsMissing();
       case "git/status":
