@@ -764,7 +764,34 @@ def test_off_closes_the_exposure_of_a_name_that_only_the_cleanup_record_still_ha
 MALFORMED = [shape for shape, (_, said) in CLEANUPS.items() if said == "malformed"]
 
 
-@pytest.mark.parametrize("cleanup", [s for s in MALFORMED if not s.startswith("state-")])
+# The cleanup record still gives the name, but not what `off` puts back in the DNS.
+NAMED = [
+    "without-the-marker",
+    "marker-null",
+    "without-the-removed",
+    "removed-a-list",
+    "a-removed-record-a-string",
+]
+
+
+@pytest.mark.parametrize("held", [ABSENT, HOOKS], ids=["no-name", "name"])
+@pytest.mark.parametrize("cleanup", NAMED)
+def test_off_closes_the_exposure_but_not_the_name_without_what_it_puts_back(
+    world, capsys, cleanup, held
+):
+    """#3904: the box and the tunnel are closed all the same, and the DNS records are said to be left."""
+    assert RemoteHooks.on() == 0
+    RemoteSettings.write(_shape(held, {**CLEANUPS[cleanup][0], "active": True}))
+    world.unit_hooks.clear()
+    assert RemoteHooks.off() == 1 and "the DNS and CAA records" in capsys.readouterr().out
+    assert world.unit_hooks == [False] and _listener() is False
+    assert "use_backend hooks" not in world.uploads[-1]["haproxy.cfg"].decode()
+    assert not RemoteHooks.confirmed_closed()
+
+
+@pytest.mark.parametrize(
+    "cleanup", [s for s in MALFORMED if s not in NAMED and not s.startswith("state-")]
+)
 def test_off_changes_nothing_for_a_cleanup_record_it_cannot_read(world, capsys, cleanup):
     record = _shape(ABSENT, CLEANUPS[cleanup][0])
     RemoteSettings.write(record)
