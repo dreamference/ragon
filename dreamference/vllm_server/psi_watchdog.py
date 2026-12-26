@@ -263,6 +263,8 @@ class MemoryPressureWatchdog:
         # if no ID could be had. An ID that arrives later changes nothing about a trip under way.
         self._bound: str | None = None
         self._identity_took_s = 0.0  # What that question used of DOCKER_REQUEST_LIMIT_S.
+        self._request_sent = False  # Whether dockerd has the whole of the last request.
+        self._name_checked = False  # Whether the file's thread has seen to the line about the name.
         # Whether this process may actually signal the container's processes. Probed while healthy:
         # reading cgroup.procs needs no privilege, but signalling the root-owned processes does.
         self._direct_kill_ok: bool | None = None
@@ -433,8 +435,8 @@ class MemoryPressureWatchdog:
         """The container in every call about it: the trip's, from the moment a trip has settled it."""
         return self._bound or self._container_id or self.container_name
 
-    def _bind(self) -> bool:
-        """Settles the container of a trip that began without its ID; True if by ID.
+    def _bind(self) -> None:
+        """Settles the container of a trip that began without its ID.
 
         The question goes over the control socket, without a fork. An ID the resolver has found by
         then goes first: it asked earlier. Without any ID the name is good for one action only,
@@ -448,7 +450,6 @@ class MemoryPressureWatchdog:
                 asked = None
             self._identity_took_s = time.monotonic() - began
             self._bound = self._container_id or (asked and asked[0]) or self.container_name
-        return self._bound != self.container_name
 
     def _look_up(self, container: str) -> tuple[str, str] | None:
         """Asks dockerd over its socket for a container's ID and name; None without an answer."""
@@ -536,6 +537,8 @@ class MemoryPressureWatchdog:
                 if thread is not None and thread.is_alive():
                     thread.join(timeout=max(0.0, deadline - time.monotonic()))
             self._settled.set()
+        if not self._name_checked:
+            self._name_to_file()
 
     def _start_reports(self) -> None:
         """Starts one waiting thread per report, except for those that have one.
@@ -585,16 +588,22 @@ class MemoryPressureWatchdog:
         self._hold_over.wait(REPORT_HOLD_S)
         self._send(name)
         if name == FILE_REPORT:
+            self._name_checked = True
             self._kill_over.wait()
-            with contextlib.suppress(Exception):
-                if moved := self._name_moved():
-                    self._report_to_file(moved)
+            self._name_to_file()
+
+    def _name_to_file(self) -> None:
+        """Adds to the trip file whether the name has moved to another container; errors end here."""
+        with contextlib.suppress(Exception):
+            if moved := self._name_moved():
+                self._report_to_file(moved)
 
     def _send(self, name: str) -> None:
         """Sends the trip line to one destination, unless another thread has; errors end here.
 
         Whoever wrote the journal's trip line adds the outcome once the kill is over, and then
-        whether the name has moved to another container. The file gets that from its own thread.
+        whether the name has moved to another container. The file gets that from its own thread, or
+        from the sampler after the trip. stop() waits for the trip lines only, not for this one.
         """
         send = self._unclaimed.pop(name, None)
         if send is None or self._trip_reading is None:
@@ -706,7 +715,9 @@ class MemoryPressureWatchdog:
 
         All of them, and the question at the end, are about one container, which is settled before the
         first: path 1 works on the cgroup of the ID that is known, and without an ID `_bind` asks
-        for it. If that has no answer either, path 3 alone goes by the name, once.
+        for it. If that has no answer either, one action goes by the name: path 2 if the request can
+        be sent, because then dockerd has it and needs nobody to fork, otherwise path 3. After it
+        nothing more is done or asked by name; a guard that its unit starts anew tries again.
 
         Each path is tried once, and any error in it means that it did not kill, so that the next has
         its turn: memory that runs out in one is no reason to spare the container. The guards are
@@ -736,12 +747,16 @@ class MemoryPressureWatchdog:
             return True
 
         try:
-            answer = self._kill_via_docker_socket() if self._bind() else False
+            self._bind()
+            self._request_sent = False
+            answer = self._kill_via_docker_socket()
         except Exception:  # noqa: BLE001 - as above; the request may have gone out, so None
             answer = None
             self._bound = self._target()  # An error may have come before the container was settled.
         if answer:
             return True
+        if self._bound == self.container_name and (answer is None or self._request_sent):
+            return False
 
         if self._docker_cli("kill"):
             return True
@@ -911,7 +926,7 @@ class MemoryPressureWatchdog:
                 sock.connect(sock_path)
                 _limit(sock)
                 sock.sendall(request)
-                sent = True
+                sent = self._request_sent = True
                 _limit(sock)
                 more = sock.recv(REPLY_CHUNK if whole else 64)
                 reply += more
