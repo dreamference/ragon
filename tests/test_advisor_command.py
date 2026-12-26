@@ -1247,15 +1247,11 @@ def test_windows_setup_whose_registration_fails_leaves_nothing_behind(
 
 
 @pytest.mark.parametrize("listed", [False, True], ids=["refused", "refused but registered"])
-@pytest.mark.parametrize(
-    "there",
-    [[*FakeWindowsSCM.OWN], [FakeWindowsSCM.OWN[0]], [FakeWindowsSCM.OWN[1], FakeWindowsSCM.READS]],
-    ids=["both", "the first", "the second and another"],
-)
 def test_windows_failed_registration_takes_nothing_off_the_model_folder(
-    env, windows_scm, windows_setup, monkeypatch, there, listed
+    env, windows_scm, windows_setup, monkeypatch, listed
 ):
     """Setup grants the access after the registration, so entries like its own were there before."""
+    there = [*windows_scm.OWN]
     model = (env.root / "model").resolve()
     model.mkdir(parents=True)
     windows_scm.access[str(model)] = list(there)
@@ -1486,7 +1482,7 @@ def test_windows_removal_that_was_cut_off_takes_nothing_more_when_repeated(
     assert windows_scm.image is None and _pair_folders() == []
 
 
-@pytest.mark.parametrize("there", [[], [PLAIN_EXECUTE], [FakeWindowsSCM.OWN[1]]])
+@pytest.mark.parametrize("there", [[], [PLAIN_EXECUTE]])
 @pytest.mark.parametrize("why", ["refused", "held open"])
 def test_windows_service_that_could_not_be_deleted_keeps_its_access_and_can_start(
     env, windows_scm, windows_setup, there, why, capsys
@@ -1511,7 +1507,7 @@ def test_windows_service_that_could_not_be_deleted_keeps_its_access_and_can_star
         windows_scm.image = None  # the program let go of it
     assert run(env, "remove") == 0
     assert windows_scm.image is None and _pair_folders() == []
-    assert windows_scm.access[str(model)] == [each for each in there if each == PLAIN_EXECUTE]
+    assert windows_scm.access[str(model)] == there
 
 
 def test_windows_removal_from_another_profile_that_was_cut_off_is_ended_by_the_setups_own(
@@ -1593,26 +1589,23 @@ def test_windows_removal_needs_no_model_folder(env, windows_scm, windows_setup, 
 def test_windows_entries_that_a_tool_joined_stay_and_are_named(
     env, windows_scm, windows_setup, joined, again, capsys
 ):
-    """Nothing tells such an entry from somebody else's, so it is not setup's to take away.
-
-    One of the two that was left over is setup's mark again once a setup adds the other.
-    """
+    """Nothing tells such an entry from somebody else's, so it is not setup's to take away."""
     model = str((env.root / "model").resolve())
     assert run(env, *windows_setup) == 0
     windows_scm.access[model] = list(joined)
-    if again:
-        assert run(env, *windows_setup) == 0
-        assert {*windows_scm.access[model]} == {*joined, *windows_scm.OWN}
-        joined = [each for each in joined if each not in windows_scm.OWN]
+    if again:  # one of the two that was left over is refused
+        refused = windows_scm.OWN[1] in joined
+        assert run(env, *windows_setup) == int(refused)
+        added = [] if refused else [*windows_scm.OWN]
+        assert windows_scm.access[model] == [*joined, *added] and windows_scm.running
     assert run(env, "remove") == 0
     assert windows_scm.access[model] == joined
     said = capsys.readouterr().out
     assert STAYS in said and model in said
 
 
-@pytest.mark.parametrize("there", [1, 2], ids=["one of the two", "both"])
-def test_windows_removal_takes_entries_like_setups_own_whoever_wrote_them(
-    env, windows_scm, windows_setup, there
+def test_windows_removal_takes_two_entries_like_setups_own_whoever_wrote_them(
+    env, windows_scm, windows_setup
 ):
     """The two are the mark that setup goes by, no proof of who wrote them.
 
@@ -1620,9 +1613,96 @@ def test_windows_removal_takes_entries_like_setups_own_whoever_wrote_them(
     """
     model = (env.root / "model").resolve()
     model.mkdir(parents=True)
-    windows_scm.access[str(model)] = [SERVICE_DENIED, *windows_scm.OWN[:there], PLAIN_READ]
+    windows_scm.access[str(model)] = [SERVICE_DENIED, *windows_scm.OWN, PLAIN_READ]
     assert run(env, *windows_setup) == 0 and run(env, "remove") == 0
     assert windows_scm.access[str(model)] == [SERVICE_DENIED, PLAIN_READ]
+
+
+def _refusal(scm, folder: Path) -> list[str]:
+    """What a setup says of a lone entry: the folder, what shows it and what takes it away."""
+    return [
+        f"{folder} has an entry for the Advisor's service that setup did not leave there like this",
+        f'icacls "{folder}"',
+        f'icacls "{folder}" /remove:g *{scm.SID}',
+    ]
+
+
+LONE = pytest.mark.parametrize(
+    "lone",
+    [
+        [FakeWindowsSCM.OWN[0]],
+        [FakeWindowsSCM.OWN[1]],
+        [FakeWindowsSCM.READS, FakeWindowsSCM.OWN[1]],  # what `icacls /grant (RX)` leaves
+        [SERVICE_DENIED, FakeWindowsSCM.OWN[0], PLAIN_READ],
+    ],
+    ids=["the first", "the second", "the second beside a joined one", "the first among others"],
+)
+
+
+@LONE
+def test_windows_setup_refuses_one_of_its_two_entries_without_the_other(
+    env, windows_scm, windows_setup, lone, capsys
+):
+    """Setup writes both at once, and Windows keeps one of two equal entries: one more would be lost."""
+    model = (env.root / "model").resolve()
+    model.mkdir(parents=True)
+    before = [*lone, *INHERITED]
+    windows_scm.access[str(model)] = list(before)
+    for _ in range(2):
+        assert run(env, *windows_setup) == 1
+        said = capsys.readouterr().out
+        assert all(each in said for each in _refusal(windows_scm, model))
+        assert windows_scm.access[str(model)] == before
+    assert windows_scm.image is None and _pair_folders() == [] and _offer(windows_scm) is None
+    assert not any("create" in argv for argv in windows_scm.commands)
+    assert not any(model.iterdir()), "nothing was downloaded"
+    assert AdvisorState.read(env.root).half is None
+    assert run(env, "remove") == 0 and windows_scm.access[str(model)] == before
+    windows_scm.access[str(model)] = [*INHERITED]  # as the command that it names leaves the list
+    assert run(env, *windows_setup) == 0 and run(env, "remove") == 0
+    assert windows_scm.access[str(model)] == [*INHERITED]
+
+
+@LONE
+def test_windows_lone_entry_outlives_a_setup_with_another_model_folder(
+    env, windows_scm, windows_setup, lone
+):
+    """The service's account has the same SID each time, so the entry is of use to the next setup."""
+    old = (env.root / "model").resolve()
+    old.mkdir(parents=True)
+    windows_scm.access[str(old)] = list(lone)
+    assert run(env, *windows_setup) == 1 and windows_scm.image is None
+    env.root = env.root.with_name("second-profile")
+    assert run(env, *windows_setup) == 0 and windows_scm.running
+    assert env.windows_service.configuration().model != old
+    assert windows_scm.access[str(old)] == lone
+    assert run(env, "remove") == 0 and windows_scm.access[str(old)] == lone
+
+
+@pytest.mark.parametrize("when", ["while it asks and downloads", "after the last check"])
+def test_windows_setup_refuses_a_lone_entry_that_comes_while_it_runs(
+    env, windows_scm, windows_setup, monkeypatch, when, capsys
+):
+    model = (env.root / "model").resolve()
+    owner, name = (
+        (WindowsServiceManager, "install")
+        if when == "after the last check"
+        else (type(env.keys), "peer_public")
+    )
+    whole = getattr(owner, name)
+
+    def beside(*args):
+        windows_scm.access[str(model)] = [windows_scm.OWN[1]]
+        return whole(*args)
+
+    monkeypatch.setattr(owner, name, beside)
+    assert run(env, *windows_setup) == 1
+    said = capsys.readouterr().out
+    assert all(each in said for each in _refusal(windows_scm, model))
+    assert windows_scm.access[str(model)] == [windows_scm.OWN[1]] and not windows_scm.running
+    assert (windows_scm.image is None) == (when != "after the last check")
+    assert run(env, "remove") == 0 and windows_scm.image is None
+    assert windows_scm.access[str(model)] == [windows_scm.OWN[1]]
 
 
 def test_windows_removal_from_another_profile_without_the_service_says_where_to_run_it(
@@ -2082,7 +2162,7 @@ def test_windows_setup_that_stops_halfway_is_still_found_by_an_unpairing(
 ):
     env.root = Path.home() / STATE_REL
     env.peer_id = lambda peer: "a" * 32
-    windows_scm.fail = "model"
+    windows_scm.fail = "set model"
     assert run(env, *windows_setup) == 1
     assert windows_scm.image is not None and not AdvisorState.read(env.root).installed
     windows_scm.fail = None
