@@ -365,3 +365,17 @@ def test_the_server_is_given_a_port_that_no_other_socket_gets_unasked(tmp_path) 
     given = Path("/proc/sys/net/ipv4/ip_local_port_range")
     lowest = int(given.read_text().split()[0]) if given.exists() else 49152
     assert port < lowest
+
+
+def test_the_member_sshd_port_is_below_the_range_systems_give_a_socket_unasked():
+    """The port is not one the kernel gives away unasked (bug #3832).
+
+    free_port() used to probe port 0 and close it, so another socket could be given the same
+    ephemeral port before sshd bound it.
+    """
+    given = Path("/proc/sys/net/ipv4/ip_local_port_range")
+    lowest = int(given.read_text().split()[0]) if given.exists() else 49152
+    for _ in range(20):
+        port = NODE["free_port"]()
+        assert 20000 <= port < 30000
+        assert port < lowest
