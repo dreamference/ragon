@@ -503,6 +503,12 @@ mod registered {
         use ragon_supervisor::job_service::Installed;
         use ragon_supervisor::windows_service::Sc;
 
+        #[derive(Clone, Copy)]
+        enum Reply {
+            Native,
+            Confirmed,
+            Pending,
+        }
         // Record the actual replacement independently of the status returned with the control.
         struct Exchange<'a> {
             service: Sc,
@@ -510,7 +516,8 @@ mod registered {
             exchange: bool,
             replacement: Cell<u32>,
             reply: Cell<Option<u32>>,
-            stale: Option<u32>,
+            mode: Reply,
+            intended: NonZeroU32,
         }
         impl Opened for Exchange<'_> {
             fn registration(&self) -> std::io::Result<Registration> {
@@ -524,11 +531,19 @@ mod registered {
                     self.setup.ok("stop", false);
                     self.setup.ok("start", false);
                 }
-                self.replacement.set(Installed.process(&self.setup.name)?.unwrap());
-                let Some(mut status) = self.service.stop()? else { panic!("replacement was running") };
-                if let Some(pid) = self.stale {
-                    status = Query { state: "stop_pending", pid };
-                }
+                wait_until(30, "an identified worker before control", || {
+                    self.service.query().unwrap().process().and_then(NonZeroU32::new).is_some()
+                });
+                let observed = self.service.query()?;
+                self.replacement.set(observed.process().and_then(NonZeroU32::new).unwrap().get());
+                let Some(native) = self.service.stop()? else { panic!("worker was running") };
+                // Exercise both evidence cases even on a system where the real reply is always pending.
+                // All cases dispatch the real stop and use the real service handle for recovery.
+                let status = match self.mode {
+                    Reply::Native => native,
+                    Reply::Confirmed => observed,
+                    Reply::Pending => Query { state: "stop_pending", pid: self.intended.get() },
+                };
                 // Independent oracle for the Windows status contract.
                 let known = matches!(status.state, "running" | "paused" | "pause_pending" | "continue_pending") && status.pid != 0;
                 self.reply.set(known.then_some(status.pid));
@@ -545,15 +560,24 @@ mod registered {
         setup.ok("install", true);
         let service = || Installed.open(&setup.name).unwrap().unwrap();
         let runs = || Installed.process(&setup.name).unwrap().and_then(NonZeroU32::new);
-        for (exchange, inject_stale) in [(true, false), (true, true), (false, false)] {
+        for (exchange, mode) in [(true, Reply::Native), (true, Reply::Confirmed), (true, Reply::Pending), (false, Reply::Native)] {
             setup.ok("start", false);
+            wait_until(30, "the intended worker running", || runs().is_some());
             let pid = runs().unwrap();
             let other = NonZeroU32::new(std::process::id()).unwrap();
             assert_ne!(pid, other);
             assert!(matches!(stop_process(&service(), other, &|| Ok(())).unwrap(), Ended::Meant));
             assert_eq!(runs(), Some(pid));
 
-            let exchanged = Exchange { service: service(), setup: &setup, exchange, replacement: Cell::new(0), reply: Cell::new(None), stale: inject_stale.then_some(pid.get()) };
+            let exchanged = Exchange {
+                service: service(),
+                setup: &setup,
+                exchange,
+                replacement: Cell::new(0),
+                reply: Cell::new(None),
+                mode,
+                intended: pid,
+            };
             let ended = stop_process(&exchanged, pid, &|| Ok(())).unwrap();
             let newer = exchanged.replacement.get();
             assert_ne!(newer, 0);
