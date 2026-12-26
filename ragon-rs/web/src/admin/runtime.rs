@@ -2204,6 +2204,11 @@ case "$request" in
   '{{"action":"choices",'*'"inputs":{{"list":"node.jobs"}}'*)
     printf '%s\n' '{{"ok":false,"refused":"update_node","summary":"This node runs 0.9.11; update it to use this page."}}' ;;
   '{{"action":"choices",'*'"inputs":{{"list":"adapter.list"}}'*) printf '%s\n' '{{"ok":true,"fields":{{}}}}' ;;
+  '{{"action":"choices",'*'"inputs":{{"list":"node.services"}}'*) printf '%s\n' '{{"ok":true,"fields":{{"items":[]}}}}' ;;
+  '{{"action":"choices",'*'"inputs":{{"list":"index.dirs"}}'*)
+    printf '%s\n' '{{"ok":true,"fields":{{"items":[{{"id":"one"}},{{"label":"two"}}]}}}}' ;;
+  '{{"action":"choices",'*'"inputs":{{"list":"swe-bench.runs"}}'*) printf '%s\n' '{{"ok":true,"fields":{{"items":[{{"id":7}}]}}}}' ;;
+  '{{"action":"choices",'*'"inputs":{{"list":"swe-bench.files"}}'*) printf '%s\n' '{{"ok":true,"fields":{{"items":["one"]}}}}' ;;
   *) exit 3 ;;
 esac
 "#)).unwrap();
@@ -2230,7 +2235,9 @@ esac
         let (status, body) = pick(member, "node.jobs").await;
         assert_eq!(status, 502, "{body}");
         assert_eq!(body["error"], "This node runs 0.9.11; update it to use this page.");
-        for list in ["adapter.list", "remote.peers"] {
+        // Read and empty is a list; one row that cannot be read makes the whole answer unread.
+        assert_eq!(pick(member, "node.services").await, (200, json!({ "items": [] })));
+        for list in ["adapter.list", "remote.peers", "index.dirs", "swe-bench.runs", "swe-bench.files"] {
             let (status, body) = pick(member, list).await;
             assert_eq!(status, 502, "{list}: {body}");
             assert!(body["error"].as_str().is_some_and(|text| !text.is_empty()) && body.get("items").is_none(), "{list}: {body}");

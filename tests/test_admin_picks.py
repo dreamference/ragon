@@ -290,6 +290,60 @@ def test_a_picked_repository_that_cannot_be_copied_starts_no_run(forge_repositor
     assert not AdapterTrainRun("fresh").directory.exists()
 
 
+def _files(folder: Path) -> dict[str, bytes]:
+    """Every file below a folder with its bytes; the folder itself counts too."""
+    found = {str(path): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+    return {**found, **{str(path): b"" for path in folder.rglob("*") if path.is_dir()}}
+
+
+def test_a_dry_run_on_a_forge_repository_leaves_its_checkout_alone(
+    forge_repository, node, monkeypatch
+):
+    """The plan says that nothing is written, so the kept checkout is not made or moved (#4271)."""
+    scratch = node / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(scratch))
+    kept = ForgeSettings.share_dir() / "checkouts"
+    plan = {**NEEDED["adapter.train"], "name": "fresh", "dryRun": True}
+
+    before = _files(node)
+    answer = _send("adapter.train", plan)
+    assert answer["ok"] is True, answer
+    assert "nothing is written" in json.dumps(answer), answer
+    assert not kept.exists()
+    assert not AdapterTrainRun("fresh").directory.exists()
+    assert _files(node) == before
+
+    assert _send("adapter.train", {**plan, "dryRun": False, "stage": "data"})["ok"] is True
+    checkout = kept / "team/app"
+    old = _git(checkout, "rev-parse", "HEAD")
+    for number in range(20):  # the plan counts what is on the Forge now, not what is kept
+        (forge_repository / f"late{number}.py").write_text(
+            f"def f():\n    return {number}\n", encoding="utf-8"
+        )
+        (forge_repository / f"test_late{number}.py").write_text(
+            "def test():\n    pass\n", encoding="utf-8"
+        )
+        _git(forge_repository, "add", "-A")
+        _git(forge_repository, "commit", "-q", "-m", f"Add late function number {number} and test")
+    before = _files(node)
+    later = _send("adapter.train", {**plan, "name": "later"})
+    assert later["ok"] is True, later
+    assert _files(node) == before
+    assert _git(checkout, "rev-parse", "HEAD") == old
+
+    def planned(shown: dict[str, Any]) -> str:
+        return next(line for line in shown["log"] if "candidate tasks" in line)
+
+    assert planned(later) != planned(answer)
+
+    monkeypatch.setattr(ForgeRepositories, "forge_url", lambda _name: "/gone")
+    before = _files(node)
+    refused = _send("adapter.train", {**plan, "name": "gone"})
+    assert refused["ok"] is False and "team/app" in json.dumps(refused), refused
+    assert _files(node) == before
+
+
 def test_the_shown_training_command_names_the_forge(monkeypatch):
     shown = AdminRunner.show_command("adapter.train", {"name": "tidy", "repo": "team/app"})
     assert shown == "ragon-admin adapter train --repo forge:team/app tidy"
@@ -309,6 +363,70 @@ def test_a_list_that_cannot_be_read_refuses_the_pick(node, reached, monkeypatch)
     AdminRunner.main(io.StringIO(json.dumps({"op": "choices", "list": "adapter.list"})), shown)
     assert len(shown.getvalue().splitlines()) == 1
     assert json.loads(shown.getvalue())["ok"] is False
+
+
+def _choices(name: str) -> dict[str, Any]:
+    shown = io.StringIO()
+    AdminRunner.main(io.StringIO(json.dumps({"op": "choices", "list": name})), shown)
+    return json.loads(shown.getvalue())
+
+
+@pytest.mark.parametrize(
+    ("name", "read", "reason"),
+    [
+        ("remote.peers", "remote_peers_report", "The control plane did not answer."),
+        ("monitor.items", "monitor_status_report", "ragon-node-monitor status failed."),
+    ],
+)
+def test_a_read_that_failed_is_no_empty_list(node, monkeypatch, name, read, reason):
+    """The read says itself that it failed; the list said nothing of it (#4273)."""
+    monkeypatch.setattr(
+        "dreamference.cli.monitor_command.MonitorCommand.executable", lambda: "monitor"
+    )
+    monkeypatch.setattr(AdminRunner, read, lambda _inputs: {"fields": {"items": []}})
+    assert _choices(name)["fields"]["items"] == []
+    monkeypatch.setattr(
+        AdminRunner, read, lambda _inputs: {"ok": False, "summary": reason, "fields": {}}
+    )
+    answer = _choices(name)
+    assert (answer["ok"], answer["summary"]) == (False, reason), answer
+
+
+def test_certificates_that_cannot_be_read_are_no_empty_list(node, monkeypatch):
+    monkeypatch.setattr(
+        AdminRunner,
+        "_read_projected_certificates",
+        lambda: (None, True, "node_identity_unavailable", []),
+    )
+    answer = _choices("cert.list")
+    assert answer["ok"] is False and "ertificate" in answer["summary"], answer
+
+
+def test_a_forge_that_answers_without_repositories_is_an_empty_list(node, monkeypatch):
+    monkeypatch.setattr(ForgeRepositories, "all", list)
+    ForgeSettings.update_state(role="record")
+    answer = _choices("forge.repos")
+    assert (answer["ok"], answer["fields"]["items"]) == (True, []), answer
+
+    def silent() -> list[dict[str, Any]]:
+        raise RuntimeError("the forge did not list its repositories (HTTP 0)")
+
+    monkeypatch.setattr(ForgeRepositories, "all", silent)
+    answer = _choices("forge.repos")
+    assert answer["ok"] is False and "Forge" in answer["summary"], answer
+
+
+def test_a_diffusion_model_is_still_picked_when_a_model_folder_is_unread(node):
+    """The registry offers it, whatever the folders hold."""
+    from dreamference.admin.signal_server_actions import AdminSignalServerActions
+
+    offered = AdminSignalServerActions.offered_models()
+    hub = node / ".cache/huggingface/hub"
+    (hub / "models--org--big").rmdir()
+    hub.rmdir()
+    hub.symlink_to(hub)  # a loop: listing it fails for every user
+    assert _choices("model.list")["ok"] is False
+    assert set(offered) - {"org/big"} <= set(AdminSignalServerActions.offered_models())
 
 
 def test_without_the_accounts_store_the_refusal_names_the_store(monkeypatch, reached):
