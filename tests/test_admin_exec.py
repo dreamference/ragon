@@ -578,10 +578,8 @@ def test_every_wired_action_builds_what_the_shown_command_parses():
     # `show`), the parser takes a text where the catalogue has a bool (night.every.add `test`,
     # swe-bench.run `compat`), or the sample is no choice of the parser's own list. The company
     # sign-in changes run through their handlers; their CLI takes `--admin` for its second step,
-    # which the API proves with step-up instead. The index sample is no ID of a registered folder
-    # (tests/test_admin_picks.py runs one that is).
+    # which the API proves with step-up instead.
     assert set(refused) <= {
-        "index",
         "node.sso.mode",
         "node.sso.temp-password",
         "node.sso.approve-link",

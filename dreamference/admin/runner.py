@@ -269,6 +269,9 @@ _PICK_FORBIDDEN_CHARS: Final[tuple[str, str]] = ("/", "\\")
 _IMAGE_REF_SEPARATORS: Final[tuple[str, str]] = (":", "/")
 # The marker of an input chosen from a list: `pick:<list>` or `list:pick:<list>`.
 PICK: Final[str] = "pick:"
+# Their lists show an ID or a name; the command takes the folder and the host behind it.
+INDEX_ACTION: Final[str] = "index"
+POWER_PLUG_ACTION: Final[str] = "node.power-config.plug"
 # Handlers that print no secret: their jobs keep a log, scrubbed as every other one is. The output of
 # any other handler is thrown away, except a backup's.
 KEPT_OUTPUT: Final[frozenset[str]] = frozenset({HOST_SETUP})
@@ -876,7 +879,6 @@ class AdminRunner:
             option = cls._option(parser, cls._dest(action, field))
             if option is None:
                 raise AdminRefusalError(f"`{action}`: {cls._text('not_wired')} (`{field}`)")
-            value = cls._picked(action, field, value)
             if value is False and option.nargs != 0 and OFF not in (option.choices or ()):
                 continue  # an unset switch on an option that takes a value keeps its default
             setattr(namespace, option.dest, cls._coerce(option, value, action, field))
@@ -887,24 +889,26 @@ class AdminRunner:
                 raise AdminRefusalError(f"`{action}`: {cls._text('not_wired')} (`{item.dest}`)")
 
     @classmethod
-    def _picked(cls, action: str, field: str, value: object) -> object:
-        """What the command takes for a value whose list shows a name in its place.
+    def _resolved(cls, action: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """The inputs as the command takes them, where a list shows a name for the value itself.
 
         Raises:
             AdminRefusalError: The picked folder is not there any more.
         """
-        if (action, field) == ("index", "dir") and isinstance(value, str):
+        given = dict(inputs)
+        if action == INDEX_ACTION and given.get("dir"):
             from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
 
-            folder = AdminClusterIndexActions.index_folder(value)
+            folder = AdminClusterIndexActions.index_folder(given["dir"])
             if folder is None:
-                raise AdminRefusalError(f"`{action}`: {cls._text('no_folder', field=field)}")
-            return str(folder)
-        if (action, field) == ("node.power-config.plug", "host"):
+                raise AdminRefusalError(f"`{action}`: {cls._text('no_folder', field='dir')}")
+            given["dir"] = str(folder)
+        if action == POWER_PLUG_ACTION and given.get("host"):
             from dreamference.node.node_power_settings import NodePowerSettings
 
-            return NodePowerSettings.load()["plugs"].get(str(value), {}).get("host", value)
-        return value
+            plug = NodePowerSettings.load()["plugs"].get(given["host"], {})
+            given["host"] = plug.get("host", given["host"])
+        return given
 
     @classmethod
     def _fill_lists(
@@ -1193,7 +1197,11 @@ class AdminRunner:
             list_name = request.get("list")
             if not isinstance(list_name, str) or not list_name:
                 return cls._refused(cls._text("bad_request"), refused="request")
-            values = AdminLocalReads.choices(list_name)
+            values: list[str] | None = None
+            with contextlib.suppress(Exception), contextlib.redirect_stdout(sys.stderr):
+                values = AdminLocalReads.choices(list_name)
+            if values is None:
+                return cls._refused(cls._text("no_list", field=list_name), refused="unreadable")
             items = [{"id": val, "label": val} for val in values]
             return {
                 "ok": True,
@@ -1576,7 +1584,7 @@ class AdminRunner:
         if blocked is not None or cls.handler(action) is not None:
             return blocked
         try:
-            cls.build_namespace(action, inputs)
+            cls.build_namespace(action, cls._resolved(action, inputs))
         except AdminRefusalError as error:
             return cls._refused(str(error), refused="inputs")
         return None
@@ -2091,7 +2099,7 @@ class AdminRunner:
                 summary = str(raw.get("summary", "")) or cls._text("done")
                 fields = raw.get("fields", {})
             else:
-                namespace = cls.build_namespace(action, inputs)
+                namespace = cls.build_namespace(action, cls._resolved(action, inputs))
                 cls._call_command(namespace)
                 cls._register_sidecar_secrets(action)
                 ok, summary, fields = True, cls._text("done"), {}
@@ -2175,6 +2183,7 @@ class AdminRunner:
         by_command = cls.handler(action) is None
         return (
             PLANNED in section["actions"][action]
+            or cls._accounts_gate(action) is not None
             or cls.platform_answer(action, platform) is not None
             or cls.source_answer(action) is not None
             or (by_command and (action in SECRET_OUTPUT or not cls.wired(action, {})))
@@ -2243,7 +2252,7 @@ class AdminRunner:
         namespace: argparse.Namespace | None = None
         if cls.handler(action) is None:
             try:
-                namespace = cls.build_namespace(action, inputs)
+                namespace = cls.build_namespace(action, cls._resolved(action, inputs))
             except AdminRefusalError as error:
                 return cls._refused(str(error), refused="inputs")
         bag: dict[str, Any] = {}
