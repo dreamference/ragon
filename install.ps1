@@ -193,8 +193,8 @@ function Get-NodeNightCommands($Paths, [string]$Service) {
     return $Commands
 }
 
-# The node's web home (%ProgramData%\Ragon\web): the home of the `ragon web serve --lan` the service
-# runs (ragon-rs/src/supervisor_windows.rs web_sidecar). It holds the node's CA and server keys, the
+# The node's web home (%ProgramData%\Ragon\web), made for a `ragon web serve --lan` of the service
+# that no release runs yet: a user starts the page with `ragon web start --lan`. It holds the node's CA and server keys, the
 # owner token and the paired devices, so it is closed like the night folders: inheritance cut,
 # SYSTEM, Administrators and the service alone (the job account's RX on the state root stops here).
 # One icacls command (path first): the caller assigns it, `$Command = Get-NodeWebCommand ...`;

@@ -115,12 +115,12 @@ pub fn advertised_web(home: &Path) -> bool {
 }
 
 /// Why `--lan` is refused on a machine that is not an advertised node, and what to do. Windows has
-/// no `ragon-admin`: there the node's service serves the LAN (from the node's web home, at boot),
-/// so a user's own `ragon web` is sent to the node install, not to a step it cannot run; the
+/// no `ragon-admin`: there a user's own `ragon web` is sent to the node install, not to a step it
+/// cannot run, and then starts the page itself (no service of the node serves it); the
 /// installer (`install.ps1 -Role node`) writes the same file this reads.
 pub fn lan_refusal(windows: bool) -> &'static str {
     if windows {
-        "--lan serves the web UI to the network, which on Windows only the node's service does: install the node (install.ps1 -Role node) and its service serves the web UI at boot, or set \"advertise\": true in .config\\dreamference\\node-advertise.json in your user folder."
+        "--lan serves the web UI to the network, which on Windows only an advertised node does: install the node (install.ps1 -Role node), then run `ragon web start --lan` (the node's service does not serve the web UI by itself), or set \"advertise\": true in .config\\dreamference\\node-advertise.json in your user folder."
     } else {
         "--lan serves the web UI to the network, which only an advertised node does: run `ragon-admin node enable` first."
     }
@@ -2079,7 +2079,9 @@ mod tests {
         assert!(lan_refusal(false).contains("ragon-admin node enable"));
         let windows = lan_refusal(true);
         assert!(!windows.contains("ragon-admin"), "{windows}");
-        assert!(windows.contains("only the node's service") && windows.contains("-Role node"), "{windows}");
+        // The node's service serves no page: the person starts it (#3749).
+        assert!(!windows.contains("at boot") && !windows.contains("its service serves"), "{windows}");
+        assert!(windows.contains("-Role node") && windows.contains("`ragon web start --lan`"), "{windows}");
         assert!(!windows.contains("does not do yet"), "a Windows node serves the LAN now: {windows}");
         assert!(windows.contains("install.ps1 -Role node") && windows.contains("node-advertise.json"), "{windows}");
     }
