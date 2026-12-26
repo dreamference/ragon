@@ -163,11 +163,17 @@ fn enable_installs_and_starts_the_timer_and_disable_removes_it() {
         assert!(home.0.join(unit(name)).is_file(), "{name} was not written");
     }
     let service = home.read(".config/systemd/user/ragon-monitor.service");
-    // The program writes the path it really runs from, also when the build folder is a symlink.
-    let program = std::fs::canonicalize(env!("CARGO_BIN_EXE_ragon-monitor")).unwrap();
-    assert!(
-        service.contains(&format!("ExecStart={} check\n", program.display())),
-        "{service}"
+    // The program may name itself by the resolved path or by the one it was started with, so
+    // both sides are resolved: the build folder can be a symlink.
+    let resolved = |path: &str| std::fs::canonicalize(path).unwrap();
+    let (program, argument) = service
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart=")?.rsplit_once(' '))
+        .unwrap_or_else(|| panic!("no ExecStart with an argument: {service}"));
+    assert_eq!(argument, "check", "{service}");
+    assert_eq!(
+        resolved(program),
+        resolved(env!("CARGO_BIN_EXE_ragon-monitor"))
     );
     assert_eq!(
         home.read("systemctl.log"),
