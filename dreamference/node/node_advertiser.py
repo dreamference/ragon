@@ -301,7 +301,7 @@ class NodeAdvertiser:
         if not web_page:
             lines.append(f"Web UI (ragon web, port {WEB_PORT}): ragon is not installed")
         else:
-            shared = settings["advertise"] and settings["web"]
+            shared = settings["advertise"] and settings["web"] and UnpairedNode.line() is None
             reach = "the local network, after signing in" if shared else "this machine only"
             if elsewhere := NodeSettings.web_elsewhere_line():
                 reach = f"sends browsers to the primary ({reach}). {elsewhere}"

@@ -216,7 +216,6 @@ def test_it_is_advertised_as_unpaired_and_shares_no_search(monkeypatch):
     assert place() == "unpaired" and "not paired" in NodeAdvertiser.status()
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4200: a waiting node's status says its web UI is on the network")
 def test_a_waiting_nodes_status_does_not_put_its_web_ui_on_the_network(monkeypatch):
     NodeSettings.save(advertise=True, web=True)
     monkeypatch.setattr(node_advertiser.NodeBrowser, "browse", classmethod(lambda cls: []))
