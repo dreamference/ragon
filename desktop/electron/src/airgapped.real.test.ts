@@ -11,7 +11,7 @@ import path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { airgapped, airgappedLevel, airgappedOn } from "./airgapped";
+import { airgapped, airgappedLevel, airgappedOn, setDefault } from "./airgapped";
 import { realRagon, realVersion, withCleanHome } from "./real-ragon";
 
 const ragon = realRagon();
@@ -43,6 +43,16 @@ describe.skipIf(!ragon)("the air-gap gate against the real ragon airgapped", () 
       // A broken repository file counts as on (the reader fails closed), as the gate must show it.
       const broken = repo(home, "broken", "ragon_airgapped = [\n");
       expect(await airgappedOn(launcher, null, broken)).toBe(true);
+    });
+  });
+
+  it("saves the default the app's `/airgapped default` sets, and reads it back", async () => {
+    await withCleanHome(async () => {
+      const launcher = ragon as string;
+      await setDefault(launcher, "on");
+      expect(await airgapped(launcher, null)).toMatchObject({ level: "on" });
+      await setDefault(launcher, "off");
+      expect(await airgapped(launcher, null)).toMatchObject({ level: "off" });
     });
   });
 

@@ -1,9 +1,14 @@
 // @vitest-environment happy-dom
 // The window in the editor's panel (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md §3.3): Work alone, without the
 // places the editor has no page for, and with the air-gap command going to the extension host.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+// The extension host's own two calls, for the case that runs them against a stand-in `ragon`.
+import { airgapped, setDefault } from "../../electron/src/airgapped";
 // Imported at the top, not inside a hook: Vitest reads a test file's imports before its hooks start, with
 // no time limit on that, while a hook has 10 s. `./App` brings its whole static graph with it (about 300
 // modules, 4.4 MB of source, among them highlight.js, marked and xterm), and the first read of it on a cold
@@ -21,6 +26,8 @@ vi.hoisted(() => {
 type Message = { type: string; level?: string; message?: { id?: number; method?: string } };
 
 const messages: Message[] = [];
+/** A stand-in `ragon` program the air-gap messages are answered with, in place of the fixed answers. */
+let program: string | null = null;
 let host: HTMLDivElement;
 let root: Root;
 
@@ -32,6 +39,8 @@ beforeEach(async () => {
   window.electronBridge = {
     sendMessageFromView: async (message: Message) => {
       messages.push(message);
+      if (program && message.type === "work/airgapped") return airgapped(program, null);
+      if (program && message.type === "work/airgapped-default") return setDefault(program, message.level as "off" | "on");
       if (message.type === "work/start") return { served_model: "test-model", started: true };
       if (message.type === "work/target") return { cwd: "/work/project", thread: null };
       if (message.type === "work/airgapped") return { level, source: "the test" };
@@ -58,15 +67,28 @@ afterEach(() => {
   host.remove();
   delete window.electronBridge;
   delete window.ragonWindowType;
+  program = null;
 });
 
-async function submit(text: string): Promise<void> {
+async function type(text: string): Promise<HTMLTextAreaElement> {
   const composer = host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(composer, text);
     composer.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  return composer;
+}
+
+async function submit(text: string): Promise<void> {
+  await type(text);
   await act(async () => host.querySelector<HTMLButtonElement>('.composer button[aria-label="Send"]')!.click());
+}
+
+async function enter(text: string): Promise<void> {
+  const composer = await type(text);
+  await act(async () => {
+    composer.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  });
 }
 
 it("shows Work in the opened folder, and none of the app's other places", async () => {
@@ -97,4 +119,34 @@ it("turns the default back off, and a word it does not know changes nothing and 
   await submit("/airgapped");
   await vi.waitFor(() => expect(host.querySelector('.info-panel[aria-label="Airgapped"] p strong')?.textContent).toBe("off"));
   expect(host.querySelector('.info-panel[aria-label="Airgapped"] p')?.textContent).toBe("Airgapped is off (the test).");
+});
+
+// Enter to effect: the typed command goes through the window and the extension host's own calls to a
+// program outside this code, which keeps the level in a file. The program is a shell script.
+it.skipIf(process.platform === "win32")("saves the default in the ragon program's file when the command is entered with Enter", async () => {
+  const folder = mkdtempSync(join(tmpdir(), "ragon-airgapped-enter-"));
+  try {
+    const saved = join(folder, "level");
+    writeFileSync(saved, "off\n");
+    program = join(folder, "ragon");
+    writeFileSync(program, `#!/bin/sh
+case "$1 $2" in
+  "airgapped default") echo "$3" > '${saved}'; echo "Airgapped: $3 for new sessions" ;;
+  "airgapped --json") printf '{"level":"%s","source":"the stand-in file"}' "$(cat '${saved}')" ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 });
+    const panel = () => host.querySelector('.info-panel[aria-label="Airgapped"]')?.textContent;
+    await enter("/airgapped default on");
+    await vi.waitFor(() => expect(panel()).toContain("Airgapped: on for new sessions"));
+    expect(readFileSync(saved, "utf8")).toBe("on\n");
+    await enter("/airgapped");
+    await vi.waitFor(() => expect(panel()).toContain("the stand-in file"));
+    expect(host.querySelector('.info-panel[aria-label="Airgapped"] p strong')?.textContent).toBe("on");
+    await enter("/airgapped default off");
+    await vi.waitFor(() => expect(panel()).toContain("Airgapped: off for new sessions"));
+    expect(readFileSync(saved, "utf8")).toBe("off\n");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
