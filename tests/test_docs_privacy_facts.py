@@ -587,3 +587,23 @@ def test_browser_use_is_said_to_be_for_linux_and_macos_only():
     assert "On Linux and macOS" in _paragraph(
         "terminal/commands.md", "`ragon browser status [--json]`"
     )
+
+
+def test_the_install_and_nodes_pages_name_the_mac_memory_exceptions():
+    install = next(
+        line
+        for line in _text("get-started/installation.md").splitlines()
+        if "Machines with **32 GiB**" in line
+    )
+    overview = next(
+        line
+        for line in _text("nodes/overview.md").splitlines()
+        if line.startswith("A node needs 64 GB")
+    )
+    for line in (install, overview):
+        assert "48 GB" in line and "M3" in line
+        assert "M5" in line and "32 GB" in line
+
+
+def test_the_node_docs_name_the_model_sign_in_setting():
+    assert "auth_enforce = true" in _text("reference/privacy.md")
