@@ -4363,6 +4363,16 @@ impl Hub {
 mod tests {
     use super::*;
 
+    #[test]
+    fn bug_3729_the_browsers_question_shows_what_can_not_be_seen() {
+        let ask = |message: &str| {
+            let schema = json!({ "properties": { "decision": { "default": "deny", "enum": ["once", "deny"] } } });
+            browser_question(&json!({ "message": message, "requestedSchema": schema })).unwrap().0
+        };
+        assert_eq!(ask("Open shop.example?\nFor this answer."), "Ragon's browser asks:\nOpen shop.example?\nFor this answer.");
+        assert_eq!(ask("Open \u{202e}moc.live\u{2066}?"), "Ragon's browser asks:\nOpen \\u{202e}moc.live\\u{2066}?");
+    }
+
     fn turn(items: &[(&str, &str, Option<&str>)]) -> Turn {
         Turn {
             chat: "telegram:1".to_string(),
