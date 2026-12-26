@@ -3000,9 +3000,8 @@ fn docs_bm25_weight_changes_the_weight_of_keywords() {
 /// with `<home>/config.toml` as the user's settings file. Its standard output.
 ///
 /// The home, the settings file, the admission ledger (in the temporary folder) and every switch
-/// of ragon-docs are the test's own. The free memory the run is admitted against is still the
-/// host's `/proc/meminfo`, which the binary cannot be told from outside: so only a command that is
-/// itself under test indexes this way (Linux only), and the others index with [`index_fixed`].
+/// of ragon-docs are the test's own. The memory a run is admitted against is the fixture's too
+/// ([`TEST_AVAILABLE`], which only a test build reads, never the host's `/proc/meminfo`).
 fn cli(home: &Path, args: &[&str]) -> String {
     let out = cli_command(home, args).output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -3038,9 +3037,13 @@ fn cli_command(home: &Path, args: &[&str]) -> Command {
         .env("TEMP", &temporary)
         .env("RAGON_DOCS_TEST_EMBEDDER", "1")
         .env("RAGON_DOCS_TEST_HOST", "direct")
+        .env(TEST_AVAILABLE, "48")
         .env("RAGON_DOCS_TEST_OCR", "fake");
     command
 }
+
+/// The GiB of free memory, of 64, a test build's direct workers are admitted against.
+const TEST_AVAILABLE: &str = "RAGON_DOCS_TEST_MEM_AVAILABLE_GIB";
 
 /// Sets variables of this process, which its workers inherit, until dropped. Hold [`TURN`].
 struct OwnEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
@@ -3293,6 +3296,24 @@ fn reindex_and_index_rebuild_drop_the_old_database_and_index_the_files_again() {
     });
     assert_eq!(planted(), None, "reindex kept the old database");
     assert_eq!(notes(), 1);
+}
+
+/// The commands above are admitted against the fixture's memory through the product's own
+/// admission: with too little of it, the same run defers and indexes nothing.
+#[test]
+fn the_index_worker_is_admitted_against_the_memory_the_test_gives_it() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    std::fs::create_dir_all(home.join("Documents")).unwrap();
+    std::fs::write(home.join("Documents/note.md"), "The kettle is blue.\n").unwrap();
+    let out = cli_command(&home, &["index"])
+        .env(TEST_AVAILABLE, "4")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("documents: deferred: memory"), "{text}");
+    let text = cli(&home, &["index"]);
+    assert!(!text.contains("deferred"), "{text}");
 }
 
 /// Kills the child when the test ends, however it ends.
