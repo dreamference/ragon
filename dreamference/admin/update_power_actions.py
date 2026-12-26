@@ -773,6 +773,7 @@ class AdminUpdatePowerActions:
     @classmethod
     def _restart_gate(cls, fields: dict[str, Any]) -> dict[str, Any]:
         """Replaces the installed Linux gate using its existing port and image."""
+        from dreamference.node.kept_model_gate import KeptModelGate
         from dreamference.vllm_server.model_gate import ModelGate
 
         fields["changed"] = False
@@ -804,13 +805,16 @@ class AdminUpdatePowerActions:
                 }
             port = int(gates[0])
             name = ModelGate.container_name(port)
-            image = subprocess.run(
-                ["docker", "inspect", "--format", "{{.Image}}", name],
+            found = subprocess.run(
+                ["docker", "inspect", "--format", "{{.Image}} {{json .Args}}", name],
                 capture_output=True,
                 text=True,
                 timeout=10,
                 check=True,
             ).stdout.strip()
+            # The engine runs on: its new gate serves the adapters that the old one did.
+            image, _, arguments = found.partition(" ")
+            adapters = KeptModelGate.adapters_of(arguments)
         except (OSError, subprocess.SubprocessError):
             return {
                 "ok": False,
@@ -821,7 +825,7 @@ class AdminUpdatePowerActions:
             return {"ok": False, "summary": "The model gate has no image.", "fields": fields}
         fields.update(port=port, container=name)
         try:
-            ok, summary = ModelGate.replace(port, image)
+            ok, summary = ModelGate.replace(port, image, adapters)
         except (OSError, subprocess.SubprocessError, SystemExit):
             return {
                 "ok": False,
