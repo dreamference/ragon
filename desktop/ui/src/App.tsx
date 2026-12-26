@@ -238,6 +238,18 @@ interface PendingFile {
   text?: string;
 }
 
+/** A message of a new chat or question as it was at Send: its words and files, and what it was meant for (#3795). */
+interface Unsent {
+  id: number;
+  view: View;
+  words: string;
+  files: PendingFile[];
+  place: NextChat;
+  /** Local, Worktree or Cloud there; null for a question, and before the window's own mode was read. */
+  choice: NewThreadChoice | null;
+  incognito: boolean;
+}
+
 /** What a slash command printed, shown above the turns until dismissed. */
 interface Info {
   title: string;
@@ -421,8 +433,6 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const destination = useMemo(() => new Destination(showNext), []);
   /** The prompt the last link put into the new chat's draft. */
   const linkPrompt = useRef<string | null>(null);
-  /** The choice that counted when Create was pressed in the project dialog: a newer one, or closing the dialog, keeps the new project from taking its place. */
-  const creatingFrom = useRef<{ turn: number; front: Front } | null>(null);
   const [taskFolderOpen, setTaskFolderOpen] = useState(false);
   const [deskDetails, setDeskDetails] = useState<string | null>(null);
   const [deskStart, setDeskStart] = useState<{ id: string; cwd: string; entries: FsReadDirectoryEntry[] } | null>(null);
@@ -441,7 +451,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const draft = drafts[draftKey] ?? "";
   const draftKeyRef = useRef(draftKey);
   draftKeyRef.current = draftKey;
-  const setDraftFor = useCallback((key: string, value: string | ((current: string) => string)) => setDrafts((all) => withDraft(all, key, value)), []);
+  /** The same without waiting for a render, as `attachedRef` below. */
+  const draftsRef = useRef(drafts);
+  const setDraftFor = useCallback((key: string, value: string | ((current: string) => string)) => {
+    draftsRef.current = withDraft(draftsRef.current, key, value);
+    setDrafts(draftsRef.current);
+  }, []);
   const setDraft = useCallback((value: string | ((current: string) => string)) => setDraftFor(draftKeyRef.current, value), [setDraftFor]);
   const [search, setSearch] = useState("");
   const [found, setFound] = useState<{ thread: Thread; snippet: string }[] | null>(null);
@@ -455,6 +470,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     attachedRef.current = { ...attachedRef.current, [key]: change(attachedRef.current[key] ?? NO_FILES) };
     showAttached(attachedRef.current);
   }, []);
+  /** Messages that were not sent, have no chat of their own to wait in, and found the new chat's composer in use: listed over it (#3795). */
+  const [unsent, setUnsent] = useState<Unsent[]>([]);
+  const unsentRef = useRef(unsent);
+  unsentRef.current = unsent;
   const [sending, setSending] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [narrow, setNarrow] = useState<boolean>(() =>
@@ -495,6 +514,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // or question starts in, and the open project menu.
   const [serverProjects, setServerProjects] = useState<Project[]>([]);
   const [projectDialog, setProjectDialog] = useState<{ project: Project | null } | null>(null);
+  /** The dialog that is open now: one that was closed while its project was being saved is not this one any more. */
+  const projectDialogRef = useRef(projectDialog);
+  projectDialogRef.current = projectDialog;
   const [sshProjectOpen, setSshProjectOpen] = useState(false);
   const [sshProjectsEnabled, setSshProjectsEnabled] = useState(false);
   useEffect(() => {
@@ -613,6 +635,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [tabs, setTabs] = useState<WorkspaceTab[]>([]);
   /** The next new question is incognito (DESKTOP_PARITY_CLAUDE §4.3): the header's switch, before the first message. */
   const [incognitoNext, setIncognitoNext] = useState(false);
+  const incognitoNextRef = useRef(incognitoNext);
+  incognitoNextRef.current = incognitoNext;
   const [activeTab, setActiveTab] = useState<string | null>(null);
   const [treeShown, setTreeShown] = useState(false);
   /** Ask's own tree of the question's folder (DESKTOP_PARITY_CLAUDE §4.1), apart from Work's. */
@@ -689,6 +713,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   // A permanent worktree is itself the checkout to work in: a chat started there makes no second one and does not go to the
   // cloud, unless that was picked after the worktree was chosen. The window's own choice is kept for other folders (#3795).
   const newChoice = modeAt(next, newCwd, permanentWorktrees, windowChoice);
+  const newChoiceRef = useRef(newChoice);
+  newChoiceRef.current = newChoice;
   /** The user's own pick of where the new chat runs. */
   const pickChoice: typeof setNewChoice = (choice) => {
     modeKnown.current.picked = true;
@@ -1362,7 +1388,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [client, composeRoot]);
 
   // Pasted or picked images show a preview until they are sent or removed.
-  useEffect(() => () => Object.values(attachedRef.current).forEach(forgetPreviews), []);
+  useEffect(() => () => [...Object.values(attachedRef.current), ...unsentRef.current.map((message) => message.files)].forEach(forgetPreviews), []);
 
   /** Puts a chat in front and reads it. One that comes out of an earlier request (`front`) is only read when something else is in front by now. */
   const openThread = async (threadId: string, front: Front) => {
@@ -1620,16 +1646,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /**
    * A question asked from Quick Entry (DESKTOP_PARITY_CLAUDE §4.2): a new Ask thread with this text and
    * nothing else (no attachment waiting in the composer goes with it); when it cannot be sent, the text
-   * waits in the composer of a new question instead.
+   * waits in the composer of a new question instead, or over it when something else waits there.
    */
   const askNow = async (prompt: string, front: Front) => {
+    const asked = asComposed("ask", prompt);
     try {
       const thread = await startAsk(false, front);
       await sendMessage(client, { threadId: thread.id, activeTurnId: null, input: turnInput(prompt, []), followUp: prefs.followUp, effort, model: modelFor(thread), collaborationMode: planFor(thread.id) });
       promptHistory.push(prompt);
     } catch (error) {
       select(front, null);
-      giveBack(draftKeyOf("ask", null), prompt);
+      notSent(asked);
       notice(error);
     }
   };
@@ -1662,6 +1689,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const newChatFor = (front: Front, project: Project, where: View) => {
     destination.choose(front, placeOf(project, where));
     select(front, null);
+  };
+
+  /** A project was made or changed in `dialog`: it is listed, and that dialog closed. Says whether it was still open; a later one is left open. */
+  const projectSaved = (dialog: { project: Project | null }, saved: Project): boolean => {
+    keepProject(saved);
+    void loadProjects();
+    if (projectDialogRef.current !== dialog) return false;
+    setProjectDialog(null);
+    return true;
   };
 
   const addFiles = (files: Iterable<File>, paths: (string | null)[] = []) => {
@@ -1825,13 +1861,63 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (files.length) setFilesFor(key, () => NO_FILES);
     return files;
   };
-  /** The files of a message that was not sent go back to the draft `key`; not to the draft of a new chat that is for another place than `place` by now. */
-  const putBack = (files: PendingFile[], key: string, place: NextChat) => {
-    if (!files.length) return;
+  /** The files of a message that was not sent go back to the draft `key`, before those added there since. */
+  const putBack = (files: PendingFile[], key: string) => {
+    if (files.length) setFilesFor(key, (list) => [...files, ...list]);
+  };
+  /** A message as it is at Send, with what it is meant for: the new chat's composer may be for something else before it fails. */
+  const asComposed = (where: View, words: string, files: PendingFile[] = NO_FILES, incognito = false): Unsent => ({
+    id: nextPendingId++, view: where, words, files, place: destination.current, incognito,
+    choice: where === "work" && (modeKnown.current.read || modeKnown.current.picked) ? newChoice : null,
+  });
+  /** Whether what a new chat's composer holds now would go where `message` was meant to go. */
+  const stillMeantFor = ({ view: where, place, choice, incognito }: Unsent): boolean => {
     const now = destination.current;
-    if (key.startsWith("thread:") || now.turn === place.turn || (now.held === null && now.folder === place.folder && now.project === place.project)) return setFilesFor(key, (list) => [...files, ...list]);
-    forgetPreviews(files);
-    notice(`Not sent, and to be attached again: ${files.map((item) => item.name).join(", ")}. The new chat is for another place now.`);
+    if (where === "ask") return now.project === place.project && incognitoNextRef.current === incognito;
+    if (choice && JSON.stringify(choice) !== JSON.stringify(newChoiceRef.current)) return false;
+    return now.turn === place.turn || (now.held === null && now.folder === place.folder && now.project === place.project && now.checkout === place.checkout);
+  };
+  /**
+   * A message that was not sent and has no chat to wait in (#3795). It goes back into the composer it was sent from while nothing
+   * else was chosen since (`since`), or while that one is empty and for the same place. Otherwise the composer is another
+   * message's by now, which is left alone: this one is listed over it, whole and with its own place (`takeUp`).
+   */
+  const notSent = (message: Unsent, since: Front | null = null) => {
+    const key = draftKeyOf(message.view, null);
+    const empty = !draftsRef.current[key]?.trim() && !attachedRef.current[key]?.length;
+    if (!since?.holds() && !(empty && stillMeantFor(message))) return setUnsent((list) => [...list, message]);
+    if (message.words) giveBack(key, message.words);
+    putBack(message.files, key);
+  };
+  /** Puts such a message back into the composer, for the place it was meant for. What the composer holds is listed in its stead. */
+  const takeUp = (message: Unsent) => {
+    const front = destination.asks();
+    const key = draftKeyOf(message.view, null);
+    const waiting = asComposed(message.view, draftsRef.current[key] ?? "", attachedRef.current[key], message.view === "ask" && incognitoNext);
+    const inUse = waiting.words.trim() !== "" || waiting.files.length > 0;
+    setUnsent((list) => list.flatMap((entry) => (entry.id !== message.id ? [entry] : inUse ? [waiting] : [])));
+    setDraftFor(key, message.words);
+    setFilesFor(key, () => message.files);
+    showView(front, message.view);
+    newThread(front);
+    const { folder, project, checkout, held } = message.place;
+    if (message.view === "ask") {
+      setIncognitoNext(message.incognito);
+      // Ask has the project of the next chat only; the folder is Work's, and stays.
+      if (project !== destination.current.project) destination.choose(front, { project, folder: destination.known().folder });
+      return;
+    }
+    if (held !== null) return void destination.begin(front, held, { folder, project, checkout }).fail("The place this message was written for was not known yet.");
+    destination.choose(front, { folder, project, checkout });
+    if (message.choice && JSON.stringify(message.choice) !== JSON.stringify(modeAt(destination.current, folder, permanentWorktrees, windowChoice))) {
+      modeKnown.current.picked = true;
+      setNewChoice(message.choice);
+      destination.pick(front);
+    }
+  };
+  const dropUnsent = (message: Unsent) => {
+    forgetPreviews(message.files);
+    setUnsent((list) => list.filter((entry) => entry.id !== message.id));
   };
 
   const sendWork = async (message: string, mode: "default" | "steer" | "queue") => {
@@ -1841,8 +1927,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const promptText = messageForSend(message).trim();
       if (!promptText) return;
       const from = draftKeyRef.current;
-      const place = destination.current;
-      const files = takeFiles(from);
+      const composed = asComposed("work", message, takeFiles(from));
       const branch = (newChoice.cloudBranch ?? newBranches?.current ?? "main").trim() || "main";
       const env = newChoice.cloudEnvironment;
       const front = destination.asks();
@@ -1858,8 +1943,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         showCloudTask(front, created);
         promptHistory.push(message);
       } catch (error) {
-        giveBack(from, message);
-        putBack(files, from, place);
+        notSent(composed, front);
         notice(error);
       } finally {
         setSending(false);
@@ -1873,14 +1957,17 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       return sendAsk(message, mode);
     }
     const from = draftKeyRef.current;
-    const place = destination.current;
-    // Taken before anything is waited for: a message sent from another place meanwhile must not find them (#3795).
+    // Words and files are taken before anything is waited for: a message sent from another place meanwhile must not find them (#3795).
     const files = takeFiles(from);
+    const composed = asComposed("work", message, files);
+    sentFrom(from, draft);
     const starting = !selected;
     // `@Browser` in a new chat turns browser use on for that chat when only the user's own settings had it off (§10.3).
-    const target = selected?.thread ?? (await startThread(browserSwitchable && browserNote === null && browserMentioned(message)));
-    if (!target) return putBack(files, from, place);
-    sentFrom(from, draft);
+    const opened = selected ? null : startThread(browserSwitchable && browserNote === null && browserMentioned(message));
+    // Counted from after the start's own choice of its chat, so that it lapses with the user's next one only.
+    const since = destination.watch();
+    const target = selected?.thread ?? (await opened);
+    if (!target) return notSent(composed, since);
     const shown = selected?.thread.id === target.id ? selected : null;
     try {
       // A pasted image has no path of its own: the main process writes it under $CODEX_HOME first (B13).
@@ -1888,7 +1975,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       // Long pastes go into the message itself: Work writes nothing into a project for them.
       const sent = files.length ? messageForSend(message) : message;
       const typed = [...composeInput(sent, rootSkills, images), ...pluginMentions(sent, plugins)];
-      if (typed.length === 0) return putBack(files, draftKeyOf("work", target.id), place);
+      if (typed.length === 0) return putBack(files, draftKeyOf("work", target.id));
       const { input, stamp } = shown?.activeTurnId ? { input: typed, stamp: null } : await withProjectContext(target, typed, starting);
       const cwd = turnCwd(prefsRef.current.worktreeThreads[target.id]);
       if (starting && target.cwd && !cwd) {
@@ -1913,22 +2000,23 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       // Its chat is there by now, in front or left for another place: the message waits in that chat's composer.
       const own = draftKeyOf("work", target.id);
       giveBack(own, message);
-      putBack(files, own, place);
+      putBack(files, own);
       notice(error);
     }
   };
 
   const sendAsk = async (message: string, mode: "default" | "steer" | "queue") => {
     const from = draftKeyRef.current;
-    const place = destination.current;
     const files = takeFiles(from);
+    const incognito = selected ? selected.thread.ephemeral : incognitoNext && bridge.incognito.available();
+    const composed = asComposed("ask", message, files, incognito);
     const front = selected ? destination.watch() : destination.asks();
     setSending(true);
     setDraftFor(from, "");
     let thread = selected?.thread ?? null;
     try {
       const starting = !selected;
-      thread ??= await startAsk(incognitoNext && bridge.incognito.available(), front);
+      thread ??= await startAsk(incognito, front);
       const { id } = thread;
       // Attachments go into the thread's own folder, which exists once the thread does.
       const attached: Attached[] = await Promise.all(
@@ -1943,9 +2031,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       forgetPreviews(files);
     } catch (error) {
       // In the question's own composer, unless it did not open, or was an incognito one that is deleted by now.
-      const own = thread && !(thread.ephemeral && !front.holds()) ? draftKeyOf("ask", thread.id) : from;
-      giveBack(own, message);
-      putBack(files, own, place);
+      if (thread && !(thread.ephemeral && !front.holds())) {
+        const own = draftKeyOf("ask", thread.id);
+        giveBack(own, message);
+        putBack(files, own);
+      } else notSent(composed, from === draftKeyOf("ask", null) ? front : null);
       notice(error);
     } finally {
       setSending(false);
@@ -1958,10 +2048,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
    * The policy refuses it at `/airgapped on`; the refusal is the notice.
    */
   const runShell = async (command: string) => {
-    const from = draftKeyRef.current;
-    const target = selected?.thread ?? (await startThread());
-    if (!target) return;
-    sentFrom(from, draft);
+    const composed = asComposed("work", `!${command}`);
+    sentFrom(draftKeyRef.current, draft);
+    const opened = selected ? null : startThread();
+    const since = destination.watch();
+    const target = selected?.thread ?? (await opened);
+    if (!target) return notSent(composed, since);
     try {
       await client.request("thread/shellCommand", { threadId: target.id, command });
       promptHistory.push(`!${command}`);
@@ -1977,22 +2069,31 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
    * runs as any message does, under the thread's permissions, so the file is the turn's change.
    */
   const initRepo = async (words: string) => {
-    const target = selected?.thread ?? (await startThread());
-    if (!target) return;
+    const typed = words ? `/init ${words}` : "/init";
+    const composed = asComposed("work", typed);
+    const opened = selected ? null : startThread();
+    const since = destination.watch();
+    const target = selected?.thread ?? (await opened);
+    if (!target) return notSent(composed, since);
     const cwd = turnCwd(prefsRef.current.worktreeThreads[target.id]);
     const present = await client.request("fs/readFile", { path: agentsPath(cwd ?? target.cwd) }).then(() => true, () => false);
-    await sendMessage(client, {
-      threadId: target.id,
-      activeTurnId: selected?.thread.id === target.id ? selected.activeTurnId : null,
-      input: turnInput(initPrompt(present ? "present" : "none", words), []),
-      followUp: prefs.followUp,
-      permissions: profile,
-      effort,
-      model: modelFor(target),
-      cwd,
-      collaborationMode: planFor(target.id),
-    });
-    promptHistory.push(words ? `/init ${words}` : "/init");
+    try {
+      await sendMessage(client, {
+        threadId: target.id,
+        activeTurnId: selected?.thread.id === target.id ? selected.activeTurnId : null,
+        input: turnInput(initPrompt(present ? "present" : "none", words), []),
+        followUp: prefs.followUp,
+        permissions: profile,
+        effort,
+        model: modelFor(target),
+        cwd,
+        collaborationMode: planFor(target.id),
+      });
+      promptHistory.push(typed);
+    } catch (error) {
+      giveBack(draftKeyOf("work", target.id), typed);
+      notice(error);
+    }
   };
 
   /** Why nothing may be sent from what is on screen yet, or null: the new chat's place is not known (#3795, #3874). It is asked of
@@ -2570,17 +2671,20 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       sideStarting.current = false;
     }
   };
-  const sendSide = async (text: string) => {
+  /** Says whether the message was sent: the pane puts one that was not back into its box. */
+  const sendSide = async (text: string): Promise<boolean> => {
     const open = sideRef.current;
-    if (!open) return;
+    if (!open) return false;
     const words = open.asked ? text : firstMessage(text, open.title, open.recap);
     setSide({ ...open, asked: true });
     try {
       await sendMessage(client, { threadId: open.id, activeTurnId: stateRef.current.threads[open.id]?.activeTurnId ?? null, input: turnInput(words, []), followUp: prefs.followUp });
+      return true;
     } catch (error) {
       // Not sent: the next try is the first message again, with the title and recap.
       setSide((now) => (now && now.id === open.id ? { ...now, asked: open.asked } : now));
       notice(error);
+      return false;
     }
   };
   /** Keep as a thread: a saved thread where the first one is (a new question for an Ask one), its first message what the side chat said. */
@@ -4496,6 +4600,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             }} />
         ) : null}
         {canCompose && fallbackLine ? <p className="turn-note model-fallback" role="status">{fallbackLine}</p> : null}
+        {canCompose && unsent.length > 0 ? (
+          <div className="queue unsent" role="group" aria-label="Messages that were not sent">
+            {unsent.map((message) => <UnsentRow key={message.id} message={message} onTakeUp={() => takeUp(message)} onDrop={() => dropUnsent(message)}
+              project={serverProjects.find((project) => project.id === message.place.project)?.name ?? null} />)}
+          </div>
+        ) : null}
         {canCompose && !composerHere && selected ? (
           // Another window holds this thread's composer (several windows, §13): this one follows the thread read-only.
           <div className="composer-mirror" role="status">
@@ -4579,7 +4689,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         ) : null}
         {side ? (
           <SideChat title={side.title} recapped={side.recap.length} messages={sideMessages(state.threads[side.id] ?? null)} running={Boolean(state.threads[side.id]?.activeTurnId)}
-            keepDisabled={side.keeping} onSend={(text) => void sendSide(text)} onKeep={() => void keepSide()} onClose={() => void closeSide()} />
+            keepDisabled={side.keeping} onSend={sendSide} onKeep={() => void keepSide()} onClose={() => void closeSide()} />
         ) : null}
       </main>
       {editingEnv && envProject ? (
@@ -4735,23 +4845,22 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       {exporting ? <ExportDialog client={client} thread={exporting.thread} title={exporting.title} home={exporting.home} notice={notice} onClose={() => setExporting(null)} /> : null}
       {sshProjectOpen ? <SshProjectDialog onClose={() => setSshProjectOpen(false)} /> : null}
       {projectDialog ? (
-        <ProjectDialog client={client} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => { creatingFrom.current = null; setProjectDialog(null); }}
-          onCreate={() => { creatingFrom.current = { turn: destination.current.turn, front: destination.watch() }; }}
+        <ProjectDialog client={client} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}
           onKnowledgeChange={() => setKnowledgeChanges((count) => count + 1)}
-          onSaved={(saved) => {
-            keepProject(saved);
-            void loadProjects();
-            if (projectDialog.project) return setProjectDialog(null);
-            const from = creatingFrom.current;
-            creatingFrom.current = null;
-            // Closed while it was being made: another dialog may be open by now, and the place is as it was left.
-            if (from === null) return;
-            setProjectDialog(null);
-            // A new project is where the next thread (or question) starts, unless a place was chosen while it was being made (#3874).
-            // A chat opened meanwhile stays in front, and the project is where the next new one starts.
-            if (from.turn !== destination.current.turn) return;
-            if (from.front.holds()) newChatFor(from.front, saved, "work");
-            else destination.chooseBehind(from.turn, placeOf(saved, "work"));
+          onSaved={(saved) => void projectSaved(projectDialog, saved)}
+          onCreate={() => {
+            // This creation's own: another one, begun while this is still being made, has its own as well (#3874).
+            const { turn } = destination.current;
+            const front = destination.watch();
+            return (saved) => {
+              // Closed while it was being made: the place is as it was left.
+              if (!projectSaved(projectDialog, saved)) return;
+              // A new project is where the next thread (or question) starts, unless a place was chosen while it was being made.
+              // A chat opened meanwhile stays in front, and the project is where the next new one starts.
+              if (turn !== destination.current.turn) return;
+              if (front.holds()) newChatFor(front, saved, "work");
+              else destination.chooseBehind(turn, placeOf(saved, "work"));
+            };
           }} />
       ) : null}
       {searchOpen ? (
@@ -5260,6 +5369,22 @@ function Item({ item, folded, progress, onOpenOutput, onUndo }: { item: ThreadIt
       // A kind of item a later server adds: its name, until the window knows it.
       return <div className="item note">{(item as { type: string }).type}</div>;
   }
+}
+
+/** A message that was not sent, over the composer that is another message's by now (#3795): what it says, its files and where it was to go. */
+function UnsentRow({ message, project, onTakeUp, onDrop }: { message: Unsent; project: string | null; onTakeUp: () => void; onDrop: () => void }) {
+  const place = project ?? (message.view === "ask" ? null : message.place.folder || null);
+  const files = message.files.map((item) => (item.text !== undefined ? pasteLabel(item.text) : item.name)).join(", ");
+  return (
+    <div className="queued">
+      <Icon name="info" size={14} />
+      <span className="queued-text" title={message.words}><strong>Not sent</strong> {message.words}</span>
+      {files ? <span className="unsent-files" title={files}>{files}</span> : null}
+      <span className="unsent-place" title={place ?? undefined}>{message.view === "ask" ? (message.incognito ? "Incognito question" : "Ask") : "Work"}{place ? `: ${place}` : ""}</span>
+      <button className="link-button" onClick={onTakeUp} title="Put it into the composer again, for the place it was meant for. What is in the composer now is kept here instead.">Put back</button>
+      <button className="icon" aria-label="Delete this message" title="Delete this message" onClick={onDrop}><Icon name="x" size={14} /></button>
+    </div>
+  );
 }
 
 /** What the user sent, as text: attachments by their file name. */

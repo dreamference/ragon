@@ -71,8 +71,8 @@ export function ProjectDialog(props: {
   project: Project | null;
   /** The names of the projects the account has: a new one may not take one of them. */
   names?: string[];
-  /** Create was pressed: from here on the new project is on its way. */
-  onCreate?: () => void;
+  /** Create was pressed: from here on the new project is on its way. What it answers is called with the project, instead of `onSaved`: it is this creation's alone. */
+  onCreate?: () => (project: Project) => void;
   onSaved: (project: Project) => void;
   onClose: () => void;
   /** A knowledge file was removed: that is done at once, not with Save, so the page behind the dialog reads its files again. */
@@ -154,7 +154,7 @@ export function ProjectDialog(props: {
     if (!project && (props.names ?? []).some((each) => each.trim().toLowerCase() === wanted.toLowerCase())) return setError(t.taken(wanted));
     setSaving(true);
     setError(null);
-    if (!project) props.onCreate?.();
+    const made = (project ? undefined : props.onCreate?.()) ?? props.onSaved;
     try {
       if (project) {
         const answer = await client.request("project/update", { projectId: project.id, name: wanted, metadata: withMetadata(project.metadata, { [INSTRUCTIONS_KEY]: instructions.trim() }) });
@@ -184,7 +184,7 @@ export function ProjectDialog(props: {
       }
       const failed = items.length ? await copyIn(folder) : 0;
       if (failed) notice(t.notAdded(failed));
-      props.onSaved(created);
+      made(created);
     } catch (failure) {
       notice(failure);
     } finally {

@@ -16,7 +16,8 @@ export interface SideChatProps {
   running: boolean;
   /** Keeping is under way (or the chat has nothing to keep yet). */
   keepDisabled: boolean;
-  onSend: (text: string) => void;
+  /** Resolves with whether it was sent. */
+  onSend: (text: string) => Promise<boolean>;
   onKeep: () => void;
   onClose: () => void;
 }
@@ -30,8 +31,9 @@ export function SideChat(props: SideChatProps) {
   const send = () => {
     const text = draft.trim();
     if (!text) return;
-    props.onSend(text);
     setDraft("");
+    // Not sent: its words are back in the box, before what was typed there since (#3795).
+    void props.onSend(text).then((sent) => { if (!sent) setDraft((since) => (since.trim() ? `${text}\n\n${since}` : text)); });
   };
   return (
     <aside className="side-chat" aria-label="Side chat">
