@@ -1125,7 +1125,14 @@ class NightShiftAutomations:
         """Whether `record` says something the stored run does not; a kept pin is copied to it."""
         existing = cls._read_json_dict(run_path)
         if existing is None:
-            return True
+            # Bug #2682: one that is there and cannot be read or decoded is not replaced.
+            try:
+                run_path.stat()
+            except (FileNotFoundError, NotADirectoryError):
+                return True
+            except OSError:
+                pass
+            return False
         record["pinned"] = bool(existing.get("pinned", False))
         if existing.get("state") != record["state"]:
             return True
