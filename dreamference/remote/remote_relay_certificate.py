@@ -161,7 +161,7 @@ class RemoteRelayCertificate:
         query = urllib.parse.urlencode({"type": kind, "name": name})
         status, body = api._cloudflare("GET", f"/zones/{zone}/dns_records?{query}")
         result = body.get("result") if status == HTTP_OK else None
-        if not isinstance(result, list):
+        if not isinstance(result, list) or not all(isinstance(item, dict) for item in result):
             LOG.error(f"❌ Cloudflare did not list the {kind} records of {name} ({status}).")
             return None
         return result

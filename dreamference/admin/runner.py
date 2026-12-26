@@ -4432,18 +4432,18 @@ class AdminRunner:
 
         try:
             record = RemoteSettings.read()
+            if record is not None:
+                return cls._remote_status_configured(record)
         except RemoteRecordError as error:
             return {"ok": False, "summary": f"{error}.", "fields": {}}
-        if record is None:
-            return {
-                "summary": "Remote access is not set up.",
-                "fields": {
-                    "configured": False,
-                    "healthy": False,
-                    "items": [{"id": "remote", "configured": False, "healthy": False}],
-                },
-            }
-        return cls._remote_status_configured(record)
+        return {
+            "summary": "Remote access is not set up.",
+            "fields": {
+                "configured": False,
+                "healthy": False,
+                "items": [{"id": "remote", "configured": False, "healthy": False}],
+            },
+        }
 
     @classmethod
     def remote_peers_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:

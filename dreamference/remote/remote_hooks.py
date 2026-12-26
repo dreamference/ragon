@@ -558,7 +558,7 @@ class RemoteHooks:
         left = [
             part
             for part, closed in (
-                ("remote.json cannot be read and does not say closed", usable is not None),
+                ("remote.json could not be marked closed", usable is not None),
                 ("the listener was not switched off", listener_closed),
                 ("the box did not confirm its rule is gone", box_closed),
                 ("the plain tunnel was not restored", tunnel_closed),
@@ -695,16 +695,7 @@ class RemoteHooks:
             return 1
         dns_name = record["dns_name"]
         name = (name or cls.default_name(dns_name)).strip(".").lower()
-        held = RemoteHooksRecord.of(record)
-        if held.name and held.name != name:
-            _say(
-                f"❌ {held.name} is on already: run `ragon-admin remote hooks off` before another name."
-            )
-            return 1
-        if held.fault:
-            _say(f"❌ {held.fault}; nothing was opened: run `ragon-admin remote hooks off` first.")
-            return 1
-        if not cls._prepare(record, name, staging):
+        if not cls._may_open(record, name) or not cls._prepare(record, name, staging):
             return 1
         if staging:
             _say("✅ The staging certificate was issued; nothing was served or opened.")
@@ -714,6 +705,20 @@ class RemoteHooks:
         _say(f"✅ {name} is open: haproxy passes it to the tunnel, TLS ends on this node.")
         # A listener that has not started is said, not failed: nothing answers a port nobody serves.
         return 0 if cls._check(name) in (0, NOT_ANSWERING) else 1
+
+    @staticmethod
+    def _may_open(record: dict[str, Any], name: str) -> bool:
+        """Whether what `remote.json` says about a hooks name lets `on` go on with this one."""
+        held = RemoteHooksRecord.of(record)
+        if held.name and held.name != name:
+            _say(
+                f"❌ {held.name} is on already: run `ragon-admin remote hooks off` before another name."
+            )
+        elif held.fault:
+            _say(f"❌ {held.fault}; nothing was opened: run `ragon-admin remote hooks off` first.")
+        else:
+            return True
+        return False
 
     @classmethod
     def _rollback(cls, record: dict[str, Any]) -> None:
@@ -739,10 +744,10 @@ class RemoteHooks:
         """`off` with the lock held, on the `remote.json` that was read under it."""
         held = RemoteHooksRecord.of(record)
         name = held.any_name
+        if not name and not held.recorded:
+            _say("The hooks name is not on.")
+            return 0
         if not name:
-            if not held.recorded:
-                _say("The hooks name is not on.")
-                return 0
             _say(
                 f"❌ The hooks record is broken; nothing was changed: {held.fault} and gives no name "
                 "to close. Restore remote.json. Without a copy of it, correct the hooks name's DNS "
@@ -752,17 +757,11 @@ class RemoteHooks:
             return 1
         if cls.open_without_name(record):  # closed like any other, also when `off` is repeated
             record[RECORD_KEY] = name
-        left: list[str] = []
         journal = record.get(JOURNAL)
         if journal and isinstance(journal, dict):
             journal["active"] = False
             RemoteSettings.write(record)
-        if record.get(RECORD_KEY):
-            if not cls.close_exposure(record):
-                left.append("the box's haproxy rule or the tunnel's second port")
-            if not cls.remove_node_files():
-                left.append("the listener's files")
-            cls.restart_listener()
+        left = cls._close_open_name(record) if record.get(RECORD_KEY) else []
         if not cls._dns_is_back(name, held):
             left.append("the DNS and CAA records")
         if not cls.remove_certificate(name):
@@ -773,6 +772,17 @@ class RemoteHooks:
         RemoteSettings.write({k: v for k, v in record.items() if k not in (RECORD_KEY, JOURNAL)})
         _say(f"✅ {name} is closed: the box, the tunnel, the records and the certificate are gone.")
         return 0
+
+    @classmethod
+    def _close_open_name(cls, record: dict[str, Any]) -> list[str]:
+        """The exposure step of `off`: the box, the tunnel and the listener; what is left of them."""
+        left = []
+        if not cls.close_exposure(record):
+            left.append("the box's haproxy rule or the tunnel's second port")
+        if not cls.remove_node_files():
+            left.append("the listener's files")
+        cls.restart_listener()
+        return left
 
     @classmethod
     def _dns_is_back(cls, name: str, held: RemoteHooksRecord) -> bool:

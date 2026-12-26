@@ -13,6 +13,7 @@ from dreamference.remote.remote_record_error import RemoteRecordError
 
 NAME_KEY: Final[str] = "hooks_name"
 CLEANUP_KEY: Final[str] = "hooks_cleanup"
+DATA_KEY: Final[str] = "data"  # what a CAA record has in place of the content
 # The kinds of DNS records `on` displaces and `off` puts back.
 RECORD_KINDS: Final[tuple[str, ...]] = ("A", "AAAA", "CAA")
 
@@ -77,9 +78,12 @@ class RemoteHooksRecord:
         """
         if not isinstance(item, dict) or item.get("name") != name:
             return False
-        value = item["data"] if "data" in item else item.get("content")
-        return item.get("type") in RECORD_KINDS and (
-            isinstance(value, dict if "data" in item else str) and bool(value)
+        structured = DATA_KEY in item
+        value = item[DATA_KEY] if structured else item.get("content")
+        return (
+            item.get("type") in RECORD_KINDS
+            and isinstance(value, dict if structured else str)
+            and bool(value)
         )
 
     @property
@@ -137,4 +141,4 @@ class RemoteHooksRecord:
         return held.name
 
 
-__all__ = ["CLEANUP_KEY", "NAME_KEY", "RECORD_KINDS", "RemoteHooksRecord"]
+__all__ = ["CLEANUP_KEY", "DATA_KEY", "NAME_KEY", "RECORD_KINDS", "RemoteHooksRecord"]

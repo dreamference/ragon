@@ -1661,6 +1661,43 @@ class RemoteAccess:
         )
         return True
 
+    @staticmethod
+    def _record_to_remove(purge: bool) -> tuple[dict[str, Any] | None, list[str]]:
+        """`remote.json` for `remove`, and what a purge without a usable one cannot take away.
+
+        Raises:
+            RemoteRecordError: It cannot be used, and this is no purge: only a purge starts over.
+        """
+        try:
+            return RemoteSettings.read(), []
+        except RemoteRecordError as error:
+            if not purge:
+                raise RemoteRecordError(
+                    f"{error}. Nothing was removed (`--purge` goes on without it and leaves the box "
+                    "as it is)"
+                ) from error
+            print(f"❌ {error}.")
+            return None, ["what remote.json names: the box, the hooks name, the node's own peer"]
+
+    @classmethod
+    def _purge(cls, record: dict[str, Any] | None, yes: bool) -> list[str]:
+        """Deletes what only `remove --purge` takes away; what is left of it."""
+        left = []
+        if not RemoteControlPlane.stop():
+            left.append("the control plane's container")
+        RemoteControlPlane.remove_proxy()
+        RemotePublicCertificate.remove_timer()
+        enrolled = bool(record and (record.get("node_peer") or record.get("peer_check_pending")))
+        if enrolled and not RemoteNodePeer.leave(yes):
+            left.append("the node's own peer on the overlay")
+        import shutil
+
+        shutil.rmtree(RemoteSettings.folder(), ignore_errors=True)
+        cls._advertise(None)
+        if enrolled and not cls._refresh_gate_leaf():
+            left.append("the overlay name on the gate certificate")
+        return left
+
     @classmethod
     @RemoteRecordError.said
     def remove(cls, purge: bool = False, yes: bool = False) -> int:
@@ -1675,18 +1712,7 @@ class RemoteAccess:
         Returns:
             int: The exit status.
         """
-        record, left = None, []
-        try:
-            record = RemoteSettings.read()
-        except RemoteRecordError as error:
-            print(f"❌ {error}.")
-            if not purge:
-                print(
-                    "Nothing changed: repair or restore it. `--purge` goes on without it and leaves "
-                    "the box as it is."
-                )
-                return 1
-            left = ["what remote.json names: the box, the hooks name, the node's own peer"]
+        record, left = cls._record_to_remove(purge)
         if record is None and not RemoteSettings.folder().exists():
             print("Remote access is not set up.")
             return 0
@@ -1703,21 +1729,7 @@ class RemoteAccess:
             status = 1
         RemoteTunnel.remove()
         if purge:
-            if not RemoteControlPlane.stop():
-                left.append("the control plane's container")
-            RemoteControlPlane.remove_proxy()
-            RemotePublicCertificate.remove_timer()
-            enrolled = bool(
-                record and (record.get("node_peer") or record.get("peer_check_pending"))
-            )
-            if enrolled and not RemoteNodePeer.leave(yes):
-                left.append("the node's own peer on the overlay")
-            import shutil
-
-            shutil.rmtree(RemoteSettings.folder(), ignore_errors=True)
-            cls._advertise(None)
-            if enrolled and not cls._refresh_gate_leaf():
-                left.append("the overlay name on the gate certificate")
+            left += cls._purge(record, yes)
             if left:
                 print(f"❌ Not removed: {', '.join(left)}.")
                 status = 1

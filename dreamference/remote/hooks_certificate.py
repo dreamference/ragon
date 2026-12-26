@@ -3,14 +3,19 @@
 from http import HTTPMethod
 from typing import Any, Final
 
-from dreamference.remote.remote_hooks_record import CLEANUP_KEY, RECORD_KINDS, RemoteHooksRecord
+from dreamference.remote.remote_hooks_record import (
+    CLEANUP_KEY,
+    DATA_KEY,
+    RECORD_KINDS,
+    RemoteHooksRecord,
+)
 from dreamference.remote.remote_public_certificate import HTTP_OK, RemotePublicCertificate
 from dreamference.remote.remote_settings import RemoteSettings
 
 JOURNAL: Final[str] = CLEANUP_KEY
 MAX_RECORDS: Final[int] = 100
 RECORD_LIST: Final[str] = "/dns_records?"
-DATA: Final[str] = "data"
+DATA: Final[str] = DATA_KEY
 FIELDS: Final = ("type", "name", "content", "data", "ttl", "proxied", "comment", "tags", "settings")
 
 
@@ -53,10 +58,11 @@ class HooksCertificate(RemotePublicCertificate):
             if record["id"] not in removed and len(removed) >= MAX_RECORDS:
                 return 0
             payload = cls._payload(record)
-            if not RemoteHooksRecord.restorable(payload, journal["name"]):
+            if RemoteHooksRecord.restorable(payload, journal["name"]):
+                removed[record["id"]] = payload
+                RemoteSettings.write(settings)
+            elif record["id"] not in removed:
                 return 0  # deleted, it could not be put back
-            removed[record["id"]] = payload
-            RemoteSettings.write(settings)
         return super()._delete_record(zone, record)
 
     @staticmethod
