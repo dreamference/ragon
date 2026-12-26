@@ -215,7 +215,10 @@ fn update_with_probe(
         target: None,
         mac_node: None,
         windows_node: None,
-    };
+    })
+}
+
+fn update_from(source: ReleaseSource) -> anyhow::Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -817,6 +820,7 @@ fn an_update_started_from_a_kept_version_does_not_change_it() {
             app_running: || false,
             target: None,
             mac_node: None,
+            windows_node: None,
         });
         assert_eq!(version_of(&kept), OLD, "{name}");
         let files = std::fs::read_dir(&kept).unwrap().count();
@@ -1273,6 +1277,7 @@ mod through_the_record {
                 offer_prerelease: false,
                 running: Some(OLD),
                 here: Some(node.here()),
+                generations: None,
                 app_running: || false,
                 target: Some(MAC.into()),
                 mac_node: None,
@@ -1356,6 +1361,7 @@ mod through_the_record {
             offer_prerelease: false,
             running: Some(OLD),
             here: Some(node.here()),
+            generations: None,
             app_running: || false,
             target: Some(WINDOWS.into()),
             mac_node: None,
@@ -1947,6 +1953,7 @@ mod mac_node_exporter {
                 offer_prerelease: false,
                 running: Some(running),
                 here: None,
+                generations: None,
                 app_running: || false,
                 target: Some(TARGET.into()),
                 // Looked up again in every run, as the product does.
