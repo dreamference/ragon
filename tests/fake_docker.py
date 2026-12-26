@@ -62,11 +62,13 @@ if argv[0] == "inspect":
         fail("Error: No such object: " + argv[1])
     print(box["status"] if "State.Status" in argv[-1] else box["network"])
     sys.exit(0)
-if argv[0] == "ps":  # as with `--format {{{{.Names}}}}`
+if argv[0] == "ps":  # as with `--format {{{{.Names}}}}`; a filter may write the name as `/name`
     import re
     asked = [value[len("name="):] for value in argv if value.startswith("name=")]
     for name, box in state["containers"].items():
-        if box["status"] == "running" and any(re.search(one, name) for one in asked):
+        if (box["status"] == "running" or "-a" in argv) and any(
+            re.search(one, form) for one in asked for form in (name, "/" + name)
+        ):
             print(name)
     sys.exit(0)
 if argv[0] in ("run", "create"):

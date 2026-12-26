@@ -1665,6 +1665,25 @@ def slow_stop(box, monkeypatch):
     return slow
 
 
+def test_a_stop_that_docker_did_not_answer_is_not_over(box, monkeypatch):
+    """A refused stop is over. Without an answer it may go on, so the server is stopped for certain."""
+    box.set_containers({SERVER: "running"})
+    AdvisorState(services_off=[SERVER], stopping=[SERVER]).write(box.root)
+
+    def unreachable(*arguments: str) -> str:
+        raise OSError("Cannot connect to the Docker daemon")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AdvisorServeOnly, "_docker", staticmethod(unreachable))
+        AdvisorServeOnly().turn_on_again()
+    record = AdvisorState.read(box.root)
+    assert record.services_off == record.stopping == [SERVER]
+    monkeypatch.setenv("FAKE_DOCKER_STOP_FAILS", SERVER)
+    AdvisorServeOnly().turn_on_again()  # refused: it runs on and answers
+    record = AdvisorState.read(box.root)
+    assert record.services_off == record.stopping == []
+
+
 @pytest.mark.parametrize("name", [SERVER, SEARCH])
 def test_a_service_whose_stop_did_not_end_in_time_stays_on_record(box, slow_stop, name):
     """It still answers when the setup is undone, and ends a moment later."""

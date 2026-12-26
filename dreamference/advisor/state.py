@@ -138,7 +138,8 @@ class AdvisorState:
     def _typed(known: dict[str, Any]) -> bool:
         """Whether every recorded field has the type the state declares (a bool is no half).
 
-        A setup that is installed names its half; without it the record has lost some of itself.
+        A setup with a peer has a half; a record that says it is installed and names none has lost
+        some of itself. A single machine with the whole model has neither.
         """
         half = known.get("half")
         files = known.get("files", {})
@@ -146,7 +147,11 @@ class AdvisorState:
         return (
             isinstance(known.get("installed", False), bool)
             and (half is None or (isinstance(half, int) and not isinstance(half, bool)))
-            and not (known.get("installed", False) and half is None)
+            and not (
+                known.get("installed", False)
+                and half is None
+                and any(known.get(name) for name in ("peer", "peer_node", "machines"))
+            )
             and isinstance(known.get("peer", ""), str)
             and isinstance(known.get("link", ""), str)
             and isinstance(known.get("peer_node", ""), str)
