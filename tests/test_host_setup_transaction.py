@@ -25,12 +25,14 @@ def host(tmp_path, monkeypatch):
     knob.parent.mkdir(parents=True)
     knob.write_text(CURRENT)
     dropins = tmp_path / "sysctl.d"
-    dropins.mkdir()
+    dropins.mkdir(mode=0o700)
     state = tmp_path / "setup"
     monkeypatch.setattr(host_safety_setup, "SETUP_PROC_SYS", proc, raising=False)
     monkeypatch.setattr(host_safety_setup, "SETUP_SYSCTL_DIR", dropins, raising=False)
     monkeypatch.setattr(host_safety_setup, "SETUP_STATE_DIR", state, raising=False)
+    monkeypatch.setattr(host_safety_setup, "SETUP_TRUST_ROOT", tmp_path, raising=False)
     monkeypatch.setattr(host_safety_setup, "WATERMARK_SCALE_FACTOR", int(PROPOSED))
+    monkeypatch.setattr(host_safety_setup.VLLMServerManager, "min_free_kbytes", lambda: 1024)
     monkeypatch.setattr(host_safety_setup, "_reversible_owner", os.geteuid, raising=False)
     return knob, dropins, state
 
@@ -134,4 +136,69 @@ def test_restore_preserves_independent_changes_and_refuses_a_corrupt_record(host
     assert setup("--restore", "--yes") == 0
     assert "preserv" in capsys.readouterr().out.lower()
     assert knob.read_text() == "77\n"
+    assert list(dropins.iterdir()) == []
+
+
+def test_restore_resumes_after_partial_failure_without_replaying_completed_actions(
+    host, monkeypatch, capsys
+):
+    knob, dropins, state = host
+    assert setup("--yes") == 0
+    dropin = next(dropins.iterdir())
+    write_text = Path.write_text
+
+    def fail_restore(path, data, *args, **kwargs):
+        if path == knob and data == CURRENT:
+            raise OSError("test failure restoring live state")
+        return write_text(path, data, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", fail_restore)
+        assert setup("--restore", "--yes") == 1
+    assert (state / "journal.json").is_file()
+    assert not dropin.exists()
+    assert knob.read_text() == PROPOSED
+    assert setup("--yes") == 1
+    assert "finish restore" in capsys.readouterr().out
+
+    dropin.write_text("vm.watermark_scale_factor=78\n")
+    assert setup("--restore", "--yes") == 0
+    assert knob.read_text() == CURRENT
+    assert dropin.read_text() == "vm.watermark_scale_factor=78\n"
+    assert not (state / "journal.json").exists()
+
+
+def test_restore_without_a_record_does_not_guess_at_an_existing_setting(host):
+    knob, dropins, state = host
+    knob.write_text(PROPOSED)
+    dropin = dropins / "99-ragon-node-vm.watermark_scale_factor.conf"
+    dropin.write_text("vm.watermark_scale_factor=125\n")
+    assert setup("--restore", "--yes") == 0
+    assert knob.read_text() == PROPOSED
+    assert dropin.exists()
+    assert not state.exists()
+
+
+def test_both_sysctls_are_restored_in_reverse_order(host, capsys):
+    knob, dropins, _ = host
+    minimum = knob.with_name("min_free_kbytes")
+    minimum.write_text("512\n")
+    assert setup("--yes") == 0
+    assert minimum.read_text() == "1024\n"
+    assert knob.read_text() == PROPOSED
+    assert len(list(dropins.iterdir())) == 2
+
+    capsys.readouterr()
+    assert setup("--restore", "--yes") == 0
+    results = [
+        line for line in capsys.readouterr().out.splitlines() if line.startswith("Restored:")
+    ]
+    assert results == [
+        "Restored: vm.watermark_scale_factor drop-in",
+        "Restored: vm.watermark_scale_factor",
+        "Restored: vm.min_free_kbytes drop-in",
+        "Restored: vm.min_free_kbytes",
+    ]
+    assert minimum.read_text() == "512\n"
+    assert knob.read_text() == CURRENT
     assert list(dropins.iterdir()) == []
