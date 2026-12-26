@@ -4423,6 +4423,16 @@ class AdminRunner:
             },
         }
 
+    @staticmethod
+    def _with_hooks_problem(answer: dict[str, Any], record: dict[str, Any]) -> dict[str, Any]:
+        """A remote report, failed when a hooks field of the record is malformed."""
+        from dreamference.remote.remote_hooks import RemoteHooks
+
+        problem = RemoteHooks.problem(record)
+        if problem is None:
+            return answer
+        return {**answer, "ok": False, "summary": f"{problem}. {answer['summary']}"}
+
     @classmethod
     def remote_status_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`remote.status`: structured remote box, overlay, certificate, and peer health."""
@@ -4433,7 +4443,8 @@ class AdminRunner:
         try:
             record = RemoteSettings.read()
             if record is not None:
-                return cls._remote_status_configured(record)
+                answer = cls._remote_status_configured(record)
+                return cls._with_hooks_problem(answer, record)
         except RemoteRecordError as error:
             return {"ok": False, "summary": f"{error}.", "fields": {}}
         return {
@@ -4485,10 +4496,11 @@ class AdminRunner:
         ]
         warnings = RemoteAccess.squatter_lines(peers, record)
         connected = sum(1 for item in items if item["connected"])
-        return {
+        answer = {
             "summary": f"{len(items)} peer(s) enrolled, {connected} connected.",
             "fields": {"configured": True, "warnings": warnings, "items": items},
         }
+        return cls._with_hooks_problem(answer, record)
 
     @classmethod
     def matrix_status_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
