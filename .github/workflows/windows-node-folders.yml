@@ -63,12 +63,7 @@ jobs:
               done
               ;;
             service)
-              for drill in a_service_brings_a_killed_engine_back_and_status_says_so \
-                an_install_closes_its_state_folder_and_refuses_what_another_account_put_there \
-                a_job_of_the_service_reads_none_of_its_keys \
-                a_service_of_another_program_with_the_job_services_name_is_left_alone; do
-                counted "1 passed" --test drills -- --exact --include-ignored "registered::$drill"
-              done
+              counted "[1-9][0-9]* passed; 0 failed; 0 ignored" --test drills -- --include-ignored --test-threads=1
               ;;
           esac
           exit "$failed"
