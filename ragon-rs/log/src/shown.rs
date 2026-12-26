@@ -157,6 +157,28 @@ mod tests {
         assert_eq!(field("a\tb"), "a\\tb");
     }
 
+    /// The names that were shown alike: the escape of a character, and the same letters as text.
+    #[test]
+    fn bug_3729_two_different_texts_are_never_written_the_same() {
+        let texts = [
+            "a\tb", "a\\tb", "a\\\\tb", "a\nb", "a\\nb", "a\\\nb", "a\u{202e}b", "a\\u{202e}b", "a```b", "a\\u{60}\\u{60}\\u{60}b", "a``b",
+            "ab", "ab ", "ab  ", "ab\\u{20}", " ab", "ab\n", "ab\n\n", "ab\\n", "\nab", "\\nab", "a b", "a  b", "a\u{a0}b", "a\u{3000}b", "a\\b", "a\\\\b",
+            "❤", "❤\u{fe0f}", "", " ", "\n", "\n\n", "\\n", "\\", "\\\\", "C:\\new\\table",
+        ];
+        type Writer = fn(&str) -> String;
+        let writers: [(&str, Writer); 4] = [("visible", visible), ("literal", literal), ("field", field), ("marked", marked)];
+        for (name, write) in writers {
+            for (n, one) in texts.iter().enumerate() {
+                for other in &texts[n + 1..] {
+                    // What a person can tell apart: not a space or a line break at the end.
+                    let seen = |text: &str| write(text).trim_end().to_string();
+                    assert_ne!(seen(one), seen(other), "{name}: {one:?} and {other:?}");
+                }
+            }
+        }
+        assert_eq!(field("C:\\new\\table"), "C:\\\\new\\\\table");
+    }
+
     #[test]
     fn every_line_of_a_longer_text_is_marked() {
         assert_eq!(marked("a\n\n```\nStatus: x\u{2028}"), "│ a\n│ \n│ \\u{60}\\u{60}\\u{60}\n│ Status: x\\u{2028}");
