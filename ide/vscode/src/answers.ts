@@ -55,7 +55,7 @@ export type Refused = "approvalReplaced" | "approvalUnshown" | "approvalNotOffer
 //   parts   = part { sep {sep} part } {sep}
 //   part    = "." | ".." | name
 //   server  = host ["."] [web]
-//   host    = a word without "," or "@", and no "." in front or beside another
+//   host    = a word without ",", and no "." in front or beside another
 //   web     = "@SSL" ["@" port] | "@" port     a web folder (WebDAV); port: 1 to 65535
 //   share   = a word; on a server without web of at most 80, without [ ] + = ; , and none of the shares that are no files
 //   name    = a word that is not a device
@@ -64,7 +64,7 @@ export type Refused = "approvalReplaced" | "approvalUnshown" | "approvalNotOffer
 //   drive   = A to Z, a to z              sep = "\" | "/"
 //
 // Each part is read as it is written, before any step back could take it out of the path. Only what cannot be a
-// name is refused. An "@" in a server has one documented meaning, so what follows it must have that form.
+// name is refused. The first "@" of a server with "SSL", a number or nothing behind it begins web, which must be whole.
 // Names: "Naming Files, Paths, and Namespaces" of the Windows documentation; servers: "Naming conventions in Active
 // Directory" (NetBIOS computer names), DavGetHTTPFromUNCPath; shares: MS-FSCC "Share name", MS-DTYP "UNC".
 
@@ -76,10 +76,12 @@ const isName = (name: string): boolean => isWord(name) && !DEVICE.test(name);
 const isFileShare = (name: string): boolean => name.length <= 80 && !/[[\]+=;,]|^(?:pipe|mailslot|ipc\$)$/i.test(name);
 
 function isServerAndShare(server: string, share: string): boolean {
-  const [, host, web, port] = /^([^@,]+?)\.?((?:@SSL)?(?:@(\d{1,5}))?)$/i.exec(server) ?? [];
-  if (host === undefined || !isWord(host) || /^\.|\.\./.test(host)) return false;
-  if (port !== undefined && (Number(port) < 1 || Number(port) > 65535)) return false;
-  return isWord(share) && (web !== "" || isFileShare(share));
+  const at = server.search(/@(?:SSL|\d*)\.?(?:@|$)/i);
+  const host = (at < 0 ? server : server.slice(0, at)).replace(/\.$/, "");
+  if (!isWord(host) || /,|^\.|\.\./.test(host) || !isWord(share)) return false;
+  if (at < 0) return isFileShare(share);
+  const web = /^(?:@SSL)?(?:@(\d{1,5}))?$/i.exec(server.slice(at));
+  return web !== null && (web[1] === undefined || (Number(web[1]) >= 1 && Number(web[1]) <= 65535));
 }
 const areParts = (parts: string): boolean => parts.split(/[\\/]+/).every((part) => part === "" || part === "." || part === ".." || isName(part));
 
