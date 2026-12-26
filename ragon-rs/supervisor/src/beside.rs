@@ -33,7 +33,7 @@ pub trait Manager {
     /// # Errors
     /// It could not be read.
     fn registration(&self, service: &str) -> io::Result<Option<Registration>>;
-    /// The process of a service that is not stopped; 0 while it starts.
+    /// The process of an active service, or zero when its status supplies no reliable PID.
     ///
     /// # Errors
     /// It could not be asked.
@@ -163,8 +163,8 @@ pub struct Held {
     service: String,
     program: String,
     rescue: String,
-    /// The process that was last seen while the registration was this node's; 0 for one that it just
-    /// started, which is not known yet.
+    /// The PID observed under this node's registration, or zero while an active or newly
+    /// started worker still has no verified PID.
     seen: Option<u32>,
 }
 
@@ -241,9 +241,13 @@ impl Held {
         let observed = self.observe(manager);
         self.stop_seen(manager)?;
         observed?;
+        let name = self.name();
+        if manager.process(&name)?.is_some() {
+            return Err(waits(format!("{name} is still occupied")));
+        }
         prepare()?;
         self.own(manager)?;
-        manager.start(&self.name())?;
+        manager.start(&name)?;
         // It may be running even if the first observation fails.
         self.seen = Some(0);
         Ok(self.observe(manager)?.unwrap_or_default())
