@@ -53,8 +53,9 @@ SUDO_MODE = "sudo"
 
 SHARING_NOTICE = (
     "⚠️  Anyone on the local network can now search the web through this node, with no sign-in.\n"
-    "   By default they can also send prompts to its model. `https://` addresses are encrypted;\n"
-    "   `http://` addresses and the web search are not."
+    "   By default they can also send prompts to its model. On the local network, `https://`\n"
+    "   addresses are encrypted; `http://` addresses and the web search are not. Traffic over\n"
+    "   remote access is encrypted end to end."
 )
 MEMBER_NOTICE = (
     "🔒 This node belongs to a cluster: its model answers only this machine and the primary, and\n"
@@ -67,6 +68,10 @@ WEB_NOTICE = (
     "   `ragon login` on this node makes the first account.\n"
     "   `ragon-admin node enable --no-web` closes port 3100 to the network, not port 443, where an\n"
     "   installed Linux node serves the web UI too."
+)
+NO_WEB_NOTICE = (
+    f"🌐 Port {WEB_PORT} is closed to the network; an installed Linux node still serves the web UI\n"
+    "   on port 443, after a sign-in."
 )
 
 
@@ -172,9 +177,8 @@ class NodeAdvertiser:
             return False
         cls.warn_wifi_power_save()
         unpaired = UnpairedNode.line()
-        _say(unpaired or (MEMBER_NOTICE if NodePrimaryOnly.on() else SHARING_NOTICE))
-        if not no_web and unpaired is None:
-            _say(NodeSettings.web_elsewhere_line() or WEB_NOTICE)
+        for notice in cls.reach_notices(advertised=True, web=not no_web):
+            _say(notice)
         cls.apply_binds()
         _say(
             f"✅ This node is advertised as {socket.gethostname()} (_ragon-node._tcp, port {port}, "
@@ -182,6 +186,32 @@ class NodeAdvertiser:
             "no address typed."
         )
         return True
+
+    @classmethod
+    def reach_notices(cls, advertised: bool, web: bool, web_page: bool = True) -> list[str]:
+        """Says what the network reaches on this machine; `node enable` and `status` print it.
+
+        Args:
+            advertised: Whether the node is advertised.
+            web: Whether it shares the web UI's port 3100.
+            web_page: Whether there is a web UI to speak of.
+
+        Returns:
+            list[str]: The notices, in the order they are printed.
+        """
+        if unpaired := UnpairedNode.line():
+            return [unpaired]
+        notices = []
+        if advertised:
+            notices.append(MEMBER_NOTICE if NodePrimaryOnly.on() else SHARING_NOTICE)
+        if not web_page:
+            return notices
+        if elsewhere := NodeSettings.web_elsewhere_line():
+            if web:
+                notices.append(elsewhere)
+        else:
+            notices.append(WEB_NOTICE if advertised and web else NO_WEB_NOTICE)
+        return notices
 
     @classmethod
     def warn_wifi_power_save(cls) -> None:
@@ -256,17 +286,16 @@ class NodeAdvertiser:
         else:
             shown = ", ".join(f"{key}={value}" for key, value in records.items())
             lines.append(f"Service file: {shown}")
-        if not cls.ragon_web_available():
+        web_page = cls.ragon_web_available()
+        if not web_page:
             lines.append(f"Web UI (ragon web, port {WEB_PORT}): ragon is not installed")
         else:
             shared = settings["advertise"] and settings["web"]
             reach = "the local network, after signing in" if shared else "this machine only"
-            elsewhere = NodeSettings.web_elsewhere_line()
-            if elsewhere is not None:
-                reach = f"sends browsers to the primary ({reach}). {elsewhere}"
+            if NodeSettings.web_elsewhere_line() is not None:
+                reach = f"sends browsers to the primary ({reach})"
             lines.append(f"Web UI (ragon web, port {WEB_PORT}): {reach}")
-        if unpaired := UnpairedNode.line():
-            lines.append(unpaired)
+        lines.extend(cls.reach_notices(settings["advertise"], settings["web"], web_page))
         searxng = cls.searxng_published_address()
         lines.append(f"SearXNG published on: {searxng or 'not running'}")
         found = NodeBrowser.browse()
