@@ -141,7 +141,7 @@ import { BrowserFirstRunCard } from "./BrowserFirstRunCard";
 import { decodeFirstRun, firstRunPath, firstRunToShow, parseBrowserComposer, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { InstallQuestionPage } from "./InstallQuestionPage";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
-import { accountView, behindTheGate, chipText, dismissible, gateShut, isGate, nodeName, SIGN_IN_FIRST, ACCOUNT_UNREAD, type AccountState, type AdminState } from "./account";
+import { windowOwner, accountView, behindTheGate, chipText, dismissible, gateShut, isGate, nodeName, SIGN_IN_FIRST, ACCOUNT_UNREAD, type AccountState, type AdminState } from "./account";
 import { AccountGate, ReplacedDialog } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
@@ -153,7 +153,7 @@ import { adminLocation, navigateAdmin, principalChanged, readAdminRoute, watchAd
 import { connectAdmin, webAdminMessage } from "./admin/production";
 import { connectAsk } from "./admin/ask/connect";
 import type { AskPorts } from "./admin/ask/port";
-import { adminOnlyInBrowser, canAdmin, mockPrimary, webSession, type AdminTransport, type Session } from "./admin/transport";
+import { adminOnlyInBrowser, canAdmin, mockPrimary, webWindowOwner, webSession, type AdminTransport, type Session } from "./admin/transport";
 import { AskFiles } from "./AskFiles";
 import { BrowserCard } from "./BrowserCard";
 import { type BrowserModeState, isBrowserToolCall, threadBrowserModes, vettedBrowserShotPath } from "./browserCardModel";
@@ -272,6 +272,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const accountUnread = useRef(false);
   /** Whether the account gate is shut now (account.ts `gateShut`): the one question of commands, links and requests (#4314). */
   const shutRef = useRef(() => gateShut(accountNow.current, putAwayNow.current, Boolean(POPOUT)));
+  /** Whose window it is, as last read (account.ts `windowOwner`). */
+  const ownerNow = useRef<string | null>(null);
   /** Settles with the first answer about the account, or its failure; null after it. */
   const firstAccount = useRef<{ waiting: Promise<void> | null; end: () => void }>(null!);
   if (!firstAccount.current) {
@@ -337,6 +339,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const adminSearch = useSyncExternalStore(watchAdminRoute, adminLocation, () => "");
   const adminOpen = readAdminRoute(adminSearch) !== null;
   const accountRead = useRef(0);
+  /** Whose window it is, for words that go out after a wait (ProjectDialog.tsx, #4288). A failed reading tells nobody. */
+  const whoseWindow = useMemo(() => {
+    const read = () => (bridge.account.available() ? bridge.account.state().then(windowOwner) : webSession().then(webWindowOwner)).catch(() => null);
+    return { read, last: () => ownerNow.current };
+  }, []);
   const accountRetry = useRef<{ timer: number | undefined; failed: number }>({ timer: undefined, failed: 0 });
   const readAccount = useCallback(async (refresh = false) => {
     const seq = ++accountRead.current;
@@ -345,12 +352,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         const next = await bridge.account.state();
         if (seq !== accountRead.current) return;
         accountNow.current = next;
+        ownerNow.current = windowOwner(next);
         setAccount(next);
         // A note put away stays away; the dialog of a node that now asks for a sign-in does not.
         if (!refresh || !dismissible(accountView(next))) putAway(false);
       } else {
         const next = await webSession();
         if (seq !== accountRead.current) return;
+        const owner = await webWindowOwner(next);
+        if (seq !== accountRead.current) return;
+        ownerNow.current = owner;
         setWebAccount(next);
       }
       accountRetry.current.failed = 0;
@@ -360,6 +371,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     } catch {
       if (seq !== accountRead.current) return;
       accountUnread.current = true;
+      ownerNow.current = null;
       // A reading that failed signs nobody in: a dialog that was up stays (#4314).
       if (!isGate(accountView(accountNow.current))) accountNow.current = null;
       setAccount(accountNow.current);
@@ -930,7 +942,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (notification.method === "thread/started") loader.markLoaded(notification.params.thread.id);
       if (notification.method === "thread/queue/changed") refreshQueue(notification.params.threadId);
       if (notification.method === "project/changed") void loadProjectsRef.current();
-      if (notification.method === "account/updated") void readAccountRef.current();
+      if (notification.method === "account/updated") {
+        ownerNow.current = null;
+        void readAccountRef.current();
+      }
       if (notification.method === "account/login/completed") setCompanyEnded((last) => ({ seq: (last?.seq ?? 0) + 1, success: notification.params.success === true, loginId: typeof notification.params.loginId === "string" ? notification.params.loginId : null }));
       if (notification.method === "serverRequest/resolved") setApprovalRequested(false);
       // A turn that ends while its thread is not in front leaves the thread unread.
@@ -4605,7 +4620,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       {exporting ? <ExportDialog client={client} thread={exporting.thread} title={exporting.title} home={exporting.home} notice={notice} onClose={() => setExporting(null)} /> : null}
       {sshProjectOpen ? <SshProjectDialog onClose={() => setSshProjectOpen(false)} /> : null}
       {projectDialog ? (
-        <ProjectDialog client={client} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}
+        <ProjectDialog client={client} account={whoseWindow} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}
           onKnowledgeChange={() => setKnowledgeChanges((count) => count + 1)}
           onSaved={(saved) => {
             setProjectDialog(null);

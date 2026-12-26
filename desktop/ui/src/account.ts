@@ -85,6 +85,19 @@ export const behindTheGate = (method: string): boolean => BEHIND_THE_GATE.has(me
 export const SIGN_IN_FIRST = "Sign in first: nothing was sent or opened.";
 /** And when the account could not be read: who would be sending is not known, so nothing is sent. */
 export const ACCOUNT_UNREAD = "It could not be read which account is signed in, so nothing was sent. Try again in a moment.";
+/** And when words are held back because the window may be another account's by now. */
+export const OTHER_ACCOUNT = "It cannot be confirmed that this window still belongs to the account this was written for: it was not saved.";
+
+/**
+ * Which account the window's words belong to: "" when nobody is signed in, null when that cannot be told.
+ * The sign-in is kept on this computer, so it is known also while the node does not answer.
+ */
+export function windowOwner(state: AccountState | null): string | null {
+  if (!state || state.replaced) return null;
+  if (state.signedIn) return state.user ? JSON.stringify([state.primary ?? state.node, state.user]) : null;
+  if (state.apiKey) return "an API key";
+  return state.reachable && !state.accounts ? "no accounts" : "";
+}
 
 /** The English table, for a launcher too old to send its own and for a key it lacks. */
 export const ENGLISH: Record<string, string> = {
