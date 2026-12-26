@@ -79,7 +79,7 @@ class Web:
         raise AssertionError(self.output.read_text())
 
     def drive(self, action, link, **extra):
-        self.answer(f"{self.base}/healthz")  # a page that opens before the server listens is an error
+        self.answer(f"{self.base}/healthz")  # waits: the browser does not
         link = link if "://" in link else self.base + link
         env = dict(os.environ, BASE=self.base, LINK=link, PASSWORD=PASSWORD)
         env.update(extra, NODE_PATH=str(Path(PLAYWRIGHT_DIR) / "node_modules"))
