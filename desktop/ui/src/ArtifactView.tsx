@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import * as bridge from "./bridge";
 import { TABLE_COLUMNS, TABLE_ROWS, artifactKind, hasSource, imageType, localReference, parseTable, sanitizeDocument, tableSeparator, type ArtifactKind } from "./artifacts";
+import { relativeTo } from "./files";
 import { FileView, type FileViewProps } from "./FileView";
 import { bytesOf, sizeLabel } from "./files";
 import { Icon } from "./icons";
@@ -103,7 +104,7 @@ function OfficeArtifact(props: { path: string; root: string | null }) {
     }).catch((error) => mine === converts.current && setState({ status: "none", message: error instanceof Error ? error.message : String(error) }));
   }, [props.path]);
   useEffect(convert, [convert]);
-  const shown = props.root && props.path.startsWith(`${props.root.replace(/\/+$/, "")}/`) ? props.path.slice(props.root.replace(/\/+$/, "").length + 1) : props.path;
+  const shown = relativeTo(props.root, props.path);
   return (
     <>
       <div className="file-tools artifact-tools">
@@ -127,7 +128,7 @@ function FileRendered(props: ArtifactViewProps & { kind: ArtifactKind }) {
   }
   const tools = (
     <div className="file-tools artifact-tools">
-      <span className="file-path" title={props.path}>{props.root && props.path.startsWith(`${props.root.replace(/\/+$/, "")}/`) ? props.path.slice(props.root.replace(/\/+$/, "").length + 1) : props.path}</span>
+      <span className="file-path" title={props.path}>{relativeTo(props.root, props.path)}</span>
       <span className="file-meta">{sizeLabel(bytes.data.length)}</span>
       <button className="link-button" title="Name this file in the composer" onClick={() => props.onMention(props.path)}>Mention</button>
       <button className="icon" title="Read the file again" aria-label="Reload the file" onClick={reload}><Icon name="undo" size={14} /></button>
