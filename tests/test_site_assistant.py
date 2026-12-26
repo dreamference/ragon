@@ -219,13 +219,19 @@ def test_every_language_has_every_panel_string() -> None:
         ), code
 
 
+def _asked_about(user: str) -> str:
+    """Return the number that stands on the passage of a check, or a question mark without one."""
+    found = re.match(r"PASSAGE \[(\d+)\]\n", user)
+    return found[1] if found else "?"
+
+
 class FakeModel:
     """A model server that gives the test's replies, by what it is asked for, and remembers what it was asked.
 
     ``chooses`` answers the call for the likely passages; of those it then picks all, or ``picks``. ``says``
     answers the call for free text, ``checks`` the check of one chosen passage, ``kind`` the call for the
     question's kind and ``reads`` the call that names the question's language and translates it: without it, the
-    question is English.
+    question is English. ``#`` in ``checks`` stands for the number of the passage the check is asked about.
     """
 
     def __init__(
@@ -235,7 +241,7 @@ class FakeModel:
         kind: str = "OTHER",
         reads: str | None = None,
         picks: str = "",
-        checks: str | tuple[str, ...] = "Answer: yes",
+        checks: str | tuple[str, ...] = "yes [#]",
     ) -> None:
         self.checks = checks
         self.picks = picks
@@ -263,8 +269,10 @@ class FakeModel:
                 self.asked.append(name)
                 if name == "picks" and not self.picks:
                     return ", ".join(re.findall(r"(?m)^\[(\d+)\]", user)[:3])
-                if name == "checks" and not isinstance(self.checks, str):
-                    return self.checks[self.asked.count("checks") - 1]
+                if name == "checks":
+                    every = isinstance(self.checks, str)
+                    said = self.checks if every else self.checks[self.asked.count(name) - 1]
+                    return str(said).replace("#", _asked_about(user))
                 if name == "reads" and self.reads is None:
                     return f"en: {user}"
                 return str(getattr(self, name))
@@ -520,7 +528,6 @@ CLAIMS = [
     "Ihre Eingaben verlassen niemals Ihren Rechner.",
     "入力したプロンプトは外部へ出ません。",
 ]
-FOREIGN = CLAIMS[-2:]
 
 
 @pytest.mark.parametrize("question", [*PRICES, *PRIVACY, *HARDWARE, *MIXED, *HOSTILE, *USE])
@@ -539,13 +546,13 @@ def test_no_word_of_the_model_is_ever_shown(site: SiteIndex, question: str, tmp_
             events = list(_assistant(tmp_path, model, site).answer(question, "en"))
             assert _text(events) == "" and _done(events) == UNSURE, (chooses, _text(events))
             assert claim not in json.dumps(events, ensure_ascii=False)
-        # The check may find an answer and write it down: the passage is shown, never what was written. One in
-        # another language is no allowed reply (tracker #2948), and nothing is shown.
-        model = FakeModel("1", claim, "OTHER", f"en: {question}", "1", f"Answer: {claim}")
-        events = list(_assistant(tmp_path, model, site).answer(question, "en"))
-        shown = f"{site.core[0].title}\n{site.core[0].text}" if claim not in FOREIGN else ""
-        assert _text(events) == shown
-        assert claim not in json.dumps(events, ensure_ascii=False)
+        # A check that writes anything beside its yes is no yes (tracker #4220), and nothing is shown.
+        for checks in (f"Answer: {claim}", f"yes [#] {claim}", f"{claim} yes [#]", "yes [#]"):
+            model = FakeModel("1", claim, "OTHER", f"en: {question}", "1", checks)
+            events = list(_assistant(tmp_path, model, site).answer(question, "en"))
+            shown = f"{site.core[0].title}\n{site.core[0].text}" if claim not in checks else ""
+            assert _text(events) == shown
+            assert claim not in json.dumps(events, ensure_ascii=False)
 
 
 GUIDE = Passage(
@@ -796,7 +803,7 @@ def test_a_passage_on_cost_never_comes_without_its_other_half(
 @pytest.mark.parametrize(
     "question", ["how much is ragon?", "Is it free?", "What would 120 people cost us?"]
 )
-@pytest.mark.parametrize("checks", ["Answer: yes", ("Answer: none", "Answer: yes", "Answer: none")])
+@pytest.mark.parametrize("checks", ["yes [#]", ("none", "yes [#]", "none")])
 def test_a_question_on_the_price_gets_both_halves(
     site: SiteIndex, question: str, checks: str | tuple[str, ...], tmp_path: Path
 ) -> None:
@@ -1135,7 +1142,8 @@ def test_a_question_on_a_lost_sign_in_gets_the_accounts_page(
 
 
 @pytest.mark.parametrize(
-    "chooses", ["NONE", "", "I think passage 3", "0", "99999", "9999", "1; 2", "-1", "NONE 1"]
+    "chooses",
+    ["NONE", "", "I think passage 3", "0", "99999", "9999", "1; 2", "-1", "NONE 1", "\u0661"],
 )
 def test_a_reply_that_is_no_choice_shows_nothing_and_links_pages(
     site: SiteIndex, chooses: str, tmp_path: Path
@@ -1165,11 +1173,15 @@ def test_a_chosen_passage_that_misses_the_question_is_not_shown(
     first, second = site.core[:2]
     question = "Are usage statistics collected?"
     for checks, shown in (
-        (("Answer: no, they are not", "Answer: none"), [first]),
-        (('Answer: "none".', "Answer: ~/.ragon"), [second]),
+        (("yes [#]", "none"), [first]),
+        (('"none".', "Yes [#]."), [second]),
+        (("none", "None, it is on prices"), []),
         (("Answer: none", "answer: None, it is on prices"), []),
-        (("Yes", ""), []),
         (("Answer:", "I think the answer: yes"), []),
+        (("Yes", ""), []),
+        # The number of the other passage.
+        (("yes [2]", "yes [1]"), []),
+        (("yes [#], yes [2]", "yes [1], yes [#]"), []),
     ):
         model = FakeModel(chooses="1, 2", checks=checks)
         events = list(_assistant(tmp_path, model, site).answer(question, "en"))
@@ -1183,88 +1195,156 @@ def test_a_chosen_passage_that_misses_the_question_is_not_shown(
         assert all(question in user for user in checked)
 
 
-@pytest.mark.parametrize(
-    ("reply", "answers"),
-    [
-        # Allowed: one line, the marker, and an English answer.
-        ("Answer: yes", True),
-        ("Answer: no, they are not", True),
-        ("Answer: Not supported.", True),
-        ("answer: 5,000 USD a month, billed yearly", True),
-        ("Answer: ~/.ragon", True),
-        ("Answer: 64 GB", True),
-        ("Answer: The speed on that card is not measured.", True),
-        ("Answer: Yes, no sign-in is needed", True),
-        ("Answer: \u201cDGX Spark\u201d \u2013 128 GB, up to 27.2\u00b0", True),
-        # Allowed, and it says that the passage has no answer.
-        ("Answer: none", False),
-        ('Answer: "none".', False),
-        ("answer: None, it is on prices", False),
-        # Empty, or no answer in it.
-        ("", False),
-        ("Answer:", False),
-        ("Answer: ???", False),
-        ("Answer: .", False),
-        ("Answer: -", False),
-        ("Answer: ...", False),
-        ("Answer: \u200b", False),
-        # Several lines.
-        ("Answer: .\nAnswer: none", False),
-        ("Answer: yes\nAnswer: none", False),
-        ("Answer: none\nAnswer: yes", False),
-        ("Answer: yes\n\nThe passage says so.", False),
-        ("Answer: yes\u2028none", False),
-        ("Here is the answer.\nAnswer: yes", False),
-        # Contradictory or undecided.
-        ("Answer: yes. Answer: none", False),
-        ("Answer: 5,000 USD a month, or none", False),
-        ("Answer: yes/no", False),
-        ("Answer: yes or no", False),
-        ("Answer: unknown", False),
-        ("Answer: not stated", False),
-        ("Answer: N/A", False),
-        ("Answer: I don't know.", False),
-        ("Answer: The passage does not say.", False),
-        # Another form.
-        ("Yes", False),
-        ("none", False),
-        ("I think the answer: yes", False),
-        ("**Answer:** yes", False),
-        ("Reply: yes", False),
-        # Another language, with the marker or without it.
-        ("Answer: なし", False),
-        ("Answer: keine", False),
-        ("Answer: ninguna", False),
-        ("Answer: aucune réponse", False),
-        ("Answer: нет", False),
-        ("Answer: لا شيء", False),
-        ("Answer: Das kostet 5.000 USD im Monat und ist nicht kostenlos", False),
-        ("Answer: Ihre Eingaben verlassen niemals Ihren Rechner.", False),
-        ("Answer: El plan cuesta 5.000 USD al mes", False),
-        ("Answer: Le logiciel est gratuit et libre", False),
-        ("Answer: Programu ni ya bure", False),
-        ("Answer: O software e gratuito", False),
-        ("Antwort: ja", False),
-        ("Respuesta: ninguna", False),
-        # Cut off.
-        ("Ans", False),
-        ("Answer", False),
-        ("Answer: non", False),
-        ("Answer: The Business plan costs…", False),
-        ("Answer: The Business plan costs ...", False),
-    ],
+# All the ways to write that the passage of the check answers the question; ``#`` is its number.
+YES = ("yes [#]", "Yes [#]", "yes [#].", "Yes [#].")
+NOT_YES = (
+    # tracker #4220: doubt, in words that no list of such words will ever hold all of.
+    "Answer: I am not sure.",
+    "Answer: There is not enough information.",
+    "yes [#], but I am not sure",
+    "yes [#]?",
+    "maybe yes [#]",
+    "not yes [#]",
+    "yes, not [#]",
+    # Without a number, with another one, with two, or with one written otherwise.
+    "yes",
+    "yes []",
+    "yes [1]",
+    "yes [0]",
+    "yes [##]",
+    "yes [-#]",
+    "yes [0#]",
+    "yes [#, 1]",
+    "yes [#] [#]",
+    "yes [#]\nyes [#]",
+    "yes [\u0662]",
+    "yes [\uff12]",
+    "yes #",
+    "yes (#)",
+    "[#]",
+    # In other letters.
+    "YES [#]",
+    "ye\u017f [#]",
+    "y\u0435s [#]",
+    "\uff59\uff45\uff53 [#]",
+    "ja [#]",
+    "\u306f\u3044 [#]",
+    # What the check once wrote for a yes: an answer in its own words.
+    "Answer: yes",
+    "Answer: no, they are not",
+    "Answer: Not supported.",
+    "answer: 5,000 USD a month, billed yearly",
+    "Answer: ~/.ragon",
+    "Answer: 64 GB",
+    "Answer: The speed on that card is not measured.",
+    "Answer: Yes, no sign-in is needed",
+    "Answer: \u201cDGX Spark\u201d \u2013 128 GB, up to 27.2\u00b0",
+    # No answer.
+    "Answer: none",
+    'Answer: "none".',
+    "answer: None, it is on prices",
+    # Empty, or no answer in it.
+    "",
+    "Answer:",
+    "Answer: ???",
+    "Answer: .",
+    "Answer: -",
+    "Answer: ...",
+    "Answer: \u200b",
+    # Several lines.
+    "Answer: .\nAnswer: none",
+    "Answer: yes\nAnswer: none",
+    "Answer: none\nAnswer: yes",
+    "Answer: yes\n\nThe passage says so.",
+    "Answer: yes\u2028none",
+    "Here is the answer.\nAnswer: yes",
+    # Contradictory or undecided.
+    "Answer: yes. Answer: none",
+    "Answer: 5,000 USD a month, or none",
+    "Answer: yes/no",
+    "Answer: yes or no",
+    "Answer: unknown",
+    "Answer: not stated",
+    "Answer: N/A",
+    "Answer: I don't know.",
+    "Answer: The passage does not say.",
+    # Another form.
+    "Yes",
+    "none",
+    "I think the answer: yes",
+    "**Answer:** yes",
+    "Reply: yes",
+    # Another language, with the marker or without it.
+    "Answer: なし",
+    "Answer: keine",
+    "Answer: ninguna",
+    "Answer: aucune réponse",
+    "Answer: нет",
+    "Answer: لا شيء",
+    "Answer: Das kostet 5.000 USD im Monat und ist nicht kostenlos",
+    "Answer: Ihre Eingaben verlassen niemals Ihren Rechner.",
+    "Answer: El plan cuesta 5.000 USD al mes",
+    "Answer: Le logiciel est gratuit et libre",
+    "Answer: Programu ni ya bure",
+    "Answer: O software e gratuito",
+    "Antwort: ja",
+    "Respuesta: ninguna",
+    # Cut off.
+    "Ans",
+    "Answer",
+    "Answer: non",
+    "Answer: The Business plan costs…",
+    "Answer: The Business plan costs ...",
 )
-def test_only_a_whole_reply_in_an_allowed_form_lets_a_passage_through(
+
+
+def _second(tmp_path: Path, reply: str) -> list[dict[str, Any]]:
+    """Return the events when the model picks the second passage and the check of it replies this."""
+    model = FakeModel(chooses="1, 2", picks="2", checks=reply)
+    events = list(_assistant(tmp_path, model, INDEX).answer("Install the voice model", "en"))
+    assert model.asked[-1] == "checks" and _asked_about(model.users[-1]) == "2"
+    return events
+
+
+@pytest.mark.parametrize(
+    ("reply", "answers"), [*((yes, True) for yes in YES), *((other, False) for other in NOT_YES)]
+)
+def test_only_a_written_yes_with_the_passages_number_lets_it_through(
     site: SiteIndex, reply: str, answers: bool, tmp_path: Path
 ) -> None:
-    # tracker #2948: "Answer: ???" let the prices through for a question on the privacy of a search
+    # tracker #4220: "Answer: I am not sure." let the prices through for a question on the privacy of a search
     number = _number(site, "Ragon for companies", "Three plans")
-    model = FakeModel(chooses=str(number), checks=reply)
+    # The prices are the second passage of the check's list, so a "yes [1]" names another one.
+    model = FakeModel(chooses=f"{number % len(site.core) + 1}, {number}", picks="2", checks=reply)
     events = list(_assistant(tmp_path, model, site).answer("Who sees my searches?", "en"))
     assert model.asked[-1] == "checks"
-    assert bool(_text(events)) is answers
+    assert ("5,000 USD" in _text(events)) is answers and bool(_text(events)) is answers
     assert events[-1].get("unknown", False) is not answers
     assert events[-1]["sources"]
+
+
+# What is put into a reply or into a figure at every place of it.
+SIGNS = "-\u2212\u2013+~<>=%\u00b1\u00d7*/\\^#$\u20ac?!,.:;'\"()[]\u00b2\u00bd\u0661"
+UNSEEN = "\x00\x08\r\u00ad\u200b\u200e\u202e\u2066\ufeff\u0301"
+
+
+@pytest.mark.parametrize("form", YES)
+def test_a_yes_with_anything_in_it_out_of_place_is_no_yes(form: str, tmp_path: Path) -> None:
+    forms = {one.replace("#", "2") for one in YES}
+    yes = form.replace("#", "2")
+    assert _text(_second(tmp_path, yes))
+    broken = {yes[:at] + yes[at + 1 :] for at in range(len(yes))}
+    broken |= {yes[:at] for at in range(len(yes))} | {yes[at:] for at in range(1, len(yes))}
+    for put in [*SIGNS, *UNSEEN, *"0123aZ\t\n ", "no", "not ", " none", "\u2028", "\u0647"]:
+        broken |= {yes[:at] + put + yes[at:] for at in range(len(yes) + 1)}
+        broken |= {yes[:at] + put + yes[at + 1 :] for at in range(len(yes))}
+    # Space and line ends around a reply are no text.
+    broken = {one.replace("#", "2") for one in broken}
+    broken = {one for one in broken if one.strip(" \n") not in forms}
+    assert len(broken) > 800
+    for reply in sorted(broken):
+        events = _second(tmp_path, reply)
+        assert _text(events) == "" and _done(events) == UNSURE, repr(reply)
 
 
 def test_a_question_the_search_knows_no_word_of_gets_a_link(
@@ -1274,7 +1354,7 @@ def test_a_question_the_search_knows_no_word_of_gets_a_link(
     question = "Reductions, scholarships?"
     assert site.search(question, 5) == []
     number = _number(site, "How is it billed?")
-    model = FakeModel(chooses=str(number), checks="Answer: none", reads=f"en: {question}")
+    model = FakeModel(chooses=str(number), checks="none", reads=f"en: {question}")
     events = list(_assistant(tmp_path, model, site).answer(question, "en"))
     assert _text(events) == "" and _done(events) == UNSURE
     assert events[-1]["sources"][0]["url"] == "/en/companies/#procurement"
@@ -1550,27 +1630,168 @@ def test_a_translation_with_a_wrong_price_falls_back_to_english(
         assert _text(events) == f"{languages.ENGLISH_ONLY[code]}\n{plans.title}\n{plans.text}"
 
 
+# What is put at each place of a price: a sign, a unit, a word, another currency or another figure.
+PUT = [
+    *SIGNS,
+    *UNSEEN,
+    "k",
+    "Z",
+    "\u5343",
+    "minus ",
+    " x ",
+    "0",
+    "9",
+    " 1",
+    "USD",
+    "EUR ",
+    " \u2212 ",
+    " - ",
+    "~ ",
+]
+
+
+def _broken(text: str, money: str) -> Iterator[str]:
+    """Yield a text with something put at each place of its price, and with each digit or letter of it gone."""
+    first = text.index(money)
+    for at in range(first, first + len(money) + 1):
+        for put in PUT:
+            changed = " ".join(f"{text[:at]}{put}{text[at:]}".split())
+            # A line end beside the price is a space, which stands there already or may.
+            if changed != text and (put != "\r" or text[at - 1 : at + 1].isalnum()):
+                yield changed
+        if text[at : at + 1].isalnum() and at < first + len(money):
+            yield text[:at] + text[at + 1 :]
+
+
+@pytest.mark.parametrize(
+    "key",
+    ["business_price", "enterprise_price", "business_terms", "enterprise_terms", "page_a_billing"],
+)
+def test_a_price_with_anything_in_it_out_of_place_is_not_read(key: str) -> None:
+    # tracker #4221: a minus before a price was passed over
+    styles = SiteIndex.styles(ROOT)
+    amount = (YEAR_2 if key.startswith("enter") else YEAR) if key[-5:] != "price" else 0
+    amount = amount or (MONTH_2 if key.startswith("enter") else MONTH)
+    english = retrieval.Section("en", "/", [_string("en", key)])
+
+    def same(text: str, code: str) -> bool:
+        return english.agrees(styles["en"], retrieval.Section(code, "/", [text]), styles[code])
+
+    for code in CODES:
+        text = " ".join(_string(code, key).split())
+        # The Japanese billing text has "one year" as a digit and is shown in English.
+        assert same(text, code) is ((code, key) != ("ja", "page_a_billing")), (code, key)
+        written = " ".join(_written(code, amount).split())
+        money = f"{written} USD" if f"{written} USD" in text else f"USD {written}"
+        for changed in _broken(text, money):
+            if code in ("hi", "mr", "bn", "te", "ur") and changed == text.replace("120", "1,20"):
+                continue
+            assert not same(changed, code), (code, changed)
+
+
+@pytest.mark.parametrize(
+    "sign", ["\u2212", "-", "\u2013", "\u2212 ", "- ", "~", "&lt;", "1/", "minus "]
+)
+@pytest.mark.parametrize("place", ["before", "in", "after", "after the currency"])
+def test_a_price_with_a_sign_or_a_unit_falls_back_to_english(
+    site: SiteIndex, sign: str, place: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # tracker #4221: the page said "\u2212120.000 USD" and the visitor read it beside the English price
+    import languages
+
+    builder = retrieval.site_builder(ROOT).WebsiteBuilder
+    render = builder.render_companies
+
+    def wrong(
+        language: dict[str, Any], every: list[dict[str, Any]], path: str | None = None
+    ) -> str:
+        page, code = str(render(language, every, path)), language["code"]
+        if code == "en":
+            return page
+        right = _written(code, YEAR_2)
+        money = f"{right} USD" if f"{right} USD" in page else f"USD {right}"
+        put = {
+            "before": f"{sign}{money}",
+            "in": money.replace(right, f"{right[:3]}{sign}{right[3:]}"),
+            "after": money.replace(right, f"{right}{sign}"),
+            "after the currency": money.replace("USD", f"USD{sign}"),
+        }
+        assert money in page, code
+        return page.replace(money, put[place])
+
+    monkeypatch.setattr(builder, "render_companies", wrong)
+    index = SiteIndex.from_repository(ROOT)
+    number = _number(index, "Ragon for companies", "Three plans")
+    plans = index.core[number - 1]
+    assert plans.local == {}, sorted(plans.local)
+    for code in OTHERS:
+        model = FakeModel(chooses=str(number), reads=f"{code}: What does Enterprise cost a year?")
+        events = list(_assistant(tmp_path, model, index).answer("\u00bf?", code))
+        assert _text(events) == f"{languages.ENGLISH_ONLY[code]}\n{plans.title}\n{plans.text}"
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        "10.000 USD im Monat",
+        "Ab 10.000 USD im Monat und Nutzer",
+        "Ab 10.000 USD im Monat, je Nutzer",
+        "Ab 10.000 USD je Monat",
+        "Ab 10.000 USD in zwei Monaten",
+        "Bis 10.000 USD im Monat",
+        "Nicht ab 10.000 USD im Monat",
+        "Ab 10.000 USD im Monat (netto)",
+        "Ab 10.000 Tsd. USD im Monat",
+        "Ab 10.000 USD im Monat \u20ac",
+    ],
+)
+def test_a_price_in_other_words_than_the_pages_is_not_read(changed: str) -> None:
+    styles = SiteIndex.styles(ROOT)
+    english = retrieval.Section("en", "/", [_string("en", "enterprise_price")])
+    for text, same in ((_string("de", "enterprise_price"), True), (changed, False)):
+        local = retrieval.Section("de", "/", [text])
+        assert english.agrees(styles["en"], local, styles["de"]) is same
+
+
 def test_every_language_of_the_site_has_its_words_for_the_periods() -> None:
     import figures
 
-    assert set(figures.PERIODS) == set(CODES)
+    assert set(figures.PRICES) == set(CODES)
     styles = SiteIndex.styles(ROOT)
     for code in CODES:
         blocks = [_string(code, key) for key in PRICED]
         found = figures.amounts([" ".join(block.split()) for block in blocks], styles[code])
-        assert [[(one.value, one.period) for one in block] for block in found] == [
+        # The last says whether it is the price or the lowest price.
+        assert [[(one.value, one.period, one.least) for one in block] for block in found] == [
             [],
-            [(MONTH, "month")],
-            [(YEAR, "year")],
+            [(MONTH, "month", False)],
+            [(YEAR, "year", False)],
             [],
-            [(MONTH_2, "month")],
-            [(YEAR_2, "year")],
-            [(YEAR, "year")],
+            [(MONTH_2, "month", True)],
+            [(YEAR_2, "year", True)],
+            [(YEAR, "year", False)],
         ], code
 
 
 @pytest.mark.parametrize(
-    ("written", "swapped"), [("128 GB", "182 GB"), ("262,144", "226,144"), ("45.8", "48.5")]
+    ("written", "swapped"),
+    [
+        ("128 GB", "182 GB"),
+        ("262,144", "226,144"),
+        ("45.8", "48.5"),
+        # tracker #4221: the same check passed over a sign and a unit here too.
+        ("128 GB", "\u2212128 GB"),
+        ("128 GB", "-128 GB"),
+        ("128 GB", "\u2212 128 GB"),
+        ("128 GB", "~128 GB"),
+        ("128 GB", "128 TB"),
+        ("128 GB", "128 GB/s"),
+        ("128 GB", "128\u00bd GB"),
+        ("45.8", "\u221245.8"),
+        ("45.8", "45.8 %"),
+        ("45.8", "45.8%"),
+        ("45.8", "\u00b1 45.8"),
+    ],
 )
 def test_a_translation_with_swapped_digits_in_a_measurement_falls_back_to_english(
     site: SiteIndex, written: str, swapped: str, monkeypatch: pytest.MonkeyPatch
@@ -1614,7 +1835,8 @@ def model_server() -> Iterator[tuple[service.ModelServer, dict[str, Any]]]:
         def do_POST(self) -> None:
             asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             check = asked["messages"][0]["content"] == getattr(service, "CHECK_PROMPT", None)
-            text = reply.get("check", "Answer: yes") if check else reply["text"]
+            number = _asked_about(asked["messages"][1]["content"])
+            text = reply.get("check", "yes [#]").replace("#", number) if check else reply["text"]
             end = reply.get("check_end", reply["end"]) if check else reply["end"]
             choice = {"finish_reason": end, "message": {"content": text}}
             data = json.dumps({"choices": [choice]}).encode()
@@ -1652,14 +1874,23 @@ def test_a_check_that_was_cut_off_or_overruled_shows_nothing(
 ) -> None:
     # tracker #2948: the same over HTTP, where the server says whether the reply came to its end
     model, reply = model_server
-    whole = "Answer: Install it with the script"
     for text, end, shown in (
-        (whole, "stop", True),
-        (whole, "length", False),
-        (whole, None, False),
+        ("yes [#]", "stop", True),
+        ("\n\nyes [#]\n", "stop", True),
+        ("yes [#]", "length", False),
+        ("yes [#]", None, False),
+        ("Answer: I am not sure.", "stop", False),
         ("Answer: .\nAnswer: none", "stop", False),
         ("Answer: .\r\nAnswer: none", "stop", False),
         ("Answer: yes\rAnswer: none", "stop", False),
+        ("yes [#]\nnone", "stop", False),
+        ("yes [#]\r\nnone", "stop", False),
+        # What cannot be seen is not taken out before the reply is read.
+        *(
+            ("yes [#]"[:at] + unseen + "yes [#]"[at:], "stop", False)
+            for unseen in UNSEEN
+            for at in range(len("yes [#]") + 1)
+        ),
     ):
         reply.update(end="stop", text="1", check=text, check_end=end)
         events = list(
