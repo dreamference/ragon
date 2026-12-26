@@ -13,13 +13,8 @@ from dreamference.advisor.http_constants import DEFAULT_PORT, HOST
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link import LinkMeasure
 from dreamference.advisor.link_authorization import LEFT_OVER, LinkAuthorization
-from dreamference.advisor.link_binding import (
-    KEY_NAME,
-    LINK_FILES,
-    NEXT_NAME,
-    PEERS_NAME,
-    LinkBinding,
-)
+from dreamference.advisor.link_binding import KEY_NAME, LINK_FILES, PEERS_NAME, LinkBinding
+from dreamference.advisor.model_changed_error import ModelChangedError
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.own_stage import OwnStage
 from dreamference.advisor.process_engine import LINK_PORT
@@ -49,14 +44,8 @@ REMOVE_FIRST: Final = (
     "Remove the current Advisor stage before changing its half, peer, or model directory."
 )
 PEER_CHANGED: Final = "the pairing with that node changed while this setup ran; run the setup again"
-OTHER_KIND: Final = (
-    "The Advisor set up on this machine has another number of machines. Remove it first: "
-    f"{REMOVE_HINT}."
-)
-THREE_NAMES: Final = "Name three different machines, in the order of their stages."
-CHAIN_OFF: Final = (
-    "Advisor (Preview): set up here with three machines, but [features] advisor_mac_chain is off, so "
-    f"no session asks it. To free its memory: {REMOVE_HINT}"
+NOT_STARTED: Final = (
+    "❌ Advisor setup failed: {error}. The stage was not started. " + WITHOUT_ADVICE
 )
 KEYS_FAILED: Final = "❌ The pair link keys could not be set up: {error}. Nothing was switched."
 READINGS: Final = 2  # a service that was replaced during a reading is read once more
@@ -252,6 +241,8 @@ class AdvisorService:
         except RuntimeError as error:
             self.say(KEYS_FAILED.format(error=error))
             return 1
+        if not self._unchanged():  # the steps above took their time
+            return 1
         self._say_model(state.half or 0, fetched)
         state.installed = False  # until this half listens
         state.files, state.manifest = self.store.inventory(), self.env.manifest_sha256 or ""
@@ -318,10 +309,10 @@ class AdvisorService:
             self._text_only(state, on=True)
         state.write(root)  # the engine reads the peer from here
         AdvisorServeOnly(root, self.say).turn_off(state)  # the model needs their memory
-        self.say(
-            f"Starting {self.env.layout.called(half)}; loading the model can take some minutes."
-        )
-        engine.load(self.store.dir, half)
+        self.say("Starting this half; loading the model can take some minutes.")
+        self.store.require_intact()
+        engine.load(self.store.dir, state.half or 0)
+        self.store.require_intact()  # an exchange during the load: what it read was not verified
         state.url, state.ca_file = engine.endpoint()
         LinkBinding.write(root, state.peer, state.url, state.ca_file)
         state.installed = True
@@ -338,7 +329,7 @@ class AdvisorService:
         ]
         half = before.state.half
         if before.state.installed and half is not None:
-            steps.append(lambda: self.env.engine.load(self.store.dir, half))
+            steps.append(lambda: self._load_again(half))
         clean = True
         for step in steps:
             try:
@@ -351,6 +342,11 @@ class AdvisorService:
                 "The boot target, the pairing files and any earlier setup are as they were before. "
                 "The downloaded model is kept."
             )
+
+    def _load_again(self, half: int) -> None:
+        """Starts the earlier setup's engine, but never with files that nobody verified."""
+        self.store.require_intact()
+        self.env.engine.load(self.store.dir, half)
 
     def _services_again(self, off: list[str]) -> None:
         """Starts what a failed setup stopped; with an earlier setup put back it stays off, on record."""
@@ -543,9 +539,13 @@ class AdvisorService:
                 state = AdvisorState.read(root)
                 state.begin_setup(half, peer, peer_node, link)
                 state.files, state.manifest = self.store.inventory(), self.env.manifest_sha256 or ""
-                self._register_windows_stage(manager, state, peer_key, registered)
-                if self.windows_control("start"):
+                self.store.require_intact()
+                self._register_windows_stage(manager, state, peer_key, install)
+                if self._start_windows_stage(state):
                     return 1
+        except ModelChangedError as error:
+            self.say(NOT_STARTED.format(error=error))
+            return 1
         except (RuntimeError, OSError, ValueError) as error:
             self.say(f"❌ {error} {WITHOUT_ADVICE}")
             return 1
@@ -591,6 +591,19 @@ class AdvisorService:
                 raise ValueError(REMOVE_FIRST)
         return node, stage.registered is not None
 
+    def _start_windows_stage(self, state: AdvisorState) -> int:
+        """Starts the stage with the verified model only, or records that nothing is set up.
+
+        Raises:
+            ModelChangedError: The model is not the verified one any more.
+        """
+        try:
+            return self._windows_control("start", self.store.require_intact)
+        except ModelChangedError:
+            state.installed = False
+            state.write(self.env.root)
+            raise
+
     def _register_windows_stage(
         self, manager: WindowsServiceManager, state: AdvisorState, peer_key: str, registered: bool
     ) -> None:
@@ -603,6 +616,7 @@ class AdvisorService:
         Raises:
             RuntimeError: The pairing's key could not be read.
             OSError: A step failed.
+            ModelChangedError: The model is not the verified one any more.
         """
         root, model, half = self.env.root, self.store.dir, state.half or 0
         host, engine = manager.programs()
@@ -612,29 +626,18 @@ class AdvisorService:
         whole = InstalledStage(root, str(engine)).record() is not None
         state.program, state.split = str(engine), WINDOWS_SPLIT
         state.build = InstalledStage(root, state.program).build()
-        pair = WindowsPairFiles(manager)
-        if registered and not (whole and pair.has_stage(state, own, peer_key)):
-            manager.stop()
-        state.url = f"http://{HOST}:{DEFAULT_PORT}" if half == 0 else ""
-        root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        SetupSnapshot.write_private(root / KEY_NAME, own)
-        SetupSnapshot.write_private(root / PEERS_NAME, f"{peer_key}\n".encode())
-        LinkBinding.write(root, state.peer, state.url, "")
-        state.write(root)
-        if not registered:
-            manager.install(host, model, half, state.peer, state.setup_id)
-        manager.grant_model_access(model.resolve())
-        pair.stage(state, own, peer_key)
-        if half == 1:
-            manager.open_link_port(engine, LINK_PORT)
+        if not state.build:
+            raise OSError(f"The Advisor stage program {state.program} is missing.")
+        self.store.require_intact()
         state.installed = True
         state.write(root)
 
     def windows_control(self, operation: str) -> int:
-        """Run a local Windows service action, allowing stop with the preview disabled.
+        """Run a local Windows service action, allowing stop with the preview disabled."""
+        return self._windows_control(operation, lambda: None)
 
-        A start offers the half to the paired peer; a stop with the preview disabled ends the offer.
-        """
+    def _windows_control(self, operation: str, check: Callable[[], None]) -> int:
+        """The same; `check` is asked right before the action and may refuse it with its error."""
         manager = self.env.windows_service
         if manager is None or (operation != _STOP and not self.env.windows_pair_enabled):
             self.say(f"{WINDOWS_DISABLED} {WITHOUT_ADVICE}")
@@ -651,8 +654,7 @@ class AdvisorService:
                 if refusal:
                     self.say(f"{refusal} {WITHOUT_ADVICE}")
                     return 1
-                if operation != _STOP:
-                    self._offer_to_peer(manager)
+                check()
                 actions[operation]()
                 if not self.env.windows_pair_enabled:
                     manager.withdraw()

@@ -788,7 +788,10 @@
 /dreamference/advisor/link_binding.py             @dreamference/nodes
 /dreamference/advisor/known_folder.py             @dreamference/nodes
 /dreamference/advisor/link_keys.py                @dreamference/nodes
+/dreamference/advisor/model_changed_error.py      @dreamference/nodes
+/dreamference/advisor/own_file.py                 @dreamference/nodes
 /dreamference/advisor/process_engine.py           @dreamference/nodes
+/dreamference/advisor/rename_new.py               @dreamference/nodes
 /dreamference/advisor/setup_snapshot.py           @dreamference/nodes
 /dreamference/advisor/ssh_link_keys.py            @dreamference/nodes
 /dreamference/advisor/ssh_link_probe.py           @dreamference/nodes
@@ -1414,6 +1417,7 @@
 /tests/test_advisor_serve_only.py               @dreamference/nodes
 /tests/test_advisor_start_memory.py             @dreamference/nodes
 /dreamference/advisor/serve_only.py              @dreamference/nodes
+/dreamference/advisor/windows_entry.py            @dreamference/nodes
 /tests/test_advisor_command.py                  @dreamference/nodes
 /tests/test_advisor_link_nan.py                  @dreamference/nodes
 /tests/test_advisor_state_shape.py              @dreamference/nodes
