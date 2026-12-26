@@ -9,7 +9,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ragon_remote_node::box_deploy::{self, BoxFiles, SystemSsh};
+use ragon_remote_node::box_deploy::{self, BoxFiles, Ssh, SystemSsh};
 use ragon_remote_node::control_plane::{self, CONTROL_PLANE_PORT, OVERLAY_DOMAIN};
 use ragon_remote_node::paths::{RemoteDirs, SERVER_SIDECAR, STATE_SIDECAR};
 use ragon_remote_node::setup::{self as stage, Stage};
@@ -213,9 +213,17 @@ pub(super) fn run(args: &SetupArgs) -> Result<(), Failure> {
         return Err(fail(1, why));
     }
     let dirs = RemoteDirs::here().ok_or_else(|| fail(1, "Cannot find the node's folders."))?;
-    let existing = existing_record(&dirs)?;
-    let id = node_id();
-    let run = setup_run::inputs(&dirs, &args.dns_name, args.ssh.as_deref(), args.ca_scope.as_deref(), id.as_deref(), existing.as_ref())
+    let install = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+        .ok_or_else(|| fail(1, "Cannot find the launcher's folder."))?;
+    set_up_here(args, &dirs, &install, node_id(), &mut SystemSsh)
+}
+
+/// [`run`] on the folders and with the ssh runner given; the tests give their own.
+fn set_up_here(args: &SetupArgs, dirs: &RemoteDirs, install: &Path, id: Option<String>, ssh_runner: &mut dyn Ssh) -> Result<(), Failure> {
+    let existing = existing_record(dirs)?;
+    let run = setup_run::inputs(dirs, &args.dns_name, args.ssh.as_deref(), args.ca_scope.as_deref(), id.as_deref(), existing.as_ref())
         .map_err(|(code, why)| fail(code, why))?;
     for line in setup_run::plan_lines(&run) {
         println!("{line}");
@@ -224,15 +232,11 @@ pub(super) fn run(args: &SetupArgs) -> Result<(), Failure> {
         println!("Nothing changed.");
         return Err((1, String::new()));
     }
-    let install = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf))
-        .ok_or_else(|| fail(1, "Cannot find the launcher's folder."))?;
     if !install.join(control_plane::program_name(cfg!(windows))).is_file() {
         return Err(fail(1, format!("{} is not installed beside ragon; update the node.", control_plane::program_name(cfg!(windows)))));
     }
     let ssh = ssh_program();
-    let facts = box_deploy::probe(&ssh, run.destination(), &mut SystemSsh);
+    let facts = box_deploy::probe(&ssh, run.destination(), ssh_runner);
     if let Some(problem) = setup_run::box_problem(&facts, &run) {
         return Err(fail(1, problem));
     }
@@ -240,45 +244,45 @@ pub(super) fn run(args: &SetupArgs) -> Result<(), Failure> {
     println!("🔐 Certificates…");
     let relay_name = setup_run::relay_name(existing.as_ref(), &run.dns_name).to_string();
     let hosts = [run.dns_name.as_str(), relay_name.as_str()];
-    let unnamed = ca::spells_out_its_curve(&dirs);
-    if unnamed || ca::is_wide(&dirs, &hosts) {
+    let unnamed = ca::spells_out_its_curve(dirs);
+    if unnamed || ca::is_wide(dirs, &hosts) {
         if args.narrow_ca {
             println!("🔐 Remaking the CA for {}; every enrolled client must join again.", ca::permitted_for(&hosts).join(", "));
-            ca::rotate(&dirs, &hosts).map_err(|e| fail(1, e.to_string()))?;
+            ca::rotate(dirs, &hosts).map_err(|e| fail(1, e.to_string()))?;
         } else if unnamed {
             println!("⚠️  {}", ca::curve_notice(&run.dns_name));
         } else {
             println!("⚠️  {}", ca::wide_notice(&run.dns_name));
         }
     }
-    ca::ensure(&dirs, &hosts).map_err(|e| fail(1, e.to_string()))?;
-    let control = ca::issue(&dirs, "control-plane", &[&run.dns_name]).map_err(|e| fail(1, e.to_string()))?;
-    let relay = ca::issue(&dirs, "relay", &[&run.dns_name]).map_err(|e| fail(1, e.to_string()))?;
+    ca::ensure(dirs, &hosts).map_err(|e| fail(1, e.to_string()))?;
+    let control = ca::issue(dirs, "control-plane", &[&run.dns_name]).map_err(|e| fail(1, e.to_string()))?;
+    let relay = ca::issue(dirs, "relay", &[&run.dns_name]).map_err(|e| fail(1, e.to_string()))?;
     let public = existing.as_ref().and_then(|r| r.get("public_certificate")).is_some_and(Value::truthy);
-    setup_run::serve_certificate(&dirs, public, (&control.0, &control.1)).map_err(|e| fail(1, e))?;
+    setup_run::serve_certificate(dirs, public, (&control.0, &control.1)).map_err(|e| fail(1, e))?;
 
     println!("🧭 Control plane…");
     let state = ragon_supervisor::cli::default_state_dir();
     let today = chrono::Utc::now().format("%Y%m%d").to_string();
-    let stage = Stage::new(&dirs, &install, cfg!(windows), &run.dns_name, &relay_name, &run.node_id, &today);
-    let mut transport = LocalManagement::new(&run.dns_name, &ca::ca_certificate(&dirs)).map_err(|e| fail(1, e))?;
+    let stage = Stage::new(dirs, install, cfg!(windows), &run.dns_name, &relay_name, &run.node_id, &today);
+    let mut transport = LocalManagement::new(&run.dns_name, &ca::ca_certificate(dirs)).map_err(|e| fail(1, e))?;
     let mut processes = Supervised { state: state.clone(), log: dirs.server.join("first-start.log"), first: None };
     let token = stage::control_plane(&stage, &mut transport, &mut processes, confine::prove).map_err(|e| fail(1, e.0))?;
     drop(processes);
 
     println!("📦 The box ({}, {})…", run.dns_name, setup_run::box_fact(&facts, "arch"));
-    deploy_box(&dirs, &run, &facts, &relay_name, (&relay.0, &relay.1)).map_err(|e| fail(1, e))?;
+    deploy_box(dirs, &run, &facts, &relay_name, (&relay.0, &relay.1), ssh_runner).map_err(|e| fail(1, e))?;
     // The tunnel's sidecar reads the box's name from remote.json: it is written before the tunnel.
     let set_up = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%z").to_string();
     let unjoined = setup_run::record(existing.as_ref(), &run, &PeerOutcome::NotJoined, &set_up);
-    setup_run::write_record(&dirs, &unjoined).map_err(|e| fail(1, e))?;
+    setup_run::write_record(dirs, &unjoined).map_err(|e| fail(1, e))?;
 
     println!("🚇 Tunnel…");
     start_sidecar(&state, TUNNEL_SIDECAR).map_err(|e| fail(1, format!("The tunnel did not start: {e}")))?;
 
-    let peer = node_peer(&dirs, &run, existing.as_ref(), &mut transport, &token, &relay_name);
+    let peer = node_peer(dirs, &run, existing.as_ref(), &mut transport, &token, &relay_name);
     let record = setup_run::record(existing.as_ref(), &run, &peer, &set_up);
-    setup_run::write_record(&dirs, &record).map_err(|e| fail(1, e))?;
+    setup_run::write_record(dirs, &record).map_err(|e| fail(1, e))?;
     match peer {
         PeerOutcome::Confirmed(label) => {
             start_sidecar(&state, STATE_SIDECAR).map_err(|e| fail(1, format!("The overlay watcher did not start: {e}")))?;
@@ -307,7 +311,7 @@ pub(super) fn run(args: &SetupArgs) -> Result<(), Failure> {
 }
 
 /// The box's half: its relay's certificate, the tunnel's key, the deploy, the host key pinned.
-fn deploy_box(dirs: &RemoteDirs, run: &Inputs, facts: &[(String, String)], relay_name: &str, node_ca: (&Path, &Path)) -> Result<(), String> {
+fn deploy_box(dirs: &RemoteDirs, run: &Inputs, facts: &[(String, String)], relay_name: &str, node_ca: (&Path, &Path), ssh_runner: &mut dyn Ssh) -> Result<(), String> {
     let (certificate, key) = setup_run::relay_files(dirs, &run.dns_name, relay_name, (node_ca.0.to_path_buf(), node_ca.1.to_path_buf()));
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("Cannot read {}: {e}", p.display()));
     let (certificate, key) = (read(&certificate)?, read(&key)?);
@@ -346,7 +350,7 @@ fn deploy_box(dirs: &RemoteDirs, run: &Inputs, facts: &[(String, String)], relay
         tunnel_public_key: &tunnel_public_key,
         relay_binary: &binary,
     };
-    box_deploy::deploy(&ssh_program(), run.destination(), &files, &mut SystemSsh)?;
+    box_deploy::deploy(&ssh_program(), run.destination(), &files, ssh_runner)?;
     tunnel_key::write_known_host(dirs, &run.dns_name, setup_run::box_fact(facts, "host_key"))?;
     Ok(())
 }

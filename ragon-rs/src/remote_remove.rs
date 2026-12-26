@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine as _;
-use ragon_remote_node::box_deploy::{self, SystemSsh};
+use ragon_remote_node::box_deploy::{self, Ssh, SystemSsh};
 use ragon_remote_node::paths::{RemoteDirs, SERVER_SIDECAR, STATE_SIDECAR};
 use ragon_remote_node::status::TUNNEL_SIDECAR;
 use ragon_remote_node::{ca, public_cert_task, switch};
@@ -304,13 +304,43 @@ pub(super) fn unsupported_platform(os: &str) -> Option<String> {
     }
 }
 
+/// The machine that [`remove_here`] works on; the tests give one of their own.
+struct Machine<'a> {
+    dirs: &'a RemoteDirs,
+    /// The supervisor's state folder.
+    supervisor: PathBuf,
+    /// The ssh client, and what runs it.
+    program: PathBuf,
+    ssh: &'a mut dyn Ssh,
+    remove_renewal: &'a mut dyn FnMut() -> Result<(), String>,
+    /// [`leave`], given whether the node's peer joined.
+    leave: &'a mut dyn FnMut(bool) -> Result<(), String>,
+}
+
 pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
     if let Some(why) = unsupported_platform(std::env::consts::OS) {
         return Err((1, format!("❌ {why}")));
     }
     let dirs = RemoteDirs::here().ok_or_else(|| (1, "❌ Cannot find the node's folders.".to_string()))?;
+    let mut leave = |enrolled| {
+        let node_id = super::setup::node_id().filter(|id| super::super::is_node_id(id));
+        leave(&dirs, node_id.as_deref(), enrolled)
+    };
+    let machine = Machine {
+        dirs: &dirs,
+        supervisor: ragon_supervisor::cli::default_state_dir(),
+        program: super::setup::ssh_program(),
+        ssh: &mut SystemSsh,
+        remove_renewal: &mut remove_renewal,
+        leave: &mut leave,
+    };
+    remove_here(args, machine)
+}
+
+fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
+    let Machine { dirs, supervisor: state, program, ssh, remove_renewal, leave } = machine;
     // An unreadable record must not block a purge: what it would have named is left, and said so.
-    let record = super::setup::existing_record(&dirs).unwrap_or_else(|_| {
+    let record = super::setup::existing_record(dirs).unwrap_or_else(|_| {
         eprintln!("⚠️  remote.json is unreadable: the box is left as it is (`remote setup` names it again).");
         None
     });
@@ -331,7 +361,7 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
     let mut failed = false;
     if let Some(dns) = &undo.dns_name {
         let to = undo.ssh_to.as_deref().unwrap_or(dns);
-        match box_deploy::remove(&super::setup::ssh_program(), to, &mut SystemSsh) {
+        match box_deploy::remove(&program, to, ssh) {
             Ok(()) => println!("📦 The box's relay and haproxy are removed."),
             Err(why) => {
                 eprintln!("❌ {why}");
@@ -339,7 +369,6 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
             }
         }
     }
-    let state = ragon_supervisor::cli::default_state_dir();
     let mut left = Vec::new();
     if let Err(why) = stop_sidecars(&state, &[TUNNEL_SIDECAR], STOP_WAIT) {
         left.push(format!("the tunnel ({why})"));
@@ -355,11 +384,10 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
         let mut left_overlay = false;
         // The CA may be in the trust store whenever its file is here: a setup that failed after the
         // join trusted it leaves no peer in the record, and an unreadable record names nothing.
-        if must_leave(&undo, ca::ca_certificate(&dirs).is_file()) {
-            let node_id = super::setup::node_id().filter(|id| super::super::is_node_id(id));
-            if let Err(why) = leave(&dirs, node_id.as_deref(), undo.enrolled) {
+        if must_leave(&undo, ca::ca_certificate(dirs).is_file()) {
+            if let Err(why) = leave(undo.enrolled) {
                 // The CA file stays with the folders; its thumbprint is what the trust store knows it by.
-                let print = std::fs::read(ca::ca_certificate(&dirs)).ok().and_then(|pem| thumbprint(&pem));
+                let print = std::fs::read(ca::ca_certificate(dirs)).ok().and_then(|pem| thumbprint(&pem));
                 let print = print.map(|p| format!("; the CA's SHA-1 thumbprint is {p}")).unwrap_or_default();
                 left.push(format!("the node's own peer on the overlay and its CA in the trust store ({why}{print})"));
                 left_overlay = true;
@@ -394,4 +422,4 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
 
 #[cfg(test)]
 #[path = "remote_remove_tests.rs"]
-mod tests;
+pub(super) mod tests;
