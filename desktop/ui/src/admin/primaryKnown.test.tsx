@@ -19,7 +19,7 @@ const FIRST = "11111111-1111-4111-8111-111111111111";
 const SECOND = "22222222-2222-4222-8222-222222222222";
 const pairingId = "a".repeat(32);
 const code = "ABCD-EFGH-JKMN-PQRS";
-const session = { reachable: true, accounts: true, local: false, signedIn: true, user: "root", role: "admin", apiKey: false } as Session;
+const session: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "root", role: "admin", apiKey: false };
 const risks = { "dashboard.summary": "read", "alerts.list": "read", "fleet.run": "read", "node.user.list": "read", "node.user.remove": "danger",
   "chat.group.list": "read", "backup.status": "read", "backup.destinations": "read", "backup.now": "change", "update.roll": "risky", "host.check": "read" };
 const unknown: [string, unknown][] = [["no primary", null], ["a primary that is not in its list", "gone"]];

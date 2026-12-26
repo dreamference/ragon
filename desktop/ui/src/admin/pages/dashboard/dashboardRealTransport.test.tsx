@@ -16,7 +16,7 @@ import { fleetRunAction } from "./tagActions";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const node: NodeInfo = { id: PRIMARY, name: "Primary", state: "online" };
-const session = { reachable: true, accounts: true, local: false, signedIn: true, user: "root", role: "admin", apiKey: false } as Session;
+const session: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "root", role: "admin", apiKey: false };
 const job = "a1b2c3d4e5f60718";
 const offered: Record<string, Risk> = { "dashboard.summary": "read", "alerts.list": "read", "metrics.history": "read",
   "fleet.nodes": "read", "fleet.run": "read", "server.stop": "risky" };
