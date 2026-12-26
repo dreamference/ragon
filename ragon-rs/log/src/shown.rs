@@ -229,4 +229,21 @@ mod tests {
     fn every_line_of_a_longer_text_is_marked() {
         assert_eq!(marked("a\n\n```\nStatus: x\u{2028}"), "│ a\n│ \n│ \\u{60}\\u{60}\\u{60}\n│ Status: x\\u{2028}");
     }
+
+    /// Bug #4286: a name that mixes scripts, or has an accent as a character of its own, is not shown
+    /// the same as the plain one.
+    #[test]
+    fn bug_4286_look_alike_letters_of_two_scripts_and_combining_accents_are_written_out() {
+        for write in [visible, literal, field, marked] {
+            assert_ne!(write("pay\u{430}ble.txt"), write("payable.txt"));
+            assert!(write("pay\u{430}ble.txt").contains("\\u{430}"));
+            assert_ne!(write("caf\u{65}\u{301}"), write("caf\u{e9}"));
+            assert!(write("caf\u{65}\u{301}").contains("\\u{301}"));
+            assert_ne!(write("\u{3b1}b"), write("ab"));
+        }
+        // A word of one script, and plain accented letters, stay as they are.
+        for plain in ["\u{43f}\u{440}\u{438}\u{43c}\u{435}\u{440}.txt", "\u{3b1}\u{3b2}\u{3b3}", "caf\u{e9} na\u{ef}ve", "a \u{430} b"] {
+            assert_eq!(literal(plain), plain);
+        }
+    }
 }
