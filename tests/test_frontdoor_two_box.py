@@ -502,10 +502,33 @@ def test_queue_position_is_red_when_the_door_gives_no_position(rig):
     ), said
 
 
-def test_queue_position_is_red_when_a_waiter_never_gets_its_seat(rig):
-    """A waiter left queued after a seat frees up fails within `limit_s` without retrying."""
+@pytest.mark.parametrize("fill_s", [0.0, 6.0], ids=["seats at once", "seats after 6 s"])
+def test_queue_position_is_red_when_a_waiter_never_gets_its_seat(rig, fill_s, monkeypatch, capsys):
+    """A waiter left queued after a seat frees up fails within `limit_s` without retrying.
+
+    The suite runs here, not as a process: the short limit is for the step this case is about, and
+    filling the seats before it has `PATIENT_S` (tracker #4211). No held answer ends by itself: one
+    that did while the seats were still filling would never be replaced by this door.
+    """
     rig.data["limit_s"] = 5
-    engines(rig, EARLY=1, EARLY_S=7.0)
+    take_seats, running = suite.Suite.take_seats, suite.Suite.seats_running
+    began: list[float] = []
+
+    def filled_late(self, held):
+        began.append(time.monotonic())
+        return time.monotonic() - began[0] >= fill_s and running(self, held)
+
+    def patient(self, keys, what):
+        step, self.cluster.limit_s = self.cluster.limit_s, PATIENT_S
+        self.deadline = time.monotonic() + PATIENT_S
+        try:
+            return take_seats(self, keys, what)
+        finally:
+            self.cluster.limit_s = step
+            self.deadline = time.monotonic() + suite.TRIES * step
+
+    monkeypatch.setattr(suite.Suite, "seats_running", filled_late)
+    monkeypatch.setattr(suite.Suite, "take_seats", patient)
     rig.change(
         "placement.py",
         "        elif self._queue.remove(request_id, now) is None and request_id in self._running:\n"
@@ -517,7 +540,10 @@ def test_queue_position_is_red_when_a_waiter_never_gets_its_seat(rig):
         "            self._release(request_id)\n"
         "        return self._run(now)",
     )
-    code, (row,), said = rig.run("queue-position")
+    cluster, out = rig.folder / "cluster.json", rig.folder / "report.json"
+    cluster.write_text(json.dumps(rig.data))
+    code = suite.main([str(cluster), "--out", str(out), "--only", "queue-position"])
+    (row,), said = json.loads(out.read_text())["scenarios"], capsys.readouterr().out
     assert (code, row["result"]) == (suite.RED, "fail"), said
     assert "not within 5 s: an answer once a seat is free" in row["detail"], said
 
