@@ -50,7 +50,7 @@ import type { UserInput } from "./protocol/v2/UserInput";
 import type { Project } from "./protocol/v2/Project";
 import {
   contextUse, initialState, isWorking, pauseLine, permissionChoices, projects, reduce, rowMark, SERVER_EXITED, subagents, workingCount,
-  type PendingRequest, type ThreadView, type TurnView,
+  type Action, type PendingRequest, type ThreadView, type TurnView,
   keepStops,
   readStops,
 } from "./store";
@@ -108,7 +108,7 @@ import { answersFor, composerOf, type WindowsState } from "./windows";
 import { NewThreadOptions, WorktreeHeader, type NewThreadChoice } from "./WorktreeControls";
 import { CloudTaskView } from "./CloudTaskView";
 import { ApprovalStrip } from "./ApprovalStrip";
-import { approvalScope, askedItem, isApproval, mayAnswer, type ApprovalAnswer, type AskedItem } from "./approval-scope";
+import { approvalScope, askedItem, isApproval, mayAnswer, refuses, same, type ApprovalAnswer, type AskedItem } from "./approval-scope";
 import { ChatMenu } from "./ChatMenu";
 import { chatMenuEntries } from "./chatMenuItems";
 import { blocks, isResult, stepsLabel, workBlocks, workedFor, type Block } from "./steps";
@@ -250,7 +250,14 @@ const IMAGE_TYPES = /^image\/(png|jpe?g|gif|webp)$/i;
 const NAME_THE_FOLDER = "Name the project folder for the new chat.";
 
 export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
-  const [state, dispatch] = useReducer(reduce, initialState, (initial) => ({ ...initial, stops: readStops() }));
+  const [state, take] = useReducer(reduce, initialState, (initial) => ({ ...initial, stops: readStops() }));
+  // What came after this render: an answer given before the next one is checked against it (`stillShown`).
+  const unrendered = useRef<Action[]>([]);
+  useLayoutEffect(() => { unrendered.current = []; }, [state]);
+  const dispatch = useCallback((action: Action) => {
+    unrendered.current.push(action);
+    take(action);
+  }, []);
   useEffect(() => keepStops(state.stops), [state.stops]);
   const client = useMemo(() => new RpcClient(bridge.bridgeTransport), []);
   const [servedModel, setServedModel] = useState<string | null>(null);
@@ -2857,8 +2864,19 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
   };
 
+  /** Whether a request and its item are still as this render shows them, with what came since. */
+  const stillShown = (request: PendingRequest): boolean => {
+    const now = unrendered.current.reduce(reduce, stateRef.current);
+    const waiting = now.requests.find((entry) => same(entry.id, request.id));
+    const turns = selected ? now.threads[selected.thread.id]?.turns ?? [] : [];
+    return waiting?.method === request.method && same(waiting.params, request.params) && same(askedItem(turns, request.params), askedOf(request));
+  };
+
   const answer = (request: PendingRequest, result: unknown) => {
-    if (isApproval(request.method) && !mayAnswer(request.method, request.params, askedOf(request), result as ApprovalAnswer)) return;
+    if (isApproval(request.method)) {
+      const given = result as ApprovalAnswer;
+      if (!mayAnswer(request.method, request.params, askedOf(request), given) || (!refuses(given) && !stillShown(request))) return;
+    }
     setApprovalRequested(false);
     client.respond(request.id, result).then(() => dispatch({ type: "answered", id: request.id })).catch(notice);
   };

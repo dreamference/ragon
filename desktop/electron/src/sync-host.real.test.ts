@@ -14,7 +14,7 @@ import path from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { approvalOf, approveAsk, awaitCommand, emptyLive, foldLive, hub, sendAsk } from "../../ui/src/sync";
+import { approvalOf, approveAsk, awaitCommand, emptyLive, foldLive, hub, seenIn, sendAsk } from "../../ui/src/sync";
 import type { ForView } from "./api";
 import { realRagon } from "./real-ragon";
 import { AppServer } from "./server";
@@ -477,7 +477,7 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     // Answer the approval from the paired phone; the approval reaches the real app-server and MockModel.
     const approvalFile = path.join(projectDir, APPROVAL_FILE);
     expect(fs.existsSync(approvalFile)).toBe(false);
-    const approved = await phone.command(approveAsk(threadId, live.pending[0], "accept"));
+    const approved = await phone.command(approveAsk(threadId, live.pending[0], "accept", seenIn(live.pending[0], waitingView)));
     const doneApprove = await awaitCommand(phone, approved, () => {}, {
       signal: AbortSignal.timeout(10_000),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 50))),

@@ -20,6 +20,7 @@ import type { TurnStatus } from "./protocol/v2/TurnStatus";
 
 import type { AdvisorProgress } from "./rpc";
 import { isAdvisorHook } from "./advisor";
+import { changeLines, newestIn, noteItems, noteSnapshot, type Newest } from "./approval-scope";
 import { isAskThread } from "./ask";
 import { turnErrorText } from "./composer";
 import { isContextText, withoutContext } from "./projects";
@@ -33,6 +34,8 @@ export interface TurnView {
   at?: number | null;
   /** How long the turn ran (milliseconds), once it ended: the "Worked for 4s" line above its answer. */
   durationMs?: number | null;
+  /** What the newest message of each item says, for the approvals about it; `items` is what the transcript shows. */
+  newest?: Newest;
   /** The turn's whole diff, from `turn/diff/updated`. */
   diff: string | null;
   /** The agent's plan as a checklist, from `turn/plan/updated` (DESKTOP §16 B3); the latest replaces the last. */
@@ -240,6 +243,7 @@ export function mergedTurns(snapshot: TurnView[], known: TurnView[]): TurnView[]
     return {
       ...turn,
       items: [...items, ...before.items.filter((item) => !listed.has(item.id))],
+      newest: noteSnapshot(newestIn(before), turn.items),
       diff: turn.diff ?? before.diff,
       checklist: turn.checklist ?? before.checklist ?? null,
       advisor: before.advisor?.filter((entry) => entry.complete || turn.status === "inProgress"),
@@ -296,6 +300,14 @@ function appendAt(list: string[], index: number, delta: string): string[] {
   return next;
 }
 
+/** The turn once a message about its items is taken in, whether it can be read or not. */
+function heard(turn: TurnView, { method, params }: ServerNotification): TurnView {
+  return { ...turn, newest: noteItems(newestIn(turn), method, params) };
+}
+
+/** The thread once a message about an item came without the item or its turn: it may be about any turn the window holds. */
+const heardUnread = (view: ThreadView, notification: ServerNotification): ThreadView => ({ ...view, turns: view.turns.map((turn) => heard(turn, notification)) });
+
 /**
  * A thread's first question becomes its preview here as it is sent, as ragon's thread/list has it
  * after a restart: a new thread is titled by it at once, not "New thread" until the app restarts.
@@ -336,7 +348,7 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
     case "turn/started": {
       const { threadId, turn } = notification.params;
       return withThread(state, threadId, (view) => ({
-        ...withTurn(view, turn.id, (existing) => ({ ...existing, status: turn.status, error: turn.error, at: turn.startedAt ?? existing.at ?? null })),
+        ...withTurn(view, turn.id, (existing) => ({ ...heard(existing, notification), status: turn.status, error: turn.error, at: turn.startedAt ?? existing.at ?? null })),
         activeTurnId: turn.id,
       }));
     }
@@ -344,7 +356,7 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
       const { threadId, turn } = notification.params;
       return withThread(state, threadId, (view) => ({
         ...withTurn(view, turn.id, (existing) => ({
-          ...existing,
+          ...heard(existing, notification),
           status: turn.status,
           error: turn.error,
           at: turn.completedAt ?? Math.floor(Date.now() / 1000),
@@ -367,7 +379,15 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
     case "item/started":
     case "item/completed": {
       const { threadId, turnId, item } = notification.params;
-      return withThread(state, threadId, (view) => withPreview(withTurn(view, turnId, (turn) => upsertItem(turn, item)), item));
+      if (!turnId || !item) return withThread(state, threadId, (view) => heardUnread(view, notification));
+      return withThread(state, threadId, (view) => withPreview(withTurn(view, turnId, (turn) => upsertItem(heard(turn, notification), item)), item));
+    }
+    case "item/fileChange/patchUpdated": {
+      // The list replaces the item's own; one that cannot be read is no list for the transcript.
+      const { threadId, turnId, itemId, changes } = notification.params;
+      if (!turnId) return withThread(state, threadId, (view) => heardUnread(view, notification));
+      return withThread(state, threadId, (view) => withTurn(view, turnId, (turn) =>
+        editItem(heard(turn, notification), itemId, (item) => (item.type === "fileChange" && changeLines(changes).length ? { ...item, changes } : item))));
     }
     case "item/agentMessage/delta": {
       const { threadId, turnId, itemId, delta } = notification.params;

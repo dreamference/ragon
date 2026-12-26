@@ -5,7 +5,7 @@
 // native decision (`accept`, `acceptForSession`, `decline`, `cancel`), offered only when the request
 // lists it. Undo (§7.3) is named only where it applies: a change inside the task folder. Pure: no DOM.
 
-import { approvalScope, mayAnswer, plainLine, type AskedItem, type ScopeLine } from "./approval-scope";
+import { approvalScope, evidenceFor, mayAnswer, plainLine, type AskedItem, type HeldTurn, type ScopeLine } from "./approval-scope";
 import { commandChoices, type CommandDecision } from "./approvals";
 
 type Json = Record<string, unknown>;
@@ -345,14 +345,6 @@ export function plainApproval(method: string, params: unknown, root: string, fil
 }
 
 /** The paths of the file-change item a request is about (`itemId`), from the turns the window holds; none when unknown. */
-export function fileChangePaths(turns: readonly { items: readonly unknown[] }[], params: unknown): string[] {
-  const itemId = isObject(params) ? text(params.itemId) : null;
-  if (!itemId) return [];
-  for (const turn of turns) {
-    for (const item of turn.items) {
-      if (!isObject(item) || item.type !== "fileChange" || item.id !== itemId || !Array.isArray(item.changes)) continue;
-      return item.changes.flatMap((change) => (isObject(change) && typeof change.path === "string" ? [change.path, ...(isObject(change.kind) && typeof change.kind.move_path === "string" ? [change.kind.move_path] : [])] : []));
-    }
-  }
-  return [];
+export function fileChangePaths(turns: readonly HeldTurn[], params: unknown): string[] {
+  return (evidenceFor(turns, params).changes ?? []).flatMap((change) => (isObject(change) && typeof change.path === "string" ? [change.path, ...(isObject(change.kind) && typeof change.kind.move_path === "string" ? [change.kind.move_path] : [])] : []));
 }

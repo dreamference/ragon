@@ -11,10 +11,11 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 
 import { Icon } from "./icons";
 import { renderMarkdown } from "./markdown";
+import { same } from "./approval-scope";
 import { ScopeLines, ScopeUnshown } from "./ScopeLines";
 import {
   SETTLE_WITHIN, ago, approvalOf, approveAsk, awaitCommand, banner, byDevice, canControl, elsewhere, emptyLive, folderName, foldLive, hub, liveShown,
-  probeSync, queuedLabel, sendAsk, settleLive, startAsk, startDevices, stopAsk,
+  probeSync, queuedLabel, seenIn, sendAsk, settleLive, startAsk, startDevices, stopAsk,
   type LiveAnswer, type LiveView, type SyncCommand, type SyncDevice, type SyncStatus, type SyncedItem, type SyncedThread, type WaitingRequest,
 } from "./sync";
 
@@ -118,6 +119,12 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
   const { thread, items, control, reread } = props;
   const [view, setView] = useState<LiveView>(() => emptyLive(items));
   const [live, setLive] = useState<LiveAnswer | null>(null);
+  // The newest of both, drawn or not: an approval is checked against them as it is sent.
+  const newest = useRef({ view, live });
+  const show = useCallback((change: (now: LiveView) => LiveView) => {
+    newest.current.view = change(newest.current.view);
+    setView(newest.current.view);
+  }, []);
   const [text, setText] = useState("");
   const [model, setModel] = useState("");
   const [sending, setSending] = useState(false);
@@ -132,7 +139,7 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
   const closed = useRef(new AbortController());
 
   // The rollout takes over each finished turn once the transcript has its end.
-  useEffect(() => setView((now) => settleLive(now, items)), [items]);
+  useEffect(() => show((now) => settleLive(now, items)), [items, show]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -147,10 +154,10 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
           const answer = await api.live(thread.thread, after, first ? 0 : 25, controller.signal);
           if (controller.signal.aborted) return;
           if (first || answer.reset) {
-            setView(foldLive(emptyLive(itemsNow.current), answer.events, Date.now(), true));
+            show(() => foldLive(emptyLive(itemsNow.current), answer.events, Date.now(), true));
             if (answer.reset) rereadNow.current();
           } else if (answer.events.length) {
-            setView((now) => foldLive(now, answer.events));
+            show((now) => foldLive(now, answer.events));
           }
           if (answer.events.some((event) => event.message.method === "turn/completed")) {
             // The agent uploads the rollout within a second; read it then, and once more before
@@ -158,6 +165,7 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
             rereadNow.current();
             timers.push(setTimeout(() => rereadNow.current(), 1500), setTimeout(() => rereadNow.current(), SETTLE_WITHIN + 500));
           }
+          newest.current.live = answer;
           setLive(answer);
           after = answer.next;
           first = false;
@@ -168,7 +176,7 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
       }
     })();
     return () => { controller.abort(); timers.forEach(clearTimeout); };
-  }, [thread.thread]);
+  }, [thread.thread, show]);
 
   const owner = live?.owner_name || thread.owner_name || thread.owner;
   const track = (command: SyncCommand, what: string) => {
@@ -199,10 +207,15 @@ function LiveThread(props: { thread: SyncedThread; items: SyncedItem[]; control:
   /** Whether the device is known to have sent all of a request: an older one does not say so. */
   const complete = (request: WaitingRequest) => live?.whole?.includes(request.id) === true;
   const answer = (request: WaitingRequest, decision: "accept" | "decline") => {
-    if (decision === "accept" && !approvalOf(request, view, complete(request))?.accept) return;
+    // `view` and `request` are what the pressed button was drawn with.
+    const seen = seenIn(request, view);
+    if (decision === "accept") {
+      const now = newest.current.live?.pending.find((entry) => entry.id === request.id && entry.method === request.method);
+      if (!approvalOf(request, view, complete(request))?.accept || !now || !same(seenIn(now, newest.current.view), seen)) return;
+    }
     const key = JSON.stringify(request.id);
     setAnswering((now) => [...now, key]);
-    void ask(api.command(approveAsk(thread.thread, request, decision)), decision === "accept" ? "Approve" : "Decline")
+    void ask(api.command(approveAsk(thread.thread, request, decision, seen)), decision === "accept" ? "Approve" : "Decline")
       .then((sent) => { if (!sent) setAnswering((now) => now.filter((id) => id !== key)); });
   };
   // An approval the device resolved is no longer being answered.
