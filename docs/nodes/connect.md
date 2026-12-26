@@ -7,7 +7,7 @@ The node can be a DGX Spark, a Linux or Windows 11 PC on AMD Ryzen AI Max, or an
 On the DGX Spark, once:
 
 ```bash
-ragon-admin node enable        # asks for your password once; `--no-web` keeps the web UI private
+ragon-admin node enable        # asks for your password once; `--no-web` leaves port 3100 closed
 ```
 
 Then, on the other computer, install Ragon ([Installation](../get-started/installation.md)) and run `ragon`.
@@ -15,18 +15,22 @@ Then, on the other computer, install Ragon ([Installation](../get-started/instal
 ## What `node enable` opens up
 
 That announces the node on the local network and lets other computers reach its web search and
-its web UI. Use it only on a network you trust: everyone on the network can search through the
-node, that traffic is not encrypted, and until the node has a [Ragon account](accounts.md) they can
-use its model too. The web UI
-(`ragon web`, port 3100) serves another computer or phone only after it signs in with a Ragon
-account's username and password. `ragon-admin node disable` undoes it, and `ragon-admin node status` shows what is
-announced.
+its web UI. Use it only on a network you trust: **anyone on your network can then use web search through the node**,
+with no sign-in. By default they can also send prompts to its model, even without this command and
+also when the node has accounts; a DGX Spark or Linux node can require a sign-in for that. Not everything on
+the local network is encrypted. [Privacy and security](../reference/privacy.md#network-exposure) has the setting and
+the list.
+
+The web UI (`ragon web`, port 3100) opens only for the one account that this `ragon web` serves, with
+its username and password or, where the administrator has set it up, with [company sign-in](enterprise-sign-in.md); another account is refused.
+`ragon-admin node disable` undoes the command, and `ragon-admin node status` shows what is announced.
 
 A node that belongs to a cluster is different: its model answers only the node itself and the
 cluster's primary, and so does the web search of a DGX Spark or Linux node. Use the primary from your
 other computers; a program that still has the node's address gets an error that names the primary.
-A Windows node that joined its cluster with an earlier version stays open until you add it again:
-run `ragon-admin node add` on the primary.
+A node that joined its cluster with an earlier version stays open until you take it in again. On the
+primary, run `ragon-admin node upgrade <name>` for a DGX Spark or Linux node, or
+`ragon-admin node add` for a Windows node.
 
 `ragon` on that computer finds the node and remembers it:
 
