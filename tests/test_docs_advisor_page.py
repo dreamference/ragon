@@ -40,8 +40,8 @@ def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None
     assert 'git_diff(cwd, "HEAD", env.deadline)' in ask and 'let mut args = vec!["diff"];' in ask
     assert "ragon_safegit::read_by(cwd, &args, " in ask
 
-    assert "This release cannot set the advisor up yet" in page
-    assert "ragon-admin advisor setup --half" not in page
+    assert "DGX Spark setup awaits the engine program" in page
+    assert "ragon-admin advisor setup --half" not in page.split("## Two Windows nodes")[0]
     assert "do not ask the advisor on their own" not in page
     assert "## When a session asks on its own" in page
     assert "[advisor]\nlevel = " in page and "from the next session on" in page
@@ -78,6 +78,14 @@ def test_the_windows_pair_is_described_as_it_is() -> None:
     manager = (advisor / "windows_service_manager.py").read_text(encoding="utf-8")
     service = (advisor / "service.py").read_text(encoding="utf-8")
     hook = (REPO / "ragon-rs" / "advise" / "src" / "hook.rs").read_text(encoding="utf-8")
+    for command in (
+        "setup --half 0 --peer SECOND",
+        "setup --half 1 --peer FIRST",
+        "status",
+        "remove",
+    ):
+        assert f"`ragon-admin advisor {command}`" in part
+    assert "PowerShell window as administrator" in part
     assert "advisor_windows_pair = true" in part and "is off until you switch it on" in part
     assert "ragon-advisor-packed.exe" in part and "ragon-advisor-packed.exe" in manager
     assert '"The advisor did not answer. Continuing without advice."' in hook
