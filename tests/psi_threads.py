@@ -1,7 +1,23 @@
 """Finds the memory watchdog's own threads, which `threading` does not list, and makes its record."""
 
 import sys
+import weakref
 from pathlib import Path
+
+from dreamference.vllm_server.unwaited_thread import UnwaitedThread
+
+# Every watchdog thread started in this process. A thread whose OS thread has not yet entered
+# `_run` has no frame to find, so the frames alone would miss it.
+_started: "weakref.WeakSet[UnwaitedThread]" = weakref.WeakSet()
+_real_start = UnwaitedThread.start
+
+
+def _recording_start(self):
+    _started.add(self)
+    _real_start(self)
+
+
+UnwaitedThread.start = _recording_start
 
 
 def _owner(frame):
@@ -27,6 +43,7 @@ def current_name():
 def running():
     """Every watchdog thread of this process that has begun and not ended."""
     owners = [_owner(frame) for frame in sys._current_frames().values()]
+    owners += list(_started)
     return {owner for owner in owners if owner is not None and owner.is_alive()}
 
 
