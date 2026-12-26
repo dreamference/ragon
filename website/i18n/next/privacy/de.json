@@ -1,6 +1,6 @@
 {
   "privacy.title": "Datenschutz | Ragon",
-  "privacy.description": "Was Ragon sendet (nichts) und was die Ragon-Website setzt.",
+  "privacy.description": "Was Ragon sendet und nicht sendet und was die Ragon-Website setzt.",
   "privacy.home": "Startseite",
   "privacy.heading": "Datenschutz",
   "privacy.intro": "Zwei verschiedene Dinge: das Programm auf Ihrem Rechner und diese Website.",
@@ -12,8 +12,8 @@
   "privacy.entity_heading": "Verantwortlich für diese Website",
   "privacy.entity_label": "Verantwortlich:",
   "privacy.entity": "The Ragon project",
-  "privacy.sent_heading": "Was Ragon sendet: nichts",
-  "privacy.sent": "Ragon, das Programm auf Ihrem Rechner, sendet nichts an uns oder an andere: keine Telemetrie, keine Analysen, keine Absturzberichte. Sie können es selbst prüfen mit dem Befehl ragon-admin audit egress.",
+  "privacy.sent_heading": "Was Ragon nicht sendet",
+  "privacy.sent": "Ragon, das Programm auf Ihrem Rechner, sendet keine Telemetrie, keine Analysen und keine Absturzberichte an uns oder an andere. Was es dennoch sendet, etwa Modellanfragen, Suchen, Downloads und Updates, steht unter <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when\">was das Netz erreicht, und wann</a>. Um eine Agentensitzung zu prüfen, verfolgen <code>ragon-admin audit egress</code> unter Linux und <code>ragon audit egress</code> unter Windows sie und melden, womit sie sich verbindet; die Liste oben umfasst mehr als eine solche Sitzung. Ein Mac-Node hat diese Prüfung nicht.",
   "privacy.set_heading": "Was diese Website setzt",
   "privacy.set_intro": "Die Website ist nicht das Programm. Es ist geplant, auf jeder Seite der Website (Startseite, Dokumentation und Blog) Werbe-Cookies von zwei Netzwerken zu setzen, damit Besuchern später Ragon-Werbung gezeigt werden kann. Zielgruppen werden gesammelt, bevor eine Anzeige läuft.",
   "privacy.set_reddit": "Reddit-Werbung: die Cookies _rdt_uuid und _rdt_cid aus dem Werbe-Pixel von Reddit (laut Netzwerk etwa 90 Tage). Reddit erhält die Seitenadresse und eine Besucherkennung.",

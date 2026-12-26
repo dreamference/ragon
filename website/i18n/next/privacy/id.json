@@ -1,6 +1,6 @@
 {
   "privacy.title": "Privasi | Ragon",
-  "privacy.description": "Apa yang dikirim Ragon (tidak ada) dan apa yang diatur situs web Ragon.",
+  "privacy.description": "Apa yang dikirim dan tidak dikirim Ragon, dan apa yang diatur situs web Ragon.",
   "privacy.home": "Beranda",
   "privacy.heading": "Privasi",
   "privacy.intro": "Dua hal yang berbeda: program yang berjalan di mesin Anda dan situs web ini.",
@@ -12,8 +12,8 @@
   "privacy.entity_heading": "Penanggung jawab situs web ini",
   "privacy.entity_label": "Penanggung jawab:",
   "privacy.entity": "The Ragon project",
-  "privacy.sent_heading": "Yang dikirim Ragon: tidak ada",
-  "privacy.sent": "Ragon, program di mesin Anda, tidak mengirim apa pun kepada kami atau siapa pun: tanpa telemetri, tanpa analitik, tanpa laporan kerusakan. Anda dapat memeriksanya sendiri dengan perintah ragon-admin audit egress.",
+  "privacy.sent_heading": "Yang tidak dikirim Ragon",
+  "privacy.sent": "Ragon, program di mesin Anda, tidak mengirim telemetri, analitik, atau laporan kerusakan kepada kami maupun siapa pun. Yang memang dikirimnya, seperti permintaan model, pencarian, unduhan, dan pembaruan, tercantum di <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when\">apa yang menjangkau jaringan, dan kapan</a>. Untuk memeriksa sebuah sesi agen, <code>ragon-admin audit egress</code> di Linux dan <code>ragon audit egress</code> di Windows melacaknya dan melaporkan apa yang dihubunginya; daftar di atas mencakup lebih dari sesi semacam itu. Node Mac tidak punya audit semacam itu.",
   "privacy.set_heading": "Yang diatur situs web ini",
   "privacy.set_intro": "Situs web bukan programnya. Rencananya situs ini mengatur cookie iklan dari dua jaringan di setiap halaman situs (beranda, dokumentasi, dan blog), agar pengunjung dapat diperlihatkan iklan Ragon nanti. Audiens dikumpulkan sebelum iklan apa pun berjalan.",
   "privacy.set_reddit": "Iklan Reddit: cookie _rdt_uuid dan _rdt_cid, dari piksel iklan Reddit (menurut jaringan, sekitar 90 hari). Reddit menerima alamat halaman dan pengenal pengunjung.",
