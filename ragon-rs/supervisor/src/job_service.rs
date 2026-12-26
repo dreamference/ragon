@@ -196,7 +196,7 @@ pub fn airgapped() -> String {
 
 /// Why one job does not start at `/airgapped on`: said by what would have started it.
 pub fn not_started() -> String {
-    "the job did not start: the node is air-gapped, and it cannot cut a job's network yet".to_string()
+    "the job did not start: air-gapped execution is required and this job mode cannot cut its network".to_string()
 }
 
 /// Why a job with the network was ended.

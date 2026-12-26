@@ -768,15 +768,15 @@ mod tests {
             let _ = std::fs::remove_dir_all(&root);
             let store = Store::new(root.clone());
             assert_eq!(submit(&store, &mut request.as_bytes(), None, false), 0);
-            let args = ["exec", id, "--jobs-dir", &root.display().to_string()].map(String::from);
-            // There is no such repository: the job ends right after its start, with its level written.
+            let args = ["exec", id, "--jobs-dir", &root.display().to_string(), "--sandbox", "seatbelt"].map(String::from);
+            // Without a repository an admitted job reaches worktree setup and fails there.
             run(&args, Some(std::sync::Arc::new(move || on)));
             let record = store.read(id).unwrap();
-            assert_ne!(
-                jobs::status_of(&record),
-                "queued",
-                "air-gapped {on}: the job never started"
-            );
+            let refused = on && !cfg!(target_os = "macos");
+            assert_eq!(jobs::status_of(&record), if refused { "refused" } else { "failed" });
+            if !refused {
+                assert_eq!(record.get("sandbox").and_then(Value::as_str), Some("seatbelt"));
+            }
             assert_eq!(
                 record.get("airgapped").and_then(Value::as_str),
                 Some(if on { "on" } else { "off" })
