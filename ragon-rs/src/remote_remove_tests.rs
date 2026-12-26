@@ -46,10 +46,10 @@ fn an_empty_private_folder_is_not_a_setup_and_clearing_keeps_the_folder() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
     assert!(has_contents(&dir));
-    clear_contents(&dir).unwrap();
+    clear_contents(&dir, None).unwrap();
     assert!(dir.is_dir() && !has_contents(&dir), "the folder stays, empty");
     assert!(outside.join("kept").is_file(), "a link is removed, never followed");
-    clear_contents(&root.path().join("never-made")).unwrap();
+    clear_contents(&root.path().join("never-made"), None).unwrap();
 }
 
 /// A supervisor that takes every request at once and reports `running` as given.

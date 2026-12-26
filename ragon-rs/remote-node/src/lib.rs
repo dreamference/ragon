@@ -85,6 +85,7 @@ pub mod primary_pin;
 pub mod primary_trust;
 pub mod public_cert;
 pub mod public_cert_task;
+pub mod record_fault;
 mod served_model;
 pub mod setup;
 pub mod setup_run;

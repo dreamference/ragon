@@ -467,13 +467,17 @@ pub struct Caa {
 }
 
 impl Caa {
-    fn from_data(data: Option<&Value>) -> Caa {
+    /// A record's data; Err is the field that cannot be read.
+    fn from_data(data: Option<&Value>) -> Result<Caa, &'static str> {
         let field = |key: &str| data.and_then(|d| d.get(key));
-        Caa {
-            flags: field("flags").and_then(Value::as_u64).unwrap_or(0),
-            tag: field("tag").and_then(Value::as_str).unwrap_or("None").to_string(),
-            value: field("value").and_then(Value::as_str).unwrap_or("None").to_string(),
-        }
+        let flags = match field("flags") {
+            Some(Value::Number(n)) if n.fract() == 0.0 && (0.0..=255.0).contains(n) => *n as u64,
+            _ => return Err("data.flags"),
+        };
+        let text = |key: &str| field(key).and_then(Value::as_str).filter(|text| !text.trim().is_empty());
+        let tag = text("tag").filter(|tag| tag.bytes().all(|b| b.is_ascii_alphanumeric())).ok_or("data.tag")?;
+        let value = text("value").ok_or("data.value")?;
+        Ok(Caa { flags, tag: tag.to_string(), value: value.to_string() })
     }
 
     fn to_data(&self) -> Value {
@@ -534,6 +538,21 @@ pub fn zone_id(dns_name: &str, cloudflare: &mut dyn Cloudflare) -> Option<String
     None
 }
 
+/// One listed record's id and data, for a caller that may delete it; Err is the field that cannot
+/// be read. What cannot be read is never taken for a record to delete.
+fn listed_caa(record: &Value, dns_name: &str) -> Result<(String, Caa), &'static str> {
+    if !matches!(record, Value::Object(_)) {
+        return Err("the entry");
+    }
+    let id = record.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()).ok_or("id")?;
+    for (key, asked) in [("type", "CAA"), ("name", dns_name)] {
+        if record.get(key).is_some_and(|v| !v.as_str().is_some_and(|v| v.eq_ignore_ascii_case(asked))) {
+            return Err(key);
+        }
+    }
+    Ok((id.to_string(), Caa::from_data(record.get("data"))?))
+}
+
 /// Makes the name's CAA records exactly [`caa_records`]: adds the missing ones first, then deletes
 /// the others, so the name is never without a CAA set on the way.
 pub fn ensure_caa(dns_name: &str, account_urls: &[String], cloudflare: &mut dyn Cloudflare) -> Result<(), String> {
@@ -541,11 +560,16 @@ pub fn ensure_caa(dns_name: &str, account_urls: &[String], cloudflare: &mut dyn 
     let wanted = caa_records(account_urls);
     let query = format!("type=CAA&name={}", query_value(dns_name));
     let (status, body) = call(cloudflare, "GET", &format!("/zones/{zone}/dns_records?{query}"), None);
-    let existing: Vec<Value> = match body.get("result").and_then(Value::as_array) {
-        Some(list) if status == 200 => list.iter().filter(|r| matches!(r, Value::Object(_))).cloned().collect(),
+    let count = body.get("result_info").and_then(|info| info.get("total_count"));
+    let existing = match body.get("result").and_then(Value::as_array) {
+        // The whole list: a page of it says nothing about the rest.
+        Some(list) if status == 200 && count.is_none_or(|n| *n == Value::num(list.len() as f64)) => list,
         _ => return Err(format!("Cloudflare did not list the CAA records of {dns_name} ({status}).")),
     };
-    let mut present: Vec<Caa> = existing.iter().map(|r| Caa::from_data(r.get("data"))).collect();
+    let existing: Vec<(String, Caa)> = existing.iter().map(|r| listed_caa(r, dns_name)).collect::<Result<_, _>>().map_err(|field| {
+        format!("Cloudflare lists a CAA record of {dns_name} that cannot be read ({field}); nothing was changed. Correct or delete it in Cloudflare by hand.")
+    })?;
+    let mut present: Vec<Caa> = existing.iter().map(|(_, caa)| caa.clone()).collect();
     let mut sorted_wanted = wanted.clone();
     present.sort();
     sorted_wanted.sort();
@@ -573,11 +597,10 @@ pub fn ensure_caa(dns_name: &str, account_urls: &[String], cloudflare: &mut dyn 
             return Err(format!("Cloudflare refused a CAA record for {dns_name} ({status}): {errors:?}"));
         }
     }
-    for record in &existing {
-        if wanted.contains(&Caa::from_data(record.get("data"))) {
+    for (id, caa) in &existing {
+        if wanted.contains(caa) {
             continue;
         }
-        let id = record.get("id").and_then(Value::as_str).unwrap_or("None");
         let (status, _) = call(cloudflare, "DELETE", &format!("/zones/{zone}/dns_records/{id}"), None);
         if status != 200 {
             return Err(format!("Cloudflare kept an old CAA record of {dns_name} ({status})."));

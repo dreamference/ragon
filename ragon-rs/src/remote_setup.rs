@@ -12,12 +12,13 @@ use std::time::{Duration, Instant};
 use ragon_remote_node::box_deploy::{self, BoxFiles, Ssh, SystemSsh};
 use ragon_remote_node::control_plane::{self, CONTROL_PLANE_PORT, OVERLAY_DOMAIN};
 use ragon_remote_node::paths::{RemoteDirs, SERVER_SIDECAR, STATE_SIDECAR};
+use ragon_remote_node::record_fault::{self, Records};
 use ragon_remote_node::setup::{self as stage, Stage};
 use ragon_remote_node::setup_run::{self, Inputs, PeerOutcome};
 use ragon_remote_node::status::TUNNEL_SIDECAR;
 use ragon_remote_node::switch;
 use ragon_remote_node::{ca, confine, tunnel, tunnel_key};
-use ragon_supervisor::json::{self, Value};
+use ragon_supervisor::json::Value;
 
 use super::{Failure, LocalManagement};
 
@@ -66,13 +67,9 @@ pub(super) fn confirm(question: &str) -> bool {
     std::io::stdin().read_line(&mut answer).is_ok() && matches!(answer.trim(), "y" | "Y" | "yes" | "Yes")
 }
 
-/// The record as it is, as JSON (None when there is none).
-pub(super) fn existing_record(dirs: &RemoteDirs) -> Result<Option<Value>, Failure> {
-    match std::fs::read_to_string(dirs.record()) {
-        Ok(text) => json::parse(&text).map(Some).map_err(|_| fail(1, "Invalid remote.json.")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(fail(1, "Cannot read remote.json.")),
-    }
+/// `remote.json` and the listener's switch as they are.
+pub(super) fn records(dirs: &RemoteDirs) -> Records {
+    Records::read(dirs, &record_fault::switches(dirs, cfg!(windows), |name| std::env::var_os(name)))
 }
 
 pub(super) fn node_id() -> Option<String> {
@@ -222,7 +219,12 @@ pub(super) fn run(args: &SetupArgs) -> Result<(), Failure> {
 
 /// [`run`] on the folders and with the ssh runner given; the tests give their own.
 fn set_up_here(args: &SetupArgs, dirs: &RemoteDirs, install: &Path, id: Option<String>, ssh_runner: &mut dyn Ssh) -> Result<(), Failure> {
-    let existing = existing_record(dirs)?;
+    // Before the box is asked anything: the record is written anew below, and the box with it.
+    let found = records(dirs);
+    if let Some(why) = found.refusal() {
+        return Err(fail(1, why));
+    }
+    let existing = found.record;
     let run = setup_run::inputs(dirs, &args.dns_name, args.ssh.as_deref(), args.ca_scope.as_deref(), id.as_deref(), existing.as_ref())
         .map_err(|(code, why)| fail(code, why))?;
     for line in setup_run::plan_lines(&run) {

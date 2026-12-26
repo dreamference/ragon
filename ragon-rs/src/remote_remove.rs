@@ -50,8 +50,8 @@ fn has_contents(dir: &Path) -> bool {
 }
 
 /// Deletes what a folder holds and keeps the folder itself (on Windows its access list is the
-/// installer's, made for the sidecar's own account).
-fn clear_contents(dir: &Path) -> Result<(), String> {
+/// installer's, made for the sidecar's own account). `keep` stays with it.
+fn clear_contents(dir: &Path, keep: Option<&Path>) -> Result<(), String> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -60,6 +60,9 @@ fn clear_contents(dir: &Path) -> Result<(), String> {
     for entry in entries {
         let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
         let path = entry.path();
+        if keep == Some(path.as_path()) {
+            continue;
+        }
         // A link is removed as itself, never followed.
         let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
         let removed = if is_dir { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
@@ -339,16 +342,17 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
 
 fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
     let Machine { dirs, supervisor: state, program, ssh, remove_renewal, leave } = machine;
-    // An unreadable record must not block a purge: what it would have named is left, and said so.
-    let record = super::setup::existing_record(dirs).unwrap_or_else(|_| {
-        eprintln!("⚠️  remote.json is unreadable: the box is left as it is (`remote setup` names it again).");
-        None
-    });
-    if record.is_none() && !has_contents(&dirs.state) && !has_contents(&dirs.server) {
+    // Judged before anything is asked or changed. A purge goes on, and says what it cannot undo.
+    let found = super::setup::records(dirs);
+    if let Some(why) = found.refusal().filter(|_| !args.purge) {
+        return Err((1, format!("❌ {why}")));
+    }
+    let record = found.record.as_ref().filter(|_| found.unusable.is_none());
+    if record.is_none() && found.unusable.is_none() && found.hooks.is_none() && !has_contents(&dirs.state) && !has_contents(&dirs.server) {
         println!("Remote access is not set up.");
         return Ok(());
     }
-    let undo = undo(record.as_ref());
+    let undo = undo(record);
     let what = if args.purge {
         "the box's relay and haproxy, the tunnel, the control plane, the node's CA and every enrolment"
     } else {
@@ -370,6 +374,12 @@ fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
         }
     }
     let mut left = Vec::new();
+    if let Some(why) = &found.unusable {
+        left.push(format!("the box's relay and haproxy, the overlay peer ({why})"));
+    }
+    if let Some(why) = &found.hooks {
+        left.push(format!("the hooks name: its rule on the box, its DNS records and certificate, the listener on this machine ({why})"));
+    }
     if let Err(why) = stop_sidecars(&state, &[TUNNEL_SIDECAR], STOP_WAIT) {
         left.push(format!("the tunnel ({why})"));
     }
@@ -395,8 +405,13 @@ fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
         }
         // The folders go only once nothing runs from them and the CA has left the trust store.
         if stopped.is_ok() && !left_overlay {
+            // The record of a hooks name stays: nothing else says what its DNS records were.
+            let record = found.names_hooks().then(|| dirs.record());
+            if let Some(path) = &record {
+                left.push(format!("{} (kept: it says which DNS records the hooks name displaced; delete it once they are right)", path.display()));
+            }
             for dir in [&dirs.server, &dirs.state] {
-                if let Err(why) = clear_contents(dir) {
+                if let Err(why) = clear_contents(dir, record.as_deref()) {
                     left.push(format!("the remote folder's contents ({why})"));
                 }
             }
