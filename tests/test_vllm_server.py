@@ -1806,6 +1806,8 @@ def server_start(monkeypatch, tmp_path):
     from dreamference.vllm_server import psi_watchdog
     from dreamference.vllm_server.diffusion_server_manager import DiffusionServerManager
 
+    # The test's own config, whatever the account running the suite names (tracker #4045).
+    monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(tmp_path / "server-start.toml"))
     monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
     monkeypatch.setattr(ModelDownloader, "TENSORIZER_CACHE_HOME", tmp_path / "tensorized")
     monkeypatch.setattr(VLLMServerManager, "_image_probe_cache", {})
@@ -1913,3 +1915,17 @@ def test_server_start_docker_image_is_the_image_that_runs(server_start):
     assert image in command
     assert DEFAULT_VLLM_IMAGE not in command
     assert set(server_start.images) == {image}
+
+
+@pytest.fixture
+def account_config(monkeypatch, tmp_path):
+    """The account running the suite names a config of its own."""
+    config = tmp_path / "account.toml"
+    config.write_text('tool_call_parser = "account_parser"\n')
+    monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(config))
+
+
+def test_server_start_does_not_read_the_account_config(account_config, server_start):
+    command = server_start.start()
+
+    assert "account_parser" not in command
