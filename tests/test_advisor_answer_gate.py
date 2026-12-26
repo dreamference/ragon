@@ -313,6 +313,49 @@ def test_a_file_that_does_not_prove_its_origin_is_refused(files, name: str, faul
     assert _refused(_compare(files), said[fault])
 
 
+@pytest.mark.parametrize("name", ["out", "reference"])
+def test_a_last_answer_that_the_record_does_not_count_is_no_pass(files, name: str) -> None:
+    """119 recorded answers and one of a file with other weights: every compared field is the same."""
+    _write(files["out"], _again(_rows(files["reference"])))
+    _record(files, "out", WEIGHTS)
+    assert _compare(files)[0] == 0
+    rows = _rows(files[name])
+    donor = files | {"out": files["out"].with_name("other.jsonl")}
+    _write(donor["out"], rows[-1:])
+    _record(donor, "out", [*WEIGHTS[:2], {"a.safetensors": "f" * 64}])
+    _write(files[name], rows[:-1])
+    _record(files, name, WEIGHTS)
+    with files[name].open("ab") as file:
+        file.write(donor["out"].read_bytes())
+    assert _refused(_compare(files), "ends with an answer that its record does not count")
+
+
+@pytest.mark.parametrize("count", [None, "120", -1, 0, 119, 121])
+def test_a_record_with_another_count_is_refused(files, count: object) -> None:
+    """The digest is the right one (bug #4042: no count at all ended as a different answer, exit 1)."""
+    _write(files["out"], _again(_rows(files["reference"])))
+    _record(files, "out", WEIGHTS)
+    path = files["out"].with_name("out.jsonl.record.json")
+    record = json.loads(path.read_text())
+    record["answers"]["count"] = count
+    path.write_text(json.dumps(record))
+    assert _refused(_compare(files), "was changed by something else than its own run")
+
+
+def test_the_gate_makes_an_answer_again_that_its_record_does_not_count(minis, files) -> None:  # noqa: F811
+    """The last answer is wrong, so a gate that kept it would fail."""
+    _ready(minis, files)
+    assert _block(minis, files)[0] == 0
+    rows = _rows(files["out"])
+    _write(files["out"], rows[:-1])
+    _record(files, "out", _hashed(minis))
+    _write(files["out"], [*rows[:-1], rows[-1] | {"ids": [1, 3]}])
+    assert _compare(files)[0] == 2
+    code, said = _block(minis, files)
+    assert (code, said[-2:]) == (0, ["120 of 120 answers are the same; 120 were given.", "PASS"])
+    assert _compare(files)[0] == 0
+
+
 def test_an_answer_that_nobody_asked_for_is_refused(files) -> None:
     rows = _again(_rows(files["reference"]))
     _write(files["out"], [*rows, rows[0] | {"prompt_id": "q-60"}])

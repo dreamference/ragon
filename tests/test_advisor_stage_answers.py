@@ -248,6 +248,51 @@ def test_answers_to_other_questions_are_not_continued(box: Path, fault: str) -> 
     assert not (box / "ckpt/pids").exists()
 
 
+@pytest.mark.parametrize("recorded", [0, 1, 119])
+@pytest.mark.parametrize("cut", [False, True])
+def test_an_answer_that_the_record_does_not_count_is_made_again(
+    box: Path, recorded: int, cut: bool
+) -> None:
+    """A stop between an answer and its record: nothing proves which weights gave that answer."""
+    assert _record(box)[0] == 0
+    lines = (box / "answers.jsonl").read_bytes().splitlines(keepends=True)
+    kept = b"".join(lines[:recorded])
+    other = json.dumps(json.loads(lines[recorded]) | {"ids": [9, 9, 9]}).encode() + b"\n"
+    (box / "answers.jsonl").write_bytes(kept + (other[:40] if cut else other))
+    record = json.loads(_record_file(box).read_text())
+    record["answers"] = {"count": recorded, "sha256": hashlib.sha256(kept).hexdigest()}
+    _record_file(box).write_text(json.dumps(record))
+    code, said = _record(box, "--minutes", "0")
+    assert code == (0 if recorded == 119 else 2), said
+    assert "its record does not count the last answer" in said[0]
+    assert (box / "answers.jsonl").read_bytes() == b"".join(lines[: recorded + 1])
+    data = (box / "answers.jsonl").read_bytes()
+    assert json.loads(_record_file(box).read_text())["answers"] == {
+        "count": recorded + 1,
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
+@pytest.mark.parametrize("fault", ["two more", "weights", "question"])
+def test_nothing_is_cut_from_answers_that_are_refused(box: Path, fault: str) -> None:
+    assert _record(box, "--minutes", "0")[0] == 2
+    line = (box / "answers.jsonl").read_bytes()
+    more = [json.dumps(_rows(box)[0] | {"prompt_id": f"q-0{n}"}).encode() + b"\n" for n in (1, 2)]
+    given = line + b"".join(more[: 2 if fault == "two more" else 1])
+    (box / "answers.jsonl").write_bytes(given)
+    if fault == "weights":
+        (box / "ckpt/model-2.safetensors").write_bytes(b"weights 3")
+    elif fault == "question":
+        questions = (box / "prompts.jsonl").read_text()
+        (box / "prompts.jsonl").write_text(
+            questions.replace('"q-59", "messages"', '"q-59",  "messages"')
+        )
+    was = _record_file(box).read_bytes()
+    assert _record(box)[0] == 2
+    assert (box / "answers.jsonl").read_bytes() == given
+    assert _record_file(box).read_bytes() == was
+
+
 def test_a_stage_that_does_not_load_is_said_and_nothing_stays(box: Path) -> None:
     (box / "other").mkdir()
     (box / "other/broken").touch()
