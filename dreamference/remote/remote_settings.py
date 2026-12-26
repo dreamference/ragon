@@ -13,13 +13,13 @@ SHA-256 on the node and again on the box), and the client's release archive for 
 
 import contextlib
 import ipaddress
-import json
 import os
 import tempfile
 from pathlib import Path
 from typing import Any, Final
 
 from dreamference.node.service_key import set_windows_acl
+from dreamference.remote import stored_json
 
 NETBIRD_VERSION: Final[str] = "0.80.0"
 
@@ -171,7 +171,9 @@ class RemoteSettings:
             Optional[Dict[str, Any]]: `remote.json`, or None when remote access is not set up.
         """
         try:
-            value = json.loads(cls.path("remote.json").read_text(encoding="utf-8"))
+            value = stored_json.loads(
+                cls.path("remote.json").read_text(encoding="utf-8"), legacy_constants=True
+            )
         except (OSError, ValueError):
             return None
         return value if isinstance(value, dict) and value.get("dns_name") else None
@@ -183,7 +185,7 @@ class RemoteSettings:
         Args:
             record: The record.
         """
-        cls.write_private("remote.json", json.dumps(record, indent=2, sort_keys=True) + "\n")
+        cls.write_private("remote.json", stored_json.dumps(record, pretty=True) + "\n")
 
     @classmethod
     def write_private(cls, name: str, text: str) -> Path:

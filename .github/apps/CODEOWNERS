@@ -1819,3 +1819,5 @@
 /tests/test_admin_picks.py  @dreamference/web
 /tests/test_site_privacy_sent_exceptions.py   @dreamference/docs
 /ragon-rs/remote-node/tests/fixtures/extension-numbers.txt @dreamference/nodes
+/dreamference/remote/stored_float.py @dreamference/nodes @dreamference/security
+/dreamference/remote/stored_json.py @dreamference/nodes @dreamference/security

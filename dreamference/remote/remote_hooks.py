@@ -38,6 +38,7 @@ from typing import Any, Final
 
 from dreamference.config.file_lock import FileLock
 from dreamference.node.service_key import is_private_path
+from dreamference.remote import stored_json
 from dreamference.remote.hooks_certificate import JOURNAL, HooksCertificate
 from dreamference.remote.remote_box import (
     AS_ROOT,
@@ -258,13 +259,6 @@ class RemoteHooks:
             raise OSError("hooks file has unsafe permissions or type")
         return secret
 
-    @staticmethod
-    def _whole(text: str) -> int:
-        """A whole number, exact; OverflowError past the largest double, which the listener refuses."""
-        number = int(text)
-        float(number)
-        return number
-
     @classmethod
     def _depth(cls, value: object) -> int:
         """How deep arrays and objects are nested in a JSON value (0 for a plain one)."""
@@ -273,7 +267,7 @@ class RemoteHooks:
         return 1 + max(map(cls._depth, value), default=0) if isinstance(value, list) else 0
 
     @classmethod
-    def _switch_extras(cls) -> dict[str, Any]:
+    def _switch_extras(cls, *, opening: bool) -> dict[str, Any]:
         """The fields of the listener's switch that this version does not know (none without a file).
 
         Raises:
@@ -281,7 +275,7 @@ class RemoteHooks:
         """
         try:
             data = cls._read_bytes(RemoteSettings.path(SETTINGS_FILE), SETTINGS_LIMIT)
-            settings = json.loads(data.decode("utf-8"), parse_int=cls._whole)
+            settings = stored_json.loads(data.decode("utf-8"), finite=opening)
             too_deep = cls._depth(settings) > SETTINGS_DEPTH
         except FileNotFoundError:
             return {}
@@ -289,46 +283,30 @@ class RemoteHooks:
             raise ValueError(f"{SETTINGS_FILE} cannot be read") from error
         if too_deep or not isinstance(settings, dict):
             raise ValueError(f"{SETTINGS_FILE} holds no object the listener reads")
-        cls._encoded(settings)
+        stored_json.dumps(settings).encode("utf-8")
         return {key: value for key, value in settings.items() if key not in SETTINGS_KEYS}
 
     @staticmethod
-    def _encoded(settings: dict[str, Any]) -> str:
-        """The switch as it is written: compact, other characters as they are, so it stays small.
-
-        Raises:
-            ValueError: It holds what the listener refuses (NaN, an infinity, half a surrogate pair).
-        """
-        text = json.dumps(
-            settings, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-        )
-        text.encode("utf-8")
-        return text + "\n"
-
-    @classmethod
-    def _switch_text(cls, extras: dict[str, Any], **fields: str | int) -> str:
-        """The listener's switch: this version's fields, and the unknown ones it had.
-
-        Raises:
-            ValueError: It is larger than the listener reads.
-        """
-        text = cls._encoded(extras | fields)
+    def _switch_text(extras: dict[str, Any], **fields: str | int) -> str:
+        """Return a switch within the native reader's byte limit."""
+        text = stored_json.dumps(extras | fields) + "\n"
         if len(text.encode("utf-8")) > SETTINGS_LIMIT:
             raise ValueError(f"{SETTINGS_FILE} would be larger than {SETTINGS_LIMIT} bytes")
         return text
 
     @classmethod
     def _write_switch_off(cls) -> None:
-        """Writes the switch off, whatever the file holds: a damaged one never keeps the listener on.
-
-        Fields that leave no room for `enabled` are dropped: the listener must be off for certain.
-
-        Raises:
-            OSError: It cannot be written.
-        """
-        text = cls._switch_text({}, enabled=False)
-        with suppress(ValueError):
-            text = cls._switch_text(cls._switch_extras(), enabled=False)
+        """Clear the owned fields. Without an enabled field the native listener also stays closed."""
+        try:
+            extras = cls._switch_extras(opening=False)
+        except ValueError:
+            extras = {}
+        try:
+            text = cls._switch_text(extras, enabled=False)
+        except ValueError:
+            # At the limit even a newline may not fit. Removing owned fields and whitespace
+            # from the bounded input leaves room for every extension in the closed object.
+            text = stored_json.dumps(extras)
         RemoteSettings.write_private(SETTINGS_FILE, text)
 
     @classmethod
@@ -345,7 +323,7 @@ class RemoteHooks:
             bool: True when the files are written.
         """
         try:
-            extras = cls._switch_extras()
+            extras = cls._switch_extras(opening=True)
         except ValueError:
             LOG.error(
                 f"❌ {SETTINGS_FILE} is damaged, so the hooks listener was not switched on: "
@@ -541,7 +519,7 @@ class RemoteHooks:
             settings = json.loads(RemoteSettings.path(SETTINGS_FILE).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False
-        return isinstance(settings, dict) and settings.get("enabled") is False
+        return isinstance(settings, dict) and settings.get("enabled") is not True
 
     @staticmethod
     def reopen_hint(record: dict[str, Any]) -> str:
