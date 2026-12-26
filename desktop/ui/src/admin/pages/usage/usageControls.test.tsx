@@ -3,9 +3,11 @@
 // its answer. Only the primary's report is stood in for.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { AdminPage } from "../../AdminShell";
 import { connectAdmin } from "../../production";
+import type { NodeInfo, Session } from "../../transport";
 import { fakeNode, PRIMARY } from "../fakeNode.testkit";
 import { UsagePage } from "./UsagePage";
 
@@ -22,6 +24,7 @@ let host: HTMLDivElement;
 let root: Root;
 let asked: Record<string, unknown>[];
 let answers: boolean;
+let transport: Awaited<ReturnType<typeof connectAdmin>>;
 let saved: [string, string][];
 
 const control = <E extends HTMLElement>(id: string) => host.querySelector<E>(`[data-admin-control="usage.${id}"]`)!;
@@ -53,7 +56,7 @@ beforeEach(async () => {
     },
     act: () => { throw new Error("a report changes nothing"); },
   });
-  const transport = await connectAdmin(fake.send, true);
+  transport = await connectAdmin(fake.send, true);
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
   await act(async () => root.render(<UsagePage transport={transport} node={PRIMARY} today="2026-12-21"
@@ -63,6 +66,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  vi.restoreAllMocks();
 });
 
 describe("the Usage page", () => {
@@ -111,6 +115,23 @@ describe("the Usage page", () => {
     await press("export");
     expect(saved).toEqual([["usage-2026-12-21-2026-12-21-group.csv",
       "Group,Signed-in devices,Running sessions,Tokens,API keys\r\nlab,3,4,1234,2\r\n"]]);
+  });
+
+  it("hands the report to the browser as a file, on the page as the app draws it", async () => {
+    // The browser's end of a download: a link to a blob that is still held when the link is pressed.
+    const blobs = new Map<string, Blob>(), files: [string, Blob | undefined][] = [];
+    vi.spyOn(URL, "createObjectURL").mockImplementation(blob => { blobs.set("blob:test/1", blob as Blob); return "blob:test/1"; });
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(url => { blobs.delete(url); });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) { files.push([this.download, blobs.get(this.href)]); });
+    const node: NodeInfo = { id: PRIMARY, name: "Primary", state: "online" };
+    const session = { reachable: true, accounts: true, local: false, signedIn: true, user: "root", role: "admin", apiKey: false } as Session;
+    await act(async () => root.render(<AdminPage area="usage" {...{ node, session, transport }} openJob={() => {}} />));
+    await change("from", "2026-12-20");
+    await change("to", "2026-12-21");
+    await press("show");
+    await press("export");
+    expect(files.map(([name]) => name)).toEqual(["usage-2026-12-20-2026-12-21-user.csv"]);
+    expect(await files[0][1]?.text()).toBe("User,Signed-in devices,Running sessions,Tokens,API keys\r\nann,2,1,1200,0\r\nbob,1,3,34,2\r\n");
   });
 
   it("takes the old report away when the next one fails", async () => {
