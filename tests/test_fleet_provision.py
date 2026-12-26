@@ -4,6 +4,7 @@ Nothing here reaches another machine, runs ssh, rsync or sudo, or changes this o
 any real ssh/rsync/sudo, and every session is a stand-in that records what it was asked to do.
 """
 
+import fnmatch
 import gzip
 import hashlib
 import os
@@ -1447,18 +1448,19 @@ def test_bundle_from_release_downloads_with_gh_and_caches_tagged_release(
 
     tagged = FleetBundle.build("release=0.9.0")
     assert tagged is not None and FleetBundle.version(tagged) == "v0.9.0"
-    assert len(gh_calls) == 2
+    assert len(gh_calls) == 3
     assert FleetBundle.build("release=v0.9.0") == tagged
-    assert len(gh_calls) == 2
+    assert len(gh_calls) == 3
 
     # The latest release is recorded by its tag: a node installed from it is updated by the next.
     latest = FleetBundle.build("release")
     assert latest is not None and FleetBundle.version(latest) == "v0.10.0"
-    assert [call[:3] for call in gh_calls[2:]] == [
+    assert [call[:3] for call in gh_calls[3:]] == [
         ["gh", "release", "view"],
         ["gh", "release", "download"],
+        ["gh", "release", "download"],
     ]
-    assert "v0.10.0" in gh_calls[3]
+    assert "v0.10.0" in gh_calls[4]
 
     # When a release manifest lists ragon-automation-run-one or ragon-automations,
     # _release_cached requires their archives.
@@ -1659,3 +1661,59 @@ def test_bundle_expected_version_hashes_utf8_checkout_diff(tmp_path, monkeypatch
     )
     second = FleetBundle.expected_version("this")
     assert second is not None and second not in (clean, first)
+
+
+# The two files are the published releases' own, unchanged: one lists the plugin mirror, the older
+# one does not.
+@pytest.mark.parametrize(("version", "mirror"), [("0.9.11.1", True), ("0.9.10", False)])
+def test_a_release_bundle_holds_every_listed_file_a_linux_node_installs(
+    tmp_path, monkeypatch, version, mirror
+):
+    from dreamference.node import fleet_bundle as bundle_module
+    from dreamference.node.fleet_bundle import FleetBundle
+
+    target = "aarch64-unknown-linux-gnu"
+    manifest = (ROOT / "tests" / "fixtures" / f"SHA256SUMS-v{version}").read_bytes()
+    listed = [line.split()[1].decode().lstrip("*") for line in manifest.splitlines()]
+    assets = {*listed, "SHA256SUMS", "SHA256SUMS.sig"}
+
+    def fake_gh(argv, **kwargs):
+        dest = Path(argv[argv.index("-D") + 1])
+        patterns = [argv[i + 1] for i, word in enumerate(argv) if word == "-p"]
+        names = {name for name in assets if any(fnmatch.fnmatchcase(name, p) for p in patterns)}
+        if not names:
+            return subprocess.CompletedProcess(argv, 1, "", "no assets match")
+        for name in names:
+            (dest / name).write_bytes(manifest if name == "SHA256SUMS" else b"")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(bundle_module, "BUNDLE_ROOT", str(tmp_path / "bundles"))
+    monkeypatch.setattr(bundle_module.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(bundle_module.shutil, "which", lambda name: "/usr/bin/gh")
+    monkeypatch.setattr(bundle_module.subprocess, "run", fake_gh)
+    bundle = FleetBundle.from_release(version)
+    assert bundle is not None
+    got = {path.name for path in bundle.iterdir()}
+
+    wanted = {name for name in listed if name.endswith(f"-{target}.gz")}
+    wanted |= {f"ragon-{target}.sha256sums", f"dreamference-{version}-py3-none-any.whl"}
+    wanted |= {"install.sh", "fit.sh"} | ({"plugins-mirror.tar.zst"} if mirror else set())
+    wanted |= {"THIRD-PARTY-LICENSE-codex-cli.txt", "THIRD-PARTY-NOTICE-codex-cli.txt"}
+    assert got == wanted | {"SHA256SUMS", "SHA256SUMS.sig", "VERSION"}
+    assert FleetBundle._release_cached(bundle, target)
+    if mirror:
+        # A bundle an earlier download left without it is downloaded again.
+        (bundle / "plugins-mirror.tar.zst").unlink()
+        assert not FleetBundle._release_cached(bundle, target)
+
+
+def test_a_file_a_later_release_adds_to_its_list_is_downloaded_too():
+    from dreamference.node.fleet_bundle import FleetBundle
+
+    listed = b"".join(
+        b"%s  %s\n" % (b"ab" * 32, name)
+        for name in (b"something-new.tar.zst", b"-R", b"../up", b"any*", b"ragon_1.0.0_arm64.deb")
+    )
+    assert FleetBundle._listed_for_node(listed, "aarch64-unknown-linux-gnu") == [
+        "something-new.tar.zst"
+    ]
