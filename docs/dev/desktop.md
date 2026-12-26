@@ -53,7 +53,7 @@ The sign-in and first-account dialogs cannot be dismissed. Only the notes can ("
 - **The messages** `account/state`, `account/signIn {mode, username, password}`, `account/signOut` and `account/trustPrimary {certificate}` are vetted against `policy.json` `desktopAccount` (`policy.ts` `vetDesktopAccount`, `policy.rs` `vet_desktop_account`). Both run `ragon-rs/web/vectors/account.json`. A refusal never repeats a field's value, and `work/send` refuses `account/ragon/signIn` and `account/logout` (`vectors/outgoing.json`). The renderer reaches the password only through the policy's `secret` field.
 - **The password** reaches nothing but the app-server's stdin, inside the `account/ragon/signIn` request (`login.ts`). It is never in an argument, a log line, an answer or another window; `account.test.ts` checks this with a sentinel. The dialog empties both password fields after every answer.
 - **Errors**: refusals are shown by their code (`WrongCredentials` -32001, `NameTaken` -32002, `AccountsUnreachable` -32003, from `signin_rpc.rs`) in the user's language, and any other error in the server's own words.
-- **Sign out** uses the app-server's `account/logout`, which reloads its auth and sends `account/updated` to every window; when no server is running it uses `ragon logout`. Every window reads the state again on `account/updated`.
+- **Sign out** uses the app-server's `account/logout`, which reloads its auth and sends `account/updated` to every window; when no server is running it uses `ragon logout`. Every window reads the state again on `account/updated`. A reading that fails is made again after 2, 5 and 10 seconds, then with the ordinary one every 30.
 
 ## Phase 2 (DESKTOP_PARITY §4.2)
 

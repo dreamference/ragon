@@ -219,6 +219,9 @@ const POPOUT: string | null = typeof location !== "undefined" && location.hash.s
 const GATE_COMMANDS: ReadonlySet<string> = new Set(["quit", "fullScreen", "fontBigger", "fontSmaller", "fontReset"]);
 
 
+/** When a reading of the account that failed is made again, in ms, before the ordinary one every 30 s. */
+const ACCOUNT_RETRIES = [2_000, 5_000, 10_000];
+
 /** The thread a server request is about, if it names one. */
 const requestThread = (request: ServerRequest): string | null => {
   const thread = (request.params as { threadId?: unknown } | undefined)?.threadId;
@@ -334,6 +337,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const adminSearch = useSyncExternalStore(watchAdminRoute, adminLocation, () => "");
   const adminOpen = readAdminRoute(adminSearch) !== null;
   const accountRead = useRef(0);
+  const accountRetry = useRef<{ timer: number | undefined; failed: number }>({ timer: undefined, failed: 0 });
   const readAccount = useCallback(async (refresh = false) => {
     const seq = ++accountRead.current;
     try {
@@ -349,6 +353,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         if (seq !== accountRead.current) return;
         setWebAccount(next);
       }
+      accountRetry.current.failed = 0;
+      window.clearTimeout(accountRetry.current.timer);
       accountUnread.current = false;
       setAccountResolved(true);
     } catch {
@@ -358,6 +364,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (!isGate(accountView(accountNow.current))) accountNow.current = null;
       setAccount(accountNow.current);
       setWebAccount(null);
+      // Read again soon, not only at the next ordinary reading (#4289).
+      const wait = ACCOUNT_RETRIES[accountRetry.current.failed++];
+      window.clearTimeout(accountRetry.current.timer);
+      if (wait !== undefined) accountRetry.current.timer = window.setTimeout(() => void readAccountRef.current(true), wait);
     } finally {
       if (seq === accountRead.current) firstAccount.current.end();
     }
@@ -369,7 +379,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const refresh = () => { void readAccount(true); };
     const timer = window.setInterval(refresh, 30_000);
     window.addEventListener("storage", refresh);
-    return () => { ++accountRead.current; window.clearInterval(timer); window.removeEventListener("storage", refresh); };
+    return () => { ++accountRead.current; window.clearInterval(timer); window.clearTimeout(accountRetry.current.timer); window.removeEventListener("storage", refresh); };
   }, [readAccount]);
   const webSignInRequired = HOST === "web" && webAccount === "refused";
   const adminSession = HOST === "web" ? (webAccount === "refused" ? null : webAccount) : account;
