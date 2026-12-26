@@ -85,7 +85,7 @@ Each has its own session. [Docs: models](https://ragon.dreamference.ai/docs/mode
 
 89.1 tok/s · 4 concurrent streams on DGX Spark (measured 6 December 2026)
 
-### Nothing leaves the machine
+### No telemetry leaves the machine
 
 Your code stays on the node.
 

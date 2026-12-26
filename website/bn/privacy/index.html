@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>গোপনীয়তা | Ragon</title>
-<meta name="description" content="Ragon কী পাঠায় (কিছুই না) এবং Ragon ওয়েবসাইট কী সেট করে।">
+<meta name="description" content="Ragon কী পাঠায় ও কী পাঠায় না, এবং Ragon ওয়েবসাইট কী সেট করে।">
 <link rel="canonical" href="https://ragon.dreamference.ai/bn/privacy/">
 <link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/en/privacy/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/privacy/">
@@ -38,8 +38,8 @@
 <p><a href="/">হোম</a></p>
 <h1>গোপনীয়তা</h1>
 <p>দুটি আলাদা বিষয়: আপনার মেশিনে চলা প্রোগ্রাম, আর এই ওয়েবসাইট।</p>
-<h2 id="ragon">Ragon কী পাঠায়: কিছুই না</h2>
-<p>আপনার মেশিনের প্রোগ্রাম Ragon আমাদের বা অন্য কাউকে কিছুই পাঠায় না: কোনো টেলিমেট্রি নেই, কোনো অ্যানালিটিক্স নেই, কোনো ক্র্যাশ রিপোর্ট নেই। ragon-admin audit egress কমান্ড দিয়ে আপনি নিজেই যাচাই করতে পারেন।</p>
+<h2 id="ragon">Ragon যা পাঠায় না</h2>
+<p>আপনার মেশিনের প্রোগ্রাম Ragon আমাদের বা অন্য কাউকে কোনো টেলিমেট্রি, অ্যানালিটিক্স বা ক্র্যাশ রিপোর্ট পাঠায় না। মডেলের অনুরোধ, অনুসন্ধান, ডাউনলোড ও আপডেটের মতো যা পাঠায়, তার তালিকা <a href="https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when">কী নেটওয়ার্কে পৌঁছায়, এবং কখন</a> অংশে আছে। কোনো এজেন্ট সেশন যাচাই করতে Linux-এ <code>ragon-admin audit egress</code> এবং Windows-এ <code>ragon audit egress</code> সেশনটি ট্রেস করে ও সেটি কোথায় সংযোগ করে তা জানায়; উপরের তালিকায় এমন সেশনের বাইরের বিষয়ও আছে। Mac নোডে এমন অডিট নেই।</p>
 <h2 id="website">এই ওয়েবসাইট কী সেট করে</h2>
 <p>ওয়েবসাইট প্রোগ্রাম নয়। ওয়েবসাইটের প্রতিটি পৃষ্ঠায় (প্রথম পৃষ্ঠা, ডকুমেন্টেশন ও ব্লগ) দুটি নেটওয়ার্কের বিজ্ঞাপন কুকি সেট করার পরিকল্পনা আছে, যাতে পরে দর্শকদের Ragon-এর বিজ্ঞাপন দেখানো যায়। কোনো বিজ্ঞাপন চলার আগেই দর্শকগোষ্ঠী সংগ্রহ করা হয়।</p>
 <ul>
@@ -58,6 +58,6 @@
 <h3>এই ওয়েবসাইটের দায়িত্বে</h3>
 <p>দায়িত্বে: <span>The Ragon project</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon কিছুই পাঠায় না</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon কোনো টেলিমেট্রি, অ্যানালিটিক্স বা ক্র্যাশ রিপোর্ট পাঠায় না</a></p></footer>
 </body>
 </html>
