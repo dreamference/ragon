@@ -143,6 +143,14 @@ pub trait NodeHost {
     }
     /// The update is over, however it ended: starts those pages again, or says that they are stopped.
     fn start_pages(&self, _pages: &[Page]) {}
+    /// Whether this box's half of an Advisor pair runs; asked before the stop, which ends it too.
+    fn advisor_running(&self) -> bool {
+        false
+    }
+    /// The update did not happen: the Advisor runs again as before.
+    fn start_advisor(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
     /// Starts the service from `current` and returns once it is healthy; an error when it is not
     /// within the limit.
     fn start_healthy(&self) -> anyhow::Result<()>;
@@ -248,14 +256,40 @@ pub fn swap(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str) -> anyhow
         }
     }
     refuse_busy(host)?;
+    let advisor = host.advisor_running();
     let mut pages = Vec::new();
-    let outcome = swap_stopped(install, host, new_tag, &mut pages);
+    let mut new_in_place = false;
+    let outcome = swap_stopped(install, host, new_tag, &mut pages, &mut new_in_place);
     host.start_pages(&pages);
-    outcome
+    if !advisor {
+        return outcome;
+    }
+    // The two halves of a pair run one engine program, which setup compares: a box whose new version
+    // is in place keeps its half stopped until the other box has it too.
+    if new_in_place || matches!(outcome, Ok(Outcome::Updated)) {
+        eprintln!("The Advisor was stopped for the update. Update the other box too, then run `ragon-admin advisor setup` again on both.");
+        return outcome;
+    }
+    let said = match host.start_advisor() {
+        Ok(()) => "the Advisor was started again".to_string(),
+        Err(e) => format!("the Advisor stays stopped ({e:#}): start it with `sc.exe start RagonAdvisor` from an elevated shell"),
+    };
+    match outcome {
+        Ok(Outcome::RolledBack { reason, restarted }) => Ok(Outcome::RolledBack { reason: format!("{reason}; {said}"), restarted }),
+        Err(e) => Err(anyhow::anyhow!("{e:#}; {said}")),
+        updated => updated,
+    }
 }
 
 /// [`swap`] once the service is stopped.
-fn swap_stopped(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str, pages: &mut Vec<Page>) -> anyhow::Result<Outcome> {
+/// `new_in_place`: set when the update failed and the new version's folder is `current` all the same.
+fn swap_stopped(
+    install: &NodeInstall,
+    host: &dyn NodeHost,
+    new_tag: &str,
+    pages: &mut Vec<Page>,
+    new_in_place: &mut bool,
+) -> anyhow::Result<Outcome> {
     let staging = install.staging();
     let (current, previous) = (install.current(), install.previous());
     let restart = |why: String| -> anyhow::Error {
@@ -322,6 +356,7 @@ fn swap_stopped(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str, pages
                 }
             };
             if let Err(e) = host.rename(&current, &failed) {
+                *new_in_place = true;
                 bail!(
                     "the new version {new_tag} was not healthy ({error}) and could not be moved away ({e}); {}; \
                      the old version {} is kept in {}",
@@ -332,7 +367,10 @@ fn swap_stopped(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str, pages
             }
             if let Err(e) = host.rename(&previous, &current) {
                 let running = match host.rename(&failed, &current) {
-                    Ok(()) => started(new_tag),
+                    Ok(()) => {
+                        *new_in_place = true;
+                        started(new_tag)
+                    }
                     Err(undo) => format!("there is no current version ({undo}): the service cannot start"),
                 };
                 bail!(
@@ -373,15 +411,13 @@ fn swap_stopped(install: &NodeInstall, host: &dyn NodeHost, new_tag: &str, pages
 }
 
 /// Stops this box's half of an Advisor pair: it runs from `current`, and Windows renames no folder
-/// with a running program in it. It is not started again, as the two halves run one engine program
-/// and setup compares it.
+/// with a running program in it. [`swap`] starts it again only when the update did not happen.
 #[cfg(windows)]
 fn stop_advisor() -> anyhow::Result<()> {
     use ragon_supervisor::{advisor_stage::SERVICE, windows_service};
 
     if windows_service::query(SERVICE).context("the Advisor's service")?.is_some_and(|found| found.state != "stopped") {
         windows_service::stop(SERVICE, std::time::Duration::from_secs(60)).context("the Advisor's service did not stop")?;
-        eprintln!("The Advisor was stopped for the update. Update the other box too, then run `ragon-admin advisor setup` again on both.");
     }
     Ok(())
 }
@@ -435,6 +471,22 @@ impl NodeHost for CommandHost<'_> {
         #[cfg(windows)]
         stop_advisor()?;
         Ok(())
+    }
+
+    #[cfg(windows)]
+    fn advisor_running(&self) -> bool {
+        use ragon_supervisor::{advisor_stage::SERVICE, windows_service};
+        windows_service::query(SERVICE).ok().flatten().is_some_and(|found| found.state != "stopped")
+    }
+
+    #[cfg(windows)]
+    fn start_advisor(&self) -> anyhow::Result<()> {
+        use ragon_supervisor::{advisor_stage::SERVICE, windows_service};
+        // A stop that failed early has left it running.
+        if windows_service::query(SERVICE)?.is_some_and(|found| found.state == "running") {
+            return Ok(());
+        }
+        windows_service::start(SERVICE).context("the Advisor's service did not start")
     }
 
     fn end_pages(&self, pages: &mut Vec<Page>) -> anyhow::Result<()> {
@@ -878,6 +930,9 @@ mod tests {
         failing_prepare: bool,
         failing_restore: bool,
         failing_end: bool,
+        /// An Advisor runs on this box, and whether it cannot be started again.
+        advisor: bool,
+        failing_advisor: bool,
         /// What was done to the web pages, each after the last call before it.
         page_calls: RefCell<Vec<String>>,
     }
@@ -907,6 +962,13 @@ mod tests {
                 pages.push(Page { command: "ragon web start --lan".into(), task: None });
             }
             Ok(())
+        }
+        fn advisor_running(&self) -> bool {
+            self.advisor
+        }
+        fn start_advisor(&self) -> anyhow::Result<()> {
+            self.note("advisor again");
+            if self.failing_advisor { bail!("access is denied") } else { Ok(()) }
         }
         fn start_pages(&self, pages: &[Page]) {
             self.note(&format!("pages again {}", pages.len()));
@@ -998,6 +1060,8 @@ mod tests {
             failing_prepare: false,
             failing_restore: false,
             failing_end: false,
+            advisor: false,
+            failing_advisor: false,
             page_calls: RefCell::default(),
         }
     }
@@ -1142,6 +1206,41 @@ mod tests {
         assert!(error.contains("the Advisor's service did not stop") && error.contains("the old version was started again"), "{error}");
         assert!(!error.contains("nothing was changed"), "{error}");
         assert!(install.staging().is_dir(), "nothing was swapped");
+    }
+
+    /// An update that did not happen leaves the Advisor as it was, and says so (#3786).
+    #[test]
+    fn a_rolled_back_update_starts_the_advisor_again() {
+        let install = node("advisor-back");
+        let mut host = host(&install, 0, &[1]);
+        host.advisor = true;
+        let Outcome::RolledBack { reason, .. } = swap(&install, &host, "v0.9.11").unwrap() else { panic!("not rolled back") };
+        assert!(reason.contains("the Advisor was started again"), "{reason}");
+        assert_eq!(host.page_calls.borrow().last().unwrap(), "advisor again after start old");
+    }
+
+    #[test]
+    fn a_failed_update_starts_the_advisor_again_or_says_that_it_is_stopped() {
+        let install = node("advisor-stop-failed");
+        let mut host = host(&install, 0, &[]);
+        host.advisor = true;
+        host.failing_stop = true;
+        let error = format!("{:#}", swap(&install, &host, "v0.9.11").unwrap_err());
+        assert!(error.contains("the Advisor was started again"), "{error}");
+
+        host.failing_advisor = true;
+        let error = format!("{:#}", swap(&install, &host, "v0.9.11").unwrap_err());
+        assert!(error.contains("the Advisor stays stopped (access is denied)") && error.contains("sc.exe start RagonAdvisor"), "{error}");
+    }
+
+    /// The two halves run one engine program: after an update it waits for the other box and a setup.
+    #[test]
+    fn an_update_that_succeeded_leaves_the_advisor_stopped() {
+        let install = node("advisor-updated");
+        let mut host = host(&install, 0, &[]);
+        host.advisor = true;
+        assert_eq!(swap(&install, &host, "v0.9.11").unwrap(), Outcome::Updated);
+        assert!(!host.page_calls.borrow().iter().any(|call| call.starts_with("advisor")));
     }
 
     #[test]
