@@ -2441,6 +2441,42 @@ def test_a_windows_setup_over_another_one_that_ends_at_any_step(
     assert AdvisorState.read(env.root).installed and run(env, "status") == 0
 
 
+@pytest.mark.parametrize(
+    "case", [(s, e) for s in ("the offer", "the download") for e in ENDS], ids=", ".join
+)
+def test_a_windows_setup_that_ends_in_its_first_change_leaves_none_set_up(
+    env, windows_scm, windows_setup, monkeypatch, capsys, case
+):
+    """#4052: these two steps come before the stage is touched, so it runs on, and is not believed."""
+    step, end = case
+    assert run(env, *windows_setup) == 0
+    _change(env, "this box's key" if step == "the offer" else "a damaged file")
+    owner, name = (WindowsPairFiles, "offer") if step == "the offer" else (env.source, "open")
+    real = getattr(owner, name)
+
+    def ends(*args, **options):
+        if end != "failed before":
+            list(real(*args, **options) or ())  # the download gives its bytes one part at a time
+        raise KeyboardInterrupt if end == "interrupted" else OSError(errno.EIO, "no answer")
+
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, name, ends)
+        if end == "interrupted":
+            with pytest.raises(KeyboardInterrupt):
+                run(env, *windows_setup)
+        else:
+            assert run(env, *windows_setup) == 1
+            assert UNFINISHED in capsys.readouterr().out
+    assert windows_scm.running and not AdvisorState.read(env.root).installed
+    assert run(env, "status") == 1 and UNFINISHED in capsys.readouterr().out
+    assert run(env, "start") == 1
+    windows_scm.commands.clear()
+    assert run(env, *windows_setup) == 0
+    assert _starts(windows_scm) == ["Stop-Service", "Start-Service"]
+    assert AdvisorState.read(env.root).installed and run(env, "status") == 0
+
+
 def test_a_windows_stage_that_does_not_stop_for_a_new_setup_is_not_set_up(
     env, windows_scm, windows_setup, capsys
 ):
