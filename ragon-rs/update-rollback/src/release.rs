@@ -16,6 +16,19 @@ use std::path::{Path, PathBuf};
 const APP: &str = "app";
 /// The installer of Windows makes it, so the release cannot list it with the other files of the app.
 const UNINSTALLER: &str = "Uninstall Ragon.exe";
+/// What no build of the app lacks. A list without one of them is not whole, so it is no measure for the app
+/// (release/windows-app-files.ps1 refuses to write such a list).
+const APP_FILES: &[&str] = if cfg!(target_os = "macos") {
+    &[
+        "Contents/Info.plist",
+        "Contents/MacOS/Ragon",
+        "Contents/Resources/app.version",
+        "Contents/Resources/ragon",
+        "Contents/_CodeSignature/CodeResources",
+    ]
+} else {
+    &["Ragon.exe", "resources/ragon.exe", "resources/app.version"]
+};
 /// Under these names an updater leaves the program that it replaced, and nothing starts it.
 const REPLACED: [&str; 2] = [".old", ".previous"];
 
@@ -23,8 +36,7 @@ const REPLACED: [&str; 2] = [".old", ".previous"];
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Release {
     pub version: String,
-    /// The SHA-256 of each file by its path in a generation, as `client/ragon`. Of the desktop app only
-    /// those of Windows are among them: on a Mac it is signed again, and its seal shows the same.
+    /// The SHA-256 of each file by its path in a generation, as `client/ragon`.
     files: BTreeMap<String, String>,
 }
 
@@ -99,6 +111,14 @@ impl Release {
             .iter()
             .filter(|(name, _)| is_of(name, part))
             .collect();
+        // An update adds a plugin mirror that is missing; one that is there needs its digest too.
+        if missing.is_empty() {
+            return Err(format!(
+                "the release {} does not say what belongs in {}",
+                self.version,
+                path.display()
+            ));
+        }
         // The part itself may be a link, as the engine of a Mac.
         let root = path.canonicalize().map_err(|error| at(path, error))?;
         for (file, name) in below(&root, part).map_err(|error| at(&root, error))? {
@@ -110,6 +130,8 @@ impl Release {
             let same = match missing.remove(&name) {
                 Some(expected) => content(&file).map(|found| found == *expected),
                 None if name == format!("{APP}/{UNINSTALLER}") => Ok(true),
+                // The app runs scripts from there, and they do not begin as a program does.
+                None if is_loaded_by_the_app(&name) => Ok(false),
                 // No program, so it says nothing about a version: a lock, a record, a setting.
                 None => is_program(&file).map(|program| !program),
             };
@@ -127,8 +149,8 @@ impl Release {
         }
     }
 
-    /// The build wrote its version into the app. On a Mac the seal shows that everything else is of the
-    /// same build; Windows has no seal, so there the release lists the files.
+    /// The build wrote its version into the app, and whoever changes the app can write it too. So the
+    /// release has to name its files, all that no app lacks among them.
     fn check_app(&self, path: &Path) -> Result<()> {
         let resources = if cfg!(target_os = "macos") {
             "Contents/Resources"
@@ -142,16 +164,14 @@ impl Release {
             return Err(self.other(path));
         }
         whole(app)?;
-        if self.files.keys().any(|file| is_of(file, APP)) {
-            return self.check_part(APP, path);
-        }
-        if cfg!(windows) {
+        let known = |name: &&&str| self.files.contains_key(&format!("{APP}/{name}"));
+        if let Some(name) = APP_FILES.iter().find(|name| !known(name)) {
             return Err(format!(
-                "the release {} does not say which files its desktop app has",
+                "the release {} does not say which files its desktop app has: {name} is not among them",
                 self.version
             ));
         }
-        Ok(())
+        self.check_part(APP, path)
     }
 
     fn other(&self, path: &Path) -> String {
@@ -165,7 +185,17 @@ fn is_of(file: &str, part: &str) -> bool {
     rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// The seal of the app covers each of its files, that with the version too.
+/// Whether the app `name` is in reads its own files from the same folder: all of a Mac's app.
+fn is_loaded_by_the_app(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["contents", "resources"]
+        .map(|folder| format!("{APP}/{folder}"))
+        .iter()
+        .any(|folder| is_of(&name, folder))
+}
+
+/// The seal of the app covers each of its files, also one that the release does not have. Anybody can seal
+/// an app, so it does not show whose this is.
 #[cfg(target_os = "macos")]
 fn whole(app: &Path) -> Result<()> {
     let seal = std::process::Command::new("/usr/bin/codesign")
@@ -370,14 +400,18 @@ mod tests {
             put(root.path(), "app/Contents/MacOS/Ragon", "#!/bin/sh\n");
             let plist = "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Ragon</string><key>CFBundleIdentifier</key><string>test.ragon</string></dict></plist>";
             put(root.path(), "app/Contents/Info.plist", plist);
+            put(root.path(), "app/Contents/Resources/ragon", "#!launcher");
             "app/Contents/Resources"
         } else {
             put(root.path(), "app/Uninstall Ragon.exe", "MZ");
-            put(root.path(), "app/Ragon.exe", "MZ of 0.9.12");
-            if cfg!(windows) {
-                release.add_bytes("app/Ragon.exe", b"MZ of 0.9.12");
-                release.add_bytes("app/resources/app.version", b"0.9.12\n");
+            for (name, text) in [
+                ("app/Ragon.exe", "MZ of 0.9.12"),
+                ("app/resources/ragon.exe", "MZ launcher"),
+            ] {
+                put(root.path(), name, text);
+                release.add_bytes(name, text.as_bytes());
             }
+            release.add_bytes("app/resources/app.version", b"0.9.12\n");
             "app/resources"
         };
         let stamp = format!("{resources}/app.version");
@@ -402,6 +436,9 @@ mod tests {
             assert!(why.contains("not whole"), "{why}");
         }
         seal();
+        if cfg!(target_os = "macos") {
+            release.add_folder(APP, &root.path().join(APP)).unwrap();
+        }
         assert_eq!(answer(&release, &layout, root.path()), Ok(()));
         if cfg!(windows) {
             fs::remove_file(root.path().join("app/Uninstall Ragon.exe")).unwrap();
@@ -449,35 +486,55 @@ mod tests {
             );
             put(root.path(), name, text);
         }
-        put(root.path(), "app/Later.exe", "MZ");
-        let why = answer(&release, &layout, root.path()).unwrap_err();
-        assert!(why.ends_with("Later.exe is not of version 0.9.12"), "{why}");
-    }
-
-    /// Without the digests nothing shows that its programs are of the version that its stamp names.
-    #[cfg(windows)]
-    #[test]
-    fn an_app_that_the_release_does_not_describe_is_refused() {
-        let root = tempfile::tempdir().unwrap();
-        let (release, mut layout) = installed(root.path());
-        layout.old.push(Old::new(root.path().join(APP), APP));
-        for (name, text) in [
-            ("app/Ragon.exe", "MZ"),
-            ("app/Uninstall Ragon.exe", "MZ"),
-            ("app/resources/app.version", "0.9.12\n"),
-        ] {
-            put(root.path(), name, text);
+        for (name, text) in [("Later.exe", "MZ"), ("resources/app/later.js", "run()")] {
+            let path = root.path().join(APP).join(name);
+            put(root.path(), &format!("{APP}/{name}"), text);
+            let why = answer(&release, &layout, root.path()).unwrap_err();
+            assert!(why.ends_with("is not of version 0.9.12"), "{why}");
+            assert!(why.to_lowercase().contains("later."), "{why}");
+            fs::remove_file(path).unwrap();
         }
-        let why = answer(&release, &layout, root.path()).unwrap_err();
-        assert!(why.contains("does not say which files"), "{why}");
     }
 
-    /// The seal of a Mac app covers its program too.
+    /// Without the digests nothing shows that its programs are of the version that its stamp names. Tracker
+    /// #1979: a list is no measure either as long as it lacks a file that every app has.
+    #[test]
+    fn an_app_that_the_release_does_not_describe_completely_is_refused() {
+        let version = "0.9.12\n";
+        let text = |name: &str| match name.rsplit('/').next() {
+            Some("app.version") => version,
+            _ => "MZ",
+        };
+        for lacks in std::iter::once(None).chain(APP_FILES.iter().map(Some)) {
+            let root = tempfile::tempdir().unwrap();
+            let (mut release, mut layout) = installed(root.path());
+            layout.old.push(Old::new(root.path().join(APP), APP));
+            put(root.path(), "app/Uninstall Ragon.exe", "MZ");
+            for name in APP_FILES {
+                // The file that the list lacks is not installed either, but for the stamp.
+                if lacks != Some(name) || name.ends_with("app.version") {
+                    put(root.path(), &format!("{APP}/{name}"), text(name));
+                }
+                if lacks.is_some_and(|lacks| lacks != name) {
+                    release.add_bytes(&format!("{APP}/{name}"), text(name).as_bytes());
+                }
+            }
+            let why = answer(&release, &layout, root.path()).unwrap_err();
+            // On a Mac the seal comes first, and there is none.
+            assert!(
+                why.contains("does not say which files") || why.contains("not whole"),
+                "{lacks:?}: {why}"
+            );
+        }
+    }
+
+    /// The seal of a Mac app covers its program too, and anybody can make one (tracker #1858): only the
+    /// files of the release show that the app is the release's.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_missing_or_older_program_of_the_app_is_refused() {
         let root = tempfile::tempdir().unwrap();
-        let (release, mut layout) = installed(root.path());
+        let (mut release, mut layout) = installed(root.path());
         layout.old.push(Old::new(root.path().join(APP), APP));
         let make = |root: &Path, app: &str, version: &str| {
             fs::create_dir_all(root.join(app).join("Contents/MacOS")).unwrap();
@@ -488,6 +545,11 @@ mod tests {
             put(root, &format!("{app}/Contents/Info.plist"), &plist);
             let stamp = format!("{app}/Contents/Resources/app.version");
             put(root, &stamp, &format!("{version}\n"));
+            put(
+                root,
+                &format!("{app}/Contents/Resources/ragon"),
+                "#!launcher",
+            );
             let signed = std::process::Command::new("/usr/bin/codesign")
                 .args(["--force", "--sign", "-"])
                 .arg(root.join(app))
@@ -498,6 +560,26 @@ mod tests {
         let before = tempfile::tempdir().unwrap();
         let program = make(root.path(), APP, "0.9.12");
         let older = make(before.path(), APP, "0.9.11");
+        let why = answer(&release, &layout, root.path()).unwrap_err();
+        assert!(why.contains("does not say which files"), "{why}");
+        let app = root.path().join(APP);
+        release.add_folder(APP, &app).unwrap();
+        assert_eq!(answer(&release, &layout, root.path()), Ok(()));
+        // Another app with the same stamp, whole and sealed.
+        let own = before.path().join("own");
+        fs::rename(&app, &own).unwrap();
+        make(root.path(), APP, "0.9.12");
+        put(root.path(), "app/Contents/Resources/ragon", "#!another");
+        let sealed = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&app)
+            .output();
+        assert!(sealed.unwrap().status.success());
+        whole(&app).unwrap();
+        let why = answer(&release, &layout, root.path()).unwrap_err();
+        assert!(why.ends_with("is not of version 0.9.12"), "{why}");
+        fs::remove_dir_all(&app).unwrap();
+        fs::rename(&own, &app).unwrap();
         assert_eq!(answer(&release, &layout, root.path()), Ok(()));
         fs::remove_file(&program).unwrap();
         let why = answer(&release, &layout, root.path()).unwrap_err();
@@ -534,5 +616,40 @@ mod tests {
                 assert_eq!(release.check_copy(root.path()), Ok(()), "{part}");
             }
         }
+    }
+
+    /// Tracker #1980: a mirror is data, so only its digest shows whose it is. An update adds one that is
+    /// missing.
+    #[test]
+    fn a_mirror_without_a_digest_in_the_release_is_refused_wherever_it_is() {
+        for mirror in ["plugins-mirror.tar.zst", "node-plugins-mirror.tar.zst"] {
+            let root = tempfile::tempdir().unwrap();
+            let (mut release, mut layout) = installed(root.path());
+            release.files.retain(|name, _| !name.ends_with(MIRROR));
+            layout.old.retain(|old| !old.name.ends_with(MIRROR));
+            fs::remove_file(root.path().join(MIRROR)).unwrap();
+            assert_eq!(answer(&release, &layout, root.path()), Ok(()), "{mirror}");
+            put(root.path(), mirror, "\u{28}\u{b5}compressed");
+            // The live path is gone, so only the copy has it.
+            let why = release.check_copy(root.path()).unwrap_err();
+            assert!(
+                why.contains("does not say") && why.contains(mirror),
+                "{why}"
+            );
+            assert_eq!(release.check_old(&layout), Ok(()), "{mirror}");
+            layout.old.push(Old::new(root.path().join(mirror), mirror));
+            let why = answer(&release, &layout, root.path()).unwrap_err();
+            assert!(why.contains("does not say"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_part_that_the_release_does_not_name_is_refused_also_without_a_program() {
+        let root = tempfile::tempdir().unwrap();
+        let (release, layout) = installed(root.path());
+        put(root.path(), "sidecar-models/one", "weights");
+        assert_eq!(release.check_old(&layout), Ok(()));
+        let why = release.check_copy(root.path()).unwrap_err();
+        assert!(why.contains("does not say what belongs in"), "{why}");
     }
 }

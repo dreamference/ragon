@@ -46,6 +46,21 @@ fn serve_with(
     tampered: Option<&str>,
     app: Option<(String, Vec<u8>)>,
 ) -> Served {
+    serve_all(tag, prerelease, signer, tampered, app)
+}
+
+/// A candidate whose signed sums have a line for each of `more`, also for two with one name.
+fn serve_doubled(tag: &str, signer: &SigningKey, more: [(String, Vec<u8>); 2]) -> Served {
+    serve_all(tag, true, signer, None, more)
+}
+
+fn serve_all(
+    tag: &str,
+    prerelease: bool,
+    signer: &SigningKey,
+    tampered: Option<&str>,
+    more: impl IntoIterator<Item = (String, Vec<u8>)>,
+) -> Served {
     let target = target().expect("a supported test machine");
     let mut assets: Vec<(String, Vec<u8>)> = Vec::new();
     let mut per_target = String::new();
@@ -61,7 +76,7 @@ fn serve_with(
         assets.push((format!("{name}-{target}.gz"), archive));
     }
     assets.push((format!("ragon-{target}.sha256sums"), per_target.clone().into_bytes()));
-    assets.extend(app);
+    assets.extend(more);
     let sums: String = assets
         .iter()
         .map(|(name, body)| format!("{}  {name}\n", hex_sha256(body)))
@@ -302,6 +317,51 @@ fn the_installed_release_is_compared_with_every_program() {
     let fetched = installed_release(&release, &key, ragon_airgapped::Level::Off, &with_node, CANDIDATE).unwrap();
     let layout = ragon_update_rollback::Layout::unix(&folders, &with_node);
     fetched.check_old(&layout).expect("the record of the installer is no program");
+}
+
+/// Tracker #1980: a plugin mirror is data, so nothing but the signed sums shows whose it is. An installation
+/// without one is whole.
+#[test]
+fn a_plugin_mirror_that_the_signed_sums_do_not_name_is_refused() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (tag, bytes) = (format!("v{CANDIDATE}"), b"\x28\xb5\x2f\xfdmirror".to_vec());
+    let without = serve(&tag, true, &key, false);
+    let with = serve_with(&tag, true, &key, None, Some((PLUGIN_MIRROR_ASSET.into(), bytes.clone())));
+    let (root, bin) = installed_old();
+    update(&without, &bin, &key, true).expect("the candidate installs");
+    let installed = Installed { client: Some(bin.clone()), ..Installed::default() };
+    let folders = ragon_update_rollback::Folders {
+        generations: root.path().join("generations"),
+        state: root.path().join("state"),
+    };
+    let answer = |release: &Served| {
+        installed_release(release, &key, ragon_airgapped::Level::Off, &installed, CANDIDATE)
+            .unwrap()
+            .check_old(&ragon_update_rollback::Layout::unix(&folders, &installed))
+    };
+    let mirror = root.path().join(PLUGIN_MIRROR_ASSET);
+    let _ = std::fs::remove_file(&mirror);
+    assert_eq!((answer(&without), answer(&with)), (Ok(()), Ok(())));
+    std::fs::write(&mirror, &bytes).unwrap();
+    assert_eq!(answer(&with), Ok(()));
+    let why = answer(&without).unwrap_err();
+    assert!(why.contains("does not say") && why.contains(PLUGIN_MIRROR_ASSET), "{why}");
+    std::fs::write(&mirror, "of another release").unwrap();
+    let why = answer(&with).unwrap_err();
+    assert!(why.contains("is not of version"), "{why}");
+}
+
+/// The signed sums name each file once: of two answers a map would keep one without a word.
+#[test]
+fn signed_sums_that_name_a_file_twice_are_no_measure_for_what_is_installed() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let mirror = |bytes: &[u8]| (PLUGIN_MIRROR_ASSET.to_string(), bytes.to_vec());
+    let (_root, bin) = installed_old();
+    let installed = Installed { client: Some(bin), ..Installed::default() };
+    let release = serve_doubled(&format!("v{CANDIDATE}"), &key, [mirror(b"one"), mirror(b"two")]);
+    let fetched = installed_release(&release, &key, ragon_airgapped::Level::Off, &installed, CANDIDATE);
+    let why = format!("{:#}", fetched.err().expect("no release"));
+    assert!(why.contains(&format!("names {PLUGIN_MIRROR_ASSET} twice")), "{why}");
 }
 
 #[test]
@@ -1433,8 +1493,13 @@ mod mac_app {
     /// The release's disk image under the name this Mac's updater looks for.
     fn disk_image(version: &str) -> (String, Vec<u8>) {
         let dir = tempfile::tempdir().unwrap();
+        app_in(&dir.path().join("image"), version);
+        image_of(dir, version)
+    }
+
+    /// The disk image of the folder `image` in `dir`.
+    fn image_of(dir: tempfile::TempDir, version: &str) -> (String, Vec<u8>) {
         let folder = dir.path().join("image");
-        app_in(&folder, version);
         let image = dir.path().join("Ragon.dmg");
         let made = Command::new("hdiutil")
             .args(["create", "-quiet", "-volname", "Ragon", "-format", "UDZO", "-srcfolder"])
@@ -1444,6 +1509,48 @@ mod mac_app {
         assert!(made.status.success(), "hdiutil create: {}", String::from_utf8_lossy(&made.stderr));
         let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
         (format!("Ragon-{version}-{arch}.dmg"), std::fs::read(image).unwrap())
+    }
+
+    /// An app as the build makes it, whose `ragon` is `launcher`, with a seal that anybody can make.
+    fn sealed_app_in(dir: &Path, version: &str, launcher: &str) -> PathBuf {
+        let app = dir.join("Ragon.app");
+        for folder in ["MacOS", "Resources"] {
+            std::fs::create_dir_all(app.join("Contents").join(folder)).unwrap();
+        }
+        std::fs::copy("/usr/bin/true", app.join("Contents/MacOS/Ragon")).unwrap();
+        let plist = "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Ragon</string><key>CFBundleIdentifier</key><string>test.ragon</string></dict></plist>";
+        std::fs::write(app.join("Contents/Info.plist"), plist).unwrap();
+        std::fs::write(app.join("Contents/Resources/app.version"), format!("{version}\n")).unwrap();
+        std::fs::write(app.join("Contents/Resources/ragon"), program(launcher)).unwrap();
+        let signed = Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&app).output().unwrap();
+        assert!(signed.status.success(), "codesign: {}", String::from_utf8_lossy(&signed.stderr));
+        app
+    }
+
+    /// Tracker #1858: another app can have the stamp of the release and a whole seal. Only the disk image that
+    /// the signed sums name shows which one is the release's.
+    #[test]
+    fn a_sealed_app_that_is_not_the_one_in_the_disk_image_is_refused() {
+        let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|broken| broken.into_inner());
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let dir = tempfile::tempdir().unwrap();
+        sealed_app_in(&dir.path().join("image"), CANDIDATE, "of the release");
+        let release = serve_with(&format!("v{CANDIDATE}"), true, &key, None, Some(image_of(dir, CANDIDATE)));
+        let (root, bin) = installed_old();
+        update(&release, &bin, &key, true).expect("the candidate installs");
+        let folders = ragon_update_rollback::Folders {
+            generations: root.path().join("generations"),
+            state: root.path().join("state"),
+        };
+        for (launcher, accepted) in [("of the release", true), ("of somebody else", false)] {
+            let applications = tempfile::tempdir().unwrap();
+            let app = sealed_app_in(applications.path(), CANDIDATE, launcher);
+            let installed = Installed { client: Some(bin.clone()), app: Some(app), ..Installed::default() };
+            let fetched = installed_release(&release, &key, ragon_airgapped::Level::Off, &installed, CANDIDATE).unwrap();
+            let answer = fetched.check_old(&ragon_update_rollback::Layout::unix(&folders, &installed));
+            assert_eq!(answer.is_ok(), accepted, "{launcher}: {answer:?}");
+            assert!(accepted || answer.unwrap_err().ends_with(&format!("is not of version {CANDIDATE}")));
+        }
     }
 
     /// Release 0.9.10 as the installer leaves it on a Mac: `ragon`, the app and the app's record.
