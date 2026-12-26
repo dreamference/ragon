@@ -128,6 +128,8 @@ def test_curve_entrypoint_counts_every_turn_and_refuses_retry(endpoint, rig, tmp
     args = ["curve", *rig, "--server", endpoint]
     result = cli(args)
     assert result.returncode == 0, result.stderr
+    saved = json.loads((tmp_path / "out/curve/table.json").read_text())
+    assert len(saved["levels"]) == 6
     assert cli(args).returncode != 0
     assert cli(["report", *rig]).returncode != 0
     monkeypatch.syspath_prepend(str(KIT))
@@ -197,7 +199,8 @@ def test_both_paired_limits_and_contiguous_capacity(monkeypatch, delay, tokens, 
     row = result["levels"][4]["rows"][-1]
     assert row["wait_over_share"] == (0.2 if delay > 1.25 else 0)
     assert row["pace_under_share"] == (0.2 if tokens < 75 else 0)
-    assert row["round_total_tok_per_s"] > row["tok_per_s"]
+    # Four parallel sessions finish twenty timed answers over 42 seconds.
+    assert row["round_total_tok_per_s"] == pytest.approx((1900 + tokens) / 42)
 
 
 def test_three_power_windows_and_raw_receipts(endpoint, rig, tmp_path, monkeypatch):
