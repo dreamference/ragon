@@ -702,7 +702,7 @@ def test_the_foreground_guard_ends_after_a_failed_kill_so_that_its_unit_starts_i
     assert ended_by_itself, "the unit stays active and nobody samples"
     assert codes == [1]  # Restart=on-failure
     assert host.record() == ONCE
-    assert "every path to kill" in host.out.getvalue()
+    assert "no path to kill" in host.out.getvalue()
 
 
 @pytest.mark.parametrize("tripped", [False, True], ids=["watching", "tripped"])
@@ -868,7 +868,7 @@ def test_an_error_in_one_kill_path_leaves_the_others_their_turn(
     assert host.guard.killed is bool(killer)
     assert host.record() == ONCE
     assert len(host.outcomes) == bool(killer)
-    assert host.out.getvalue().count("every path to kill 'model' failed") == (not killer)
+    assert host.out.getvalue().count("no path to kill 'model' reported success") == (not killer)
 
 
 @pytest.mark.parametrize("error", [MemoryError, RuntimeError, PermissionError])
