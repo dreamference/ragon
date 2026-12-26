@@ -15,6 +15,12 @@ from dataclasses import replace
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parent
+RUN = {  # what the program says of a run beside its build
+    "model": {"config": "c" * 64, "index": "d" * 64},
+    "stages": 3,
+    "chunk": 512,
+    "stop": [2],
+}
 NODES = ("a" * 32, "b" * 32)
 SSH = """#!{python}
 import json, os, sys
@@ -53,7 +59,7 @@ if "--listen" in a:
     time.sleep(120)
 else:
     streamed = "--out" not in a and os.environ.get("RAGON_ADVISOR_STREAM_IDS") == "1"
-    run, kept = {{"build": hashlib.sha256(open(a[0], "rb").read()).hexdigest()}}, []
+    run, kept = {run!r} | {{"build": hashlib.sha256(open(a[0], "rb").read()).hexdigest()}}, []
     if "--out" in a and os.path.exists(value("--out")):
         kept = [json.loads(line) for line in open(value("--out"))]
         if any(row["run"] != run for row in kept):
@@ -70,6 +76,7 @@ else:
             row["run"] = run
             row |= {{"ids": [1, 2], "gaps": [1.5, 0.25], "digests": ["1a", "2b"]}}
             row |= {{"prompt_sha256": asked["messages"][-1]["content"], "n_prompt": 3}}
+            row |= {{"prefill_ms": time.monotonic() * 1000, "decode_ms": 1.5}}
             for token in row["ids"] if streamed else ():
                 print(token, flush=True)
             out.write(json.dumps(row) + "\\n")
@@ -111,7 +118,10 @@ class AdvisorBox:
         tag = NodeServe.key_tag(public_line(read_key(self.key(self.home))))
         python = sys.executable
         program = STAGE.format(
-            python=python, path=[str(TESTS), str(TESTS.parent)], key=self.key(self.home).name
+            python=python,
+            path=[str(TESTS), str(TESTS.parent)],
+            key=self.key(self.home).name,
+            run=RUN,
         )
         self.program.write_text(program + ("# another build\n" if other == "build" else ""))
         ssh = self.home / "bin" / "ssh"
