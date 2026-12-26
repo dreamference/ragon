@@ -251,13 +251,13 @@ class KnownFolder:
         path = self.path / name
 
         def verified(status: os.stat_result) -> bool:
-            return stat.S_ISREG(status.st_mode) and mark(status) == expected
+            return stat.S_ISREG(status.st_mode) and mark(status) == expected and self.same()
 
         if self._handle is None:
             windows_entry.delete(path, verified)
         elif aside := self._take(name, verified, self):
             self._delete_own(aside, verified)
-        if os.path.lexists(path):
+        if not self.same() or os.path.lexists(path):
             raise OSError(errno.EBUSY, "the checkpoint entry could not be retired", str(path))
 
     def discard(self, own: OwnFile) -> None:

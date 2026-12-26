@@ -413,6 +413,7 @@ class ModelStore:
             self.require_intact()
             self._download(source, entry, self._path(entry))
         if isinstance(source, MakingSource):
+            self.require_intact()
             source.finish()
         return [entry.name for entry in missing]
 
