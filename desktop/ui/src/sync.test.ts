@@ -115,9 +115,11 @@ describe("a thread from another device, live", () => {
   it("shows commands and file changes, and keeps what the approvals need by item id", () => {
     const files = { id: 12, method: "item/fileChange/requestApproval", params: { threadId: T, turnId: "u", itemId: "f1", startedAtMs: 1, reason: "outside the folder" } };
     const run = { id: "req-7", method: "item/commandExecution/requestApproval", params: { threadId: T, turnId: "u", itemId: "c1", cwd: "/home/u/app" } };
+    const asks = { kind: "command", command: "cargo test", reason: "", lines: [{ label: "In folder", value: "/home/u/app" }], unshown: [] };
+    const begun = [started("u"), item("item/started", { type: "commandExecution", id: "c1", command: "cargo test", status: "inProgress", aggregatedOutput: null, exitCode: null })];
+    expect(approvalOf(run, foldLive(emptyLive([]), [...begun, ev(run)]), true)).toEqual({ ...asks, accept: true });
     const view = foldLive(emptyLive([]), [
-      started("u"),
-      item("item/started", { type: "commandExecution", id: "c1", command: "cargo test", status: "inProgress", aggregatedOutput: null, exitCode: null }),
+      ...begun,
       item("item/completed", { type: "commandExecution", id: "c1", command: "cargo test", status: "completed", aggregatedOutput: "a\nb\nok\n", exitCode: 0 }),
       item("item/started", { type: "fileChange", id: "f1", changes: [{ path: "src/a.rs", kind: { type: "update" }, diff: "" }, { path: "src/b.rs", kind: { type: "add" }, diff: "" }], status: "inProgress" }),
       item("item/completed", { type: "reasoning", id: "r1" }),
@@ -127,7 +129,8 @@ describe("a thread from another device, live", () => {
     expect(approvalOf(files, view, true)).toEqual({ kind: "files", files: ["Change src/a.rs", "Create src/b.rs"], reason: "outside the folder", lines: [], unshown: [], accept: true });
     // Not known to be complete: as readable, and not to be approved.
     expect(approvalOf(files, view)).toMatchObject({ files: ["Change src/a.rs", "Create src/b.rs"], unshown: [], accept: false });
-    expect(approvalOf(run, view, true)).toEqual({ kind: "command", command: "cargo test", reason: "", lines: [{ label: "In folder", value: "/home/u/app" }], unshown: [], accept: true });
+    // Asked about a command that is over: as readable, and not to be approved.
+    expect(approvalOf(run, view, true)).toEqual({ ...asks, accept: false, state: "over" });
     // A tool asking for input or an elicitation is answered on the device itself.
     expect(approvalOf({ id: 9, method: "item/tool/requestUserInput", params: { threadId: T } }, view)).toBeNull();
     expect(approvalOf({ id: 10, method: "mcpServer/elicitation/request", params: {} }, view)).toBeNull();

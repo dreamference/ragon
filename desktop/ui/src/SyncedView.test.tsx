@@ -253,7 +253,7 @@ describe("SyncedView", () => {
   });
 
   it.each([["does not name the request", []], ["does not say", undefined]])("does not approve a request when the hub %s as one sent whole", async (_name, whole) => {
-    await waiting({ id: 7, method: RUN, params: { ...ids, command: "ls" } }, {}, { whole });
+    await waiting({ id: 7, method: RUN, params: { ...ids, command: "ls" } }, { type: "commandExecution", status: "inProgress", command: "ls" }, { whole });
     expect(card().textContent).toContain("ls");
     await onlyDeclines("Laptop may not have sent all of this request.");
   });

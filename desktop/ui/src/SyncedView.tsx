@@ -96,8 +96,8 @@ function Approval(props: { request: WaitingRequest; view: LiveView; complete: bo
         : <ul className="synced-files">{asked.files.map((file) => <li key={file}>{file}</li>)}</ul>}
       <ScopeLines lines={asked.lines} />
       {asked.reason ? <p>{asked.reason}</p> : null}
-      <ScopeUnshown unshown={asked.unshown} where={`Answer this on ${props.owner}.`} />
-      {asked.accept || asked.unshown.length ? null : (
+      <ScopeUnshown unshown={asked.unshown} state={asked.state} where={`Answer this on ${props.owner}.`} />
+      {asked.accept || asked.state || asked.unshown.length ? null : (
         <p className="warn">{props.complete ? "This request cannot be approved from here." : `${props.owner} may not have sent all of this request.`} Answer this on {props.owner}.</p>
       )}
       {props.control ? (

@@ -228,12 +228,15 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                           <ScopeLines lines={scoped.lines} />
                         </>
                       )}
-                      <ScopeUnshown unshown={scoped.unshown} where="Answer it in Ragon on the SSH host." />
-                      {scoped.unshown.length || may("accept") ? null : <p className="warn">This request cannot be approved from here. Answer it in Ragon on the SSH host.</p>}
+                      <ScopeUnshown unshown={scoped.unshown} state={item.state} where="Answer it in Ragon on the SSH host." />
+                      {scoped.unshown.length || item.state || may("accept") ? null : <p className="warn">This request cannot be approved from here. Answer it in Ragon on the SSH host.</p>}
                       {(["accept", "decline"] as const).map((decision) => (
                         <button key={decision} disabled={busy || !may(decision)} onClick={() => void run(async (active) => {
-                          if (!may(decision) || asked.refusal({ id: approval.id, result: { decision }, seen })) return;
-                          await client.respond(approval.id, { decision }, seen);
+                          // Its turn is over: nothing waits for this answer, and the card goes.
+                          if (asked.seen(approval.id)) {
+                            if (!may(decision) || asked.refusal({ id: approval.id, result: { decision }, seen })) return;
+                            await client.respond(approval.id, { decision }, seen);
+                          }
                           if (active()) setApprovals((entries) => entries.filter((entry) => entry.id !== approval.id));
                         })}>{decision === "accept" ? "Approve once" : "Decline"}</button>
                       ))}

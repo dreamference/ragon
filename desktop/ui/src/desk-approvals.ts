@@ -332,8 +332,8 @@ export function plainApproval(method: string, params: unknown, root: string, fil
   // `options.undoCovered` is false where no snapshot is taken (a code project shown as files): then no card promises Undo.
   const item = options.item ?? {};
   const scope = approvalScope(method, p, item);
-  // So is one whose request cannot be shown whole: that card says so and offers no Allow.
-  if (scope.unshown.length) return null;
+  // So is one whose request cannot be shown whole, or whose step is not in progress: that card says so and offers no Allow.
+  if (scope.unshown.length || item.state) return null;
   const lines = [
     ...(scope.command ? [{ label: "Command", value: scope.command }] : []),
     ...(method === "item/fileChange/requestApproval" ? [{ label: "Files", value: (item.files ?? []).join("\n") }] : []),

@@ -263,6 +263,15 @@ describe.each(vectors.orders.map((entry) => [entry.name, entry] as const))("%s",
   });
 });
 
+it("closes the card of a request whose turn is over, and sends nothing", async () => {
+  await openChat();
+  await push({ id: 7, method: "item/commandExecution/requestApproval", params: { threadId: "t1", turnId: "u1", itemId: "c1", command: "ls" } });
+  await push({ method: "turn/completed", params: { threadId: "t1", turn: { id: "u1", items: [], status: "completed", error: null } } });
+  if (host.querySelector('[aria-label="Approval"]')) await press("Decline");
+  expect(card()).toBeNull();
+  expect(answers()).toEqual([]);
+});
+
 it("has no card any more once the request is resolved", async () => {
   await openChat();
   await push({ id: 7, method: "item/commandExecution/requestApproval", params: { threadId: "t1", turnId: "u1", itemId: "c1", startedAtMs: 0, command: "make" } });

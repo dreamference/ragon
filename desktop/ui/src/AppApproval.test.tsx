@@ -171,6 +171,14 @@ describe("the approval card", () => {
     expect(answerOf(id), String(id)).toBeDefined();
     expect(JSON.stringify(answerOf(id)!.result), String(id)).not.toMatch(/accept|approved/);
   }
+  /** The card of a request whose turn is over: its refusal sends nothing, and the card goes. */
+  async function onlyCloses(id: string | number) {
+    expect(approving(), String(id)).toEqual([]);
+    await press("Deny");
+    expect(answerOf(id), String(id)).toBeUndefined();
+    expect(host.querySelector(".approval"), String(id)).toBeNull();
+  }
+  const ends = (messages: readonly unknown[]) => messages.some((message) => (message as { method?: string }).method === "turn/completed");
   const KNOWN = { path: "src/a.ts", kind: { type: "add" }, diff: "" };
   const VIEWS: [string, Record<string, unknown>, Record<string, string>, string][] = [
     ["developer", {}, {}, "Deny"],
@@ -285,7 +293,7 @@ describe("the approval card", () => {
       await receive({ ...here(request), id: "now" });
       for (const message of rest) await step(message);
       if (!waiting) {
-        if (host.querySelector(".approval")) await onlyRefuses("now", "Deny");
+        if (host.querySelector(".approval")) await (ends(rest) ? onlyCloses("now") : onlyRefuses("now", "Deny"));
         return;
       }
       await press(approving()[0]!);
@@ -323,7 +331,7 @@ describe("the approval card", () => {
         else if (passes) {
           await press(approving()[0]!);
           expect(answerOf(7)).toEqual({ id: 7, result: { decision: "accept" }, seen });
-        } else if (waits === undefined && host.querySelector(".approval") && !after.some((message) => "id" in message && "method" in message)) await onlyRefuses(7, "Deny");
+        } else if (waits === undefined && host.querySelector(".approval") && !after.some((message) => "id" in message && "method" in message)) await (ends(after) ? onlyCloses(7) : onlyRefuses(7, "Deny"));
       });
     });
 

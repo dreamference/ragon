@@ -8,7 +8,7 @@
 // Same-origin requests to `/api/sync/`, with the page's own cookie; no app-server method, so the
 // bridge policy is unchanged. The desktop app has no hub of its own and shows none of this yet.
 
-import { approvalScope, Asked, askedItem, mayAnswer, same, type ApprovalScope, type Seen } from "./approval-scope";
+import { approvalScope, Asked, askedItem, mayAnswer, same, type ApprovalScope, type AskedItem, type Seen } from "./approval-scope";
 import { NODE_SILENT } from "./store";
 
 /** A thread as the hub lists it (ragon-rs/web/src/sync_store.rs `ThreadView::listed`). */
@@ -448,7 +448,7 @@ export function liveShown(view: LiveView, transcript: SyncedItem[]): { transcrip
 }
 
 /** What a card says beside the command or the files, and whether it may offer Approve (`mayAnswer`). */
-type Scope = Pick<ApprovalScope, "reason" | "lines" | "unshown"> & { accept: boolean };
+type Scope = Pick<ApprovalScope, "reason" | "lines" | "unshown"> & Pick<AskedItem, "state"> & { accept: boolean };
 
 /**
  * A waiting approval as the page shows it, or null for a question answered on the device itself.
@@ -460,10 +460,11 @@ export function approvalOf(request: WaitingRequest, view: LiveView, complete = f
   const item = askedItem(seenIn(request, view));
   const { command, reason, lines, unshown } = approvalScope(request.method, params, item);
   const accept = mayAnswer(request.method, params, item, { decision: "accept" }, complete);
+  const state = item.state ? { state: item.state } : {};
   if (request.method === "item/commandExecution/requestApproval") {
-    return { kind: "command", command, reason, lines, unshown, accept };
+    return { kind: "command", command, reason, lines, unshown, accept, ...state };
   }
-  return { kind: "files", files: [...(item.files ?? [])], reason, lines, unshown, accept };
+  return { kind: "files", files: [...(item.files ?? [])], reason, lines, unshown, accept, ...state };
 }
 
 /**

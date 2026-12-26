@@ -3034,6 +3034,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (refused) return notice(refused);
     // What this render's card shows goes with the answer: the app's own process, or `ragon web`, holds an approval to it.
     const seen = seenOf(request);
+    // Its turn is over: nothing waits for this answer, and the card goes.
+    if (isApproval(request.method) && !asked.seen(request.id)) return dispatch({ type: "answered", id: request.id });
     if (isApproval(request.method) && (!mayAnswer(request.method, request.params, askedItem(seen), result as ApprovalAnswer) || asked.refusal({ id: request.id, result, seen }))) return;
     setApprovalRequested(false);
     client.respond(request.id, result, seen).then(() => dispatch({ type: "answered", id: request.id })).catch(notice);
@@ -5298,7 +5300,7 @@ function Approval(props: {
   const params = request.params as Record<string, unknown>;
   const scope = approvalScope(request.method, params, props.item);
   const may = (answer: ApprovalAnswer) => mayAnswer(request.method, params, props.item, answer);
-  const unshown = <ScopeUnshown unshown={scope.unshown} where="Decline it here; a newer Ragon may show it." />;
+  const unshown = <ScopeUnshown unshown={scope.unshown} state={props.item.state} where="Decline it here; a newer Ragon may show it." />;
   switch (request.method) {
     case "item/tool/call":
       return (

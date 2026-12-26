@@ -126,7 +126,12 @@ export interface AskedItem {
   files?: readonly string[];
   /** The request does not wait any more: nothing can be approved. */
   ended?: boolean;
+  /** Why nothing can be approved although the request waits: the item is not in progress. */
+  state?: Closed;
 }
+
+/** An item that is not in progress: it is over, or its state is missing or not a known word. */
+export type Closed = "over" | "unreadable";
 
 /** What an item will do, as far as a card shows it: its command, or its changes without their text. */
 export type Evidence = { command: string } | { changes: Json[] };
@@ -137,6 +142,8 @@ export interface Seen {
   params: unknown;
   /** What its item says, where the request does not say it itself; null when that is not known. */
   item: Evidence | null;
+  /** Only when its item is not in progress. */
+  state?: Closed;
   /** The mark its host gave this arrival of the request. Only an editor's host gives one; the other followers know none. */
   arrival?: string | number;
 }
@@ -168,6 +175,20 @@ function evidenceOf(item: Json): Evidence | null | undefined {
   };
 }
 
+/** What is known of an item: what it says, null when that could not be read, and its state; none was told by a list of changes alone. */
+interface Known {
+  evidence: Evidence | null;
+  state?: "running" | Closed;
+}
+
+/** The state of an item as the server gives it: `status` is a required field of each kind that can ask. */
+function stateOf(item: Json): "running" | Closed {
+  if (item.status === "inProgress") return "running";
+  return item.status === "completed" || item.status === "failed" || item.status === "declined" ? "over" : "unreadable";
+}
+
+const UNREAD: Known = { evidence: null, state: "unreadable" };
+
 interface Waiting {
   method: string;
   params: unknown;
@@ -178,6 +199,8 @@ interface Waiting {
   call: string;
   /** What the item said when this was asked; null once that is withdrawn, undefined if it said nothing. */
   evidence: Evidence | null | undefined;
+  /** Its item is not in progress, or was not once while this waited. */
+  closed?: Closed;
   /** The mark its host gave this arrival of it, if it gives any (`arrival` beside the id). */
   arrival?: string | number;
 }
@@ -194,8 +217,8 @@ export interface Ended {
  * ragon-rs/web/vectors.
  */
 export class Asked {
-  /** The newest message of each item, by thread, turn and item; null when it could not be read. */
-  private readonly items = new Map<string, Evidence | null>();
+  /** What is known of each item, by thread, turn and item. */
+  private readonly items = new Map<string, Known>();
   /** The approvals waiting, by request id, whatever their thread. */
   private readonly waiting = new Map<string, Waiting>();
   /** Counts the changes to what waits. */
@@ -203,7 +226,7 @@ export class Asked {
 
   clone(): Asked {
     const copy = new Asked();
-    for (const [key, evidence] of this.items) copy.items.set(key, evidence);
+    for (const [key, known] of this.items) copy.items.set(key, known);
     for (const [key, entry] of this.waiting) copy.waiting.set(key, { ...entry });
     copy.version = this.version;
     return copy;
@@ -247,11 +270,15 @@ export class Asked {
         ended.push({ id: JSON.parse(other) as unknown, thread });
       }
     }
-    const now = thread && turn && item ? this.items.get(JSON.stringify([thread, turn, item])) : undefined;
+    const known = thread && turn && item ? this.items.get(JSON.stringify([thread, turn, item])) : undefined;
+    const now = known?.evidence;
     // Sent again as it was (a thread opened again): what was withdrawn stays so.
     const evidence = again && before.evidence !== undefined ? (same(before.evidence, now) ? before.evidence : null) : now;
-    if (!again || !same(before.evidence, evidence)) this.version += 1;
-    this.waiting.set(key, { method, params, thread, turn, item, call, evidence, ...(arrival === undefined ? {} : { arrival }) });
+    // The server says that a change began before it asks about it: one it only listed is not known to be in progress.
+    const state = known?.state ?? (known && method === FILE_CHANGE ? "unreadable" : undefined);
+    const closed = (again ? before.closed : undefined) ?? (state === "running" ? undefined : state);
+    if (!again || !same(before.evidence, evidence) || before.closed !== closed) this.version += 1;
+    this.waiting.set(key, { method, params, thread, turn, item, call, evidence, ...(closed ? { closed } : {}), ...(arrival === undefined ? {} : { arrival }) });
     return ended;
   }
 
@@ -266,8 +293,10 @@ export class Asked {
       case "item/completed":
       case PATCHED: {
         const item = method === PATCHED ? { type: "fileChange", id: params.itemId, changes: params.changes } : params.item;
+        // Whatever the item's own state says: a list of changes has none, and the end is the end.
+        const said = method === PATCHED ? "none" : method === "item/completed" ? "over" : undefined;
         if (cut) this.unread(thread, idOf(params.turnId), idOf(params.itemId) || idOf(isObject(item) ? item.id : null));
-        else this.tell(thread, idOf(params.turnId), item);
+        else this.tell(thread, idOf(params.turnId), item, said);
         break;
       }
       case "turn/started":
@@ -291,29 +320,33 @@ export class Asked {
     const thread = idOf(described.id);
     for (const turn of Array.isArray(described.turns) ? (described.turns as unknown[]) : []) {
       const id = isObject(turn) ? idOf(turn.id) : "";
-      for (const item of isObject(turn) && Array.isArray(turn.items) ? (turn.items as unknown[]) : []) this.tell(thread, id, item, true);
+      for (const item of isObject(turn) && Array.isArray(turn.items) ? (turn.items as unknown[]) : []) this.tell(thread, id, item, undefined, true);
     }
   }
 
-  private tell(thread: string, turn: string, item: unknown, snapshot = false): void {
+  /** `said`: the state its message gives the item, where the item's own does not count. */
+  private tell(thread: string, turn: string, item: unknown, said?: "over" | "none", snapshot = false): void {
     const id = isObject(item) ? idOf(item.id) : "";
     // One that does not say whose it is may be about any.
     if (!thread || !turn || !id) return this.unread(thread, turn, id);
     const key = JSON.stringify([thread, turn, id]);
     const known = this.items.get(key);
-    let evidence = evidenceOf(item as Json);
-    if (evidence === undefined) {
-      if (known === undefined) return;
-      evidence = null;
+    const read = evidenceOf(item as Json);
+    if (read === undefined && known === undefined) return;
+    let evidence = read ?? null;
+    let state = said === "none" ? known?.state : (said ?? (read === undefined ? "unreadable" : stateOf(item as Json)));
+    if (snapshot && known !== undefined) {
+      if (!same(known.evidence, evidence)) evidence = null;
+      // From before what is known, or after: an end stays one, and nothing else makes up for a state that is not known.
+      if (known.state !== undefined && known.state !== state) state = known.state === "over" || state === "over" ? "over" : "unreadable";
     }
-    if (snapshot && known !== undefined && !same(known, evidence)) evidence = null;
-    this.keep(key, evidence);
-    this.withdraw((entry) => entry.thread === thread && entry.turn === turn && entry.item === id && !same(entry.evidence, evidence));
+    this.keep(key, { evidence, state });
+    this.withdraw((entry) => entry.thread === thread && entry.turn === turn && entry.item === id, evidence, state === "running" ? undefined : state);
   }
 
-  private keep(key: string, evidence: Evidence | null): void {
+  private keep(key: string, known: Known): void {
     this.items.delete(key);
-    this.items.set(key, evidence);
+    this.items.set(key, known);
     if (this.items.size > MAX_ITEMS) this.items.delete(this.items.keys().next().value as string);
   }
 
@@ -322,17 +355,20 @@ export class Asked {
     const about = (of: string, on: string, id: string) => (!thread || of === thread) && (!turn || !on || on === turn) && (!item || !id || id === item);
     for (const key of this.items.keys()) {
       const [of, on, id] = JSON.parse(key) as [string, string, string];
-      if (about(of, on, id)) this.items.set(key, null);
+      if (about(of, on, id)) this.items.set(key, UNREAD);
     }
-    if (thread && turn && item) this.keep(JSON.stringify([thread, turn, item]), null);
-    this.withdraw((entry) => about(entry.thread, entry.turn, entry.item));
+    if (thread && turn && item) this.keep(JSON.stringify([thread, turn, item]), UNREAD);
+    this.withdraw((entry) => about(entry.thread, entry.turn, entry.item), null, "unreadable");
   }
 
-  private withdraw(from: (entry: Waiting) => boolean): void {
+  /** News of the item these requests are about: what they showed goes when it says otherwise, and one that is closed stays so. */
+  private withdraw(from: (entry: Waiting) => boolean, evidence: Evidence | null, closed: Closed | undefined): void {
     for (const entry of this.waiting.values()) {
-      if (!entry.evidence || !from(entry)) continue;
-      entry.evidence = null;
-      this.version += 1;
+      if (!from(entry)) continue;
+      const [otherwise, closes] = [entry.evidence && !same(entry.evidence, evidence), closed && !entry.closed];
+      if (otherwise) entry.evidence = null;
+      if (closes) entry.closed = closed;
+      if (otherwise || closes) this.version += 1;
     }
   }
 
@@ -344,27 +380,34 @@ export class Asked {
   seen(id: unknown): Seen | null {
     const entry = this.waiting.get(JSON.stringify(id));
     if (!entry) return null;
-    const { method, params, evidence, arrival } = entry;
+    const { method, params, evidence, closed, arrival } = entry;
     const wants = method === FILE_CHANGE ? "changes" : method === "item/commandExecution/requestApproval" && !idOf((params as Json).command) ? "command" : null;
-    return { method, params, item: wants && evidence && wants in evidence ? evidence : null, ...(arrival === undefined ? {} : { arrival }) };
+    return { method, params, item: wants && evidence && wants in evidence ? evidence : null, ...(closed ? { state: closed } : {}), ...(arrival === undefined ? {} : { arrival }) };
   }
 
   /** Whether an approval of what a card showed may still be given. */
   passes(id: unknown, seen: unknown): boolean {
     const now = this.seen(id);
-    return now !== null && same(seen, now) && (now.method !== FILE_CHANGE || now.item !== null);
+    return now !== null && !now.state && same(seen, now) && (now.method !== FILE_CHANGE || now.item !== null);
   }
 
   /**
    * Why an answer is not passed on, or null: asked by the last component on this side, with nothing
-   * between this and the sending. An approval says what its card showed (`seen`); a refusal always may.
+   * between this and the sending. An approval says what its card showed (`seen`); a refusal of the
+   * request that waits always may.
    */
   refusal(message: unknown): string | null {
     if (!isObject(message) || "method" in message || !("id" in message)) return null;
     const answer = isObject(message.result) ? message.result : {};
-    if (!absent(message.error) || refuses(answer)) return null;
+    // The server takes a message with both for an answer.
+    if (!absent(message.error) && message.result === undefined) return null;
+    const method = this.waiting.get(JSON.stringify(message.id))?.method;
+    if (method !== undefined) {
+      if (!fits(method, answer)) return MISFIT;
+      if (refuses(method, answer)) return null;
+    }
     // Another kind of question may wait under the id by now: only an answer that approves nothing goes to it.
-    if (!this.waiting.has(JSON.stringify(message.id)) && absent(message.seen) && absent(answer.decision) && absent(answer.permissions)) return null;
+    if (method === undefined && absent(message.seen) && absent(answer.decision) && absent(answer.permissions)) return null;
     return this.passes(message.id, message.seen) ? null : CHANGED;
   }
 }
@@ -372,12 +415,22 @@ export class Asked {
 /** The refusal of an approval of what is not asked any more; `CHANGED` of ragon-rs/web/src/approvals.rs says the same. */
 export const CHANGED = "this request has changed since it was shown";
 
+/** The refusal of an answer with a field its request does not take; `MISFIT` of ragon-rs/web/src/approvals.rs says the same. */
+export const MISFIT = "this answer does not fit the request that waits";
+
 /** The item of a request as a card takes it. */
 export function askedItem(seen: Seen | null): AskedItem {
   if (!seen) return { files: [], ended: true };
-  if (seen.item && "command" in seen.item) return { command: seen.item.command, files: [] };
-  return { files: seen.item ? seen.item.changes.map((change) => changeLine(change.path, change.kind)) : [] };
+  const state = seen.state ? { state: seen.state } : {};
+  if (seen.item && "command" in seen.item) return { command: seen.item.command, files: [], ...state };
+  return { files: seen.item ? seen.item.changes.map((change) => changeLine(change.path, change.kind)) : [], ...state };
 }
+
+/** Why a request whose item is not in progress can only be declined, in words. */
+export const CLOSED: Record<Closed, string> = {
+  over: "The agent says that this step is already over, so it can only be declined.",
+  unreadable: "The agent did not say that this step is in progress, so it can only be declined.",
+};
 
 /**
  * Everything the request asks for. A command request with neither a command nor a host, and a change
@@ -478,12 +531,33 @@ export function mayAnswerFrom(params: unknown, decision: unknown, known: { whole
 export interface ApprovalAnswer {
   decision?: unknown;
   permissions?: unknown;
+  scope?: unknown;
 }
 
-/** Whether an answer allows nothing. */
-export function refuses({ decision, permissions }: ApprovalAnswer): boolean {
-  if (decision === undefined) return isObject(permissions) && Object.keys(permissions).length === 0;
-  return decision === "decline" || decision === "cancel" || decision === "abort" || decision === "denied" || (isObject(decision) && Object.keys(decision).join() === "denied");
+/**
+ * Whether an answer holds only what a request of this method takes. The server reads an answer by the
+ * method and drops the rest, so a word of refusal beside a grant would still grant. Both rules are
+ * held to ragon-rs/web/vectors/approval-answers.json.
+ */
+function fits(method: string, answer: object): boolean {
+  const fields = method === "item/permissions/requestApproval" ? ["permissions", "scope"] : ["decision"];
+  return Object.entries(answer).every(([field, value]) => value === undefined || fields.includes(field));
+}
+
+/** Whether an answer refuses a request of this method, and does nothing else. */
+export function refuses(method: string, answer: ApprovalAnswer): boolean {
+  if (!isApproval(method) || !fits(method, answer)) return false;
+  const { decision, permissions, scope } = answer;
+  switch (method) {
+    case "item/permissions/requestApproval":
+      return isObject(permissions) && Object.keys(permissions).length === 0 && (scope === undefined || scope === "turn");
+    case "execCommandApproval":
+    case "applyPatchApproval":
+      return decision === "abort" || (isObject(decision) && Object.keys(decision).join() === "denied" && isObject(decision.denied)
+        && Object.keys(decision.denied).join() === "rejection" && typeof decision.denied.rejection === "string");
+    default:
+      return decision === "decline" || decision === "cancel";
+  }
 }
 
 /** Whether a request takes this approving answer. */
@@ -510,10 +584,10 @@ export const isApproval = (method: string): boolean => Object.hasOwn(KNOWN, meth
 
 /**
  * The one decision about an answer to an approval, asked by its button, by the Enter key and by what
- * sends it. A refusal is always possible. An answer that approves needs a request that is shown whole
- * and that takes this answer, and `complete`: that the other side is known to have sent all of it.
+ * sends it. A refusal of this request is always possible. An answer that approves needs a request that is shown whole
+ * that takes this answer, and whose item is in progress, and `complete`: that the other side is known to have sent all of it.
  */
 export function mayAnswer(method: string, params: unknown, item: AskedItem, answer: ApprovalAnswer, complete = true): boolean {
-  if (refuses(answer)) return true;
-  return complete && !item.ended && approvalScope(method, params, item).unshown.length === 0 && takes(method, params, answer);
+  if (refuses(method, answer)) return true;
+  return complete && !item.ended && !item.state && fits(method, answer) && approvalScope(method, params, item).unshown.length === 0 && takes(method, params, answer);
 }
