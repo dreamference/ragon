@@ -202,6 +202,14 @@ def program_source(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     a worker that comes back here after another module takes a new one, and asks the key anew.
     """
     program_key.cache_clear()
+    yield from copied_program_source(tmp_path_factory)
+
+
+def copied_program_source(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """The work of `program_source`, apart from it so that a test can run it on another tree."""
+    # Only git can name the pin of codex, which the build key needs.
+    if not (ROOT / ".git").exists():
+        pytest.skip("not a git checkout")
     folder = tmp_path_factory.mktemp("program-source")
     for attempt in range(COPIES):
         try:
@@ -1617,3 +1625,15 @@ def test_listing_the_engines_cases_stops_at_the_checkout(tmp_path: Path) -> None
 
     assert sorted(cases["tiny_chat"]) == [f"tests/server/tiny_chat.py::{case}" for case in CASES]
     assert not read_above.exists(), "pytest went above the engine checkout"
+
+
+def test_the_cases_are_skipped_in_a_tree_that_is_no_git_checkout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Bug #3456: in a `git archive` export every case ended with git's exit 128."""
+    for name in PROGRAM_SOURCE:
+        (tmp_path / name).mkdir()
+    monkeypatch.setitem(globals(), "ROOT", tmp_path)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    with pytest.raises(pytest.skip.Exception, match="not a git checkout"):
+        next(copied_program_source(tmp_path_factory))

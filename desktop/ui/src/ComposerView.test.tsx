@@ -89,3 +89,57 @@ describe.each([
     expect(completionLabels()).toEqual([]);
   });
 });
+
+describe("files dropped on the message box (test gap #3468: images dropped with Shift)", () => {
+  const noop = () => {};
+
+  /** The composer with nothing typed and nothing running; `onFiles` is where what was dropped goes. */
+  function mount(onFiles: ComposerProps["onFiles"]): HTMLTextAreaElement {
+    act(() => root.render(
+      <DraftComposer
+        placeholder="" running={false} sending={false} enterBehaviour="enter" followUp="steer"
+        root="/project" browser={null} context={{ view: "work", hasThread: true }}
+        history={new PromptHistory()} threadTexts={[]} attachments={[]} onRemoveAttachment={noop}
+        queue={[]} onSteerQueued={noop} onDropQueued={noop} onEditQueued={noop} onMoveQueued={noop}
+        approvalOpen={false} onApprovalKey={noop} onSend={noop} onStop={noop} onEditPrevious={noop}
+        onCommand={noop} onFiles={onFiles} onPaste={noop} searchFiles={async () => []} skills={[]}
+        leading={null} onAttach={noop} onWorkInProject={null} models={[]} model={null} effort={null}
+        recentModels={[]} picker="closed" setPicker={noop} onPick={noop} plan={null} onTogglePlan={noop}
+      />,
+    ));
+    return host.querySelector("textarea")!;
+  }
+
+  /**
+   * Drops `files` on `element` as the desktop hands them to the page, Shift held or not, and gives the event
+   * back for what the page did with it. The composer reads two things off a drag, `dataTransfer.files` and
+   * `shiftKey`: both are put on the event itself, so the test stands on nothing more of the DOM stand-in.
+   */
+  function drop(element: HTMLElement, files: File[], shiftKey: boolean): Event {
+    const event = Object.assign(new Event("drop", { bubbles: true, cancelable: true }), { dataTransfer: { files }, shiftKey });
+    act(() => { element.dispatchEvent(event); });
+    return event;
+  }
+
+  it.each([{ shift: true }, { shift: false }])("Shift held: $shift: the files go to onFiles whole, in order and as images exactly then; the window does not open them", ({ shift }) => {
+    const onFiles = vi.fn<ComposerProps["onFiles"]>();
+    const shot = new File(["a screenshot"], "shot.png", { type: "image/png" });
+    const notes = new File(["# Notes"], "notes.md", { type: "text/markdown" });
+    expect(drop(mount(onFiles), [shot, notes], shift).defaultPrevented).toBe(true);
+    expect(onFiles).toHaveBeenCalledTimes(1);
+    expect(onFiles).toHaveBeenCalledWith([shot, notes], shift);
+  });
+
+  it("a drag over the message box is taken, or the desktop would never deliver the drop", () => {
+    const event = new Event("dragover", { bubbles: true, cancelable: true });
+    const box = mount(noop);
+    act(() => { box.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it("a drop with no files, as of text or a link, hands nothing on and still does not open", () => {
+    const onFiles = vi.fn<ComposerProps["onFiles"]>();
+    expect(drop(mount(onFiles), [], true).defaultPrevented).toBe(true);
+    expect(onFiles).not.toHaveBeenCalled();
+  });
+});

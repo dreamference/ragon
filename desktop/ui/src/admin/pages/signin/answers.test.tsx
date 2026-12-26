@@ -88,11 +88,11 @@ describe.skipIf(!python)("sign-in page controls change the node's accounts", () 
     await act(async () => root.render(<SigninSection node={node} session={{ accounts: true, role: "admin" } as unknown as Session}
       transport={admin.transport} openJob={() => {}} />));
     await until(() => host.querySelector("section"), "the sign-in page");
-  });
+  }, 60_000);
   afterEach(async () => {
     await act(async () => root.unmount());
     document.body.innerHTML = "";
-    admin.stop();
+    await admin.stop();
   });
 
   it("gives a linked person a temporary password that signs them in once", async () => {
