@@ -10,8 +10,9 @@ from typing import Final
 
 PRIVATE: Final[str] = ".setup-private"
 OTHERS_WRITE: Final[int] = stat.S_IWGRP | stat.S_IWOTH
+UNREAD: Final[str] = "its contents could not be read: {error}"
 STAYS: Final[str] = (
-    "The setup's own folder {path} stays there, empty; the next setup uses it again. This system "
+    "The setup's own folder {path} stays there, {what}. This system "
     "cannot delete a folder in a way that surely leaves another one of the same name alone."
 )
 
@@ -64,10 +65,31 @@ class PrivatePlace:
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         handle = os.open(name, flags, dir_fd=inside)
         status = os.fstat(handle)
-        if status.st_uid == os.geteuid() and not status.st_mode & OTHERS_WRITE:
+        if PrivatePlace.fits(status):
             return handle
         os.close(handle)
         raise PermissionError(errno.EPERM, "others can change what is in it", name)
+
+    @staticmethod
+    def fits(status: os.stat_result) -> bool:
+        """Whether a folder is this account's and nobody else may change what is in it."""
+        return status.st_uid == os.geteuid() and not status.st_mode & OTHERS_WRITE
+
+    @staticmethod
+    def contents(names: list[str], *, again: bool) -> str:
+        """What to say of a folder that was listed; `again`: the next setup takes this one."""
+        if names:
+            return "not empty"
+        return "empty; the next setup uses it again" if again else "empty"
+
+    def _what(self) -> str:
+        try:
+            with os.scandir(self.handle) as entries:
+                names = [each.name for each in entries]
+            again = self.name == PRIVATE and self.fits(os.fstat(self.handle))
+            return self.contents(names, again=again)
+        except OSError as error:
+            return UNREAD.format(error=error.strerror)
 
     def close(self) -> str | None:
         """Lets go of it; what the user has to know if this made it and it is still there."""
@@ -76,5 +98,6 @@ class PrivatePlace:
             here = (status.st_dev, status.st_ino) == self.numbers
         except OSError:
             here = False
+        said = STAYS.format(path=self.path, what=self._what()) if here and self.made else None
         os.close(self.handle)
-        return STAYS.format(path=self.path) if here and self.made else None
+        return said

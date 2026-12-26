@@ -13,7 +13,6 @@ Who may open a folder is set before anything is written in it.
 """
 
 import json
-import time
 from pathlib import Path
 from typing import Final
 
@@ -25,13 +24,12 @@ from dreamference.advisor.windows_service_manager import (
     RUN_FOLDER,
     WindowsServiceManager,
 )
+from dreamference.advisor.windows_stage_report import WindowsStageReport
 
 PAIRED_ACCOUNT: Final = "RagonJob"  # install.ps1 `$NodeJobAccount`
 OFFER_NAME: Final = "offer.json"
 STATE_NAME: Final = "state.json"
 STAGE_NAME: Final = "stage.json"
-STATE_KEPT_S: Final = 10.0  # `STATE_KEPT` in advisor_answers.rs
-STOPPED: Final = "stopped"
 SERVES: Final = {0: "up", 1: "listening"}
 NEEDS_NODE: Final = (
     f"The Advisor pair needs the native Ragon node of this box and its account {PAIRED_ACCOUNT}: "
@@ -111,15 +109,16 @@ class WindowsPairFiles:
             STAGE_NAME: json.dumps(started).encode(),
         }
 
-    def health(self) -> tuple[str, str]:
-        """What the service last said of its stage and why; "" when it says nothing now."""
+    def report(self) -> WindowsStageReport | None:
+        """What the service says of its stage now; None when that is nothing whole and current."""
         path = self._manager.machine_path() / PAIR_FOLDER / STATE_NAME
-        said, why = self._field(path, "state"), self._field(path, "why")
-        try:
-            kept = abs(time.time() - path.stat().st_mtime) < STATE_KEPT_S
-        except OSError:
-            return "", ""
-        return (said, why) if kept or said == STOPPED else ("", "")
+        report = WindowsStageReport.read(path)
+        return report if report and report.current() else None
+
+    def health(self) -> tuple[str, str]:
+        """The state that the service gives now and its reason, of one report; "" for none."""
+        report = self.report()
+        return (report.state, report.why) if report else ("", "")
 
     def forget_health(self) -> None:
         """Empties what the service last said, while it does not run; it stays the service's file.
