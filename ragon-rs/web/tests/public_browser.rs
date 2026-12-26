@@ -425,7 +425,7 @@ async fn an_invite_made_on_the_internet_page_opens_in_a_browser_that_is_signed_o
             .env("NAME", "bea")
             .env("PASSWORD", "chosen-by-the-person")
             // The network's name service is this machine's own part; the certificate is the one made above.
-            .env("BROWSER_ARGS", json!([format!("--host-resolver-rules=MAP {host} 127.0.0.1"), "--ignore-certificate-errors"]).to_string())
+            .env("BROWSER_ARGS", json!([format!("--host-resolver-rules=MAP {host} 127.0.0.1, MAP * ~NOTFOUND"), "--ignore-certificate-errors"]).to_string())
             .output()
             .expect("node runs the driver")
     })
