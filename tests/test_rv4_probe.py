@@ -45,7 +45,7 @@ def test_a_reading_refused_by_a_busy_lane_does_not_bar_the_verdict(kit, tag):
 
 
 def test_a_stop_that_outlives_its_client_does_not_end_as_restored(pair):
-    """`docker stop` asks a daemon: the container still ends when the client is killed. prod.sh's own sleeps are real here."""
+    """The daemon completes a stop after its client dies. Use the real prod.sh delays."""
     pair.script(pair.root / "bin/sleep", '#!/bin/sh\nexec /bin/sleep "$1"\n')
     admin = pair.root / "spark0/.local/bin/ragon-admin"
     first, *rest = admin.read_text().splitlines()
@@ -53,7 +53,9 @@ def test_a_stop_that_outlives_its_client_does_not_end_as_restored(pair):
         "\n".join(
             [
                 first,
-                'if [ "$2" = stop ]; then touch ~/stopping; setsid /bin/sh -c "/bin/sleep 3; rm -f $HOME/server" >/dev/null 2>&1 < /dev/null & /bin/sleep 4; exit 0; fi',
+                'if [ "$2" = stop ]; then touch ~/stopping; '
+                'setsid /bin/sh -c "/bin/sleep 3; rm -f $HOME/server" >/dev/null 2>&1 < /dev/null & '
+                "/bin/sleep 4; exit 0; fi",
                 *rest,
             ]
         )

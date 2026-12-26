@@ -17,7 +17,7 @@ facts() {
  binary=$(docker exec "$V" sha256sum /usr/local/bin/ragon-serve) || return 1
  [ -n "$binary" ] || return 1
  sparse=$(set -o pipefail; docker logs "$V" 2>&1 | awk '/drafter head: sparse/ {seen=1} END {print seen ? "yes" : "no"}') || return 1
- guard=$(systemctl --user is-active ragon-psi-guard) || [ "$?" = 3 ] || return 1
+ guard=$(systemctl --user is-active ragon-psi-guard) || case "$?/$guard" in 3/*|4/inactive) ;; *) return 1 ;; esac
  [ -n "$guard" ] || return 1
  printf 'bin %s\nsparse %s\npsi-guard %s\n' "${binary%% *}" "$sparse" "$guard"
 }
@@ -67,9 +67,11 @@ stop)
   up || exit 1
   facts > facts.before.tmp && mv facts.before.tmp facts.before || exit 1
  fi
+ # The recovery owner takes the same lock before ending the workload group.
+ exec 9>>.stop.lock && flock -x 9 || exit 1
  printf '{}\n' > hold.tmp && mv hold.tmp hold.json || exit 1
  [ ! -f off.before ] || exit 0
- say stop; "$A" server stop >> prod.log 2>&1
+ say stop; "$A" server stop >> prod.log 2>&1 9>&-
  for i in $(seq 30); do
   gpu=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader) || exit 1
   running=$(docker inspect -f '{{.State.Running}}' "$V") || exit 1
