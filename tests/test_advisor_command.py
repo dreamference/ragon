@@ -522,8 +522,8 @@ def test_ad1_f6_the_partial_file_is_private_unpredictable_and_never_follows_a_pl
 def purge_beside(monkeypatch, root: Path, is_open: Callable[[Path], bool]) -> None:
     """The real purge, by another program on Windows: it cannot delete the files that are open."""
 
-    def rmtree(folder, **_):
-        for path in Path(folder).rglob("*"):
+    def rmtree(*_, **__):
+        for path in (root / "model").rglob("*"):
             if path.is_file() and not is_open(path):
                 path.unlink()
 
@@ -584,18 +584,25 @@ def test_a_purge_by_another_program_ends_a_download_into_an_empty_store(
 
 def test_a_purge_as_a_file_gets_its_name_leaves_nothing(tmp_path, monkeypatch):
     """#3866: the purge has read the folder before the file is renamed in it, so it misses it."""
-    store, rename = ModelStore(tmp_path, pinned()), known_folder.rename_new
+    store = ModelStore(tmp_path, pinned())
+    owner, name = (known_folder, "rename_new")
+    if sys.platform == "win32":
+        owner, name = (windows_entry, "rename")
+    rename, purged = getattr(owner, name), []
 
     def renamed(*args):
+        if purged or not any(Path(str(each)).name == "w.bin" for each in args):
+            return rename(*args)  # not the model file's own rename
+        purged.append(True)
         with monkeypatch.context() as patch:
             patch.setattr(shutil, "rmtree", lambda *a, **k: None)
             assert not ModelStore(tmp_path).purge()
-        rename(*args)
+        return rename(*args)
 
-    monkeypatch.setattr(known_folder, "rename_new", renamed)
+    monkeypatch.setattr(owner, name, renamed)
     with pytest.raises(RuntimeError, match=re.escape(CHANGED)):
         store.fetch(FakeSource(), 0)
-    assert not store.dir.exists()
+    assert purged and not store.dir.exists()
 
 
 def test_a_purge_while_a_stored_file_is_read_ends_the_setup(tmp_path, monkeypatch):
@@ -654,21 +661,82 @@ def test_a_download_leaves_only_the_model(tmp_path, corrupt):
     assert left == (set() if corrupt else {"half0/w.bin", "common/tok.json"})
 
 
-def _delete_checked(path: Path, ours: Callable[[os.stat_result], bool]) -> None:
-    """Stands in for the deletion of Windows, which this system has not: only its order is real."""
-    if ours(path.lstat()):
+class ByHandle:
+    """Stands in for what Windows does through a handle, which this system has not.
+
+    Only the order of the steps is real, and that each acts on the entry that is open.
+    """
+
+    @staticmethod
+    def is_open(path: Path) -> bool:
+        for fd in range(512):
+            with contextlib.suppress(OSError):
+                if os.path.samestat(os.fstat(fd), path.lstat()):
+                    return True
+        return False
+
+    @staticmethod
+    def create(path: Path) -> int:
+        return os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+
+    @staticmethod
+    def take(path: Path, ours: Callable[[os.stat_result], bool]) -> int | None:
+        return os.open(path, os.O_RDONLY | os.O_NOFOLLOW) if ours(path.lstat()) else None
+
+    @staticmethod
+    @contextlib.contextmanager
+    def held(path: Path) -> Iterator[os.stat_result]:
+        yield path.lstat()
+
+    @staticmethod
+    def settle(path: Path, fd: int) -> None:
+        assert os.path.samestat(os.fstat(fd), path.lstat())
+
+    @staticmethod
+    def rename(fd: int, path: Path, target: Path) -> None:
+        assert os.path.samestat(os.fstat(fd), path.lstat())
+        if os.path.lexists(target):
+            raise FileExistsError(errno.EEXIST, "it is there", str(target))
+        path.rename(target)
+
+    @staticmethod
+    def dispose(path: Path, fd: int) -> None:
+        assert os.path.samestat(os.fstat(fd), path.lstat())
         path.rmdir() if path.is_dir() else path.unlink()
+
+    @classmethod
+    def delete(cls, path: Path, ours: Callable[[os.stat_result], bool]) -> None:
+        if (fd := cls.take(path, ours)) is not None:
+            try:
+                cls.dispose(path, fd)
+            finally:
+                os.close(fd)
 
 
 @pytest.fixture(params=["held open", "by name"])
-def linked_model(env, tmp_path, monkeypatch, request) -> dict[str, bytes]:
-    """The model folder leads elsewhere, to a whole model and files that are not the Advisor's."""
-    if request.param == "by name":  # how Windows, which holds no folder open, deletes a file
+def way(monkeypatch, request) -> str:
+    """How a clean-up acts: through held folders, or through handles of the entries (Windows)."""
+    if request.param == "by name":
         monkeypatch.setattr(known_folder, "PINS", False)
         if sys.platform != "win32":
-            monkeypatch.setattr(windows_entry, "delete", _delete_checked)
+            for name in ("create", "take", "held", "settle", "rename", "dispose", "delete"):
+                monkeypatch.setattr(windows_entry, name, getattr(ByHandle, name), raising=False)
     elif not known_folder.PINS:
         pytest.skip("Windows holds no folder open")
+    return request.param
+
+
+def _only_empty_private_folders(root: Path, said: str) -> None:
+    """What a clean-up may leave of its own: folders with nothing in them, named to the user."""
+    left = list(root.rglob(".setup-*"))
+    assert all(path.is_dir() and not list(path.iterdir()) for path in left)
+    assert all(f"{path} stays" in said for path in left)
+    assert os.name == "posix" or not left
+
+
+@pytest.fixture
+def linked_model(env, tmp_path, way) -> dict[str, bytes]:
+    """The model folder leads elsewhere, to a whole model and files that are not the Advisor's."""
     theirs = tmp_path / "theirs"
     (theirs / "empty").mkdir(parents=True)
     files = {
@@ -997,7 +1065,7 @@ def _exchange_at_the_last_step(monkeypatch, path: Path, moved: Path, *, again=Fa
         for name in ("rename", "unlink", "rmdir"):
             monkeypatch.setattr(os, name, hooked(getattr(os, name)))
         return done
-    dispose = windows_entry._dispose
+    dispose = windows_entry.dispose
 
     def disposed(entry, fd):
         if entry == path:
@@ -1006,7 +1074,7 @@ def _exchange_at_the_last_step(monkeypatch, path: Path, moved: Path, *, again=Fa
             done.append("refused")
         dispose(entry, fd)
 
-    monkeypatch.setattr(windows_entry, "_dispose", disposed)
+    monkeypatch.setattr(windows_entry, "dispose", disposed)
     return done
 
 
@@ -1038,7 +1106,8 @@ def test_an_entry_exchanged_at_its_deletion_is_kept(env, tmp_path, monkeypatch, 
 
     removed = _purged_as_named(env, monkeypatch, then)
     assert run(env, "setup", "--half", "0", "--peer", "p") == 1
-    assert removed == [1] and CHANGED in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert removed == [1] and CHANGED in said
     assert env.engine.loaded_half is None
     if sys.platform == "win32":
         assert done == [["refused"]] and not (env.root / "model").exists()
@@ -1048,7 +1117,7 @@ def test_an_entry_exchanged_at_its_deletion_is_kept(env, tmp_path, monkeypatch, 
         assert path.read_bytes() == b"mine" and list(path.parent.iterdir()) == [path]
     else:
         assert path.is_dir() and not list(path.iterdir())
-    assert not list(env.root.rglob(".setup-*"))
+    _only_empty_private_folders(env.root, said)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="nobody can exchange an entry that is open")
@@ -1073,7 +1142,7 @@ def test_an_exchanged_entry_whose_name_is_taken_again_is_kept_and_named(
         assert kept.is_dir() and path.is_dir()
 
 
-def test_nobody_else_can_exchange_the_file_that_is_being_downloaded(env):
+def test_nobody_else_can_exchange_the_file_that_is_being_downloaded(env, capsys):
     """#3963: until it is whole it lies in a folder that only the setup's account can open."""
     opened, parts = env.source.open, []
 
@@ -1082,13 +1151,261 @@ def test_nobody_else_can_exchange_the_file_that_is_being_downloaded(env):
             parts.append(part)
             if os.name == "posix":
                 assert part.parent.stat().st_mode & 0o777 == 0o700
-                assert not list((env.root / "model").glob("*/*.part"))
+                assert not list((env.root / "model/half0").glob("*.part"))
         yield from opened(name)
 
     env.source.open = looked
     assert run(env, "setup", "--half", "0", "--peer", "p") == 0
     assert len(parts) == 2 and len(model_files(env)) == 2
-    assert not list(env.root.rglob(".setup-*"))
+    _only_empty_private_folders(env.root, capsys.readouterr().out)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="there is no private folder")
+@pytest.mark.parametrize("when", ["after a download", "after a purge"])
+def test_a_folder_put_in_place_of_the_private_one_is_kept(env, tmp_path, monkeypatch, capsys, when):
+    """#3963: the private folder went by its name, and an empty folder of others with it."""
+    moved, mine, removed = tmp_path / "moved", [], []
+
+    def hooked(real):
+        def call(entry, *args, **options):
+            named = Path(entry).name.startswith(".setup-")
+            if named and not mine and (after or when == "after a download"):
+                [path] = (env.root / "model").rglob(Path(entry).name)
+                mine.append((path, 0))
+                path.rename(moved)
+                path.mkdir()
+                mine[0] = (path, path.stat().st_ino)
+            return real(entry, *args, **options)
+
+        return call
+
+    after: list[int] = []
+    if when == "after a purge":
+        removed = _purged_as_named(env, monkeypatch, lambda: after.append(1))
+    with monkeypatch.context() as patch:
+        for name in ("rename", "rmdir"):
+            patch.setattr(os, name, hooked(getattr(os, name)))
+        assert run(env, "setup", "--half", "0", "--peer", "p") == (1 if removed or after else 0)
+    said = capsys.readouterr().out
+    for path, number in mine:
+        assert path.is_dir() and path.stat().st_ino == number
+    assert mine or when == "after a download"  # there it is not even tried
+    left = list(env.root.rglob(".setup-*"))
+    assert mine or (len(left) == 1 and f"{left[0]} stays" in said and not list(left[0].iterdir()))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="there is no private folder")
+def test_a_purge_that_also_took_the_private_folder_leaves_no_late_file(env, monkeypatch, capsys):
+    """#3866: the file got its name after the purge had read its folder, and could not be deleted."""
+
+    def gone():
+        for path in env.root.rglob(".setup-*"):
+            path.rmdir()
+
+    removed = _purged_as_named(env, monkeypatch, gone)
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert removed == [1] and not (env.root / "model").exists()
+    _only_empty_private_folders(env.root, capsys.readouterr().out)
+
+
+def test_a_file_exchanged_between_its_last_byte_and_its_name_is_not_stored(
+    env, way, tmp_path, monkeypatch, capsys
+):
+    """#3963: the writer was closed, and the rename took whatever had the private name by then."""
+    require, moved, done = ModelStore.require_intact, tmp_path / "moved", []
+
+    def exchanged(store):
+        require(store)
+        for part in [] if done else list(env.root.rglob(".w.bin.*.part")):
+            if way == "by name" and sys.platform != "win32" and ByHandle.is_open(part):
+                done.append("refused")  # as Windows does it
+                continue
+            try:
+                part.rename(moved)
+            except PermissionError:
+                done.append("refused")
+                continue
+            part.write_bytes(b"mine")
+            done.append("exchanged")
+
+    monkeypatch.setattr(ModelStore, "require_intact", exchanged)
+    code = run(env, "setup", "--half", "0", "--peer", "p")
+    stored = env.root / "model/half0/w.bin"
+    if way == "by name":
+        assert (code, done) == (0, ["refused"]) and not moved.exists()
+        assert stored.read_bytes() == env.source.blobs["half0/w.bin"]
+        return
+    assert (code, done) == (1, ["exchanged"]) and CHANGED in capsys.readouterr().out
+    assert not stored.exists() and moved.read_bytes() == env.source.blobs["half0/w.bin"]
+    [mine] = env.root.rglob("*.part")
+    assert mine.read_bytes() == b"mine" and env.engine.loaded_half is None
+
+
+def test_a_model_folder_exchanged_during_its_purge_is_kept(env, tmp_path, monkeypatch, capsys):
+    """#3963: the last deletion of a purge went by the name."""
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    model, moved = env.root / "model", tmp_path / "moved"
+    with monkeypatch.context() as patch:
+        done = _exchange_at_the_last_step(patch, model, moved)
+        code = run(env, "remove", "--purge")
+    if sys.platform == "win32":
+        assert (code, done) == (0, ["refused"]) and not model.exists()
+        return
+    assert done == ["exchanged"] and model.is_dir() and not list(moved.iterdir())
+    assert code == 1 and str(model) in capsys.readouterr().out
+
+
+# ---- a purge that cannot tell the setups of it (#3963, #3866) ----------------------------------
+
+RECORD = "model-purges"
+
+
+def _whole_setup(env) -> dict[str, bytes]:
+    """A setup after a purge, so that the record is there too."""
+    assert run(env, "remove", "--purge") == 0 and (env.root / RECORD).is_file()
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    env.source.served.clear()
+    return _behind(env.root / "model")
+
+
+@pytest.mark.parametrize("kind", ["a file", "an empty file", "a second name", "a link", "a folder"])
+def test_a_purge_leaves_what_is_not_its_record_and_deletes_nothing(env, tmp_path, capsys, kind):
+    """#3963: it added its number to any file of that name, and it deleted the model all the same."""
+    whole, record = _whole_setup(env), env.root / RECORD
+    mine = tmp_path / "mine"
+    text = {"a file": b"mine", "an empty file": b""}.get(kind, record.read_bytes())
+    mine.write_bytes(text)
+    record.unlink(missing_ok=True)
+    if kind == "a folder":
+        record.mkdir()
+    elif kind == "a second name":
+        record.hardlink_to(mine)
+    elif kind == "a link":
+        try:
+            record.symlink_to(mine)
+        except OSError:
+            pytest.skip("this account may not make symbolic links")
+    else:
+        record.write_bytes(text)
+    capsys.readouterr()
+    assert run(env, "remove", "--purge") == 1
+    said = capsys.readouterr().out
+    assert "Nothing was removed" in said and str(record) in said
+    assert _behind(env.root / "model") == whole and mine.read_bytes() == text
+    assert record.is_dir() if kind == "a folder" else record.read_bytes() == text
+    assert env.engine.loaded_half == 0 and AdvisorState.read(env.root).installed
+    assert run(env, "remove") == 0  # without the purge it needs no record
+
+
+def _purge_without_room(env, monkeypatch) -> int:
+    """`remove --purge` on a full disk: the record can neither be made nor added to."""
+    record, no_room = env.root / RECORD, OSError(errno.ENOSPC, "No space left on device")
+    write, os_open, create = os.write, os.open, known_folder.KnownFolder.create
+
+    def written(fd, data):
+        if record.exists() and os.path.samestat(os.fstat(fd), record.stat()):
+            raise no_room
+        return write(fd, data)
+
+    def opened(path, flags, *args, **options):
+        if flags & os.O_CREAT and Path(path).name == RECORD and not record.exists():
+            raise no_room
+        return os_open(path, flags, *args, **options)
+
+    def made(folder, name):
+        if name == RECORD:
+            raise no_room
+        return create(folder, name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", written)
+        patch.setattr(os, "open", opened)
+        patch.setattr(known_folder.KnownFolder, "create", made)
+        return run(env, "remove", "--purge")
+
+
+@pytest.fixture(params=["there", "missing"])
+def stored(env, request) -> dict[str, bytes]:
+    """A whole setup, with and without the record of an earlier purge."""
+    whole = _whole_setup(env)
+    if request.param == "missing":
+        (env.root / RECORD).unlink()
+    return whole
+
+
+def test_a_purge_that_cannot_write_its_record_deletes_nothing(env, stored, monkeypatch, capsys):
+    """#3963: the model went, and nobody had been told."""
+    assert _purge_without_room(env, monkeypatch) == 1
+    said = capsys.readouterr().out
+    assert "Nothing was removed" in said and "No space left" in said
+    assert _behind(env.root / "model") == stored
+    assert env.engine.loaded_half == 0 and AdvisorState.read(env.root).installed
+
+
+def test_a_setup_beside_a_purge_that_cannot_write_its_record_ends_well(
+    env, stored, monkeypatch, capsys
+):
+    """#3866: the setup was not told and went on, and the model went all the same."""
+    (env.root / "model/half0/w.bin").unlink()
+    opened, removed = env.source.open, []
+
+    def during(name):
+        data = b"".join(opened(name))
+        yield data[:1]
+        removed.append(_purge_without_room(env, monkeypatch))
+        yield data[1:]
+
+    env.source.open = during
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 0
+    assert removed == [1] and "Nothing was removed" in capsys.readouterr().out
+    assert _behind(env.root / "model") == stored
+    assert env.engine.loaded_half == 0 and AdvisorState.read(env.root).installed
+
+
+def test_a_record_exchanged_as_it_is_written_ends_the_purge(env, tmp_path, monkeypatch, capsys):
+    """#3963: the number went to a file that no setup reads, so nobody was told."""
+    whole, record = _whole_setup(env), env.root / RECORD
+    write, done = os.write, []
+
+    def written(fd, data):
+        if not done and os.path.samestat(os.fstat(fd), record.stat()):
+            done.append(True)
+            try:
+                record.rename(tmp_path / "moved")
+            except PermissionError:
+                pytest.skip("Windows lets nobody move a file that is open")
+            record.write_bytes(b"mine")
+        return write(fd, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", written)
+        assert run(env, "remove", "--purge") == 1
+    assert done and "Nothing was removed" in capsys.readouterr().out
+    assert _behind(env.root / "model") == whole and record.read_bytes() == b"mine"
+
+
+def test_a_record_that_fails_after_the_removal_began_keeps_the_model(env, monkeypatch, capsys):
+    """#3963: the second notice comes right before the deletion, and without it nothing goes."""
+    whole, turn = _whole_setup(env), AdvisorState.forget_setup
+
+    def forgotten(state):
+        (env.root / RECORD).unlink(missing_ok=True)
+        (env.root / RECORD).write_bytes(b"mine")
+        turn(state)
+
+    monkeypatch.setattr(AdvisorState, "forget_setup", forgotten)
+    assert run(env, "remove", "--purge") == 1
+    assert "the model was kept" in capsys.readouterr().out
+    assert _behind(env.root / "model") == whole and (env.root / RECORD).read_bytes() == b"mine"
+
+
+def test_a_setup_does_not_begin_while_no_purge_could_tell_it(env, capsys):
+    """#3963: a file that is not the record is not read as one, nor changed."""
+    env.root.mkdir()
+    (env.root / RECORD).write_bytes(b"mine")
+    assert run(env, "setup", "--half", "0", "--peer", "p") == 1
+    assert "not the Advisor's record" in capsys.readouterr().out and env.source.served == []
+    assert (env.root / RECORD).read_bytes() == b"mine" and env.engine.loaded_half is None
 
 
 def test_a_file_stored_by_others_during_the_download_is_not_replaced(env, capsys):
@@ -1230,7 +1547,9 @@ def test_a_model_folder_exchanged_during_the_load_ends_the_setup(
 
 
 @pytest.mark.usefixtures("linked_model")
-@pytest.mark.parametrize("step", ["the first look", "create", "/grant:r", "the last look"])
+@pytest.mark.parametrize(
+    "step", ["the first look", "the pairing files", "create", "/grant:r", "the last look"]
+)
 def test_a_model_folder_exchanged_before_a_windows_stage_starts_is_not_loaded(
     env, windows_scm, windows_setup, monkeypatch, capsys, step
 ):
@@ -1247,14 +1566,43 @@ def test_a_model_folder_exchanged_before_a_windows_stage_starts_is_not_loaded(
             exchange()
         return windows_scm.run(args, **options)
 
+    if step == "the pairing files":
+        _before(SetupSnapshot, "write_private", monkeypatch, exchange)
     monkeypatch.setattr(AdvisorService, "_unchanged", checked)
     monkeypatch.setattr(subprocess, "run", command)
     assert run(env, *windows_setup) == 1
+    # Neither the account nor the registration may get the folder that took the place (#4052).
+    verified = str((env.root.parent / "theirs").resolve())
+    assert windows_scm.grants <= {verified}
+    assert windows_scm.image is None or verified in windows_scm.image
+    given = step not in ("the first look", "the pairing files")
+    assert (bool(windows_scm.grants), windows_scm.image is not None) == (given, given)
     assert (env.root / "model/empty/exchanged").is_dir()
     assert f"Advisor setup failed: {CHANGED}" in capsys.readouterr().out
     assert not windows_scm.running
     assert not any("Start-Service" in args[-1] for args in windows_scm.commands)
     assert not AdvisorState.read(env.root).installed
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows can hold a folder in its place")
+@pytest.mark.parametrize("step", ["create", "/grant:r"])
+def test_windows_refuses_to_exchange_the_folder_while_the_account_gets_it(
+    env, windows_scm, windows_setup, tmp_path, monkeypatch, step
+):
+    """#4052: the tools take a path, so the folder may not leave it while they run."""
+    model, refused = env.root / "model", []
+
+    def command(args, **options):
+        if step in args:
+            for folder in (model, env.root):
+                with pytest.raises(PermissionError):
+                    folder.rename(tmp_path / "moved")
+                refused.append(folder)
+        return windows_scm.run(args, **options)
+
+    monkeypatch.setattr(subprocess, "run", command)
+    assert run(env, *windows_setup) == 0
+    assert refused == [model, env.root] and windows_scm.grants == {str(model.resolve())}
 
 
 # ---- the link files, the recorded endpoint and its binding ---------------------------------
