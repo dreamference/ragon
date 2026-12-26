@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -4697,7 +4698,20 @@ def test_no_pairing_touches_what_a_cut_off_request_left(
 
 
 @pytest.mark.parametrize("platform", ["win32", "darwin"])
-@pytest.mark.parametrize("outcome", ["remove", "failed", "cut-off", "still running", "unknown"])
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "remove",
+        "failed",
+        "cut-off",
+        "termination",
+        "still running",
+        "unknown",
+        "was off",
+        "retry",
+        "failed unload",
+    ],
+)
 def test_native_server_and_stage_never_hold_the_model_together(
     env, request, platform, outcome, monkeypatch, tmp_path
 ):
@@ -4711,7 +4725,7 @@ def test_native_server_and_stage_never_hold_the_model_together(
         argv = ("setup", "--half", "0", "--peer", "stage-peer", "--keep-desktop")
     monkeypatch.setattr(sys, "platform", platform)
     original_run = subprocess.run
-    native = {"running": True}
+    native = {"running": outcome != "was off"}
     actions = []
     executable = tmp_path / "ragon"
     executable.touch(mode=0o755)
@@ -4726,6 +4740,9 @@ def test_native_server_and_stage_never_hold_the_model_together(
             native["running"] = outcome == "still running"
         elif operation == "start":
             assert AdvisorState.read(env.root).half is None
+            if outcome == "retry" and "start" not in actions:
+                actions.append("start")
+                return subprocess.CompletedProcess(words, 1, "", "start refused")
             native["running"] = True
         actions.append(operation)
         status = "running" if native["running"] else "stopped"
@@ -4739,25 +4756,61 @@ def test_native_server_and_stage_never_hold_the_model_together(
     def start_stage(*args):
         actions.append("stage")
         assert not native["running"], "the stage loaded beside the native server"
-        if outcome == "failed":
+        if outcome in ("failed", "failed unload"):
             raise OSError("stage did not start")
         if outcome == "cut-off":
             raise KeyboardInterrupt
+        if outcome == "termination":
+            handler = signal.getsignal(signal.SIGTERM)
+            assert callable(handler), "setup has no termination handler"
+            handler(signal.SIGTERM, None)
         return load(*args)
 
     monkeypatch.setattr(subprocess, "run", supervisor)
     monkeypatch.setattr(stage, method, start_stage)
-    if outcome == "cut-off":
+    if outcome == "failed unload":
+        owner, stop = (
+            (env.windows_service, "stop") if platform == "win32" else (env.engine, "unload")
+        )
+        original_stop = getattr(owner, stop)
+
+        def cannot_stop(*args):
+            if "stage" in actions:
+                raise OSError("stage still holds memory")
+            return original_stop(*args)
+
+        monkeypatch.setattr(owner, stop, cannot_stop)
+        assert run(env, *argv) == 1
+        assert not native["running"] and AdvisorState.read(env.root).services_off
+        monkeypatch.setattr(owner, stop, original_stop)
+        assert run(env, "remove") == 0
+    elif outcome == "termination":
+        with pytest.raises(SystemExit) as ended:
+            run(env, *argv)
+        assert ended.value.code == 128 + signal.SIGTERM
+    elif outcome == "cut-off":
         with pytest.raises(KeyboardInterrupt):
             run(env, *argv)
-    elif outcome == "remove":
+    elif outcome in ("remove", "was off", "retry"):
         assert run(env, *argv) == 0
         assert run(env, "remove") == 0
+        if outcome == "retry":
+            assert not native["running"] and AdvisorState.read(env.root).services_off
+            assert run(env, "remove") == 0
     else:
         assert run(env, *argv) == 1
+    if outcome == "was off":
+        assert "stage" in actions and "start" not in actions and "stop" not in actions
+        assert not native["running"]
+        return
     assert native["running"]
     if outcome in ("unknown", "still running"):
         assert "stage" not in actions
     else:
-        assert [action for action in actions if action != "status"] == ["stop", "stage", "start"]
+        assert [action for action in actions if action != "status"] == [
+            "stop",
+            "stage",
+            "start",
+            *(["start"] if outcome == "retry" else []),
+        ]
         assert not AdvisorState.read(env.root).services_off
