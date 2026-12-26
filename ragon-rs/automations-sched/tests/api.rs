@@ -1514,3 +1514,12 @@ fn a_run_stored_with_the_window_end_time_keeps_its_marks_and_its_discarded_branc
     assert!(runs[0]["branch"].is_null(), "the discarded branch is not back: {:?}", runs[0]);
     assert_eq!(runs[0]["ended_at_ms"], window_end, "{:?}", runs[0]);
 }
+
+// Bug #2719: a task handed to a paired node and not back yet has no result to show.
+#[test]
+fn a_night_task_sent_to_a_paired_node_is_not_a_failed_run() {
+    let rig = rig();
+    write_night_task(&rig, "20261205-0100-snt", "sent");
+    let listed = call(&rig, "GET", "/api/automations/runs", &[], Value::Null);
+    assert_eq!(listed.body["runs"].as_array().unwrap().len(), 0, "{:?}", listed.body);
+}

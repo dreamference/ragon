@@ -4154,7 +4154,8 @@ def _record_twice(tmp_path, first, marks, second):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-@pytest.mark.parametrize("status", ["running", ""])
+# "sent": bug #2719, handed to a paired node and not back yet.
+@pytest.mark.parametrize("status", ["running", "", "sent"])
 def test_the_window_end_records_no_run_for_a_task_still_at_work(tmp_path, status):
     # Bug #2807: the API shows no run for such a task, and the window end stored it as failed.
     from dreamference.night_shift.night_shift_automations import NightShiftAutomations
