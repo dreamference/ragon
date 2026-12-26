@@ -8,7 +8,7 @@
   "platforms.any_heading": "Quatre plateformes de nœud",
   "platforms.any_note": "64 GB de mémoire unifiée font tourner un nœud d'entrée ; 128 GB font tourner un nœud complet. Sous Linux et Windows, les machines dotées de 32 GB physiques sont refusées au démarrage avec un message clair en GiB (utilisez le mode client). Un Mac Apple M5 de 32 GB peut tout de même être installé à la main (install.sh --role node), pour une seule conversation courte à la fois, et démarre avec un avertissement de mémoire réduite, sauf si macOS n'indique pas la taille de la mémoire ou si même une seule session courte ne tient pas dans la mémoire disponible. Les nœuds AMD et Apple silicon traitent uniquement texte et code et refusent les images.",
   "platforms.type0": "NVIDIA DGX Spark (128 GB de mémoire unifiée, Linux, texte et images)",
-  "platforms.type1": "Mac Apple silicon (M5 Max et M5 Pro, 64 GB ou 128 GB, macOS 27.2+)",
+  "platforms.type1": "Mac Apple silicon (M3 ou plus récent avec 48 GB ou plus ; avec M5, à la main dès 32 GB ; pleine vitesse sur M5; macOS 27.2+)",
   "platforms.type2": "Windows 11 sur AMD Ryzen AI Max (Strix Halo, 64 GB ou 128 GB)",
   "platforms.type3": "Linux sur AMD Ryzen AI Max (Strix Halo, 64 GB ou 128 GB, Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark et machines compatibles",

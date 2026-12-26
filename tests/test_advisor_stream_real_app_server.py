@@ -14,6 +14,7 @@ failure.
 """
 
 import contextlib
+import functools
 import hashlib
 import importlib
 import json
@@ -199,11 +200,34 @@ def changed_repository(work: Path) -> None:
     """A repository with a change that is not committed: the Stop hook asks about nothing else."""
     git = ["git", "-C", str(work), "-c", "user.name=t", "-c", "user.email=t@t.t"]
     work.mkdir()
-    subprocess.run([*git, "init", "-q"], check=True)
+    # None of the account's settings, hooks or GIT_* variables (tracker #4007).
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    run = functools.partial(subprocess.run, check=True, env=env)
+    run([*git, "init", "-q"])
     (work / "a.txt").write_text("before\n")
-    subprocess.run([*git, "add", "."], check=True)
-    subprocess.run([*git, "commit", "-qm", "init"], check=True)
+    run([*git, "add", "."])
+    run([*git, "commit", "-qm", "init"])
     (work / "a.txt").write_text("after\n")
+
+
+def test_the_scratch_repository_ignores_the_account_git_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hooks, ran = tmp_path / "hooks", tmp_path / "account-hook-ran"
+    hooks.mkdir()
+    (hooks / "pre-commit").write_text(f'#!/bin/sh\ntouch "{ran}"\nexit 1\n')
+    (hooks / "pre-commit").chmod(0o755)
+    config = tmp_path / "account.gitconfig"
+    config.write_text(
+        f"[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /bin/false\n[core]\n\thooksPath = {hooks}\n"
+    )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "account.git"))
+
+    changed_repository(tmp_path / "work")
+
+    assert (tmp_path / "work" / ".git").is_dir() and not ran.exists()
 
 
 @pytest.mark.parametrize("case", ["on", "stopped", "off"])

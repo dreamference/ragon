@@ -410,7 +410,11 @@ class ServiceKey:
         # A leftover file keeps its own mode under O_CREAT, so the key would land in it readable.
         temporary.unlink(missing_ok=True)
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "w") as handle:
-            handle.write(key + "\n")
-        set_windows_acl(temporary, private=True)
-        temporary.replace(path)
+        try:
+            with os.fdopen(descriptor, "w") as handle:
+                handle.write(key + "\n")
+            set_windows_acl(temporary, private=True)
+            temporary.replace(path)
+        except OSError:
+            temporary.unlink(missing_ok=True)
+            raise

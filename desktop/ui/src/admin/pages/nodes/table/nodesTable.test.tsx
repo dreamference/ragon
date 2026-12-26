@@ -178,11 +178,11 @@ describe("drain", () => {
     expect(run).not.toHaveBeenCalled();
     await click(button(text.drainNode("beta")));
     await click(button(text.confirm));
-    expect(run).toHaveBeenLastCalledWith({ node: "node-a", action: "node.drain", inputs: { name: "node-b" } });
+    expect(run).toHaveBeenLastCalledWith({ primary: "node-a", node: "node-a", action: "node.drain", inputs: { name: "node-b" } });
     expect(host.textContent).toContain(text.saved);
     await click(button(text.undrainNode("epsilon")));
     await click(button(text.confirm));
-    expect(run).toHaveBeenLastCalledWith({ node: "node-a", action: "node.undrain", inputs: { name: "node-e" } });
+    expect(run).toHaveBeenLastCalledWith({ primary: "node-a", node: "node-a", action: "node.undrain", inputs: { name: "node-e" } });
   });
 
   it("offers no drain for the primary itself", async () => {
@@ -227,10 +227,10 @@ describe("caps", () => {
     const { transport, run } = primary();
     await open(transport);
     await save(text.capNode("epsilon"), "5", text.capSaveNode("epsilon"));
-    expect(run).toHaveBeenLastCalledWith({ node: "node-a", action: "fleet.cap.set", inputs: { node: "node-e", cap: 5 } });
+    expect(run).toHaveBeenLastCalledWith({ primary: "node-a", node: "node-a", action: "fleet.cap.set", inputs: { node: "node-e", cap: 5 } });
     expect(host.textContent).toContain(text.saved);
     await save(text.capNode("beta"), "", text.capSaveNode("beta"));
-    expect(run).toHaveBeenLastCalledWith({ node: "node-a", action: "fleet.cap.set", inputs: { node: "node-b" } });
+    expect(run).toHaveBeenLastCalledWith({ primary: "node-a", node: "node-a", action: "fleet.cap.set", inputs: { node: "node-b" } });
   });
 
   it("does not send a cap above the node's seats", async () => {
@@ -248,9 +248,9 @@ describe("caps", () => {
     await open(transport);
     expect(host.querySelector<HTMLInputElement>(`input[aria-label="${text.userCap}"]`)!.value).toBe("4");
     await save(text.userCap, "6", text.capSave);
-    expect(run).toHaveBeenLastCalledWith({ node: "node-a", action: "fleet.user-cap.set", inputs: { cap: 6 } });
+    expect(run).toHaveBeenLastCalledWith({ primary: "node-a", node: "node-a", action: "fleet.user-cap.set", inputs: { cap: 6 } });
     await save(text.userCap, "", text.capSave);
-    expect(run).toHaveBeenLastCalledWith({ node: "node-a", action: "fleet.user-cap.set", inputs: {} });
+    expect(run).toHaveBeenLastCalledWith({ primary: "node-a", node: "node-a", action: "fleet.user-cap.set", inputs: {} });
     await save(text.userCap, "1025", text.capSave);
     expect(run).toHaveBeenCalledTimes(2);
     expect(host.textContent).toContain(text.capRange("1024"));
@@ -268,7 +268,7 @@ describe("a node that an older release paired", () => {
     expect(row("kappa").querySelectorAll("button")).toHaveLength(1);
     const before = read.mock.calls.length;
     await click(button(text.pairNode("kappa")));
-    expect(run).toHaveBeenCalledExactlyOnceWith({ node: "node-a", action: "node.upgrade", inputs: { name: "node-j" } });
+    expect(run).toHaveBeenCalledExactlyOnceWith({ primary: "node-a", node: "node-a", action: "node.upgrade", inputs: { name: "node-j" } });
     expect(openJob).toHaveBeenCalledExactlyOnceWith("job-1");
     expect(host.textContent).toContain(text.pairStarted("kappa"));
     expect(read.mock.calls.length).toBe(before + 1);
@@ -329,7 +329,7 @@ describe("a primary without nodes", () => {
     await save(text.userCap, "2", text.capSave);
     says("2");
     await save(text.userCap, "", text.capSave);
-    expect(run).toHaveBeenLastCalledWith({ node: "node-a", action: "fleet.user-cap.set", inputs: {} });
+    expect(run).toHaveBeenLastCalledWith({ primary: "node-a", node: "node-a", action: "fleet.user-cap.set", inputs: {} });
     says("");
     await open(primary().transport);
     expect(host.textContent).not.toContain(text.userCapNone);

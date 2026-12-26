@@ -501,6 +501,99 @@ async fn a_node_with_the_clusters_certificate_refuses_every_other_machine_signed
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// ragon-tracker #3746: a Linux machine of its own that `ragon-admin node add` paired has the primary's
+/// key and the certificate, and its settings name no primary. Strangers are refused as on any node; its
+/// own person keeps the page.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_machine_that_node_add_paired_refuses_strangers_and_keeps_its_own_person() {
+    use ragon_remote_node::primary_pin;
+    let dir = scratch("added");
+    let home = dir.join("home");
+    pair(&home);
+    std::fs::write(home.join(".config/dreamference/node-advertise.json"), r#"{"advertise": true, "web": true}"#).unwrap();
+    let interface = std::net::Ipv4Addr::new(192, 0, 2, 20);
+    let mut config = Config::for_test(&dir, home.join(".ragon"), 3100);
+    config.lan_names = vec![interface.to_string(), "node.local".into()];
+    let server = Server::new(config).unwrap();
+    server.primary.follow(&home);
+    let session = format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session());
+    let call = async |method: &str, path: &str, peer: &str, more: &[(&str, &str)]| {
+        let mut request = Request::builder().method(method).uri(path).header(header::HOST, "127.0.0.1:3100").header(header::COOKIE, &session);
+        for (name, value) in more {
+            request = request.header(*name, *value);
+        }
+        let mut request = request.body(Body::empty()).unwrap();
+        request.extensions_mut().insert(ConnectInfo::<std::net::SocketAddr>(format!("{peer}:40000").parse().unwrap()));
+        let answer = server::router(server.clone()).oneshot(request).await.unwrap();
+        let status = answer.status();
+        let body = axum::body::to_bytes(answer.into_body(), 1 << 20).await.unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    };
+    assert_eq!(call("GET", "/api/airgapped", "192.0.2.9", &[]).await.0, StatusCode::OK, "the certificate alone closes nothing");
+    let pin = primary_pin::path(&home);
+    std::fs::write(&pin, format!("Primary-Node: {PRIMARY_ID}\nkey")).unwrap();
+    for host in [interface.to_string(), "node.local".into()] {
+        for (peer, expected) in [(interface, StatusCode::OK), (std::net::Ipv4Addr::new(192, 0, 2, 9), StatusCode::FORBIDDEN)] {
+            let mut request = Request::builder().uri("/api/airgapped").header(header::HOST, format!("{host}:3100"))
+                .header(header::COOKIE, &session).body(Body::empty()).unwrap();
+            request.extensions_mut().insert(ConnectInfo(std::net::SocketAddr::new(peer.into(), 40000)));
+            request.extensions_mut().insert(ragon_web_server::admin::Interface(interface.into()));
+            assert_eq!(server::router(server.clone()).oneshot(request).await.unwrap().status(), expected, "{host} from {peer}");
+        }
+    }
+    for (method, path) in CALLS {
+        let (status, body) = call(method, path, "192.0.2.9", &[]).await;
+        assert!(status == StatusCode::FORBIDDEN && body.contains("primary_only") && body.contains("node-7c1e0c7a"), "{method} {path}: {status} {body}");
+    }
+    let (status, body) = call("GET", "/", "192.0.2.9", &[("accept", PAGE)]).await;
+    assert!(status == StatusCode::FORBIDDEN && body.contains("primary_only"), "the remote browser is refused: {status} {body}");
+    assert_eq!(call("GET", "/api/airgapped", "127.0.0.1", &[("x-forwarded-for", "192.0.2.9")]).await.0, StatusCode::FORBIDDEN);
+    let mut public = Request::builder().uri("/").header(header::ACCEPT, PAGE).body(Body::empty()).unwrap();
+    public.extensions_mut().insert(ragon_web_server::public::FromPublic);
+    assert_eq!(server::router(server.clone()).oneshot(public).await.unwrap().status(), StatusCode::FORBIDDEN);
+
+    // The person at the machine: the page, its calls and the tabs that are open.
+    assert_eq!(call("GET", "/api/airgapped", "127.0.0.1", &[]).await.0, StatusCode::OK);
+    assert_eq!(call("GET", "/", "127.0.0.1", &[("accept", PAGE)]).await.0, StatusCode::OK);
+    assert_eq!(primary_only::role(&home), primary_only::Role::Single);
+    assert!(server.primary.ends_tabs(false) && !server.primary.ends_tabs(true));
+
+    // A key that names nobody opens nothing; without the certificate it is no node any more.
+    std::fs::write(&pin, "Primary-Node: ").unwrap();
+    assert_eq!(call("GET", "/api/airgapped", "192.0.2.9", &[]).await.0, StatusCode::FORBIDDEN);
+    std::fs::remove_file(cluster_certificate::directory(&home).join(NODE_FILE)).unwrap();
+    assert_eq!(call("GET", "/api/airgapped", "192.0.2.9", &[]).await.0, StatusCode::OK);
+    std::fs::write(cluster_certificate::directory(&home).join("paired"), "").unwrap();
+    assert_eq!(call("GET", "/api/airgapped", "192.0.2.9", &[]).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call("GET", "/api/airgapped", "127.0.0.1", &[]).await.0, StatusCode::OK);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pairing survives missing credentials until the node explicitly leaves the cluster.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_web_policy_keeps_a_paired_machine_closed_when_a_record_is_missing() {
+    use ragon_remote_node::primary_pin;
+    for secondary in [false, true] {
+        for missing in [NODE_FILE, TRUST_FILE, "pin"] {
+            let home = scratch(&format!("kept-{secondary}-{missing}"));
+            pair(&home);
+            if !secondary {
+                std::fs::write(home.join(".config/dreamference/node-advertise.json"), "{}").unwrap();
+            }
+            let folder = cluster_certificate::directory(&home);
+            let pin = primary_pin::path(&home);
+            std::fs::write(&pin, format!("Primary-Node: {PRIMARY_ID}\nkey")).unwrap();
+            std::fs::write(folder.join("paired"), "").unwrap();
+            std::fs::remove_file(if missing == "pin" { pin } else { folder.join(missing) }).unwrap();
+            let expected = if missing == "pin" && !secondary { "" } else { PRIMARY_ID };
+            assert_eq!(primary_only::only_primary(&home).as_deref(), Some(expected), "secondary={secondary}, missing={missing}");
+            std::fs::remove_dir_all(home).unwrap();
+        }
+    }
+}
+
 /// A Windows node: its service keeps the pin and the certificate, and pairing changes nothing in the
 /// home of the web server, whose settings name no primary.
 #[test]
@@ -822,4 +915,52 @@ async fn an_open_socket_ends_after(name: &str, change: fn(&Path)) {
     let _ = stop.send(());
     serving.await.unwrap().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A tab visiting the machine's LAN name stays open across the pairing and its periodic role check.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_own_interface_tab_stays_open_after_node_add() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+    let dir = scratch("own-interface-tab");
+    let home = dir.join("home");
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut config = Config::for_test(&dir, home.join(".ragon"), port);
+    config.lan_names = vec!["node.local".into()];
+    let server = Server::new(config).unwrap();
+    server.primary.follow(&home);
+    let peer = std::net::SocketAddr::from(([192, 0, 2, 20], 40000));
+    let router = server::router(server.clone())
+        .layer(axum::Extension(ConnectInfo(peer)))
+        .layer(axum::Extension(ragon_web_server::admin::Interface(peer.ip())));
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(async move {
+        axum::serve(listener, router).with_graceful_shutdown(async { let _ = stopped.await; }).await.unwrap();
+    });
+    let mut request = format!("ws://node.local:{port}/ws").into_client_request().unwrap();
+    request.headers_mut().insert("origin", format!("http://node.local:{port}").parse().unwrap());
+    request.headers_mut().insert("cookie", format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session()).parse().unwrap());
+    let stream = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+    let (mut socket, _) = tokio_tungstenite::client_async(request, stream).await.unwrap();
+    pair(&home);
+    std::fs::write(home.join(".config/dreamference/node-advertise.json"), "{}").unwrap();
+    std::fs::write(cluster_certificate::directory(&home).join("paired"), "").unwrap();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    socket.send(Message::Ping(vec![42].into())).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Pong(data))) if data.as_ref() == [42] => break,
+                Some(Ok(Message::Text(_))) => continue,
+                _ => panic!("the local tab ended after pairing"),
+            }
+        }
+    }).await.expect("the local tab replies");
+    drop(socket);
+    let _ = stop.send(());
+    serving.await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }

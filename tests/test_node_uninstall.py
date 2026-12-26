@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from test_release_install import binaries, run_install, sign
+from test_release_install import FAKE_TOOLS, binaries, run_install, sign
 from test_release_install import release_keys as release_keys
 from test_release_install import release_server as release_server
 
@@ -116,6 +116,8 @@ def node_assets(release_keys):
 def real_venv(venv):
     """Make the stand-in venv one of this Python's, with `ragon-admin`'s package as pip lists it."""
     (venv / "bin/python").unlink()
+    # The stand-in's pip wrote its own `lib/python3.12`, which may be this Python's folder too.
+    shutil.rmtree(venv / "lib")
     subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True)
     site = next((venv / "lib").glob("python*/site-packages"))
     info = site / "dreamference-9.9.9.dist-info"
@@ -125,6 +127,31 @@ def real_venv(venv):
     names = ("METADATA", "REQUESTED", "RECORD")
     lines = ["../../../bin/ragon-admin", *(f"{info.name}/{name}" for name in names)]
     (info / "RECORD").write_text("".join(f"{line},,\n" for line in lines))
+
+
+def test_the_stand_in_venv_becomes_one_of_this_python(tmp_path):
+    """Tracker #4266: the stand-in python3 lists its own package, in a folder of a fixed Python version."""
+    venv, python3 = tmp_path / "venv", tmp_path / "python3"
+    python3.write_text(f"#!/bin/sh\n{FAKE_TOOLS['python3'].strip()}\n", encoding="utf-8")
+    python3.chmod(0o755)
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    subprocess.run([python3, "-m", "venv", venv], env=env, check=True)
+    subprocess.run([venv / "bin/python", "-m", "pip", "install", "x.whl"], env=env, check=True)
+    assert list(venv.glob("lib/python3.12/site-packages/dreamference-9.9.9.dist-info/METADATA"))
+
+    real_venv(venv)
+
+    show = "import importlib.metadata as m; print(*sorted(map(str, m.files('dreamference'))))"
+    listed = subprocess.run(
+        [venv / "bin/python", "-I", "-c", show], capture_output=True, text=True, check=True
+    )
+    info = "dreamference-9.9.9.dist-info"
+    names = [
+        "../../../bin/ragon-admin",
+        *(f"{info}/{n}" for n in ("METADATA", "RECORD", "REQUESTED")),
+    ]
+    assert listed.stdout.split() == names
+    assert len(list(venv.glob("lib/python*"))) == 1
 
 
 @pytest.fixture
@@ -668,7 +695,7 @@ def test_mac_node_uninstall_leaves_the_daemon_of_another_install(mac_node):
 
 
 def test_mac_node_uninstall_purge_keeps_a_codex_home_of_others(mac_node):
-    """`--purge` takes `~/.ragon` only; the list names every file of the client."""
+    """With `CODEX_HOME` elsewhere `--purge` takes neither folder; the list names every file of the client."""
     home, mac = mac_node
     (home / ".codex").mkdir()
     (home / ".codex/auth.json").write_text("codex")
@@ -677,7 +704,15 @@ def test_mac_node_uninstall_purge_keeps_a_codex_home_of_others(mac_node):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert (home / ".codex/auth.json").read_text(encoding="utf-8") == "codex"
-    assert f"Kept: {home}/.codex (CODEX_HOME names it" in result.stdout
+    assert (home / ".ragon/config.toml").is_file()
+    assert (
+        f"Kept: {home}/.codex (it may not be Ragon's alone: --purge removes only ~/.ragon, when that is "
+        "a real folder and CODEX_HOME names no other)."
+    ) in result.stdout.splitlines()
+    assert (
+        f"Kept: {home}/.ragon (--purge did not remove it: CODEX_HOME names another folder;"
+        in result.stdout
+    )
     for path in (".local/bin/ragon", INSTALL / "bin/ragon", INSTALL / "VERSION"):
         assert f"  {home / path} (this user's client)" in result.stdout
 

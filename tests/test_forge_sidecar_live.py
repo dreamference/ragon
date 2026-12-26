@@ -82,6 +82,7 @@ def _run(
     fault: str,
     platform: str = "linux",
     extra_env: dict[str, str] | None = None,
+    options: tuple[str, ...] = (),
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     """The driver's result over a stand-in with this fault, and the stand-in's pid file."""
     stage, pidfile = tmp_path / "stage", tmp_path / "pid"
@@ -100,7 +101,7 @@ def _run(
         env.update(extra_env)
     command = [sys.executable, str(ROOT / "tests/forge_sidecar_live.py")]
     result = subprocess.run(
-        [*command, "--stage", str(stage), "--platform", platform],
+        [*command, "--stage", str(stage), "--platform", platform, *options],
         capture_output=True,
         text=True,
         env=env,
@@ -117,6 +118,14 @@ def test_a_good_forge_passes_every_case_and_is_stopped(tmp_path):
     assert f"forge conformance: {count} live tests passed" in result.stdout
     assert "SKIPPED" not in result.stdout
     assert not psutil.pid_exists(int(pidfile.read_text()))
+
+
+@posix_only
+def test_the_forge_is_booted_on_the_ports_the_caller_names(tmp_path):
+    http, ssh = driver.free_ports(2)
+    result, _ = _run(tmp_path, "", options=("--http", str(http), "--ssh", str(ssh)))
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert f"live tests passed on ports {http} and {ssh}" in result.stdout
 
 
 @posix_only

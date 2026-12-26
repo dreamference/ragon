@@ -6,10 +6,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChildProcess } from "../../shared/server";
 import type { ForView } from "./api";
 import { command } from "./platform";
+import { composePrompt } from "./ask";
 import { AppServer } from "./server";
 import { nodeScript } from "./test-ragon";
 
@@ -393,5 +394,41 @@ describe("stopping a child that was started through a shell", () => {
       if (pid && running(pid)) process.kill(pid);
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the time limit of composing a prompt", () => {
+  const realPlatform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  afterEach(() => {
+    Object.defineProperty(process, "platform", realPlatform);
+    vi.unstubAllEnvs();
+  });
+
+  it.skipIf(process.platform === "win32")("ends the whole tree where a shell stands between on Windows", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-compose-"));
+    const ragon = path.join(dir, "ragon.cmd");
+    fs.writeFileSync(ragon, "#!/bin/sh\nexec sleep 5\n", { mode: 0o755 });
+    // With the platform stood in, Node starts the shell that ComSpec names.
+    vi.stubEnv("comspec", ragon);
+    Object.defineProperty(process, "platform", { ...realPlatform, value: "win32" });
+    const ended: number[] = [];
+    const tree = (pid: number) => {
+      ended.push(pid);
+      process.kill(pid, "SIGKILL");
+      return true;
+    };
+    await expect(composePrompt(ragon, "work", path.join(dir, "cwd"), process.env, 200, tree)).rejects.toThrow("took too long");
+    expect(ended).toHaveLength(1);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it.runIf(process.platform === "win32")("leaves no program behind a .cmd", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-compose-"));
+    const pidFile = path.join(dir, "pid");
+    const ragon = nodeScript(dir, "ragon", `require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);\n`);
+    await expect(composePrompt(ragon, "work", path.join(dir, "cwd"), process.env, 5000)).rejects.toThrow("took too long");
+    const pid = Number(fs.readFileSync(pidFile, "utf8"));
+    expect(() => process.kill(pid, 0)).toThrow();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

@@ -723,6 +723,10 @@ jobs:
       RAGON_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The job runs downloaded tools (tracker #4133): no credential stays in the checkout.
+          # The codex submodule below is public and needs none.
+          persist-credentials: false
       # Only the pinned Codex fork; the ragon-engine submodule (a spec) plays no part in the build.
       - name: Codex submodule
         run: git submodule update --init --depth 1 codex
@@ -840,7 +844,14 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends bubblewrap strace
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          # Ubuntu 24.04 refuses bwrap a user namespace without a profile: bwrap alone gets it, and the
+          # rule stays on for the rest of the runner (tracker #4269).
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
+          # The profile and bwrap also work with the rule off: read it, and go on only if it is on.
+          rule="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" && [ "$rule" = 1 ] ||
+            { echo "::error::kernel.apparmor_restrict_unprivileged_userns is not 1 on this runner, or cannot be read"; exit 1; }
           pip install pexpect pyte
           scripts/ci_egress_audit.sh
       # The compaction audit reads what the built `ragon ledger` hook writes. The `test` job has no
@@ -880,6 +891,11 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y bubblewrap
           fi
+          # The indexer runs in bwrap, which Ubuntu 24.04 refuses a user namespace without a profile. No
+          # earlier step of a release gives one (tracker #4264): bwrap alone gets it, as in the indexer step below.
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
           python -m pip install pytest
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           RAGON_TEST_CODE_BINARY="$bin/ragon-code" python -m pytest -q \
@@ -888,7 +904,14 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get install -y --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          # Ubuntu 24.04 refuses bwrap a user namespace without a profile: bwrap alone gets it, and the
+          # rule stays on for the rest of the runner (tracker #4269).
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
+          # The profile and bwrap also work with the rule off: read it, and go on only if it is on.
+          rule="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" && [ "$rule" = 1 ] ||
+            { echo "::error::kernel.apparmor_restrict_unprivileged_userns is not 1 on this runner, or cannot be read"; exit 1; }
           export RAGON_TEST_BINARY="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_TEST_BINARY"
           python -m pytest -q tests/test_node_uninstall.py
@@ -934,8 +957,13 @@ jobs:
           set -euo pipefail
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends bubblewrap systemd dbus-user-session
-          # Ubuntu 24.04 blocks unprivileged user namespaces unless an AppArmor profile grants userns.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          # Ubuntu 24.04 refuses bwrap a user namespace without a profile: the one `ragon-admin host setup`
+          # installs, for bwrap alone (tracker #4131). The restriction is set on here, so the index
+          # tests below run under it.
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
           ~/.cargo/bin/rustup toolchain install 1.95.0 --profile minimal --component rust-analyzer
           curl -fsSL -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.10.2-bin.zip
           echo "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
@@ -995,8 +1023,14 @@ jobs:
           # network-less sandbox, and a systemd user manager for `systemd-run --user --scope`.
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends strace bubblewrap systemd dbus-user-session
-          # Ubuntu 24.04 blocks unprivileged user namespaces unless an AppArmor profile grants userns.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          # Ubuntu 24.04 refuses bwrap a user namespace without a profile: bwrap alone gets it, and the
+          # rule stays on for the rest of the runner (tracker #4269).
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
+          # The profile and bwrap also work with the rule off: read it, and go on only if it is on.
+          rule="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" && [ "$rule" = 1 ] ||
+            { echo "::error::kernel.apparmor_restrict_unprivileged_userns is not 1 on this runner, or cannot be read"; exit 1; }
           sudo loginctl enable-linger "$(id -un)"
           sudo systemctl start "user@$(id -u).service"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
@@ -1014,7 +1048,10 @@ jobs:
           # The binary the build above made, not any other: it must exist and be executable.
           test -x "$bin/ragon-docs"
           # The tests' memory inputs (the `test-host` feature) are not in the program that ships.
-          ! grep -aq RAGON_DOCS_TEST_MEM "$bin/ragon-docs" || { echo "ragon-docs was built with test-host" >&2; exit 1; }
+          # Only grep's 1 says so: 0 is a match, anything else a file it could not read.
+          marker=0
+          grep -aq RAGON_DOCS_TEST_MEM "$bin/ragon-docs" || marker=$?
+          [ "$marker" = 1 ] || { echo "ragon-docs was built with test-host, or cannot be read (grep: $marker)" >&2; exit 1; }
           # Exit 0 only when the fixture was indexed and found in traced worker scopes with no destination.
           ragon-admin audit egress --docs --ragon-docs-bin "$bin/ragon-docs" | tee "$audit_out"
           grep -Fq 'Docs egress audit: pass' "$audit_out"
@@ -1060,11 +1097,15 @@ jobs:
         env:
           RAGON_BROWSER_EXECUTABLE: ${{ steps.chromium.outputs.executable }}
           RAGON_REQUIRE_CHROME: "1"
+          # Tracker #4177: a test that needs the built launcher fails without it, never skips.
+          RAGON_REQUIRE_BUILT: "1"
         run: |
           # The node reads the images people send a bridge with Tesseract (ragon-rs/web/src/ocr.rs).
           sudo apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
-          RAGON_TEST_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')" \
+          export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          test -x "$RAGON_BIN"
+          RAGON_TEST_BIN="$RAGON_BIN" \
           RAGON_ADMIN_PYTHON="$(command -v python)" RAGON_ADMIN_REPO="$GITHUB_WORKSPACE" \
           CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
           CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo \
@@ -1164,7 +1205,7 @@ jobs:
           grep -q '^test result: ok\. 1 passed;' "$RUNNER_TEMP/live-sync.log" || { echo "::error::the live sync test did not run"; exit 1; }
       # Tracker #225: the words of a running Advisor consult reach a window of the app-server, a stop
       # reaches the pair, and with the switch off the answer comes whole. The pair is a stand-in. A
-      # missing binary fails under the release gate, and anything but the 54 cases on the count.
+      # missing binary fails under the release gate, and anything but the 55 cases on the count.
       # Fifty of them are tracker #1810, #1829, #1859 and #1900: the by-hand question with a terminal that
       # has no room, or just enough, and what a skip still lets through.
       - name: Advisor words against the built ragon
@@ -1172,7 +1213,7 @@ jobs:
           set -o pipefail
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           RAGON_RELEASE_GATE=1 python -m pytest -q -rs tests/test_advisor_stream_real_app_server.py 2>&1 | tee "$RUNNER_TEMP/advisor-stream.log"
-          grep -q '^54 passed in ' "$RUNNER_TEMP/advisor-stream.log" || { echo "::error::not all 54 advisor cases passed"; exit 1; }
+          grep -q '^55 passed in ' "$RUNNER_TEMP/advisor-stream.log" || { echo "::error::not all 55 advisor cases passed"; exit 1; }
       # Tracker #3855: the browser tools of a phone chat, the output digest, Ragon's own settings and print
       # mode, each against the built ragon. A skip, like anything else but "N passed", fails the release.
       - name: Built ragon tests of the model's input, settings and print mode
@@ -1464,6 +1505,8 @@ jobs:
       - name: Test adapters against the built ragon
         run: |
           export RAGON_BIN="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
+          # Without it a failed test ends with tee's answer, which is green (tracker #4312).
+          set -o pipefail
           # The `/adapter` test drives the TUI on a pseudo-terminal.
           python -m pip install pyte pexpect
           python -m pytest tests/test_adapter_binary.py -q -rs | tee adapters.log

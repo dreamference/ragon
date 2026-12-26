@@ -12,6 +12,7 @@
 
 pub mod changed;
 pub mod config;
+pub mod file_limit;
 pub mod graph;
 pub mod index;
 pub mod manifest;

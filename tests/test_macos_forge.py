@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import plistlib
 import re
@@ -20,7 +21,10 @@ import tarfile
 from pathlib import Path
 
 import pytest
+import sidecar_conformance
 import yaml
+
+from dreamference.forge import forge_settings
 
 ROOT = Path(__file__).resolve().parent.parent
 FORGE = ROOT / "scripts" / "macos" / "forge"
@@ -486,26 +490,119 @@ def test_the_workflow_never_runs_on_a_pull_request() -> None:
     assert set(triggers) == {"workflow_dispatch", "workflow_call"}
 
 
+def forge_job(name: str) -> dict[str, object]:
+    return workflow()["jobs"][name]  # type: ignore[index, no-any-return]
+
+
+def job_steps(name: str) -> list[dict[str, object]]:
+    return list(forge_job(name)["steps"])  # type: ignore[call-overload]
+
+
+def step_names(name: str) -> list[str]:
+    return [str(s.get("name") or str(s.get("uses", "")).split("@")[0]) for s in job_steps(name)]
+
+
 def test_the_workflow_builds_twice_tests_then_signs_in_order() -> None:
-    job = workflow()["jobs"]["build"]  # type: ignore[index]
-    assert job["runs-on"] == "macos-15"
-    names = [s.get("name") or s.get("uses", "").split("@")[0] for s in job["steps"]]
+    assert forge_job("build")["runs-on"] == "macos-15"
+    names = step_names("build")
     order = ["Build", "Build again", "Reproducible", "Upstream tests", "Daemon files",
-             "Apple signing", "Import the signing identity", "Sign and notarise",
-             "Remove the signing identity"]  # fmt: skip
+             "Sum of the unsigned build", "actions/upload-artifact"]  # fmt: skip
     positions = [names.index(n) for n in order]
     assert positions == sorted(positions)
-    assert names[-1] == "actions/upload-artifact"
-    runs = {s["name"]: s["run"] for s in job["steps"] if "run" in s and "name" in s}
+    runs = {s["name"]: s["run"] for s in job_steps("build") if "run" in s and "name" in s}
     assert "build.sh" in runs["Build"] and "test_upstream.sh" in runs["Upstream tests"]
     assert "reproduce.sh" in runs["Reproducible"]
     assert "plutil -lint" in runs["Daemon files"]
-    assert "sign.sh" in runs["Sign and notarise"]
+    signing = step_names("sign")
+    order = ["actions/download-artifact", "The checked build, by its sum", "Apple signing",
+             "Import the signing identity", "Sign and notarise", "Remove the signing identity",
+             "actions/upload-artifact"]  # fmt: skip
+    positions = [signing.index(n) for n in order]
+    assert positions == sorted(positions)
+    assert signing[-1] == "actions/upload-artifact"
+    assert "sign.sh" in next(
+        str(s["run"]) for s in job_steps("sign") if s.get("name") == "Sign and notarise"
+    )
+
+
+def test_the_workflow_runs_the_conformance_suite_on_the_built_forge_after_the_smoke() -> None:
+    assert "Smoke: boot the built forgejo" in step_names("build")
+    assert forge_job("conformance")["needs"] == "build"
+    job = forge_job("conformance")
+    assert "if" not in job and "continue-on-error" not in job
+    steps = job_steps("conformance")
+    step = steps[-1]
+    assert step["name"] == "Conformance: the built forge on ports 3200 and 2222"
+    assert "if" not in step and "continue-on-error" not in step
+    lines = [line.strip() for line in str(step["run"]).splitlines()]
+    assert lines[0] == "set -euo pipefail"
+    assert any("--manifest-path forge/windows/ragon-forge/Cargo.toml" in line for line in lines)
+    assert any('"$RUNNER_TEMP/forge-a-out/forgejo"' in line for line in lines)
+    # The driver sets RAGON_SIDECAR_LIVE, stops the forge and fails on a skipped or missing case
+    # (tests/test_forge_sidecar_live.py).
+    assert lines[-1].endswith(
+        'tests/forge_sidecar_live.py --stage "$stage" --platform macos --http 3200 --ssh 2222'
+    )
+
+
+def test_the_job_that_installs_test_dependencies_has_no_way_to_sign() -> None:
+    """Tracker #2851: what pip installs for the conformance run must not reach the signing."""
+    jobs = workflow()["jobs"]  # type: ignore[index]
+    for name, job in jobs.items():
+        text = yaml.safe_dump(job)
+        if name != "sign":
+            assert "environment" not in job, name
+            assert "secrets." not in text, name
+        else:
+            assert not re.search(r"\b(pip|cargo|python3?)\b", text)
+    assert jobs["sign"]["needs"] == ["build", "conformance"]
+    # Signing waits for a green run: no status function lets the job run past a failed one.
+    assert "if" not in jobs["sign"]
+
+
+def test_the_signing_job_takes_only_the_checked_build(tmp_path: Path) -> None:
+    sum_of = "${{ needs.build.outputs.sha256 }}"
+    assert forge_job("build")["outputs"] == {"sha256": "${{ steps.sum.outputs.sha256 }}"}
+    for name in ("conformance", "sign"):
+        steps = job_steps(name)
+        download = next(
+            i for i, s in enumerate(steps) if "download-artifact" in str(s.get("uses", ""))
+        )
+        check = steps[download + 1]
+        assert check["name"] == "The checked build, by its sum"
+        assert check["env"] == {"BUILT_SHA256": sum_of}
+        assert "if" not in check and "continue-on-error" not in check
+        assert steps[download]["with"]["name"] == "forge-unsigned-aarch64-apple-darwin"  # type: ignore[index]
+    if sys.platform == "win32" or not shutil.which("shasum"):
+        return
+    out = tmp_path / "forge-a-out"
+    out.mkdir()
+    (out / "forgejo").write_bytes(b"checked")
+    built = hashlib.sha256(b"checked").hexdigest()
+    (out / "forgejo.sha256").write_text(f"{built}  forgejo\n", encoding="utf-8")
+    for name in ("conformance", "sign"):
+        block = str(
+            next(s for s in job_steps(name) if s.get("name") == "The checked build, by its sum")[
+                "run"
+            ]
+        )
+        env = {"RUNNER_TEMP": str(tmp_path), "BUILT_SHA256": built}
+        run(["bash", "-c", block], env=env)
+        for wrong in ("0" * 64, ""):
+            refused = run(["bash", "-c", block], env={**env, "BUILT_SHA256": wrong}, check=False)
+            assert refused.returncode != 0, (name, wrong)
+        # A swapped binary whose own manifest agrees with it is refused all the same.
+        (out / "forgejo").write_bytes(b"swapped")
+        other = hashlib.sha256(b"swapped").hexdigest()
+        (out / "forgejo.sha256").write_text(f"{other}  forgejo\n", encoding="utf-8")
+        assert run(["bash", "-c", block], env=env, check=False).returncode != 0, name
+        (out / "forgejo").write_bytes(b"checked")
+        (out / "forgejo.sha256").write_text(f"{built}  forgejo\n", encoding="utf-8")
 
 
 def test_the_workflow_signs_only_when_the_gate_says_so_and_cleans_up() -> None:
-    job = workflow()["jobs"]["build"]  # type: ignore[index]
-    gated = {s["name"]: s["if"] for s in job["steps"] if "if" in s}
+    job = forge_job("sign")
+    gated = {s["name"]: s["if"] for s in job_steps("sign") if "if" in s}
     assert gated["Import the signing identity"] == "${{ steps.apple.outputs.sign == 'true' }}"
     assert gated["Sign and notarise"] == "${{ steps.apple.outputs.sign == 'true' }}"
     assert (
@@ -514,14 +611,17 @@ def test_the_workflow_signs_only_when_the_gate_says_so_and_cleans_up() -> None:
     )
     assert job["environment"] == "${{ inputs.sign && 'release' || '' }}"
     assert workflow()["permissions"] == {"contents": "read"}  # type: ignore[comparison-overlap]
+    called = workflow()[True]["workflow_call"]["outputs"]["signed"]["value"]  # type: ignore[index]
+    assert called == "${{ jobs.sign.outputs.signed }}"
+    assert job["outputs"] == {"signed": "${{ steps.apple.outputs.sign }}"}
 
 
 @pytest.mark.skipif(
     sys.platform == "win32", reason="macOS forge workflow run: blocks are validated with bash -n"
 )
 def test_the_workflow_run_blocks_parse_and_its_scripts_exist() -> None:
-    job = workflow()["jobs"]["build"]  # type: ignore[index]
-    for step in job["steps"]:
+    jobs = workflow()["jobs"]  # type: ignore[index]
+    for step in (step for job in jobs.values() for step in job["steps"]):
         if "run" in step:
             run(["bash", "-n", "-c", step["run"]])
     for path in set(
@@ -801,28 +901,72 @@ def test_the_backup_runs_with_only_itself_beside_the_binary(tmp_path: Path) -> N
     assert "publish" in result.stdout
 
 
+STAND_IN_FORGE = """#!{python}
+import http.server, re, sys
+
+if "web" != sys.argv[1]:
+    print("token") if "generate-access-token" in sys.argv else None
+    sys.exit(0)
+config = open(sys.argv[sys.argv.index("--config") + 1]).read()
+port = int(re.search(r"HTTP_PORT = (\\d+)", config).group(1))
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        answers = {{"/api/healthz": '{{"status": "pass"}}', "/api/v1/version": {answer!r}}}
+        self.send_response(200 if self.path in answers else 418)
+        self.end_headers()
+        self.wfile.write(answers.get(self.path, "").encode())
+
+
+http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+"""
+
+
 @needs_macos_forge_bash
 @pytest.mark.parametrize(
     ("version", "ok"),
     [
-        ('{"version":"15.0.11+gitea-1.22.0"}', True),
-        ('{"version":"15.0.11"}', True),
-        ('{"version":"15.0.110"}', False),
-        ('{"version":"115.0.11"}', False),
-        ('{"other":"15.0.11"}', False),
+        ("15.0.11+gitea-1.22.0", True),
+        ("15.0.11", False),
+        ("15.0.11+gitea-1.21.0", False),
+        ("15.0.11+gitea-1.22.01", False),
+        ("15.0.110+gitea-1.22.0", False),
+        ("115.0.11+gitea-1.22.0", False),
     ],
 )
-def test_smoke_compares_the_whole_version_component_to_the_pin(version: str, ok: bool) -> None:
-    text = (FORGE / "smoke.sh").read_text()
-    function = re.search(r"^forge_version_matches\(\) \{.*?^\}", text, re.S | re.M)
-    assert function is not None
-    done = subprocess.run(
-        ["bash", "-c", function.group(0) + '\nforge_version_matches "$1" 15.0.11', "x", version],
-        capture_output=True,
-        text=True,
-        check=False,
+def test_smoke_refuses_a_program_that_reports_another_version(
+    tmp_path: Path, version: str, ok: bool
+) -> None:
+    program = tmp_path / "forgejo"
+    answer = json.dumps({"version": version})
+    program.write_text(
+        STAND_IN_FORGE.format(python=sys.executable, answer=answer), encoding="utf-8"
     )
-    assert (done.returncode == 0) is ok
+    program.chmod(0o755)
+    done = run([str(FORGE / "smoke.sh"), str(program)], env=pin(tmp_path / "pin"), check=False)
+    refusal = f"::error::the API reports {answer}, not 15.0.11+gitea-1.22.0"
+    # The stand-in answers nothing past the version: an accepted one fails at the next request.
+    assert done.returncode != 0
+    assert (refusal not in done.stdout) is ok, done.stdout + done.stderr
+    assert ("418" in done.stderr) is ok, done.stdout + done.stderr
+
+
+def test_every_platforms_pin_gives_the_version_the_nodes_report() -> None:
+    mac = dict(
+        line.split("=", 1)
+        for line in (FORGE / "forge.pin").read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
+    )
+    reported = f"{mac['FORGE_TAG'].removeprefix('v')}+gitea-{mac['FORGE_GITEA_VERSION']}"
+    # What the Linux container and the Windows build report: the conformance cases they pass.
+    cases = (ROOT / "tests/data/sidecar_conformance/cases.json").read_text(encoding="utf-8")
+    assert reported == sidecar_conformance.FORGE_VERSION
+    assert f'"info.version": "{reported}"' in cases
+    windows = (ROOT / "forge/windows/forgejo/forge.pin").read_text(encoding="utf-8")
+    assert f"FORGE_TAG={mac['FORGE_TAG']}\n" in windows
+    image = forge_settings.FORGE_IMAGE.split(":", 1)[1].split("-", 1)[0]
+    assert mac["FORGE_TAG"] == f"v{image}"
 
 
 @needs_macos_forge_bash
