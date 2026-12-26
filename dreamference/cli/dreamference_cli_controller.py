@@ -5594,6 +5594,7 @@ class DreamferenceCLIController:
         )
         fallback_reason = None
         vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
+        from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.node import NodeAdvertiser
 
         diffusion_mgr, monitor = cls._prepare_model_load(vllm_mgr, args, config, engine)
@@ -5602,6 +5603,7 @@ class DreamferenceCLIController:
                 f"📊 Model Loading Monitor: Tracking initialization progress for '{args.model}'...\n"
             )
             cls._launch_model_server(vllm_mgr, args, config, engine)
+            AdvisorServeOnly().server_launched(args.port)
             cls._wait_for_model_server(monitor, vllm_mgr)
 
             if monitor.server_ready:

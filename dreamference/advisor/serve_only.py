@@ -238,7 +238,7 @@ class AdvisorServeOnly:
                 noted.write(
                     self.root
                 )  # before the first stop, so that a stop cut off is undone too
-                failed = [name for name in running if not self._stopped(name)]
+                failed = self._stop_all(running)
             self._advertise()
         servers = [name for name in running if name.startswith(MODEL_SERVER) and name not in failed]
         if servers:
@@ -255,6 +255,14 @@ class AdvisorServeOnly:
         still = self._labels(running)
         return [label for label in self._labels(names) if label not in still]
 
+    def _stop_all(self, names: list[str]) -> list[str]:
+        """Stops each service and returns those that did not stop; a server among them is guarded."""
+        try:
+            return [name for name in names if not self._stopped(name)]
+        finally:  # also when a stop is cut off
+            if any(name.startswith(MODEL_SERVER) for name in names):
+                self._guard_what_runs()
+
     def _stopped(self, name: str) -> bool:
         """Stops one service; says why when it does not stop."""
         try:
@@ -266,7 +274,16 @@ class AdvisorServeOnly:
 
     def _stop(self, name: str) -> None:
         if name != FORGE:
-            self._docker("stop", name)
+            try:
+                self._docker("stop", name)
+            except Exception:
+                raise
+            except BaseException:
+                # Docker goes on with a stop whose command was cut off. Its end is awaited, or the undo
+                # takes a container that is about to end for one that runs, and does not start it.
+                with contextlib.suppress(*ERRORS):
+                    self._docker("stop", name)
+                raise
             if name.startswith(MODEL_SERVER):
                 from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 
@@ -275,6 +292,12 @@ class AdvisorServeOnly:
         from dreamference.forge.forge_service import ForgeService
 
         ForgeService.stop_units()
+
+    @staticmethod
+    def _guard_what_runs() -> None:
+        from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
+
+        PsiGuardUnit.guard_what_runs()
 
     def note_forge(self) -> None:
         """Keeps the forge of an advisor machine off, and notes that it starts when the setup ends."""
@@ -290,20 +313,27 @@ class AdvisorServeOnly:
         """Starts what `turn_off` stopped, once this machine is no advisor machine any more.
 
         Never raises. What does not start stays on record, and the next `server start` tries again.
+        A model server stays on record until a `server start` of its port launched it: the one that
+        begins here can still refuse.
 
         Args:
-            server: False when the caller is `server start`, which starts the model server itself.
+            server: False when the caller is `server start`, which starts the model server of its own
+                port itself and leaves those of other ports on record.
         """
         from dreamference.advisor.link_authorization import LinkAuthorization
 
         if self.on(self.root) or not AdvisorState.read(self.root).services_off:
             return
         started: list[str] = []
+        waiting: list[str] = []
         try:
             with LinkAuthorization.lock(self.root):
                 state = AdvisorState.read(self.root)
-                names = [n for n in state.services_off if server or not n.startswith(MODEL_SERVER)]
-                state.services_off = left = self._start_all(names, started)
+                if not server:
+                    waiting += [n for n in state.services_off if n.startswith(MODEL_SERVER)]
+                names = [name for name in state.services_off if name not in waiting]
+                left = self._start_all(names, started, waiting)
+                state.services_off = [*left, *waiting]
                 state.write(self.root)
             self._advertise()
         except (RuntimeError, *ERRORS) as error:
@@ -311,8 +341,36 @@ class AdvisorServeOnly:
             return
         if started:
             self.say(f"💡 Started again: {', '.join(self._labels(started))}.")
-        if left:
+        if any(not name.startswith(MODEL_SERVER) for name in left):
             self.say("The next `ragon-admin server start` tries the rest again.")
+        self._say_servers(left)
+
+    def server_launched(self, port: int) -> None:
+        """Takes the model server of `port` off the record once `server start` launched it.
+
+        Never raises. The servers of other ports stay on record, and their commands are named.
+        """
+        from dreamference.advisor.link_authorization import LinkAuthorization
+
+        name = f"{MODEL_SERVER}{port}"
+        if name not in AdvisorState.read(self.root).services_off:
+            return
+        with contextlib.suppress(RuntimeError, *ERRORS):
+            with LinkAuthorization.lock(self.root):
+                state = AdvisorState.read(self.root)
+                state.services_off = [each for each in state.services_off if each != name]
+                state.write(self.root)
+            self._say_servers(state.services_off)
+
+    def _say_servers(self, names: list[str]) -> None:
+        """Names the command that starts each model server among `names`."""
+        for name in names:
+            if name.startswith(MODEL_SERVER):
+                port = name.removeprefix(MODEL_SERVER)
+                self.say(
+                    f"The model server on port {port} is still off. To start it, run "
+                    f"`ragon-admin server start --port {port}`."
+                )
 
     def desktop_again(self) -> None:
         """Puts the boot target back that setup changed; says how when the host refuses."""
@@ -333,22 +391,27 @@ class AdvisorServeOnly:
             state.write(self.root)
         self.say("The desktop will load again at the next boot.")
 
-    def _start_all(self, names: list[str], started: list[str]) -> list[str]:
-        """Starts each service, adds it to `started`, and returns those that did not start."""
+    def _start_all(self, names: list[str], started: list[str], waiting: list[str]) -> list[str]:
+        """Starts each service and returns those that did not start.
+
+        What runs now is added to `started`. A model server only begins to start, which is said here,
+        and is added to `waiting`.
+        """
         left = []
         for name in names:
+            server = name.startswith(MODEL_SERVER)
             try:
-                if self._start(name):
-                    started.append(name)
+                begun = self._server_begins(name) if server else self._start(name)
             except ERRORS as error:
                 left.append(name)
                 self.say(f"⚠️  Could not start {self._labels([name])[0]}: {error}")
+                continue
+            if begun:
+                (waiting if server else started).append(name)
         return left
 
     def _start(self, name: str) -> bool:
         """Starts one service; False when a person removed or switched it off meanwhile.
-
-        The model server only begins to start, which is said here, so it gives False too.
 
         Raises:
             OSError: It did not start.
@@ -362,12 +425,7 @@ class AdvisorServeOnly:
             with contextlib.redirect_stdout(sys.stderr):
                 ForgeService.start_units()
             return True
-        state = self._state(name)
-        if not state:
-            return False
-        if name.startswith(MODEL_SERVER):
-            if state != RUNNING:
-                self._start_server(int(name.removeprefix(MODEL_SERVER)))
+        if not self._state(name):
             return False
         from dreamference.chat.searxng_sidecar import SEARXNG_CONTAINER_NAME, SearxngSidecar
 
@@ -377,16 +435,27 @@ class AdvisorServeOnly:
             raise OSError("`ragon-admin searxng start` says why")
         return True
 
-    def _start_server(self, port: int) -> None:
+    def _server_begins(self, name: str) -> bool:
         """Runs `server start` beside this command: a load takes minutes and has its own checks.
+
+        One that still runs only gets its guard back, which a setup that was killed may have stopped.
+
+        Returns:
+            bool: False when it runs, or when a person removed it meanwhile.
 
         Raises:
             OSError: The command did not start.
         """
         from dreamference.node.emergency import RESTART_LOG, start_server
 
-        start_server(port)
+        state = self._state(name)
+        if state == RUNNING:
+            self._guard_what_runs()
+        if state in ("", RUNNING):
+            return False
+        start_server(int(name.removeprefix(MODEL_SERVER)))
         self.say(f"💡 The model server is starting again; its output goes to {RESTART_LOG}.")
+        return True
 
     @staticmethod
     def _advertise_stopped() -> None:
