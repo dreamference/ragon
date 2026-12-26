@@ -779,7 +779,7 @@ class VLLMServerManager:
         # max_num_batched_tokens.
         docker_image: str | None = None,
         gate: bool = False,
-        serve_adapters: bool = True,
+        serve_adapters: bool | Path = True,
         engine: str | None = None,
         ragon_sessions: int | None = None,
         no_draft: bool = False,
@@ -955,13 +955,20 @@ class VLLMServerManager:
             # only the load routes and only the gate holds it (the caller's key stays refused).
             from dreamference.vllm_server.adapter_serving import AdapterServing
 
-            adapter_args = (
-                AdapterServing.ragon_args(model, recipe, AdapterServing.launch_adapters(model))
-                if gate and serve_adapters
-                else []
-            )
+            adapter_args: list[str] = []
+            library = None
+            if gate and serve_adapters:
+                # The start's own answer; a rebuild (the drift check) takes the list's.
+                library = (
+                    serve_adapters
+                    if isinstance(serve_adapters, Path)
+                    else AdapterServing.listed_library()
+                )
+                adapter_args = AdapterServing.ragon_args(
+                    model, recipe, AdapterServing.launch_adapters(model), library
+                )
             if adapter_args:
-                cmd.extend(AdapterServing.library_mounts())
+                cmd.extend(AdapterServing.library_mounts(library))
             cmd.append(docker_image)
             cmd.extend(
                 RagonServeLaunchBuilder.server_args(
@@ -2737,6 +2744,7 @@ class VLLMServerManager:
         if cmd and cmd[0] == DOCKER_BINARY:
             container_name = f"dreamference-vllm-{port}"
             recorded = self._replace_old_engine(container_name, port)
+            AdapterServing.sweep_libraries(serve_adapters)
             # The model gate takes the public port once the old engine has let go of it; the engine
             # then listens behind it on loopback. A gate that cannot start must not leave the model
             # unreachable, so the engine then serves the port itself, as before the gate. Not with
