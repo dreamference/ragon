@@ -36,8 +36,8 @@
 # waiters), MAC_HOLD_MARKER_TTL (s, default 21600).
 set -u
 # The account's own home, not $HOME: a job that exports its own HOME must take the hold where every other job
-# sees it. MAC_HOLD_REAL_HOME overrides it for tests.
-REAL_HOME=${MAC_HOLD_REAL_HOME:-$(eval echo "~$(id -un)" 2>/dev/null)}
+# sees it.
+REAL_HOME=$(eval echo "~$(id -un)" 2>/dev/null)
 [ -d "${REAL_HOME:-}" ] || REAL_HOME=$HOME
 D=${MAC_HOLD_DIR:-$REAL_HOME/.mac-hold}
 L=${MAC_HOLD_LEGACY:-$REAL_HOME/ragon-gpu.lock}
