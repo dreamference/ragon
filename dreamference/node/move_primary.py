@@ -771,7 +771,7 @@ class MovePrimary:
 
     @classmethod
     def step_check(cls, move: dict[str, Any]) -> None:
-        """Changes nothing: every node answers, can run each step it will get, and follows us.
+        """Finishes pending retirements and checks each node before the first move step.
 
         The old primary needs its `admin-ticket` key when any node has a root helper: without it
         no helper can be moved, so the move is refused here rather than after every change.
@@ -1283,8 +1283,13 @@ class MovePrimary:
     def node_check(cls, inputs: Mapping[str, Any]) -> Answer:
         """What this node follows, whether it pins the given key, whether it has a root helper."""
         from dreamference.node.node_admin_runtime import NodeAdminRuntime
+        from dreamference.node.node_leave import NodeLeave
         from dreamference.node.node_settings import NodeSettings
 
+        try:
+            NodeLeave.resume_switch()
+        except OSError as error:
+            return {"ok": False, "summary": str(error)}
         paths = cls.paths()
         pinned = paths["primaryKey"]
         expected = str(inputs.get("jwtKey") or "").encode("ascii")
@@ -1468,8 +1473,12 @@ class MovePrimary:
     @classmethod
     def node_seal(cls, inputs: Mapping[str, Any]) -> Answer:
         """The new primary drops the old primary's key and its copies: no other node commands it now."""
+        from dreamference.accounts.accounts_migrate import AccountsMigrate
+        from dreamference.node.node_leave import NodeLeave
+
         folder = cls.copy_dir(inputs)
-        cls.paths()["primaryKey"].unlink(missing_ok=True)
+        NodeLeave.end_for_primary(cls.paths()["primaryKey"])
+        AccountsMigrate.follow_role()
         shutil.rmtree(folder, ignore_errors=True)
         return {"ok": True}
 

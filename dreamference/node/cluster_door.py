@@ -109,7 +109,9 @@ class ClusterDoor:
     @staticmethod
     def open_here() -> bool:
         """Tells whether this machine has a door: every one that follows no other primary (R3)."""
-        return NodeSettings.pinned_primary() is None
+        from dreamference.node.node_primary_only import NodePrimaryOnly
+
+        return NodeSettings.pinned_primary() is None and not NodePrimaryOnly.on()
 
     @classmethod
     def for_gate(cls, method: str, path: str, headers: list[tuple[bytes, bytes]]) -> bool:
