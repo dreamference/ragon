@@ -24,6 +24,7 @@ UNIT_STOP_LIMIT_S: Final[float] = 20.0
 STOP_CALL_LIMIT_S: Final[float] = 25.0
 QUOTED: Final[str] = "\"'\\"
 DOCKER_ANSWER_S: Final[float] = 10.0
+DOCKER_RUNNING: Final[str] = "true"
 # The container in a unit file of any release: the last word of its command.
 GUARDED_CONTAINER: Final[re.Pattern[str]] = re.compile(
     r"^ExecStart=.*\.psi_watchdog\s+([A-Za-z0-9][\w.-]*)\s*$", re.MULTILINE
@@ -196,4 +197,4 @@ class PsiGuardUnit:
         except (OSError, subprocess.SubprocessError):
             return None
         found, _, running = result.stdout.strip().partition(" ")
-        return found if result.returncode == 0 and running == "true" else None
+        return found if result.returncode == 0 and running == DOCKER_RUNNING else None
