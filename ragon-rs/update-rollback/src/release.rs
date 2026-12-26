@@ -8,6 +8,7 @@ use crate::files::{self, at};
 use crate::platform::MIRROR;
 use crate::{Layout, Result};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -56,10 +57,17 @@ impl Release {
         self.check(parts.map(|old| (&*old.name, old.path.clone())))
     }
 
-    /// The same for `folder`, their copy.
-    pub(crate) fn check_copy(&self, layout: &Layout, folder: &Path) -> Result<()> {
-        let parts = layout.old.iter();
-        self.check(parts.map(|old| (&*old.name, folder.join(&old.name))))
+    /// The same for `folder`, their copy: everything that is in it, whatever is at the old paths by now.
+    pub(crate) fn check_copy(&self, folder: &Path) -> Result<()> {
+        let mut parts = Vec::new();
+        for item in fs::read_dir(folder).map_err(|error| at(folder, error))? {
+            let path = item.map_err(|error| at(folder, error))?.path();
+            let name = path.file_name().and_then(OsStr::to_str);
+            let name = name.ok_or_else(|| at(&path, "the name is not UTF-8"))?;
+            parts.push((name.to_owned(), path));
+        }
+        parts.sort();
+        self.check(parts.iter().map(|(name, path)| (&**name, path.clone())))
     }
 
     fn check<'a>(&self, parts: impl Iterator<Item = (&'a str, PathBuf)>) -> Result<()> {
@@ -265,7 +273,7 @@ mod tests {
     /// The same answer at the old paths and in a copy.
     fn answer(release: &Release, layout: &Layout, root: &Path) -> Result<()> {
         let old = release.check_old(layout);
-        assert_eq!(release.check_copy(layout, root), old);
+        assert_eq!(release.check_copy(root), old);
         old
     }
 
@@ -306,6 +314,12 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let (release, mut layout) = installed(root.path());
             layout.old.retain(|old| old.name != part);
+            let path = root.path().join(part);
+            if path.is_dir() {
+                fs::remove_dir_all(path).unwrap();
+            } else {
+                fs::remove_file(path).unwrap();
+            }
             let answer = answer(&release, &layout, root.path());
             if part == "plugins-mirror.tar.zst" {
                 assert_eq!(answer, Ok(()), "an update adds one that is missing");
@@ -375,6 +389,35 @@ mod tests {
             fs::remove_file(root.path().join("app/Uninstall Ragon.exe")).unwrap();
             let why = answer(&release, &layout, root.path()).unwrap_err();
             assert!(why.contains("not installed completely"), "{why}");
+        }
+    }
+
+    /// Tracker #1980. A layout has only what is still at the old paths, so the copy is asked without one.
+    #[test]
+    fn a_part_of_the_copy_is_compared_when_its_old_path_is_gone() {
+        for (part, file) in [
+            ("plugins-mirror.tar.zst", ""),
+            ("node-plugins-mirror.tar.zst", ""),
+            ("sidecar-models/one", ""),
+            ("app", "/resources/app.version"),
+            ("app", "/Contents/Resources/app.version"),
+            ("venv", "/bin/python"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let (mut release, _) = installed(root.path());
+            release.add_bytes("node-plugins-mirror.tar.zst", b"mirror");
+            release.add_bytes("plugins-mirror.tar.zst", b"mirror");
+            if part == "sidecar-models/one" {
+                release.add_bytes(part, b"model");
+            }
+            put(root.path(), &format!("{part}{file}"), "#!of before");
+            let why = release.check_copy(root.path()).unwrap_err();
+            let last = part.rsplit('/').next().unwrap();
+            assert!(why.contains(last), "{part}: {why}");
+            if part.ends_with(MIRROR) {
+                fs::remove_file(root.path().join(part)).unwrap();
+                assert_eq!(release.check_copy(root.path()), Ok(()), "{part}");
+            }
         }
     }
 }

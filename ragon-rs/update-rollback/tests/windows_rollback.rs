@@ -561,6 +561,44 @@ fn a_mixture_of_two_versions_is_not_set_up() {
     }
 }
 
+/// Tracker #1980: what is compared is the copy, not what is still at the old paths.
+#[test]
+fn a_copied_plugin_mirror_of_another_version_is_refused_when_the_installed_one_is_gone() {
+    let node = Node::installed();
+    old_programs(&node.base());
+    let mirror = node.base().join("plugins-mirror.tar.zst");
+    fs::write(&mirror, "mirror of this version").unwrap();
+    let layout = node.layout();
+    let mut host = NotRoot::new(with_release(node.machine(), OLD));
+    let (written, moved) = (mirror.clone(), mirror.clone());
+    host.writer = Some(Box::new(move || {
+        fs::write(&written, "mirror of another version").unwrap();
+    }));
+    host.writer_after = Some(Box::new(move || fs::remove_file(&moved).unwrap()));
+    let mut engine = Engine {
+        layout: &layout,
+        host: &mut host,
+        enabled: true,
+    };
+    let why = engine.adopt(&adoption()).unwrap_err();
+    assert!(
+        why.contains("plugins-mirror.tar.zst is not of version 0.9.12"),
+        "{why}"
+    );
+    assert!(!layout.record().exists());
+    // An installation without a mirror is set up.
+    host.writer = None;
+    host.writer_after = None;
+    let layout = node.layout();
+    assert!(!layout.old.iter().any(|old| old.path == mirror));
+    let mut engine = Engine {
+        layout: &layout,
+        host: &mut host,
+        enabled: true,
+    };
+    assert_eq!(engine.adopt(&adoption()), Ok(Outcome::Restart));
+}
+
 #[test]
 fn a_service_that_did_not_come_up_after_the_restart_is_started_from_the_old_path() {
     let node = Node::installed();
