@@ -47,5 +47,6 @@
   "approvalGrant": "Yêu cầu cũng cho phép ghi vào {folder} trong phần còn lại của phiên.",
   "dirtyLanded": "Ragon đã thay đổi {files} trên đĩa. Các chỉnh sửa chưa lưu của bạn vẫn ở trong trình soạn thảo; nếu lưu, chúng sẽ thay thế thay đổi đó.",
   "dirtyCompare": "So sánh",
-  "dirtyCompareTitle": "{file} (trên đĩa ↔ chỉnh sửa chưa lưu của bạn)"
+  "dirtyCompareTitle": "{file} (trên đĩa ↔ chỉnh sửa chưa lưu của bạn)",
+  "requirementsUnread": "Ragon không đọc được {file}, nên những gì tệp này có thể hạn chế đang bị tắt: {why}"
 }
