@@ -261,17 +261,22 @@ class Runner:
     def stage(self, name: str, data: bytes) -> None:
         (self.staged / name).write_bytes(data)
 
-    def run(self, version: str, pinned: str) -> tuple[int, str]:
-        files = {
+    def hashes(self) -> dict[str, str]:
+        return {
             path.name: hashlib.sha256(path.read_bytes()).hexdigest()
             for path in self.staged.iterdir()
         }
+
+    def run(
+        self, version: str, pinned: str, files: dict[str, str] | None = None
+    ) -> tuple[int, str]:
+        """Args: files: What the pin names; what is staged now when None."""
         pin = {
             "version": pinned,
             "engine_commit": "0" * 40,
             "input_dir": str(self.staged),
             "proven_zip_sha256": "0" * 64,
-            "files": files,
+            "files": self.hashes() if files is None else files,
         }
         (self.folder / ".github" / PIN.name).write_text(json.dumps(pin), encoding="utf-8")
         temp = self.folder / "temp"
@@ -333,6 +338,31 @@ def test_a_dll_that_only_the_advisors_program_loads_must_be_staged(tmp_path):
     (runner.staged / "crypto.dll").unlink()
     code, said = runner.run("0.9.12", "0.9.12")
     assert code != 0 and "crypto.dll (imported by link.dll)" in said, said
+
+
+@needs_pwsh
+@pytest.mark.parametrize("name", [ADVISOR, "link.dll"])
+def test_a_staged_file_that_is_not_the_pinned_one_stops_the_build(tmp_path, name):
+    """Tracker #3152: the Advisor's program and its DLLs are held to the pin like the engine."""
+    runner = Runner(tmp_path)
+    files = runner.hashes()
+    runner.stage(name, (runner.staged / name).read_bytes() + b"other")
+    code, said = runner.run("0.9.12", "0.9.12", files)
+    assert code != 0 and f"::error::{name} is " in said and f"the pin is {files[name]}" in said, (
+        said
+    )
+    assert not (tmp_path / "dist").exists()
+
+
+@needs_pwsh
+@pytest.mark.parametrize("name", [ADVISOR, "link.dll"])
+def test_a_pinned_file_that_is_not_staged_stops_the_build(tmp_path, name):
+    runner = Runner(tmp_path)
+    files = runner.hashes()
+    (runner.staged / name).unlink()
+    code, said = runner.run("0.9.12", "0.9.12", files)
+    assert code != 0 and "holds 4 files, the pin names 5" in said, said
+    assert not (tmp_path / "dist").exists()
 
 
 @needs_pwsh
