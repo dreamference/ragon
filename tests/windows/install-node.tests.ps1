@@ -84,7 +84,7 @@ function Test-NodeProcesses {
                 }
             }.GetNewClosure()
             Answers = { param($State, $Port) $W.Answer }.GetNewClosure()
-            Listens = { param($Id, $Port) $W.Listens[[int]$Port] -eq $Id }.GetNewClosure()
+            Listens = { param($Id, $Port) if ($null -eq $W.Listens) { throw "no table" }; $W.Listens[[int]$Port] -eq $Id }.GetNewClosure()
             Sid = { param($Name) if ($Name -eq $NodeJobAccount) { "S-1-5-21-1-2-3-1009" } }.GetNewClosure()
             WebTask = { $W.Task }.GetNewClosure()
             RemoveTask = {
@@ -168,6 +168,38 @@ function Test-NodeProcesses {
         $W.Answer = 10
         Stop-It
         Check "an answer of another program on the port proves nothing" "$($W.Events.Count) $("$($W.Events[0])".Substring(0, 6))" "1 error:"
+
+        # Written before the process started, which listens all the same (the clock was set back); nobody says
+        # who listens; it started later and does not listen, but runs from the folder.
+        foreach ($Case in @(@("a clock that was set back", 1, 10), @("a list of listeners that cannot be read", -1, $null), @("a later process with the number", 1, 77))) {
+            Reset @(New-Row 10 5 $Linked ([DateTime]::UtcNow.AddHours($Case[1]).ToFileTimeUtc())) $Released
+            $W.Listens = if ($null -eq $Case[2]) { $null } else { @{ 3101 = $Case[2] } }
+            Throws "$($Case[0]) stops the uninstall" { Stop-NodeProcesses $Paths $Hooks } "process 10 .*Nothing was removed"
+        }
+
+        # Nobody may look at the process that has the number now; the list says that it is another one.
+        Reset @((New-Closed 10 "svchost.exe" 999)) $Record
+        Stop-It
+        Check "a number that Windows gave to a program of its own" (Events) "removetask Ragon web (PC u)"
+        Reset @((New-Closed 10 "svchost.exe" "")) $Record
+        Throws "a number whose process has no start time stops the uninstall" { Stop-NodeProcesses $Paths $Hooks } "process 10 .*Nothing was removed"
+
+        # A server writes its record between the look at the file and its removal.
+        Reset @() $Record
+        $Seen = Get-NodeWebRecord $File
+        & {
+            $script:Raced = 0
+            function Get-NodeWebRecord([string]$At) {
+                $script:Raced++
+                if ($script:Raced -eq 2) { return @{ Text = "newer"; Written = [long]1 } }
+                return $Seen
+            }
+            Remove-NodeWebRecord $Seen
+        }
+        Check "a record that took the place of the examined one is put back" "$(Test-Path -LiteralPath $File) $(@(Get-ChildItem -LiteralPath $State -Filter 'server.json*').Count)" "True 1"
+        [IO.File]::SetLastWriteTimeUtc($File, [DateTime]::UtcNow.AddHours(-1))
+        Remove-NodeWebRecord $Seen
+        Check "the same text written again is another record" "$(Test-Path -LiteralPath $File)" "True"
 
         # Windows does not say the program of its own processes; none of them has a name of the node's.
         Reset ($Page + (New-Closed 4 "System") + (New-Closed 100 "Registry") + (New-Closed 200 "Memory Compression") + (New-Closed 300 "vmmemWSL")) $Record
