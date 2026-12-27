@@ -131,3 +131,97 @@ mac_app() {
     printf 'No Ragon.app in RUN_KIT\n' >&2
     return 1
 }
+
+require_linux() {
+    [[ $RUN_PLATFORM == linux && $(uname -s) == Linux ]]
+}
+
+linux_launcher() {
+    local launcher
+    for launcher in "${RUN_KIT:?}/bin/ragon" "$RUN_KIT/ragon" \
+        "$RUN_KIT/resources/ragon" "$RUN_KIT"/Ragon-linux-*/resources/ragon; do
+        if [[ -f $launcher && -x $launcher ]]; then
+            realpath "$launcher"
+            return
+        fi
+    done
+    printf 'No Linux ragon in RUN_KIT\n' >&2
+    return 1
+}
+
+run_pytest() {
+    local expected=$1
+    shift
+    export PYTHONPATH="$PWD"
+    python3 -m pytest -q -p no:cacheprovider --basetemp="$fixture/pytest" \
+        --junitxml="$RUN_EVIDENCE/pytest.xml" "$@" 2>&1 | tee "$RUN_EVIDENCE/pytest.log"
+    python3 - "$RUN_EVIDENCE/pytest.xml" "$expected" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+cases = ET.parse(sys.argv[1]).findall(".//testcase")
+assert len(cases) == int(sys.argv[2]), f"Ran {len(cases)} cases, expected {sys.argv[2]}"
+assert not any(
+    case.find(tag) is not None for case in cases for tag in ("error", "failure", "skipped")
+), "Every selected case must pass"
+PY
+}
+
+linux_app() {
+    local app
+    for app in "${RUN_KIT:?}/Ragon" "$RUN_KIT/desktop/Ragon" "$RUN_KIT"/Ragon-linux-*/Ragon; do
+        if [[ -f $app && -x $app && -f $(dirname "$app")/resources/app.asar ]]; then
+            realpath "$app"
+            return
+        fi
+    done
+    printf 'No packaged Linux desktop in RUN_KIT\n' >&2
+    return 1
+}
+
+prepare_linux_desktop() {
+    export RAGON_GATE_APP
+    RAGON_GATE_APP=$(linux_app)
+    cd "$fixture/source/desktop/electron"
+    install_js 2>&1 | tee "$RUN_EVIDENCE/electron-deps.log"
+}
+
+prepare_scripted_desktop() {
+    node node_modules/electron/install.js 2>&1 | tee "$RUN_EVIDENCE/electron-runtime.log"
+    node_modules/.bin/asar extract "$(dirname "$RAGON_GATE_APP")/resources/app.asar" "$fixture/app"
+    mv "$fixture/app/.vite" .
+}
+
+run_playwright() {
+    local name=$1 expected=$2
+    shift 2
+    local output="$RUN_EVIDENCE/$name.json"
+    xvfb-run -a node_modules/.bin/playwright test -c e2e/playwright.config.ts \
+        --workers=1 --retries=0 --max-failures=1 --reporter=json --output="$RUN_EVIDENCE/$name" "$@" > "$output"
+    node - "$output" "$expected" <<'JS'
+const report = require(process.argv[2]);
+function testsIn(suite) {
+    return [
+        ...(suite.specs ?? []).flatMap(spec => spec.tests),
+        ...(suite.suites ?? []).flatMap(testsIn),
+    ];
+}
+const tests = testsIn(report);
+if (tests.length !== Number(process.argv[3]) || tests.some(test =>
+    test.expectedStatus !== "passed" || test.results.length !== 1 || test.results[0].status !== "passed"
+)) {
+    throw new Error(`Expected ${process.argv[3]} passing Playwright cases: ${JSON.stringify(report.stats)}`);
+}
+console.log(`${tests.length} cases passed`);
+JS
+}
+
+check_vitest() {
+    local report=$1 expected=$2
+    node - "$report" "$expected" <<'JS'
+const { numPassedTests, numFailedTests, success } = require(process.argv[2]);
+if (!success || numPassedTests !== Number(process.argv[3]) || numFailedTests) {
+    throw new Error(`Expected ${process.argv[3]} passing cases, got ${numPassedTests}`);
+}
+JS
+}
