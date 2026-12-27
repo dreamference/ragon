@@ -507,39 +507,97 @@ def test_a_question_without_memory_says_so_with_drafts_and_ends_as_before_withou
     assert all("--draft" in command for command in started(boxes[0]))  # not tried without
 
 
+def says(boxes, text: str) -> None:  # noqa: F811
+    """From now on the stage of half 0 writes `text`, no token before it, and ends with exit code 0."""
+    source = boxes[0].program.read_text()
+    for good, bad in (
+        ('out.write(json.dumps(row) + "\\n")', f"out.write({text!r})"),
+        ('row["ids"] if streamed else ()', "()"),
+    ):
+        assert good in source
+        source = source.replace(good, bad)
+    boxes[0].program.write_text(source)
+
+
+def of_release(content: str) -> tuple[int, str, str]:
+    """The release's whole answer with `content`, to the byte."""
+    message = {"role": "assistant", "content": content}
+    answer = {"model": "glm-5.3-advisor", "choices": [{"index": 0, "message": message}]}
+    return 200, "application/json", json.dumps(answer)
+
+
 @pytest.mark.parametrize(
-    "record", ["{", '{"end": "stop"}', '{"ids": ["x"]}', '{"ids": [-1]}', "[7]"]
+    ("record", "release"),
+    [
+        ("{", None),
+        ('{"end": "stop"}', None),
+        ("[7]", None),
+        ('{"ids": null}', None),
+        ('{"ids": {}}', ""),
+        ('{"ids": ["x"]}', None),
+        ('{"ids": [true]}', "advice"),
+        ('{"ids": [-1]}', None),
+        ('{"ids": [4294967296]}', None),
+        ('{"ids": [1267650600228229401496703205376]}', None),
+    ],
 )
 def test_an_answer_that_is_no_record_is_told_with_drafts_and_ends_as_before_without(
     boxes,  # noqa: F811
     record: str,
+    release: str | None,
 ) -> None:
-    """The stage ends with exit code 0, and its last line is cut off or holds no token ids."""
-    program = boxes[0].program
+    """The last line is cut off or holds no token ids; `release` is what the release answers to it, if it does."""
     for drafts in (True, False):
         drafting(boxes)
         for box in (boxes[1], boxes[0]):
             switch(box, drafts)
             box.setup()
-        source = program.read_text()
-        for good, bad in (
-            ("json.dumps(row)", repr(record)),
-            ('row["ids"] if streamed else ()', "()"),  # no token before the record
-        ):
-            assert good in source
-            source = source.replace(good, bad)
-        program.write_text(source)
+        says(boxes, record + "\n")
         if drafts:
-            for stream in (False, True):
-                status, kind, body = post(boxes, stream)
+            for status, kind, body in (post(boxes, False), post(boxes, True)):
                 assert (status, kind) == (503, "application/json"), body
                 assert json.loads(body)["error"]
-        else:
+        elif release is None:
             with pytest.raises(RemoteDisconnected):
                 post(boxes, False)
+        else:
+            assert post(boxes, False) == of_release(release)
+        if not drafts:
             assert post(boxes, True) == (200, "text/event-stream", "")
         boxes[0].write()
         assert post(boxes, False)[0] == 200  # the one place is free again
+
+
+@pytest.mark.parametrize(
+    ("text", "answers"),
+    [
+        ('{"ids": [1]}\n{"ids": [1]}\n', False),  # a second record
+        ('2\n{"ids": [1]}\n', False),  # a token that is not in the record
+        ('{"ids": [1]}', False),  # cut off before the end of its line
+        (json.dumps({"ids": [1] * 1025}) + "\n", False),  # more than the 1,024 that were asked for
+        ("", False),
+        ('{"ids": []}\n', True),
+        ('{"ids": [1]}\n', True),  # no end mark
+        ('{"ids": [1], "error": "x"}\n', True),
+    ],
+)
+def test_with_drafts_a_whole_answer_takes_the_records_that_a_stream_takes(
+    boxes,  # noqa: F811
+    text: str,
+    answers: bool,
+) -> None:
+    for drafts in (True, False):
+        drafting(boxes)
+        for box in (boxes[1], boxes[0]):
+            switch(box, drafts)
+            box.setup()
+        says(boxes, text)
+        assert post(boxes, True)[2].endswith("data: [DONE]\n\n") == answers
+        status, kind, body = post(boxes, False)
+        assert kind == "application/json"
+        # Without drafts as in the release, which looks at the last line alone.
+        assert status == (200 if answers or (text and not drafts) else 503), body
+        assert ("error" in json.loads(body)) == (status == 503)
 
 
 @pytest.mark.parametrize("half", [0, 1])
