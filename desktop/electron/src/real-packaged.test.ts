@@ -1,9 +1,10 @@
-// Unit tests for packaged-app discovery and disk-restore verification in real-ragon.ts (TG114-2).
+// Unit tests for packaged-app fixtures and disk-restore verification.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { packagedRagon } from "../e2e/real-app-session";
 import { assertDiskRestored, packagedRealApp } from "./real-ragon";
 
 const tempDirs: string[] = [];
@@ -53,6 +54,17 @@ describe("packagedRealApp", () => {
     const empty = makeTempDir();
     expect(packagedRealApp(empty, {})).toBeNull();
     expect(() => packagedRealApp(empty, { RAGON_REQUIRE_REAL: "1" })).toThrow(/RAGON_REQUIRE_REAL=1/);
+  });
+});
+
+describe("packagedRagon", () => {
+  it.each([
+    ["darwin", ["Ragon.app", "Contents", "MacOS", "Ragon"], ["Ragon.app", "Contents", "Resources", "ragon"]],
+    ["linux", ["Ragon-linux-arm64", "Ragon"], ["Ragon-linux-arm64", "resources", "ragon"]],
+    ["win32", ["Ragon-win32-x64", "Ragon.exe"], ["Ragon-win32-x64", "resources", "ragon.exe"]],
+  ] as const)("locates the bundled launcher on %s", (platform, app, launcher) => {
+    const root = makeTempDir();
+    expect(packagedRagon(path.join(root, ...app), platform)).toBe(path.join(root, ...launcher));
   });
 });
 
