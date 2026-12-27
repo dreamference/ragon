@@ -119,10 +119,15 @@ def docker_sessions(env, monkeypatch):
 
     def run(cmd, **kwargs):
         if cmd[1] == "ps":
+            filters = {cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--filter"}
+            assert filters == {f"name=^/{name}$", "status=exited", "status=dead"}
+            assert "--no-trunc" in cmd
             return SimpleNamespace(
                 returncode=0,
                 stdout="".join(
-                    f"{cid}\n" for cid, item in containers.items() if item.state == "exited"
+                    f"{cid}\n"
+                    for cid, item in containers.items()
+                    if item.state in {"exited", "dead"}
                 ),
             )
         assert cmd[1] == "rm"
@@ -163,3 +168,19 @@ def test_launch_replaces_exited_container(env, docker_sessions):
     docker_sessions["stale-id"] = SimpleNamespace(state="exited", marker=None)
     assert OpenHandsRunner(CONFIG).run_session() == 0
     assert list(docker_sessions) == ["new-id"]
+
+
+def test_stale_cleanup_racing_with_another_launch(env, docker_sessions):
+    docker_sessions["stale-id"] = SimpleNamespace(state="exited", marker=None)
+    other = SimpleNamespace(state="created", marker=b"competing workspace data")
+    docker_run = env.sub.run.side_effect
+
+    def replace_before_remove(cmd, **kwargs):
+        if cmd[1] == "rm":
+            del docker_sessions["stale-id"]
+            docker_sessions["competing-id"] = other
+        return docker_run(cmd, **kwargs)
+
+    env.sub.run.side_effect = replace_before_remove
+    assert OpenHandsRunner(CONFIG).run_session() != 0
+    assert docker_sessions == {"competing-id": other}

@@ -125,12 +125,32 @@ class OpenHandsRunner:
         hf_model = VLLMReadinessWaiter.served_model(self.vllm_manager, self.config.model)
         container_name = "dreamference-openhands"
 
-        # Remove stale container if present
-        subprocess.run(
-            ["docker", "rm", "-f", container_name],
-            stdout=subprocess.DEVNULL,
+        # Only collect a finished session. A competing launch may already own the
+        # name, including between this lookup and removal, so remove by ID.
+        finished = subprocess.run(
+            [
+                "docker",
+                "ps",
+                "-aq",
+                "--no-trunc",
+                "--filter",
+                f"name=^/{container_name}$",
+                "--filter",
+                "status=exited",
+                "--filter",
+                "status=dead",
+            ],
+            stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
+            text=True,
         )
+        if finished.returncode == 0:
+            for container_id in finished.stdout.splitlines():
+                subprocess.run(
+                    ["docker", "rm", container_id],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
 
         # From inside the container `localhost` is the container itself, so a loopback vLLM URL
         # is rewritten to the Docker bridge gateway.
