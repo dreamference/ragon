@@ -344,7 +344,12 @@ fn status(dirs: &RemoteDirs, record: &Record) -> Result<(), Failure> {
             presented: handshake(name, control_plane::RELAY_PORT, name, Expect::Leaf(&wanted), t),
         }
     });
-    let sidecars = std::fs::read_to_string(ragon_supervisor::cli::default_state_dir().join(status::STATE_FILE)).ok();
+    let state = ragon_supervisor::node_state_folder::here();
+    let sidecars = state.as_ref().ok().and_then(|state| std::fs::read_to_string(state.join(status::STATE_FILE)).ok());
+    let sidecar = |id| match &state {
+        Ok(_) => status::sidecar_word(sidecars.as_deref(), id),
+        Err(unsure) => format!("not known: {unsure}"),
+    };
     let node_id = ragon_node_locator::node_id_file()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .unwrap_or_default();
@@ -367,8 +372,8 @@ fn status(dirs: &RemoteDirs, record: &Record) -> Result<(), Failure> {
         ca_wide: ca::is_wide(dirs, &[dns, record.relay_name.as_deref().map(str::trim).filter(|name| !name.is_empty()).unwrap_or(dns)]),
         overlay_name: record.overlay_name.clone(),
         overlay_domain: if record.overlay_domain.is_empty() { OVERLAY_DOMAIN.into() } else { record.overlay_domain.clone() },
-        tunnel: status::sidecar_word(sidecars.as_deref(), status::TUNNEL_SIDECAR),
-        control: status::sidecar_word(sidecars.as_deref(), ragon_remote_node::paths::SERVER_SIDECAR),
+        tunnel: sidecar(status::TUNNEL_SIDECAR),
+        control: sidecar(ragon_remote_node::paths::SERVER_SIDECAR),
         peers: peers.as_ref().map(|all| (all.len(), all.iter().filter(|p| p.connected).count())),
         squatters: peers.as_deref().map(|all| squatter_lines(all, record, node_id.trim())).unwrap_or_default(),
     };

@@ -236,6 +236,7 @@ fn set_up_here(
     judged()?;
     let _lock = setup_run::one_command(dirs).map_err(|why| fail(1, why))?;
     let found = judged()?;
+    let state = ragon_supervisor::node_state_folder::here().map_err(|unsure| fail(1, unsure.to_string()))?;
     let existing = found.record;
     let run = setup_run::inputs(dirs, &args.dns_name, args.ssh.as_deref(), args.ca_scope.as_deref(), id.as_deref(), existing.as_ref())
         .map_err(|(code, why)| fail(code, why))?;
@@ -276,7 +277,6 @@ fn set_up_here(
     setup_run::serve_certificate(dirs, public, (&control.0, &control.1)).map_err(|e| fail(1, e))?;
 
     println!("🧭 Control plane…");
-    let state = ragon_supervisor::cli::default_state_dir();
     let today = chrono::Utc::now().format("%Y%m%d").to_string();
     let stage = Stage::new(dirs, install, cfg!(windows), &run.dns_name, &relay_name, &run.node_id, &today);
     let mut transport = LocalManagement::new(&run.dns_name, &ca::ca_certificate(dirs)).map_err(|e| fail(1, e))?;

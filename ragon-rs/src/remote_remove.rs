@@ -343,10 +343,16 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
         let node_id = super::setup::node_id().filter(|id| super::super::is_node_id(id));
         leave(&dirs, node_id.as_deref(), enrolled)
     };
+    // A purge goes on whatever it finds.
+    let supervisor = match ragon_supervisor::node_state_folder::here() {
+        Ok(state) => state,
+        Err(_) if args.purge => ragon_supervisor::cli::default_state_dir(),
+        Err(unsure) => return Err((1, format!("❌ {unsure}"))),
+    };
     let machine = Machine {
         dirs: &dirs,
         switches: &switches,
-        supervisor: ragon_supervisor::cli::default_state_dir(),
+        supervisor,
         program: super::setup::ssh_program(),
         ssh: &mut SystemSsh,
         remove_renewal: &mut remove_renewal,
