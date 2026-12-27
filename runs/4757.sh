@@ -44,9 +44,15 @@ cmp "$RUN_REPO/ragon-rs/src/mac_node_update.rs" "$EXPORT/ragon/src/mac_node_upda
 export CARGO_PROFILE_RELEASE_DEBUG=none CARGO_PROFILE_RELEASE_STRIP=debuginfo
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-6}"
 cd "$EXPORT"
-cargo test --release -p ragon-launcher --lib -- mac_node_update::tests:: 2>&1 | tee "$RUN_EVIDENCE/tests.log"
-for name in a_same_version_update_that_fails_before_the_engine_is_moved_leaves_the_live_engine \
-    an_engine_folder_that_was_there_under_the_new_versions_name_survives_a_failed_update \
-    updating_to_the_installed_version_replaces_its_folder_and_a_failure_puts_it_back; do
+tests=(
+    a_same_version_update_that_fails_before_the_engine_is_moved_leaves_the_live_engine
+    an_engine_folder_that_was_there_under_the_new_versions_name_survives_a_failed_update
+    updating_to_the_installed_version_replaces_its_folder_and_a_failure_puts_it_back
+    an_unhealthy_update_puts_the_old_ragon_and_engine_back_and_starts_them
+    a_good_update_runs_the_new_ragon_and_engine_and_keeps_the_old_engine_for_a_rollback
+)
+cargo test --release -p ragon-launcher --lib -- --exact "${tests[@]/#/mac_node_update::tests::}" 2>&1 |
+    tee "$RUN_EVIDENCE/tests.log"
+for name in "${tests[@]}"; do
     grep -Fxq "test mac_node_update::tests::$name ... ok" "$RUN_EVIDENCE/tests.log"
 done
