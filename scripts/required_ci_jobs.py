@@ -144,6 +144,7 @@ def release_build_jobs(
         jobs.append("mac-engine / Mac engine (staged or built)")
         if mac_engine_staged != ENABLED:
             jobs.append("mac-engine / Mac engine (Apple silicon)")
+            jobs.append("mac-engine / Image-search daemon (packed runtime)")
     jobs.extend(client_jobs(inputs))
     jobs.extend(stop_revert_jobs(inputs))
     return [f"build / {name}" for name in jobs]
