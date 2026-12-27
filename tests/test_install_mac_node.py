@@ -1561,6 +1561,47 @@ def test_undo_waits_for_no_one_and_keeps_its_receipt_until_off_is_confirmed(
     assert state.read_text() == "off\n"
     assert not receipt.exists()
 
+@pytest.mark.parametrize("variable", ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "SUDO_USER"])
+def test_undo_is_refused_where_it_could_cut_the_session_it_runs_in(
+    tmp_path, release_server, remote_login, variable
+):
+    state, calls = remote_login
+    write_pairing_switch(tmp_path, "true")
+    result = installed(tmp_path, release_server, "--no-model", terminal_input="y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    result = undo_remote_login(tmp_path, release_server, "y\n", **{variable: "someone"})
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "Restore Remote Login (SSH) to off?" not in result.stdout
+    assert state.read_text() == "on\n"
+    assert calls.read_text().splitlines() == ["-setremotelogin on"]
+
+    # The receipt is kept: the same undo works at the Mac.
+    result = undo_remote_login(tmp_path, release_server, "y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert state.read_text() == "off\n"
+
+
+def test_undo_without_administrator_permission_changes_nothing(
+    tmp_path, release_server, remote_login, monkeypatch
+):
+    state, calls = remote_login
+    denied = 'if [ "$*" = -v ] && [ "${FAKE_SUDO_DENIED:-0}" = 1 ]; then exit 1; fi\n'
+    monkeypatch.setitem(base.FAKE_TOOLS, "sudo", denied + MAC_SUDO)
+    write_pairing_switch(tmp_path, "true")
+    result = installed(tmp_path, release_server, "--no-model", terminal_input="y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    result = undo_remote_login(tmp_path, release_server, "y\n", FAKE_SUDO_DENIED="1")
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "Undo needs administrator permission" in result.stdout + result.stderr
+    assert state.read_text() == "on\n"
+    assert calls.read_text().splitlines() == ["-setremotelogin on"]
+
+    result = undo_remote_login(tmp_path, release_server, "y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert state.read_text() == "off\n"
+
 
 @pytest.mark.parametrize("refusal", ["FAKE_SSH_DENIED", "FAKE_SSH_NO_CHANGE"])
 def test_a_refused_remote_login_change_leaves_the_finished_install_a_success(

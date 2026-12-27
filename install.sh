@@ -511,6 +511,9 @@ mac_undo_remote_login() {
     [ -d "$MAC_SSH_RECEIPT" ] || { say "The installer has no Remote Login (SSH) change to undo."; return 0; }
     [ -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ] \
         || fail "Undo Remote Login locally on the Mac. Disabling it can disconnect SSH sessions."
+    # sudo drops the SSH session's variables, so under it an SSH session cannot be told apart.
+    [ -z "${SUDO_USER:-}" ] \
+        || fail "Run the undo without sudo, in a terminal on the Mac: it asks for the administrator password itself."
     mac_ssh_consent "Turning off macOS Remote Login (SSH) blocks network SSH sign-ins and may disconnect SSH sessions." \
         "Restore Remote Login (SSH) to off? [y/N]" || return 0
     SUDO=""
