@@ -51,7 +51,9 @@ so the model does not see the picture, and `ragon-compat` names what was left ou
 `web_fetch_tool_result` when the block stands in a user turn.
 
 Every endpoint and field, nested fields included, is in
-[the full list](claude-api-fields.tsv) (tab-separated).
+[the full list](claude-api-fields.tsv) (tab-separated). Its `proven` column names the node platforms
+where a release run observed the listed status for every case grouped into that row. A dash means
+that no such run is recorded for the row.
 
 <!-- table: begin -->
 
