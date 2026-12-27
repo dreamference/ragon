@@ -665,7 +665,7 @@ function order(file: string, args: readonly string[], options: LedOptions): stri
   const identity = script ? scriptIdentity(script) : "";
   if (identity === null) return null;
   const program = script ? systemProgram("cmd.exe") : named;
-  const words = options.shell ? args : args.map(quoteForCmd);
+  const words = options.shell || !script ? args : args.map(quoteForCmd);
   // The holder inserts its own pinned script name between these two pieces of the shell command.
   const line = script ? `${quoteArgument(program)} /d /v:off /s /c "` : commandLine(named, file, args);
   const tail = script ? (words.length ? " " + words.join(" ") : "") + '"' : "";

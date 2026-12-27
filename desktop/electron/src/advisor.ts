@@ -34,7 +34,13 @@ export function parseStatus(stdout: string, status: number | null): AdvisorStatu
 
 export const run: AdviseRunner = (ragon, args, { cwd, thread }, limitMs) =>
   new Promise((resolve) => {
-    const spawned = command(ragon, args);
+    let spawned: ReturnType<typeof command>;
+    try {
+      spawned = command(ragon, args);
+    } catch (error) {
+      // Windows: a question of more than one line, and a ragon that is a script (`quoteForCmd`).
+      return resolve({ stdout: "", stderr: (error as Error).message, status: null, timedOut: false });
+    }
     execTimed(
       spawned.file,
       spawned.args,

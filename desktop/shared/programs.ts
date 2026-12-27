@@ -67,14 +67,20 @@ export function findProgram(file: string, search: string): string | null {
  * One argument quoted for cmd.exe, for running a `.cmd`/`.bat` file (Node runs those only through a shell).
  * cmd.exe puts in the value of `%NAME%` between quotes too, and has no sign that prevents it: each `%` is
  * followed by an empty part of `%cd%`, so that no name stands between two of them (as Rust's library does).
+ * The program behind the script reads the quotes again: backslashes before one count double there, and `""` is a
+ * quote for both, where `\"` would end the quoted part for cmd.exe.
+ * @throws where `arg` holds a line break: cmd.exe's line ends there, whatever the quotes
  */
 export function quoteForCmd(arg: string): string {
+  if (/[\r\n]/.test(arg)) {
+    throw Object.assign(new TypeError("Text with a line break cannot be given to a script (.cmd or .bat) on Windows. Put it on one line."), { code: "ERR_INVALID_ARG_VALUE" });
+  }
   if (/^[\w./:=@,+-]+$/.test(arg)) return arg;
-  return `"${arg.replace(/"/g, '""').replace(/%/g, "%%cd:~,%")}"`;
+  return `"${arg.replace(/(\\*)"/g, '$1$1""').replace(/\\+$/, "$&$&").replace(/%/g, "%%cd:~,%")}"`;
 }
 
-/** The program's name that `quoteForCmd` was given. */
+/** What `quoteForCmd` was given. */
 export function unquoteForCmd(quoted: string): string {
   const inside = /^"(.*)"$/s.exec(quoted);
-  return inside ? inside[1].replaceAll("%%cd:~,%", "%").replaceAll('""', '"') : quoted;
+  return inside ? inside[1].replaceAll("%%cd:~,%", "%").replace(/(\\+)\1$/, "$1").replace(/(\\*)\1""/g, '$1"') : quoted;
 }
