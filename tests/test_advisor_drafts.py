@@ -95,9 +95,9 @@ def without_records(box: AdvisorBox) -> None:
     ssh.write_text(ssh.read_text().replace("others =", "sys.exit(255)\nothers =", 1))
 
 
-def stage_command(box: AdvisorBox) -> list[str]:
-    """The stage command of a half as it was before the switch existed."""
-    link, half0 = str(box.ports["link"]), box.half == 0
+def stage_command(box: AdvisorBox, drafts: bool = False) -> list[str]:
+    """The stage command of a half as it was before the switch existed, or with the link of drafts."""
+    link, half0 = str(box.ports["link"] + drafts), box.half == 0
     return [
         "ragon-glm53-pair", "--ckpt", str(box.root / "model"), "--stage", str(box.half),
         "--layers", "0-23" if half0 else "24-44",
@@ -407,7 +407,8 @@ def test_setup_of_half_0_learns_whether_drafts_fit_without_a_load(boxes) -> None
     assert code == 0, said
     assert time.monotonic() - began < 60
     (command,) = started(boxes[0])
-    assert command[1 : len(stage_command(boxes[0])) - 4] == stage_command(boxes[0])[1:-4]
+    asked = stage_command(boxes[0], drafts=True)[1:-4]
+    assert command[1 : len(asked) + 1] == asked
     assert command[command.index("--draft") + 1] == "3"
 
 

@@ -66,9 +66,12 @@ class DraftAdmission:
     def _judgement(process: subprocess.Popen, logged: StageLog) -> str:
         """Waits until the program has said its plan or has ended; why it refuses, or ""."""
         until = time.monotonic() + SAY_S
-        while process.poll() is None:
+        while True:
+            ended = process.poll() is not None  # read before the log, which is whole by then
             if PLANNED.search(logged.tail()):
-                return ""
+                return ""  # also when it has ended since: it dials the other half after its load
+            if ended:
+                break
             if time.monotonic() > until:
                 return f"the stage program did not judge the memory for drafts in {SAY_S:.0f} s"
             time.sleep(POLL_S)

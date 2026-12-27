@@ -3,8 +3,9 @@
 import time
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
+from typing import Final
 
-from dreamference.advisor.draft_check import DRAFT, DraftCheck
+from dreamference.advisor.draft_check import DraftCheck
 from dreamference.advisor.http_constants import KEY_FLAG, PEER_FLAG, PEER_PROBE_S, PEERS_FLAG
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.pair import AdvisorPair
@@ -14,6 +15,11 @@ from dreamference.advisor.stage_hello import StageHello
 from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.state import AdvisorState
 from dreamference.node.node_pairing import NodePairing
+
+SILENT: Final[str] = (
+    "The other half on {peer} does not reply on the stage link, so the pair does not answer. "
+    "`ragon-admin advisor status` on both machines says more."
+)
 
 
 class PairReadiness:
@@ -35,19 +41,21 @@ class PairReadiness:
         self._hello = hello
         self._others = others
 
-    @staticmethod
-    def drafts_differ(stage_argv: Sequence[str], root: Path) -> str:
-        """Why a question cannot be asked now, in the words of `status`; "" unless one half only drafts.
+    def refusal(self) -> str:
+        """Why no question can be asked now, or "": in the words of `status` when the halves differ in drafts.
 
-        Asked for every question, as the other half can be set up anew at any time. A half that does not
-        answer is no difference: the question goes on, and the stage link says what is wrong.
+        Asked for every question, as the other half can be set up anew at any time. The stage that will
+        serve it is asked itself, at the port that only halves with the same drafts share. Its record is
+        looked up only to say why it does not reply. Whatever changes after this, the question goes to
+        the same port, so no half that differs ever answers it.
         """
-        state = AdvisorState.read(root)
-        if not state.layout().drafts:
+        state = AdvisorState.read(self._stage.root)
+        if not state.layout().drafts or self._hello.answered(PEER_PROBE_S):
             return ""
-        asked = PairReadiness.of(stage_argv, root)._others(PEER_PROBE_S)
-        draft = int(stage_argv[stage_argv.index(DRAFT) + 1]) if DRAFT in stage_argv else 0
-        return DraftCheck.difference(draft, next(iter(asked), None), state.peer)
+        other = next(iter(self._others(PEER_PROBE_S)), None)
+        return DraftCheck.difference(state.draft, other, state.peer) or SILENT.format(
+            peer=state.peer
+        )
 
     @classmethod
     def of(cls, stage_argv: Sequence[str], root: Path) -> "PairReadiness":

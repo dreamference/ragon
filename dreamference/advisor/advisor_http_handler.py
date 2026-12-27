@@ -2,9 +2,12 @@
 
 import json
 import subprocess
+from collections.abc import Iterable
 from contextlib import closing, suppress
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
+from itertools import chain
+from typing import Final
 
 from dreamference.advisor.generation_error import GenerationError
 from dreamference.advisor.http_constants import (
@@ -13,6 +16,8 @@ from dreamference.advisor.http_constants import (
     MAX_BODY,
     MODELS_PATH,
 )
+
+FAILURES: Final = (GenerationError, OSError, subprocess.SubprocessError, ValueError, OverflowError)
 
 
 class AdvisorHttpHandler(BaseHTTPRequestHandler):
@@ -56,19 +61,24 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
             return None
 
     def _stream(self, messages: list[dict], max_tokens: int) -> None:
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.close_connection = True
+        """Sends the answer as it comes; what fails before the stage generates is raised, with nothing sent."""
         generator = self.server.generator  # type: ignore[attr-defined]
+        with closing(generator.stream(messages, max_tokens, self.connection)) as chunks:
+            first = next(chunks, "")
+            self._send_events(chain([first], chunks))
+
+    def _send_events(self, chunks: Iterable[str]) -> None:
+        self.close_connection = True
         try:
-            with closing(generator.stream(messages, max_tokens, self.connection)) as chunks:
-                for text in chunks:
-                    event = {"choices": [{"index": 0, "delta": {"content": text}}]}
-                    self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
-                    self.wfile.flush()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            for text in filter(None, chunks):
+                event = {"choices": [{"index": 0, "delta": {"content": text}}]}
+                self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+                self.wfile.flush()
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
         except GenerationError as error:
@@ -76,9 +86,19 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
                 # The stream already has headers. End with the error instead of [DONE].
                 with suppress(OSError):
                     self.wfile.write(f"data: {json.dumps(error.body())}\n\n".encode())
-        except (OSError, subprocess.SubprocessError, ValueError, OverflowError):
+        except FAILURES:
             # EOF without [DONE] signals failure; the HTTP headers were already sent.
             return
+
+    def _why(self, error: Exception) -> dict[str, str]:
+        """What to say of a question that got no answer.
+
+        The pair may have changed while the stage loaded; that says more than the stage's own end.
+        """
+        if not isinstance(error, GenerationError):
+            return {"error": str(error)}
+        why = "" if error.reason else self.server.refusal()  # type: ignore[attr-defined]
+        return {"error": why} if why else error.body()
 
     def do_POST(self) -> None:
         """`/v1/chat/completions`: one completion through the stage program; one at a time."""
@@ -101,9 +121,9 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
                 self._stream(messages, max_tokens)
                 return
             text = self.server.generator.complete(messages, max_tokens)  # type: ignore[attr-defined]
-        except (GenerationError, OSError, subprocess.SubprocessError) as error:
-            body = error.body() if isinstance(error, GenerationError) else {"error": str(error)}
-            self._send(HTTPStatus.SERVICE_UNAVAILABLE, body)
+        except FAILURES as error:
+            with suppress(OSError):  # the client may have left, and so ended it
+                self._send(HTTPStatus.SERVICE_UNAVAILABLE, self._why(error))
             return
         finally:
             busy.release()

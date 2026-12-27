@@ -24,9 +24,10 @@ class AdvisorHttpServer:
         """Binds the loopback port (0 picks a free one).
 
         `ready` is the state that `/v1/models` gives, and `model` the name it gives. `refusal`
-        says why no question may be asked now, or "".
+        says why no question may be asked now, or ""; the generator asks it again before each start.
         """
         self.generator = generator
+        generator.refusal = refusal
         self.httpd = ThreadingHTTPServer((HOST, port), AdvisorHttpHandler)
         self.httpd.generator = generator  # type: ignore[attr-defined]
         self.httpd.model = model  # type: ignore[attr-defined]

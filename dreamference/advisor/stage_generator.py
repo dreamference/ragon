@@ -10,6 +10,7 @@ import tempfile
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
+from itertools import chain, islice
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Final
 
@@ -55,12 +56,21 @@ class StageGenerator:
         self._decode = decode or self._decode_ids
         self.scratch = scratch
         self.memory = memory
+        self.refusal: Callable[[], str] = (
+            str  # why no stage may start now, or ""; the front sets it
+        )
 
     def _give_back(self) -> str:
-        """Gives memory back before the stage starts, with a line in the log; what to do when some stays."""
-        if self.memory is None:
-            return ""
-        return self.memory.give_back(self._note)
+        """Gives memory back before the stage starts, with a line in the log; what to do when some stays.
+
+        Raises:
+            GenerationError: The stage may not start; giving back takes seconds, and the pair may have
+                changed meanwhile.
+        """
+        held_back = "" if self.memory is None else self.memory.give_back(self._note)
+        if why := self.refusal():
+            raise GenerationError(why)
+        return held_back
 
     @staticmethod
     def _note(line: str) -> None:
@@ -147,7 +157,11 @@ class StageGenerator:
             raise GenerationError("missing final stage record")
 
     def stream(self, messages: list[dict], max_tokens: int, client: socket.socket) -> Iterator[str]:
-        """Decode stage-0 token IDs while the request is connected and close the link on exit."""
+        """Decode stage-0 token IDs while the request is connected and close the link on exit.
+
+        The first piece is "" and says that the stage generates: an error before it means that nothing
+        was generated.
+        """
         with tempfile.TemporaryDirectory(prefix="advisor-", dir=self.scratch) as tmp:
             argv = self._command(Path(tmp) / "prompts.jsonl", messages, max_tokens)
             held_back = self._give_back()
@@ -194,8 +208,11 @@ class StageGenerator:
         ):
             assert process.stdout is not None
             ids = self._ids(self._stage_lines(process.stdout), limit)
-            answer = self._answer_ids(tokenizer, ids)
             try:
+                first = list(islice(ids, 1))
+                if first:
+                    yield ""
+                answer = self._answer_ids(tokenizer, chain(first, ids))
                 yield from filter(None, (decoder.step(tokenizer, token) for token in answer))
             except GenerationError as error:
                 if error.reason is None and self._out_of_memory(process):
@@ -234,7 +251,10 @@ class StageGenerator:
                 check=False,
             )
             if done.returncode != 0:
-                raise GenerationError(self._failure(argv, done.returncode, held_back))
+                reason = LOW_MEMORY if done.returncode == LOW_MEMORY_EXIT else None
+                raise GenerationError(
+                    self._failure(argv, done.returncode, held_back), reason=reason
+                )
             lines = out.read_text(encoding="utf-8").splitlines() if out.exists() else []
             if not lines:
                 raise GenerationError("the stage program wrote no answer")

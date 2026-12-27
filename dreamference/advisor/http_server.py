@@ -6,7 +6,6 @@ import signal
 import sys
 import tempfile
 from collections.abc import Sequence
-from functools import partial
 from pathlib import Path
 
 from dreamference.advisor.advisor_http_server import AdvisorHttpServer
@@ -34,13 +33,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         stage_argv = json.loads(args.stage_argv)
         root = Path(args.root)
         memory = StartMemory(root, args.zoneinfo)
+        pair, model = PairReadiness.of(stage_argv, root), AdvisorState.read(root).layout().model
         generator = StageGenerator(stage_argv, Path(args.ckpt), scratch=scratch, memory=memory)
-        ready, model = (
-            PairReadiness.of(stage_argv, root).ready,
-            AdvisorState.read(root).layout().model,
-        )
-        refusal = partial(PairReadiness.drafts_differ, stage_argv, root)
-        front = AdvisorHttpServer(generator, ready, args.port, model, refusal)
+        front = AdvisorHttpServer(generator, pair.ready, args.port, model, pair.refusal)
         AdvisorLinkServer.follow(front.httpd, root, front.port + NODE_LINK_PORT_OFFSET)
         front.serve_forever()
     return 0

@@ -431,30 +431,35 @@ class AdvisorService:
             self._text_only(state, on=True)
         state.write(root)  # the engine reads the peer from here
         AdvisorServeOnly(root, self.say).turn_off(state)  # the model needs their memory
-        self._load(half)
-        if state.draft and half == 0:  # half 1 has loaded with its drafts by now
-            self.say("Asking the engine whether the drafts fit in this machine's memory.")
-            engine.admit_drafts(self.store.dir)
+        self._load(half, judge=bool(state.draft) and half == 0)  # half 1 loads with its drafts now
         state.url, state.ca_file = engine.endpoint()
         LinkBinding.write(root, state.peer, state.url, state.ca_file)
         state.installed = True
         state.write(root)
 
-    def _load(self, half: int) -> None:
+    def _load(self, half: int, judge: bool = False) -> None:
         """Loads this machine's part of the model, unless a model server holds the memory.
 
         Never with files that nobody verified: the folder is proved before the load, and again
         after it, for an exchange during the load means that what it read was not verified.
 
+        Args:
+            half: Which part.
+            judge: Whether the engine first says that the drafts fit. No question is taken until then,
+                as each would start a second program beside the one that judges the memory.
+
         Raises:
             RuntimeError: A model server still runs, or nobody can tell; or the model is not the
-                verified one.
+                verified one; or the drafts do not fit.
         """
         AdvisorServeOnly(self.env.root, self.say).refuse_beside_a_server()
         self.say(
             f"Starting {self.env.layout.called(half)}; loading the model can take some minutes."
         )
         self.store.require_intact()
+        if judge:
+            self.say("Asking the engine whether the drafts fit in this machine's memory.")
+            self.env.engine.admit_drafts(self.store.dir)
         self.env.engine.load(self.store.dir, half)
         try:
             self.store.require_intact()
