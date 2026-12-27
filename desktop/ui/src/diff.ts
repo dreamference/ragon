@@ -47,7 +47,8 @@ export function parseDiff(text: string): FileDiff[] {
   // Lines the current hunk still has to come, by its header: past them, a `---` line starts a file.
   let oldLeft = 0;
   let newLeft = 0;
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  // Git headers end in LF. In that format a CR on a hunk line belongs to the file.
+  const lines = text.split(/^[^\n]*\r\n/.test(text) ? /\r?\n/ : "\n");
   if (lines[lines.length - 1] === "") lines.pop();
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];

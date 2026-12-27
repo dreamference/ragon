@@ -76,7 +76,8 @@ export interface TimedOptions {
   /** Windows: the time the holder has for the start; `timeout` then counts from there. */
   startTime?: number;
   /** Written to the program's input, which then ends. */
-  input?: string;
+  input?: string | Buffer;
+  encoding?: "utf8" | "latin1";
   /** A sentence that names what to look at where the command may have run without its result. */
   look?: string;
 }
@@ -120,6 +121,7 @@ export function execTimed(
   callback: (error: TimedError | null, stdout: string, stderr: string) => void,
 ): void {
   const { timeout, startTime = 0, input, maxBuffer = 1 << 20, stdin = "pipe", look = "Look at what it was meant to change.", shell, cwd, env } = options;
+  const encoding = options.encoding ?? "utf8";
   const out = { stdout: "", stderr: "" };
   let endAll = (): void => undefined;
   let running = false;
@@ -195,12 +197,12 @@ export function execTimed(
     let open = 2;
     for (const name of ["stdout", "stderr"] as const) {
       let bytes = 0;
-      outputs[name].setEncoding("utf8").on("data", (chunk: string) => {
+      outputs[name].setEncoding(encoding).on("data", (chunk: string) => {
         const room = maxBuffer - bytes;
-        bytes += Buffer.byteLength(chunk);
+        bytes += Buffer.byteLength(chunk, encoding);
         if (bytes <= maxBuffer) return void (out[name] += chunk);
         // Without the part of a character that the cut leaves.
-        out[name] += new StringDecoder("utf8").write(Buffer.from(chunk).subarray(0, room));
+        out[name] += new StringDecoder(encoding).write(Buffer.from(chunk, encoding).subarray(0, room));
         giveUp(Object.assign(new RangeError(`${name} maxBuffer length exceeded`), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }));
       }).on("end", () => {
         if (--open === 0 && !failure) release();
@@ -233,7 +235,8 @@ export interface RunOptions {
   env?: NodeJS.ProcessEnv;
   timeout?: number;
   maxBuffer: number;
-  input?: string;
+  input?: string | Buffer;
+  encoding?: "utf8" | "latin1";
 }
 
 /** Longer than anybody waits, and within what a timer takes. */
@@ -243,7 +246,7 @@ const NO_LIMIT = 0x7fff_ffff - HOLDER_MS;
 export function runProgram(file: string, args: readonly string[], options: RunOptions, callback: (error: TimedError | null, stdout: string, stderr: string) => void): void {
   const { input, timeout, ...rest } = options;
   if (process.platform === "win32") return execTimed(file, args, { ...rest, input, shell: false, timeout: timeout || NO_LIMIT, startTime: HOLDER_MS }, callback);
-  const child = execFile(file, args, { ...rest, timeout, encoding: "utf8" }, callback);
+  const child = execFile(file, args, { ...rest, timeout, encoding: options.encoding ?? "utf8" }, callback);
   // The program may exit before it reads it all: its answer comes above; EPIPE here would crash the app.
   child.stdin?.on("error", () => undefined);
   if (input !== undefined) child.stdin?.end(input);
