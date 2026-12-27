@@ -18,6 +18,7 @@ class VLLMServerStatus:
         pid (Optional[int]): Operating system process ID of the launched server process.
         loading_status (Optional[str]): What a server that is not healthy yet is doing.
         busy (bool): True if a healthy server is too busy to answer the check's own request in time.
+        stalled (bool): True if a server that has served before does not answer now.
     """
 
     host: str
@@ -26,3 +27,4 @@ class VLLMServerStatus:
     pid: int | None
     loading_status: str | None = None
     busy: bool = False
+    stalled: bool = False

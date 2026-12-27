@@ -97,12 +97,42 @@ _NO_SUCH_CONTAINER = "no such container"
 
 # Comparison values named for readability (PLR2004).
 HTTP_OK: Final[int] = 200
+HTTP_UNAVAILABLE: Final[int] = 503
 MODEL_ID_KEY: Final[str] = "id"
-# The waits of one status report. The health of a busy SGLang answers at its next progress, which a
-# long prompt's prefill can hold up for seconds.
+# The waits of one status report. A busy engine shows its next progress within
+# `BUSY_HEALTH_TIMEOUT_S`, which a long prompt's prefill can hold up for seconds.
 STATUS_PROBE_TIMEOUT_S: Final[float] = 1.0
 BUSY_HEALTH_TIMEOUT_S: Final[float] = 5.0
+PROGRESS_POLL_S: Final[float] = 0.25
 DOCKER_STATUS_TIMEOUT_S: Final[float] = 3.0
+# What the engines count of finished work: above zero on a server that has served.
+SERVED_TOTALS: Final[tuple[str, ...]] = (
+    "sglang:prompt_tokens_total",
+    "sglang:generation_tokens_total",
+    "vllm:prompt_tokens_total",
+    "vllm:generation_tokens_total",
+)
+# What only an engine's own loop moves, so a change is progress. ragon-serve counts tokens when a
+# request ends; its running requests, steps and free cache pages move meanwhile. The queue is not
+# here: the web front fills it, also in front of an engine that hangs.
+PROGRESS_SERIES: Final[tuple[str, ...]] = (
+    *SERVED_TOTALS,
+    "sglang:num_running_reqs",
+    "ragon:batched_steps_total",
+    "ragon:prefill_chunks_interleaved_total",
+    "ragon:kv_pages_free",
+    "vllm:num_requests_running",
+    "vllm:kv_cache_usage_perc",
+)
+# SGLang's own gauges. ragon-serve shares its other names, and not the meaning of its `/health`.
+SGLANG_GAUGES: Final[tuple[str, ...]] = (
+    "sglang:token_usage",
+    "sglang:gen_throughput",
+    "sglang:num_used_tokens",
+)
+# An answered request in the access log of vLLM's and SGLang's web front.
+LOG_ANSWERED: Final[re.Pattern[str]] = re.compile(r'"POST /v1/\S+ HTTP/[\d.]+" 200')
+SERVED_BEFORE: Final[str] = "Served before"
 IMAGE_PATH_SEPARATOR: Final[str] = "/"
 TENSORIZER_TRUE: Final[str] = "True"
 ATTENTION_AUTO: Final[str] = "auto"
@@ -341,37 +371,70 @@ class VLLMServerManager:
         except (OSError, ValueError, http.client.HTTPException):
             return False
 
-    def _requests_in_hand(self) -> float:
-        """How many requests the engine says it runs or holds queued; 0 when it does not say."""
+    def _engine_metrics(self) -> list[tuple[str, float]]:
+        """The engine's counters and gauges by name; empty when it does not say."""
         import requests
 
-        from dreamference.vllm_server.model_gate_report import METRIC, METRICS_PATH, QUEUED, RUNNING
+        from dreamference.vllm_server.model_gate_report import METRIC, METRICS_PATH
 
         try:
             answer = requests.get(f"{self.host}{METRICS_PATH}", timeout=STATUS_PROBE_TIMEOUT_S)
             if answer.status_code != HTTP_OK:
-                return 0.0
-            return sum(
-                float(value)
-                for name, value in METRIC.findall(answer.text)
-                if name in (*RUNNING, *QUEUED)
-            )
+                return []
+            return [(name, float(value)) for name, value in METRIC.findall(answer.text)]
         except (OSError, ValueError):
-            return 0.0
+            return []
 
-    def _engine_answers_health(self) -> bool:
-        """Whether the engine's own `/health` answers 200 within `BUSY_HEALTH_TIMEOUT_S`.
-
-        SGLang answers it once any request made progress since it was asked, so an engine that hangs
-        with requests in hand, or one that still loads, does not.
-        """
+    def _engine_health(self) -> int | None:
+        """The status of the engine's own `/health`; None when it does not answer in time."""
         import requests
 
         try:
-            answer = requests.get(f"{self.host}/health", timeout=BUSY_HEALTH_TIMEOUT_S)
+            return requests.get(f"{self.host}/health", timeout=BUSY_HEALTH_TIMEOUT_S).status_code
         except OSError:
-            return False
-        return answer.status_code == HTTP_OK
+            return None
+
+    def _makes_progress(self, before: list[tuple[str, float]], deadline: float) -> bool:
+        """Whether the engine's work moves on from what `before` says until `deadline`."""
+
+        def work(metrics: list[tuple[str, float]]) -> list[tuple[str, float]]:
+            return [(name, value) for name, value in metrics if name in PROGRESS_SERIES]
+
+        while time.monotonic() < deadline:
+            now = self._engine_metrics()
+            if now and work(now) != work(before):
+                return True
+            time.sleep(PROGRESS_POLL_S)
+        return False
+
+    def _busy_or_served(self, before: list[tuple[str, float]]) -> tuple[bool, bool]:
+        """Whether a server that failed the check is busy, and whether it has served before.
+
+        A 200 of `/health` means something else on each engine. SGLang gives it once a request made
+        progress since it was asked, so it is the proof; it gives 503 while it starts, when its own
+        warm-up counts as work. vLLM gives it until an error ended the engine, and ragon-serve
+        always, so with them the counters have to move.
+
+        Args:
+            before (list[tuple[str, float]]): The engine's metrics from before the check.
+
+        Returns:
+            tuple[bool, bool]: Busy, and served before.
+        """
+        from dreamference.vllm_server.model_gate_report import QUEUED, RUNNING
+
+        counted = any(name in SERVED_TOTALS and value > 0 for name, value in before)
+        in_hand = any(name in (*RUNNING, *QUEUED) and value > 0 for name, value in before)
+        waits = in_hand and self._chat_timed_out
+        if not (counted or waits):
+            return False, False
+        sglang = any(name in SGLANG_GAUGES for name, _ in before)
+        deadline = time.monotonic() + BUSY_HEALTH_TIMEOUT_S
+        health = self._engine_health()
+        if health == HTTP_UNAVAILABLE and (sglang or not counted):
+            return False, False
+        busy = waits and health == HTTP_OK and (sglang or self._makes_progress(before, deadline))
+        return busy, True
 
     def served_context(self, timeout: float = 2.0) -> int | None:
         """The context the running server lists for its base model; None when it does not say."""
@@ -2629,8 +2692,10 @@ class VLLMServerManager:
             overrides = self.with_platform_plan(overrides) or overrides
         if not engine_plans:
             # ragon-serve may plan less than its recipe: its context is told with its plan below.
-            self._context_setting = self.context_of(overrides)
-            self._tell_context(self._context_setting)
+            setting = self.context_of(overrides)
+            self._tell_context(setting)
+            # Only SGLang starts with a smaller pool than its setting and lists it; vLLM refuses to.
+            self._context_setting = setting if SGLangLaunchBuilder.is_sglang(overrides) else None
         if not engine_plans and actual_free_gb < required_gb:
             # The arena is a fraction of total memory, so the fix is expressed as the fraction
             # that would fit — otherwise the operator is left to work backwards from four numbers.
@@ -3308,8 +3373,8 @@ class VLLMServerManager:
             container_name (str): The model server's container.
 
         Returns:
-            str | None: A loading status; None when the container is not running or docker
-            cannot be asked or does not answer.
+            str | None: A loading status, or `SERVED_BEFORE`; None when the container is not
+            running or docker cannot be asked or does not answer.
         """
         try:
             res = subprocess.run(
@@ -3338,9 +3403,12 @@ class VLLMServerManager:
             logs (str): The container's recent stdout and stderr.
 
         Returns:
-            str: The stage, or "Initializing container..." when no line says.
+            str: The stage, or "Initializing container..." when no line says; `SERVED_BEFORE` when
+            the server answered a request after its last loading stage.
         """
         for line in reversed(logs.splitlines()):
+            if LOG_ANSWERED.search(line):
+                return SERVED_BEFORE
             line_lower = line.lower()
             if LOG_LOADING_SHARDS in line_lower:
                 return line.strip()
@@ -3356,28 +3424,31 @@ class VLLMServerManager:
         """Gathers complete server status report.
 
         A server deep in long prompts answers the health check's chat too late. It is reported as
-        healthy and busy, on its own word only: requests in hand before the check sent its own, a
-        `/health` that answers, and the models it lists.
+        healthy and busy when it had requests in hand before the check sent its own, its work goes on
+        meanwhile, and it lists its models. One that served before and shows no progress is reported
+        as stalled, whatever its start-up log says; the log is read for a server that never served.
 
         Returns:
-            Dict[str, Any]: Dictionary with 'host', 'healthy', 'busy', 'models', 'pid',
+            Dict[str, Any]: Dictionary with 'host', 'healthy', 'busy', 'stalled', 'models', 'pid',
                 'loading_status'.
         """
         # Asked first: after the check, the count would hold the check's own request.
-        in_hand = self._requests_in_hand()
+        before = self._engine_metrics()
         healthy = self.check_health()
-        models = self.get_models() if healthy else []
-        busy = False
-        if not healthy and self._chat_timed_out and in_hand > 0 and self._engine_answers_health():
-            models = self.get_models()
+        busy, stalled = (False, False) if healthy else self._busy_or_served(before)
+        models = self.get_models() if healthy or busy else []
+        if busy:
             healthy = busy = bool(models)
+        stalled = stalled and not healthy
 
         loading_status = None
-        if not healthy:
+        if not healthy and not stalled:
             from urllib.parse import urlparse
 
             port = urlparse(self.host).port or DEFAULT_MODEL_PORT
             loading_status = self._container_loading_status(f"dreamference-vllm-{port}")
+            if loading_status == SERVED_BEFORE:
+                loading_status, stalled = None, True
 
         status = VLLMServerStatus(
             host=self.host,
@@ -3386,11 +3457,13 @@ class VLLMServerManager:
             pid=self.process.pid if self.process else None,
             loading_status=loading_status,
             busy=busy,
+            stalled=stalled,
         )
         return {
             "host": status.host,
             "healthy": status.healthy,
             "busy": status.busy,
+            "stalled": status.stalled,
             "models": status.models,
             "pid": status.pid,
             "loading_status": status.loading_status,

@@ -169,13 +169,14 @@ SGLANG_STREAM_PHASE_PATCH: Final[dict[str, Any]] = {
 }
 
 # SGLang lists its model with the context it was configured with, also when the KV pool it sized from
-# the memory left holds less. Its tokenizer manager refuses a longer prompt than the pool takes, so a
-# client that trusts the list is refused (#2489, #2487). The list then names the longest prompt.
+# the memory left holds less. Its scheduler refuses a prompt of `max_req_input_len` tokens or more, so
+# a client that trusts the list is refused (#2489, #2487). The list then names the longest prompt it
+# takes, one token less.
 _SGLANG_CONFIGURED_CONTEXT: Final[str] = "_global_state.tokenizer_manager.model_config.context_len"
 
 
 def _sglang_served_context(indent: str) -> str:
-    """The `max_model_len` line of a model card that names the smaller of setting and pool."""
+    """The `max_model_len` line of a model card: the setting, or what a smaller pool takes."""
     info = "(_global_state.scheduler_info or {})"
     return (
         f"{indent}max_model_len=(\n"
@@ -183,8 +184,9 @@ def _sglang_served_context(indent: str) -> str:
         f'{indent}    if {info}.get("max_total_num_tokens", {_SGLANG_CONFIGURED_CONTEXT})\n'
         f"{indent}    >= {_SGLANG_CONFIGURED_CONTEXT}\n"
         f"{indent}    else {info}.get(\n"
-        f'{indent}        "max_req_input_len", {_SGLANG_CONFIGURED_CONTEXT}\n'
+        f'{indent}        "max_req_input_len", {_SGLANG_CONFIGURED_CONTEXT} + 1\n'
         f"{indent}    )\n"
+        f"{indent}    - 1\n"
         f"{indent}),\n"
     )
 
