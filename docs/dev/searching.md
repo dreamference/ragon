@@ -18,8 +18,7 @@ On `def $N(cls, $$$A)` (1,314 matches) that is **60,346 bytes vs. 3,277,315** fo
 Patterns verified working on this tree:
 
 ```bash
-'subprocess.call($$$)'              # 13 hits — the four runners' launches, plus the desktop runner, the Codex builder and test runner and the CLI
-'self.vllm_manager.check_health()'  # 3 hits — the health gate of Cline, Continue and OpenHands (not Codex)
+'subprocess.call($$$)'              # 13 hits — the runner's launch, the desktop runner, the Codex builder and test runner and the CLI
 'resolve_model_hf_repo($ARG)'       # 14 hits — alias→HF-repo translation sites
 'shutil.which($X)'                  # 64 hits — every CLI-presence probe
 'def $N(cls, $$$A)'                 # every classmethod

@@ -15,7 +15,7 @@ Prefer them to `curl` or `wget` for reading the web; sandboxed commands have the
 
 ## Project
 
-**Ragon** (by Dreamference, the company; the Python package keeps the name `dreamference`) is a local, air-gapped agentic pair programmer targeting single-node **NVIDIA GB10 (Blackwell, SM121)** systems with 128 GB unified LPDDR5X memory. Its agent is `ragon`, a Ragon-branded build of Codex, served by a locally-launched model server running in Docker; Cline, Continue and OpenHands can use the same server. Around it: `ragon-admin` (Python, this package), a web UI (`ragon web`), a desktop app (Electron), a code index, a local file index, Night Shift and a SWE-bench harness.
+**Ragon** (by Dreamference, the company; the Python package keeps the name `dreamference`) is a local, air-gapped agentic pair programmer targeting single-node **NVIDIA GB10 (Blackwell, SM121)** systems with 128 GB unified LPDDR5X memory. Its agent is `ragon`, a Ragon-branded build of Codex, served by a locally-launched model server running in Docker; The model server is an ordinary OpenAI-style endpoint, so another tool can be pointed at it by hand. Around it: `ragon-admin` (Python, this package), a web UI (`ragon web`), a desktop app (Electron), a code index, a local file index, Night Shift and a SWE-bench harness.
 
 ## Commands
 
@@ -115,7 +115,7 @@ Outside the package:
 
 **Config precedence** (`config/dreamference_config.py`): constructor kwarg → `DREAMFERENCE_*` env var → `dreamference.toml` (local, then `~/.config/dreamference/config.toml`) → module-level `DEFAULT_*` constant, all in `DreamferenceConfig.__init__`. `save_config()` writes only values that differ from the defaults, so a round-trip does not fossilize defaults into the TOML.
 
-**Runner dispatch is a strategy switch on `config.agent_runner`** in `cli/dreamference_cli_controller.py` (`run_cli`). Each agent has a matching `<agent>_installer.py` / `<agent>_runner.py` pair, and every runner checks vLLM health → provisions the agent CLI if missing → translates Dreamference config into the agent's own CLI flags → `subprocess.call`. Adding an agent means adding the pair, exporting both from `runner/__init__.py`, and extending the dispatch chain. Runners other than Codex wait for the server with `VLLMReadinessWaiter`; the `ragon` launcher does its own waiting.
+**One agent runner.** `cli/dreamference_cli_controller.py` (`run_cli`) starts `CodexRunner`, which builds and hands over to `ragon`; the `ragon` launcher does its own waiting for the server. `config.agent_runner` still exists; a name of a runner removed in 0.9.13 in it is said so once (`config/removed_runners.py`) and Codex runs.
 
 **Models and the model server.** `ModelMatrixRegistry.MATRIX` (`hardware/model_matrix_registry.py`) is the source of truth for launch flags; `launch_overrides` names the engine (ragon-serve for the default model, SGLang in its `engine_recipes`) and pins a docker image. Speculation reaches vLLM only as `--speculative-config` JSON from `resolve_speculative_config()`. Details: [docs/dev/models-and-engines.md](docs/dev/models-and-engines.md). The diffusion sidecar is switched off (lab `diffusion_sidecar`) and kept for later: [docs/dev/diffusion.md](docs/dev/diffusion.md).
 

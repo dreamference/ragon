@@ -15,7 +15,7 @@ The tables follow the command-line parser. Run `ragon-admin <command> --help` fo
 | Option | Description |
 |---|---|
 | `--config` | Path to custom Ragon config file (.toml, .yaml or .json) |
-| `--agent` | Select primary AI agent runner (default: codex) One of: `codex`, `cline`, `continue`, `openhands`. |
+| `--agent` | Select primary AI agent runner (default: codex) One of: `codex`. |
 | `--hf-token` | HuggingFace API access token (or set via HF_TOKEN env var) |
 
 ## Commands
@@ -29,7 +29,7 @@ First run: write the config, index the workspace, then check the install, downlo
 | `--model` | Model name served on vLLM DGX Spark endpoint. |
 | `--vllm-host` | vLLM server URL. |
 | `--draft-model` | Speculative decoding draft model name. |
-| `--agent` | Primary AI agent runner. One of: `codex`, `cline`, `continue`, `openhands`. |
+| `--agent` | Primary AI agent runner. One of: `codex`. |
 | `--hf-token` | HuggingFace API access token. |
 
 ### `ragon-admin run`
@@ -41,7 +41,7 @@ Run an autonomous coding task.
 | `prompt` | Task prompt for AI agent. |
 | `--model` | Model name served on vLLM DGX Spark endpoint. |
 | `--draft-model` | Speculative decoding draft model name. |
-| `--agent` | Primary AI agent runner. One of: `codex`, `cline`, `continue`, `openhands`. |
+| `--agent` | Primary AI agent runner. One of: `codex`. |
 | `--hf-token` | HuggingFace API access token. |
 | `--debug` | Enable verbose debug output. |
 | `--compat` | The compatibility mode for this session (ragon only; ragon --compat) One of: `claude`, `off`. |

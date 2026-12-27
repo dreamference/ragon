@@ -37,6 +37,8 @@ ragon resume --last
 
 On a node, the terminal connects to the model on the same machine. On a client, it can find an advertised node on the local network. If the model is starting, Ragon waits and shows progress. Commands such as `ragon --help` and `ragon --version` work before the model is ready.
 
+The model server is an ordinary OpenAI-style endpoint, so you can also point another tool at it by hand.
+
 An exclusive benchmark can temporarily refuse other model requests. Follow the message Ragon shows, or ask the node administrator when it will be available.
 
 ## Network access
