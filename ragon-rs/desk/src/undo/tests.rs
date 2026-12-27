@@ -1691,6 +1691,11 @@ fn changed_and_recreated_documents_keep_private_permissions() {
 fn root_selection_refuses_git_admin_components_before_store_creation() {
     let fx = Fixture::new();
     for name in [".git", ".GiT", "git~1", ".git. "] {
+        if cfg!(windows) && name.ends_with(' ') {
+            // Only a path in the long form makes such a folder there.
+            assert!(git_store::RelPath::from_bytes(name.as_bytes()).is_err());
+            continue;
+        }
         let admin = fx.folder.join(name);
         let nested = admin.join("objects");
         fs::create_dir_all(&nested).unwrap();
