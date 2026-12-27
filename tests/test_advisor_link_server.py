@@ -110,12 +110,14 @@ def front(certified, tmp_path, monkeypatch):
 def call(front, method="GET", path="/v1/models", body=None, context=None):
     """One call as the primary makes it: status and answer."""
     context = context or ClusterTls.primary_client_context()
-    link = http.client.HTTPSConnection("127.0.0.1", front.port, timeout=10)
-    plain = socket.create_connection(("127.0.0.1", front.port), timeout=10)
-    link.sock = context.wrap_socket(plain, server_hostname=ClusterTls.node_name(OTHER))
-    link.request(method, path, body and json.dumps(body))
-    answer = link.getresponse()
-    return answer.status, json.loads(answer.read())
+    with (
+        contextlib.closing(http.client.HTTPSConnection("127.0.0.1", front.port, timeout=10)) as link,
+        socket.create_connection(("127.0.0.1", front.port), timeout=10) as plain,
+    ):
+        link.sock = context.wrap_socket(plain, server_hostname=ClusterTls.node_name(OTHER))
+        link.request(method, path, body and json.dumps(body))
+        answer = link.getresponse()
+        return answer.status, json.loads(answer.read())
 
 
 def test_the_primary_gets_the_routes_of_the_loopback_port_and_the_other_half(front):
@@ -125,8 +127,9 @@ def test_the_primary_gets_the_routes_of_the_loopback_port_and_the_other_half(fro
     status, said = call(front, "POST", CHAT, QUESTION)
     assert (status, said["choices"][0]["message"]["content"]) == (200, "advice")
     direct = http.client.HTTPConnection("127.0.0.1", front.loopback.port, timeout=10)
-    direct.request("GET", "/v1/models")
-    assert json.loads(direct.getresponse().read()) == {"data": [row]}, "as before"
+    with contextlib.closing(direct):
+        direct.request("GET", "/v1/models")
+        assert json.loads(direct.getresponse().read()) == {"data": [row]}, "as before"
 
 
 def test_the_primary_reads_the_model_of_a_chain_of_macs(certified, tmp_path, monkeypatch):
@@ -178,8 +181,9 @@ def test_both_ports_answer_one_question_at_a_time(front):
     while not front.generator.asked:
         time.sleep(0.01)
     direct = http.client.HTTPConnection("127.0.0.1", front.loopback.port, timeout=10)
-    direct.request("POST", CHAT, json.dumps(QUESTION))
-    assert direct.getresponse().status == 429
+    with contextlib.closing(direct):
+        direct.request("POST", CHAT, json.dumps(QUESTION))
+        assert direct.getresponse().status == 429
     assert call(front, "POST", CHAT, QUESTION)[0] == 429
     front.generator.go.set()
     first.join(10)
