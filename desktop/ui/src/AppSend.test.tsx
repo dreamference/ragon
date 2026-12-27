@@ -662,6 +662,33 @@ describe("The composer in the window", () => {
     expect(chat.rows()).toEqual(["later, please"]);
   });
 
+  it("gives a waiting message the permissions picked before it runs (#1048)", async () => {
+    const chat = await openChat({ prefs: { followUp: "queue" } });
+    const pick = async (label: string) => {
+      await chat.click(".permission-chip");
+      const choice = Array.from(host.querySelectorAll<HTMLButtonElement>('.permission-menu [role="menuitemradio"]')).find((item) => item.querySelector(".picker-name")?.textContent === label);
+      expect(choice?.disabled).toBe(false);
+      await act(async () => choice!.click());
+    };
+    await chat.run();
+    // Nothing waits: the choice goes with the next message, as before.
+    await pick("Read only");
+    await pick("Ask for approval");
+    expect(chat.sent("thread/settings/update")).toEqual([]);
+    await chat.write("then clean up");
+    await chat.press("Enter");
+    await vi.waitFor(() => expect(chat.rows()).toEqual(["then clean up"]));
+    const settings = () => chat.sent("thread/settings/update");
+    expect(settings()).toEqual([{ threadId: "thread-1", permissions: ":workspace" }]);
+    // The permissions are set before the message can start.
+    const order = chat.requests.map((request) => request.method);
+    expect(order.indexOf("thread/settings/update")).toBeLessThan(order.indexOf("thread/queue/add"));
+    // Made stricter while the message waits.
+    await pick("Read only");
+    await vi.waitFor(() => expect(settings()).toHaveLength(2));
+    expect(settings()[1]).toEqual({ threadId: "thread-1", permissions: ":read-only" });
+  });
+
   it("removes the queued message whose Remove button was clicked, and never sends it (#3427)", async () => {
     const chat = await openChat({ prefs: { followUp: "queue" } });
     await chat.run();

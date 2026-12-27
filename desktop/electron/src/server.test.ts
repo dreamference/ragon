@@ -356,6 +356,10 @@ const threads = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) 
 require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params } = JSON.parse(line);
   const thread = method === "thread/fork" ? "fork" : params.threadId;
+  // A turn the server refuses takes nothing from its request.
+  if (params.input && params.input[0] === "refuse") return console.log(JSON.stringify({ id, error: { code: -32600, message: "no turn" } }));
+  // The policy changed by another program on the same thread.
+  if (params.input && params.input[0] === "elsewhere") { threads[params.threadId] = "untrusted"; delete params.approvalPolicy; }
   if (method === "thread/fork") threads.fork = threads[params.threadId];
   if (params.approvalPolicy) threads[thread] = params.approvalPolicy;
   fs.writeFileSync(file, JSON.stringify(threads));
@@ -378,7 +382,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
       const server = new AppServer(null, {
         deliver: (msg) => {
           const answer = msg.channel === "work://message" ? msg.payload as { id: number; result: PolicyAnswer } : null;
-          if (answer) answers.get(answer.id)?.(answer.result);
+          if (answer) answers.get(answer.id)?.(answer.result ?? { args: [], sent: {}, policy: "refused" });
         },
         busyChanged: () => {},
       });
@@ -433,6 +437,45 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
       await ask("turn/start", { ...turn(":workspace"), approvalPolicy: "untrusted" });
       expect((await ask("turn/start", turn(":workspace"))).policy).toBe("untrusted");
     });
+  }, 60_000);
+
+  it("forgets the earlier approval policy once the server has taken it back (#1048)", async () => {
+    await withPolicyServer(async (ask, restart) => {
+      await ask("thread/resume", { threadId: "chat" });
+      await ask("turn/start", turn(":approve-for-me"));
+      // A refused turn confirms nothing: the next one still carries the earlier policy.
+      expect((await ask("turn/start", { ...turn(":workspace"), input: ["refuse"] })).policy).toBe("refused");
+      const back = await ask("turn/start", turn(":workspace"));
+      expect([back.sent.approvalPolicy, back.policy]).toEqual(["never", "never"]);
+      // Confirmed: no later turn sends it again, so a policy set elsewhere since then stays.
+      expect((await ask("turn/start", turn(":workspace"))).sent).not.toHaveProperty("approvalPolicy");
+      await ask("turn/start", { ...turn(":workspace"), input: ["elsewhere"] });
+      expect((await ask("turn/start", turn(":workspace"))).policy).toBe("untrusted");
+      await restart();
+      expect((await ask("turn/start", turn(":workspace"))).policy).toBe("untrusted");
+    });
+  }, 60_000);
+
+  it("keeps the earlier approval policy when the mode is chosen again before the server answered (#1048)", async () => {
+    await withPolicyServer(async (ask) => {
+      await ask("thread/resume", { threadId: "chat" });
+      await ask("turn/start", turn(":approve-for-me"));
+      await Promise.all([ask("turn/start", turn(":workspace")), ask("turn/start", turn(":approve-for-me"))]);
+      expect((await ask("turn/start", turn(":workspace"))).policy).toBe("never");
+    });
+  }, 60_000);
+
+  it("gives a waiting message the approval mode chosen for it, in both directions (#1048)", async () => {
+    await withPolicyServer(async (ask) => {
+      const settings = (permissions: string) => ask("thread/settings/update", { threadId: "chat", permissions });
+      await ask("thread/resume", { threadId: "chat" });
+      expect((await settings(":approve-for-me")).sent).toEqual({ threadId: "chat", permissions: ":workspace", approvalsReviewer: "auto_review", approvalPolicy: "on-request" });
+      expect((await settings(":workspace")).sent).toEqual({ threadId: "chat", permissions: ":workspace", approvalsReviewer: "user", approvalPolicy: "never" });
+      expect((await ask("turn/start", turn(":workspace"))).sent).not.toHaveProperty("approvalPolicy");
+    });
+    await withPolicyServer(async (ask) => {
+      await expect(ask("thread/settings/update", { threadId: "chat", permissions: ":approve-for-me" })).rejects.toThrow("feature switch");
+    }, false);
   }, 60_000);
 
   it("changes no approval policy and no shell with the Approve for me switch off", async () => {
