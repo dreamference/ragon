@@ -26,9 +26,11 @@ suite() {
 
 check() {
     export CI=1 GIT_TERMINAL_PROMPT=0 TMPDIR="$fixture"
-    export PATH="$PATH:/opt/homebrew/bin:$HOME/.nvm/versions/node/v24.19.0/bin"
+    export PATH="$PATH:/opt/homebrew/bin:$HOME/.nvm/versions/node/v24.19.0/bin:$HOME/.local/bin"
     mkdir -p "$fixture/ragon-rs" || return 1
     (cd "$repo" && tar --exclude=node_modules --exclude=target -cf - desktop ragon-rs/web) | tar -xf - -C "$fixture" || return 1
+    # RUN_REPO is read only, and the copy would be too.
+    chmod -R u+rwX "$fixture/desktop" "$fixture/ragon-rs" || return 1
     local electron ui failed=0
     suite electron src/worktree.test.ts 20 & electron=$!
     suite ui src/appWorktrees.test.tsx 5 & ui=$!
