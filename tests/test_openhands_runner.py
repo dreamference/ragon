@@ -99,6 +99,27 @@ def test_launch_builds_command(env):
     assert cmd[cmd.index(mod.OPENHANDS_IMAGE) + 1 :][:3] == ["sh", "-c", mod.START_SCRIPT]
 
 
+def test_remote_server_gets_a_nonsecret_client_key(env, monkeypatch):
+    from dreamference.node.service_key import ServiceKey
+
+    monkeypatch.setenv("LLM_API_KEY", "fixture-ambient")
+    ServiceKey.write("sk-ragon-fixture-local")
+    assert OpenHandsRunner(CONFIG).run_session() == 0
+    launch = env.sub.call.call_args
+    args = launch.args[0]
+    assert "LLM_API_KEY" in args
+    value = launch.kwargs["env"]["LLM_API_KEY"]
+    assert value and value not in ("fixture-ambient", ServiceKey.read())
+
+
+def test_local_gate_without_a_service_key_refuses_launch(env, capsys):
+    config = SimpleNamespace(vllm_host="http://localhost:8000", model="m")
+    assert OpenHandsRunner(config).run_session() == 1
+    assert "service key" in capsys.readouterr().out.lower()
+    env.sub.run.assert_not_called()
+    env.sub.call.assert_not_called()
+
+
 def test_oserror_on_launch_returns_one(env, capsys):
     env.sub.call.side_effect = OSError("no docker")
     with patch("dreamference.chat.docker_bridge.DockerBridge.container_vllm_url", return_value="u"):
@@ -167,3 +188,4 @@ def test_local_container_authenticates_over_verified_tls(env, live, monkeypatch)
         assert any("request user=fixture" in line for line in live["lines"])
     finally:
         client.close()
+    assert (env.cwd / "ragon-model-roots.pem").is_file()

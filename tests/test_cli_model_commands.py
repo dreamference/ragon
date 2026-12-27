@@ -196,6 +196,7 @@ def test_main_model_inspect_runs_sample_prompts_and_reports_launch(
 
     key = "sk-ragon-" + token_hex(24)
     ServiceKey.write(key)
+    monkeypatch.setenv("no_proxy", "localhost")
     request = requests.Session.request
 
     def request_fixture(session, method, url_requested, **kwargs):
@@ -206,7 +207,13 @@ def test_main_model_inspect_runs_sample_prompts_and_reports_launch(
         assert url_requested.startswith(f"{url}/"), url_requested
         if method.upper() == "POST":
             assert kwargs["headers"].get("Authorization") == "Bearer " + key
-        session.trust_env = False
+            with monkeypatch.context() as net:
+                net.setenv("http_proxy", "http://proxy.invalid")
+                net.delenv("no_proxy", raising=False)
+                net.delenv("NO_PROXY", raising=False)
+                settings = session.merge_environment_settings(url_requested, {}, None, None, None)
+                assert requests.utils.select_proxy(url_requested, settings["proxies"]) is None
+                return request(session, method, url_requested, **kwargs)
         return request(session, method, url_requested, **kwargs)
 
     monkeypatch.setattr(requests.Session, "request", request_fixture)
