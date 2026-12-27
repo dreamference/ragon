@@ -312,6 +312,7 @@ class RemoteAccess:
             )
             return None, 1
         existing = RemoteSettings.read()
+        cls._judge_records()
         if (
             existing
             and existing["dns_name"] != dns_name
@@ -338,6 +339,17 @@ class RemoteAccess:
             "existing": existing, "overlay_name": RemoteSettings.overlay_name(node_id),
         }  # fmt: skip
         return run, 0
+
+    @staticmethod
+    def _judge_records() -> None:
+        """Reads what the stages of `setup` make when it is absent, before anything changes.
+
+        Raises:
+            RemoteRecordError: One of them is there and cannot be used. A new one in its place would
+                cut off what the old one belongs to: the store, the relay, the peers.
+        """
+        for secret in ("relay-secret", "store-key", "admin-token"):
+            RemoteSettings.read_private(secret)
 
     @classmethod
     def _stage_box_facts(cls, run: dict[str, Any]) -> bool:

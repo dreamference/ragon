@@ -246,13 +246,12 @@ class RemoteSettings:
             name: The path under the folder.
 
         Returns:
-            Optional[str]: The file's text, stripped, or None when it is absent or empty.
+            Optional[str]: The file's text, stripped, or None when there is no such file.
+
+        Raises:
+            RemoteRecordError: It is there and cannot be read, or holds nothing.
         """
-        try:
-            text = cls.path(name).read_text().strip()
-        except OSError:
-            return None
-        return text or None
+        return RemoteRecord.secret(cls.path(name))
 
     @classmethod
     def public_certificate(cls) -> bool:
