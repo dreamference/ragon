@@ -26,6 +26,9 @@ class StubAdvisorEngine:
         """Records the half."""
         self.loaded_half = half
 
+    def admit_drafts(self, model_dir: Path) -> None:
+        """The stub always has the memory."""
+
     def unload(self) -> None:
         """Forgets the half."""
         self.loaded_half = None

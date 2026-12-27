@@ -4,6 +4,7 @@ import time
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
+from dreamference.advisor.draft_check import DRAFT, DraftCheck
 from dreamference.advisor.http_constants import KEY_FLAG, PEER_FLAG, PEER_PROBE_S, PEERS_FLAG
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.pair import AdvisorPair
@@ -33,6 +34,20 @@ class PairReadiness:
         self._stage = stage
         self._hello = hello
         self._others = others
+
+    @staticmethod
+    def drafts_differ(stage_argv: Sequence[str], root: Path) -> str:
+        """Why a question cannot be asked now, in the words of `status`; "" unless one half only drafts.
+
+        Asked for every question, as the other half can be set up anew at any time. A half that does not
+        answer is no difference: the question goes on, and the stage link says what is wrong.
+        """
+        state = AdvisorState.read(root)
+        if not state.layout().drafts:
+            return ""
+        asked = PairReadiness.of(stage_argv, root)._others(PEER_PROBE_S)
+        draft = int(stage_argv[stage_argv.index(DRAFT) + 1]) if DRAFT in stage_argv else 0
+        return DraftCheck.difference(draft, next(iter(asked), None), state.peer)
 
     @classmethod
     def of(cls, stage_argv: Sequence[str], root: Path) -> "PairReadiness":

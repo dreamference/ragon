@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Final
 
-from dreamference.advisor.draft_check import SWITCH
+from dreamference.advisor.draft_check import SWITCH, DraftCheck
 from dreamference.advisor.env import AdvisorEnv
 from dreamference.advisor.http_constants import DEFAULT_PORT, HOST
 from dreamference.advisor.installed_stage import InstalledStage
@@ -122,10 +122,6 @@ CUT_OFF: Final = (
     "stopped."
 )
 NOT_FOR_DRAFTS: Final = f"{SWITCH} is on, but it is for two DGX Spark only: no drafts here."
-DRAFTS_DIFFER: Final = (
-    "This half has drafts {here} and {peer} has them {there}, so the pair does not answer. "
-    f"Set {SWITCH} to the same on both machines and run the setup again on both."
-)
 DRAFTS_KEPT: Final = (
     f"{SWITCH} is {{now}} now; the pair keeps its drafts until the setup has run again on both."
 )
@@ -436,6 +432,9 @@ class AdvisorService:
         state.write(root)  # the engine reads the peer from here
         AdvisorServeOnly(root, self.say).turn_off(state)  # the model needs their memory
         self._load(half)
+        if state.draft and half == 0:  # half 1 has loaded with its drafts by now
+            self.say("Asking the engine whether the drafts fit in this machine's memory.")
+            engine.admit_drafts(self.store.dir)
         state.url, state.ca_file = engine.endpoint()
         LinkBinding.write(root, state.peer, state.url, state.ca_file)
         state.installed = True
@@ -578,9 +577,8 @@ class AdvisorService:
         if state.draft != self.env.draft:
             self.say(DRAFTS_KEPT.format(now="on" if self.env.draft else "off"))
         other = None if healthy else self.env.engine.stages().get(1 - (state.half or 0))
-        if other and other.draft != state.draft:
-            here, there = ("on" if draft else "off" for draft in (state.draft, other.draft))
-            self.say(DRAFTS_DIFFER.format(here=here, there=there, peer=state.peer))
+        if differ := DraftCheck.difference(state.draft, other, state.peer):
+            self.say(differ)
 
     def _say_not_for_drafts(self) -> None:
         """Says so when the switch is on where nothing can draft."""

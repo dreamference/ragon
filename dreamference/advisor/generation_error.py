@@ -1,5 +1,9 @@
 """The stage program failed to answer."""
 
+from typing import Final
+
+LOW_MEMORY: Final = "low_memory"  # a reason code: the stage program found too little memory
+
 
 class GenerationError(RuntimeError):
     """The stage program failed to answer."""

@@ -8,6 +8,7 @@ from typing import Final
 
 from dreamference.advisor.hf_model_source import INDEX
 from dreamference.advisor.stage_layout import StageLayout
+from dreamference.advisor.stage_record import StageRecord
 
 DRAFT: Final[str] = "--draft"  # the stage program's option: drafted tokens a step
 OFFERED: Final[re.Pattern[str]] = re.compile(r"--draft(?![\w-])")
@@ -26,19 +27,38 @@ NO_LAYER: Final[str] = (
     "Drafts are switched on, but the model here has no whole draft layer, which the drafts come from. "
     f"{WITHOUT}."
 )
+DIFFER: Final[str] = (
+    "This half has drafts {here} and {peer} has them {there}, so the pair does not answer. "
+    f"Set {SWITCH} to the same on both machines and run the setup again on both."
+)
 
 
 class DraftCheck:
     """What a start with drafts needs beyond one without: the program's option and the draft layer.
 
     The memory is not judged here. The stage program knows what it will take, and refuses before it
-    loads anything; a second figure here could only disagree with it.
+    loads anything; a second figure here could only disagree with it. Setup asks it for half 0
+    (`DraftAdmission`), and half 1 loads in setup.
     """
 
     def __init__(self, program: str, layout: StageLayout) -> None:
         """Binds the stage program and the layers of the setup."""
         self.program = program
         self.layout = layout
+
+    @staticmethod
+    def difference(draft: int, other: StageRecord | None, peer: str) -> str:
+        """What `status` and a refused question say of two halves that differ in drafts, or "".
+
+        Args:
+            draft: The tokens a step that this half drafts.
+            other: What the other half runs; None when that is not known, which is no difference.
+            peer: The name of the other half's machine.
+        """
+        if other is None or other.draft == draft:
+            return ""
+        here, there = ("on" if count else "off" for count in (draft, other.draft))
+        return DIFFER.format(here=here, there=there, peer=peer)
 
     def program_refusal(self) -> str:
         """Why the stage program cannot draft, or ""; its help comes before it loads anything."""
