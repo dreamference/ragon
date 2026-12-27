@@ -1442,6 +1442,7 @@ class DreamferenceCLIController:
             "enable": lambda: PublicWebEnable().enable(args.name, staging=args.staging),
             "disable": lambda: PublicWebSwitch().disable(forget=args.forget),
             "status": lambda: PublicWebAdmin().status(),
+            "log": lambda: PublicWebAdmin().log(failures=args.failures),
             "renew": lambda: PublicWebAdmin().renew(),
             "schedule-renewal": lambda: PublicWebAdmin().schedule(),
             "deny": lambda: PublicWebAdmin().deny(args.user),
@@ -3929,6 +3930,10 @@ class DreamferenceCLIController:
         )
         web_public_subparsers.add_parser(
             "schedule-renewal", help="Arm the renewal timer for the running public page"
+        )
+        public_log = web_public_subparsers.add_parser("log", help="Show the public access log")
+        public_log.add_argument(
+            "--failures", action="store_true", help="Show only refused requests"
         )
         web_public_subparsers.add_parser("status", help="The certificate, the setting, the timer")
         web_public_subparsers.add_parser(
