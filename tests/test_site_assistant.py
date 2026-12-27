@@ -1926,7 +1926,9 @@ def test_final_check_controls_release_of_plan_text(tmp_path: Path, reply: str) -
 
     question = "Who sees my searches about Enterprise plans?"
     plan = Passage("Enterprise plans", "/companies/", "Enterprise starts from 10,000 USD a month.")
-    assistant = service.Assistant(SiteIndex([plan, *INDEX.passages]), PlanModel(), tmp_path / "leads")
+    assistant = service.Assistant(
+        SiteIndex([plan, *INDEX.passages]), PlanModel(), tmp_path / "leads"
+    )
     events = list(assistant.answer(question, "en"))
     if reply == "yes [1]":
         assert plan.text in _text(events)
