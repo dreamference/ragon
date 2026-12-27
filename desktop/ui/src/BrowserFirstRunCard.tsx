@@ -5,15 +5,17 @@
 
 import { Icon } from "./icons";
 import type { BrowserFirstRun } from "./browserFirstRun";
+import { useDesktopText } from "./i18n/desktop";
 
 export function BrowserFirstRunCard({ note, onDismiss }: { note: BrowserFirstRun; onDismiss: () => void }) {
+  const { text: t } = useDesktopText();
   return (
     <section className="browser-first-run" aria-label={note.title}>
       <header>
         <Icon name="globe" size={16} />
         <strong>{note.title}</strong>
         <span className="spacer" />
-        <button className="primary" onClick={onDismiss}>Got it</button>
+        <button className="primary" onClick={onDismiss}>{t("gotIt")}</button>
       </header>
       <ul>
         {note.lines.map((line) => <li key={line}>{line}</li>)}

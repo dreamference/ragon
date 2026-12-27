@@ -9,7 +9,7 @@ import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type 
 
 import { ringTooltip, type ContextCount } from "./contextRing";
 import {
-  BROWSER_MENTION, activeTrigger, applyCompletion, browserChipText, browserCompletion, browserMentioned, type BrowserUse, effortChoices, effortWord, hasEffortLevels, enterSends, modelChipLabel, modelChipParts, type EnterBehaviour, matchCommands, matchSkills, mentionPath, modelEntries, slashSkills,
+  BROWSER_MENTION, activeTrigger, applyCompletion, BROWSER_CHIP, browserCompletion, browserMentioned, type BrowserUse, effortChoices, effortWord, hasEffortLevels, enterSends, modelChipLabel, modelChipParts, type EnterBehaviour, matchCommands, matchSkills, mentionPath, modelEntries, slashSkills,
   THIRD_PARTY_ADAPTER_WARNING, type CommandContext, type ModelEntry, type PromptHistory, type SlashCommand, type Trigger,
 } from "./composer";
 import { outOfSight } from "./Kept";
@@ -152,7 +152,7 @@ export function Composer(props: ComposerProps) {
     } else if (root || browser) {
       // `@Browser` comes first, and without a folder it is the only `@` entry.
       const browserEntries: MenuEntry[] = browser && browserCompletion(trigger.query)
-        ? [{ key: "browser", label: BROWSER_MENTION, detail: "Let Ragon work in a browser window for this chat", insert: BROWSER_MENTION }]
+        ? [{ key: "browser", label: BROWSER_MENTION, detail: desktopText("browserMentionDetail"), insert: BROWSER_MENTION }]
         : [];
       if (!root) {
         setEntries(browserEntries);
@@ -362,7 +362,7 @@ export function Composer(props: ComposerProps) {
         {browser && browserMentioned(draft) ? (
           <div className={`browser-chip ${browser}`} role="status">
             <Icon name="globe" size={14} />
-            <span>{browserChipText(browser)}</span>
+            <span>{desktopText(BROWSER_CHIP[browser])}</span>
           </div>
         ) : null}
         <textarea ref={text} value={draft} rows={3} onPaste={props.onPaste} aria-label={desktopText("message")}

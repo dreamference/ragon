@@ -3,6 +3,8 @@
 // skills, `/` commands), what choosing an entry writes back, the slash commands and what each needs,
 // the prompt history ↑ walks, what Enter does, and the answers Enter and Esc give an open approval.
 
+import { desktopLabel } from "./i18n/desktop";
+import type { DesktopMessage } from "./i18n/desktopMessages";
 import type { ServerRequest } from "./protocol/ServerRequest";
 import type { Model } from "./protocol/v2/Model";
 import type { SkillMetadata } from "./protocol/v2/SkillMetadata";
@@ -71,30 +73,28 @@ export function browserMentioned(text: string): boolean {
  * a chat that is already open cannot gain it); off (an administrator's policy or a start-up flag
  * holds it off, and nothing here may change that). Ask never has it.
  */
-export type BrowserUse = "on" | "switchable" | "later" | "off" | "needs-folder";
+export type BrowserUse = "on" | "switchable" | "later" | "off" | "airgapped" | "needs-folder";
 
 /** The state of the chip for the chat in front (`null`: a new one): see [`BrowserUse`]. */
-export function browserState(on: boolean, switchable: boolean, thread: string | null, enabledChats: ReadonlySet<string>, sendsAsAsk = false): BrowserUse {
+export function browserState(on: boolean, switchable: boolean, thread: string | null, enabledChats: ReadonlySet<string>, sendsAsAsk = false, airgapped = false): BrowserUse {
   if (sendsAsAsk) return "needs-folder";
   if (on || (thread !== null && enabledChats.has(thread))) return "on";
-  if (!switchable) return "off";
+  if (!switchable) return airgapped ? "airgapped" : "off";
   return thread === null ? "switchable" : "later";
 }
 
 /** The line under a message that names the browser: what the mention does here, in plain words. */
+export const BROWSER_CHIP: Record<BrowserUse, DesktopMessage> = {
+  "needs-folder": "browserNeedsFolder",
+  on: "browserOn",
+  switchable: "browserSwitchable",
+  later: "browserLater",
+  off: "browserOff",
+  airgapped: "browserAirgapped",
+};
+
 export function browserChipText(state: BrowserUse): string {
-  switch (state) {
-    case "needs-folder":
-      return "Choose a folder for this Work chat to use @Browser.";
-    case "on":
-      return "Browser use is on for this chat: Ragon can work in a browser window of its own.";
-    case "switchable":
-      return "Browser use is off in Settings. Sending this message turns it on for this chat only: Ragon can then work in a browser window of its own.";
-    case "later":
-      return "Browser use is off in Settings, and this chat was started without it. Start a new chat with @Browser to turn it on there.";
-    case "off":
-      return "Your administrator's policy (or a start-up setting) blocks browser use, so @Browser cannot turn it on.";
-  }
+  return desktopLabel(BROWSER_CHIP[state], null);
 }
 
 /** What the view a command runs in must offer. */

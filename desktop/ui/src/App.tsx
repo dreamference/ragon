@@ -95,7 +95,7 @@ import { predict } from "./suggestions";
 import { MessageBoardView } from "./MessageBoardView";
 import { boardOn, sqliteHome } from "./board";
 import { commandText } from "./i18n/commandText";
-import { DesktopLanguage, desktopLabel, desktopLanguagesEnabled, useDesktopLanguage, useDesktopText, withParts } from "./i18n/desktop";
+import { DesktopLanguage, desktopLabel, desktopLanguagesEnabled, desktopLine, useDesktopLanguage, useDesktopText, withParts } from "./i18n/desktop";
 import { adminLocale, adminLocaleAttributes, createAdminI18n } from "./i18n";
 import { SettingsDialog, settingsNavigation, settingsPageOf, type SettingsPage } from "./SettingsDialog";
 import { SideChat } from "./SideChat";
@@ -1561,7 +1561,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     setBrowserChats(new Set());
     if (HOST === "electron" && state.server === "ready") void readBrowserStatus();
   }, [state.server, readBrowserStatus]);
-  const browserCard = browserComposer !== null && browserNote ? firstRunToShow(browserNote, prefs.browserFirstRunSeen) : null;
+  // Where `@Browser` switches browser use on for one chat, the card waits for that chat.
+  const browserCard = browserComposer !== null && browserNote && (browserComposer === false || (selected !== null && browserChats.has(selected.thread.id)))
+    ? firstRunToShow(browserNote, prefs.browserFirstRunSeen) : null;
   const browserSwitchable = browserComposer === true && airgap?.level === "off";
   // The folder the composer's `@` and `$` look in: the shown thread's, or the new thread's.
   const composeRoot = view === "work" ? (selected?.thread.cwd ?? (newCwd || null)) : (selected?.thread.cwd ?? null);
@@ -3252,7 +3254,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     copyLastCodeBlock: () => {
       const blocks = document.querySelectorAll<HTMLElement>(".thread-pane .turns pre");
       const text = blocks.length ? (blocks[blocks.length - 1].innerText ?? "") : "";
-      if (text) void navigator.clipboard?.writeText(text.replace(/\n$/, "")).catch(() => {});
+      if (text) void copyText(text.replace(/\n$/, "")).then((copied) => notice(desktopText(copied ? "codeBlockCopied" : "copyFailed")));
     },
     archiveChat: () => { if (selected) void archive(selected.thread.id); },
     markUnread: () => { if (selected) markUnread(selected.thread.id); },
@@ -4797,10 +4799,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
         {HOST === "electron" && updateVersion && !POPOUT ? (
           <div className="notice restore-notice" role="status">
-            Ragon {updateVersion} is available. Quit Ragon, then run <code>ragon update</code> in a terminal.
+            {withParts(desktopLine("updateAvailable", language.locale, { version: updateVersion }), { command: <code>ragon update</code> })}
             <button type="button" className="link-button" onClick={() => void copyText("ragon update").then((copied) => {
-              if (copied) notice("Update command copied.");
-            })}>Copy update command</button>
+              notice(desktopText(copied ? "updateCommandCopied" : "copyFailed"));
+            })}>{desktopText("copyUpdateCommand")}</button>
           </div>
         ) : null}
         <Toasts messages={state.notices} onDismiss={(index) => dispatch({ type: "dismissNotice", index })}
@@ -5087,7 +5089,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             running={Boolean(selected?.activeTurnId)} sending={sending}
             enterBehaviour={prefs.enterBehaviour} followUp={prefs.followUp}
             root={view === "work" ? composeRoot : null}
-            browser={view === "work" && browserComposer !== null ? browserState(browserNote !== null, browserSwitchable, selected?.thread.id ?? null, browserChats, sendsAsAsk) : null}
+            browser={view === "work" && browserComposer !== null ? browserState(browserNote !== null && browserComposer === false, browserSwitchable, selected?.thread.id ?? null, browserChats, sendsAsAsk, browserComposer === true && airgap !== null && airgap.level !== "off") : null}
             context={{ view, hasThread: selected !== null }} contextCount={contextCount}
             history={known ? promptHistory : NOT_RECALLED} threadTexts={known ? userTexts(selected) : []}
             attachments={attachments} onRemoveAttachment={removeFile}
@@ -5362,7 +5364,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           }}
           onSettings={() => setSettingsOpen(true)} onClose={() => { setSearchOpen(false); setSearch(""); }} />
       ) : null}
-      {extensions ? <ExtensionsView sidebar={scheduledOpen ? null : pageSide} thread={selected?.thread.id ?? null} airgapped={airgap?.level === "on"} client={client} listen={listen} cwd={composeRoot} tab={extensions} setTab={setExtensions} onImport={() => { setSettingsPage("import"); setSettingsOpen(true); }}
+      {extensions ? <ExtensionsView sidebar={scheduledOpen ? null : pageSide} thread={selected?.thread.id ?? null} airgapped={airgap?.level === "on"} client={client} listen={listen} cwd={composeRoot} tab={extensions} setTab={setExtensions} onImport={HOST === "electron" ? () => { setSettingsPage("import"); setSettingsOpen(true); } : undefined}
         noteHidden={prefs.skillsNoteHidden} onHideNote={() => updatePrefs({ skillsNoteHidden: true })} onClose={() => { setExtensions(null); setPluginFocus(null); }} notice={notice} focusPlugin={pluginFocus} /> : null}
       {fileSearch !== null && composeRoot ? (
         <FileSearch root={composeRoot} search={searchFiles} initial={fileSearch}
@@ -5654,7 +5656,8 @@ function RowMark({ view, listed }: { view: ThreadView | undefined; listed: Threa
 
 /** Under a running turn: that it works, or its place in the queue while all seats are taken. */
 export function TurnProgress({ waiting }: { waiting?: string | null }) {
-  return waiting ? <span className="typing" role="status">{waiting}</span> : <span className="typing" aria-hidden="true">Working</span>;
+  const { text: t } = useDesktopText();
+  return waiting ? <span className="typing" role="status">{waiting}</span> : <span className="typing" aria-hidden="true">{t("working")}</span>;
 }
 
 /** Under the open thread's turns: why it stands still (a paused session's reason and since when, S25). */

@@ -197,11 +197,18 @@ export function RowPreview(props: { title: string; age: string; when: string; pl
       }, PREVIEW_DELAY);
     };
     const leave = () => { clearTimeout(timer); setAt(null); };
+    // The keyboard gets the preview too: focus on the row's buttons shows it, leaving the row hides it.
+    const focusIn = () => { clearTimeout(timer); enter(); };
+    const focusOut = (event: FocusEvent) => { if (!row.contains(event.relatedTarget as Node | null)) leave(); };
+    row.addEventListener("focusin", focusIn);
+    row.addEventListener("focusout", focusOut);
     row.addEventListener("mouseenter", enter);
     for (const event of ["mouseleave", "mousedown", "contextmenu"]) row.addEventListener(event, leave);
     document.addEventListener("scroll", leave, true);
     return () => {
       clearTimeout(timer);
+      row.removeEventListener("focusin", focusIn);
+      row.removeEventListener("focusout", focusOut);
       row.removeEventListener("mouseenter", enter);
       for (const event of ["mouseleave", "mousedown", "contextmenu"]) row.removeEventListener(event, leave);
       document.removeEventListener("scroll", leave, true);

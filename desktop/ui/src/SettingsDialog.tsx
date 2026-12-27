@@ -1432,13 +1432,14 @@ function Voice({ prefs, onChange }: SettingsProps) {
   );
 }
 
-function Pets({ prefs, onChange, notice }: SettingsProps) {
+function Pets({ prefs, onChange, notice, setPage }: SettingsProps) {
   const { text: t } = useDesktopText();
   return (
     <>
       <h3>{t("pagePets")}</h3>
       <p className="dialog-note">{t("petsNote")}</p>
-      <PetPreview label={t("petPreview")} size={prefs.petSize} image={prefs.petImage} />
+      <PetPreview label={t("petPreview")} size={prefs.petSize} image={prefs.petImage} box={t("quickBoxPreview")}
+        action={<button type="button" className="pet-preview-customize" onClick={() => setPage("general")}>{t("customize")}</button>} />
       <SettingCard>
         <SwitchRow title={t("showPet")} checked={prefs.petShown} onChange={(value) => onChange({ petShown: value })} />
         <SettingRow title={t("petSizeRow")} note={t("petSizeNote")}>

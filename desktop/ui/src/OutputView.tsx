@@ -4,6 +4,7 @@
 // clipboard copy, and Close (also on Escape). Monospace, wraps long lines, and never writes to stdin.
 
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { copyText } from "./clipboard";
 import { occurrences } from "./find";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
 
@@ -65,8 +66,10 @@ export function findCommandItem(
 /** Copy output text with `navigator.clipboard.writeText`, returning `"Copied"` or the failure message. */
 export async function copyOutputText(
   text: string,
-  clipboard: ClipboardWriter | null | undefined = typeof navigator !== "undefined" ? navigator.clipboard : undefined,
+  clipboard?: ClipboardWriter | null,
 ): Promise<string> {
+  // Over plain http a page has no `navigator.clipboard`: copyText still copies there.
+  if (clipboard === undefined) return (await copyText(text)) ? "Copied" : "Copy failed: clipboard unavailable";
   if (!clipboard || typeof clipboard.writeText !== "function") {
     return "Copy failed: clipboard unavailable";
   }

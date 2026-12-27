@@ -3,7 +3,7 @@
 // hopping when a turn has finished; or a picture of the user's own. A click opens a bubble with what
 // is going on, Open Ragon, a quick question for Ask, and Hide. Dragging moves the window.
 
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 interface PetState {
   working: number;
@@ -131,7 +131,7 @@ export function PetView() {
 }
 
 /** Settings > Mini & Pets: the companion as it looks now, at rest, in a card (tracker #977). */
-export function PetPreview({ size, image, label = "Preview of the pet" }: { size: PetState["size"]; image: string | null; label?: string }) {
+export function PetPreview({ size, image, label = "Preview of the pet", box, action }: { size: PetState["size"]; image: string | null; label?: string; box?: string; action?: ReactNode }) {
   // The settings hold the picture's path; the app gives the picture itself with the pet's state.
   const [picture, setPicture] = useState<string | null>(null);
   useEffect(() => {
@@ -141,8 +141,10 @@ export function PetPreview({ size, image, label = "Preview of the pet" }: { size
     return () => { gone = true; };
   }, [image]);
   return (
-    <div className={`pet-preview size-${size}`} role="img" aria-label={label}>
-      <span className="pet-preview-pet mood-resting">{picture ? <img src={picture} alt="" draggable={false} /> : <PetMark />}</span>
+    <div className={`pet-preview size-${size}`}>
+      <span className="pet-preview-pet mood-resting" role="img" aria-label={label}>{picture ? <img src={picture} alt="" draggable={false} /> : <PetMark />}</span>
+      {box ? <span className="pet-preview-box" role="img" aria-label={box} /> : null}
+      {action}
     </div>
   );
 }

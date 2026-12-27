@@ -448,7 +448,7 @@ export function ExtensionsView(props: { /** The app's place for this page's own 
           <div className="page-tools">
             {props.tab === "plugins" ? <input type="search" aria-label="Search plugins" placeholder="Search plugins" value={search} onChange={(event) => setSearch(event.target.value)} /> : null}
             <button className="icon" aria-label="Refresh" title="Refresh" onClick={load}><Icon name="refresh" size={16} /></button>
-            {props.onImport ? <button className="icon" aria-label="Import settings" title="Import settings" onClick={props.onImport}><Icon name="settings" size={16} /></button> : null}
+            {props.onImport ? <button className="icon" aria-label={t("pageImport")} title={t("pageImport")} onClick={props.onImport}><Icon name="archive" size={16} /></button> : null}
             {inPlugins ? (
               <span className="menu-anchor" ref={addRef}>
                 <button className="page-add" aria-label="Add a plugin or a server" aria-haspopup="menu" aria-expanded={addMenu} onClick={() => setAddMenu(!addMenu)}>Add<Icon name="chevronDown" size={14} /></button>
