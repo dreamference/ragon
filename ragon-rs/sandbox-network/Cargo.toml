@@ -1,0 +1,30 @@
+# What the Windows sandbox's one offline account may reach on this machine, for every user and every
+# session (patch 0084, tracker #2824). The decisions (src/lib.rs) run on every system, so their tests
+# do too; src/windows.rs does the Windows calls.
+[package]
+name = "ragon-sandbox-network"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "ragon_sandbox_network"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tempfile = "3"
