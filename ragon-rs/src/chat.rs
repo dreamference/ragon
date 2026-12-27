@@ -639,6 +639,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
+    /// Tracker #4320: a service with `--state-dir <root>/two` writes its state there, and the bridge's
+    /// commands asked the folder `node`, which here says that the bridge stopped.
+    #[test]
+    fn the_bridges_commands_ask_the_state_folder_that_the_supervisor_names() {
+        const CHILD: &str = "RAGON_TEST_NAMED_STATE_DIRS";
+        if std::env::var_os(CHILD).is_some() {
+            let args = ["telegram", "setup"].map(str::to_string);
+            let dirs = resolve_node_chat_dirs(&args, false, true, std::env::var_os("RAGON_NODE_DIR").as_deref(), None);
+            let state = dirs.state_dir.expect("a supervised node has a state folder");
+            assert_eq!(ragon_chat::sidecar::sidecar_running_in_state(&state, "bridge-telegram"), Some(true), "{state:?}");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("ragon-chat-named-state-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (folder, running) in [("node", false), ("two", true)] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            let state = format!(r#"[{{"id": "bridge-telegram", "running": {running}}}]"#);
+            std::fs::write(root.join(folder).join("sidecars-state.json"), state).unwrap();
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "chat::tests::the_bridges_commands_ask_the_state_folder_that_the_supervisor_names", "--nocapture"])
+            .env(CHILD, "1")
+            .env("RAGON_NODE_DIR", &root)
+            .env("RAGON_NODE_STATE_DIR", root.join("two"))
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&child.stderr));
+    }
+
     #[test]
     fn real_use_ragon_home_keeps_codex_home_implicit_so_windows_node_targets_programdata() {
         const CHILD_ENV: &str = "RAGON_HOME_IMPLICIT_NODE_DIRS_CHILD";
