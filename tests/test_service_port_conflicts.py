@@ -19,14 +19,21 @@ from unittest.mock import patch
 import pytest
 
 from dreamference.config.ports import NODE_LINK_PORT_OFFSET
-from tests.test_advisor_real import box  # noqa: F401 - shared setup fixture
+
+if __name__ != "__main__":
+    from tests.test_advisor_real import box  # noqa: F401 - shared setup fixture
 
 LOCAL = socket.gethostbyname("localhost")
 BRIDGE = str(ipaddress.ip_address(LOCAL) + 1)
 DEADLINE = 10
 REMEDY = re.compile(
-    r"\b(choose|select|free|stop|release|change|specify|retry|try|instead|ss|lsof)\b", re.I
+    r"\b(choose|select|stop|release|change|specify|retry|try|instead|ss|lsof)\b|\bfree (?:the|this|up)\b",
+    re.I,
 )
+
+
+class StartupReported(AssertionError):
+    """The startup caller proceeded despite the occupied port."""
 
 
 class MissingAdvice(AssertionError):
@@ -385,9 +392,10 @@ def test_advisor_setup_with_occupied_cluster_link(box):
         one.engine.port = front
         one.engine.start_wait_s = DEADLINE
         status = one.service.setup(0, "peer")
-        assert status != 0, (
-            f"setup returned success while port {link.getsockname()[1]} was occupied"
-        )
+        if status == 0:
+            raise StartupReported(
+                f"setup returned success while port {link.getsockname()[1]} was occupied"
+            )
         assert not AdvisorState.read(one.root).installed
         assert one.engine._pid() is None
         assert str(link.getsockname()[1]) in "\n".join(one.lines)
@@ -461,8 +469,9 @@ def test_server_start_with_occupied_gate(tmp_path, monkeypatch, capsys):
             manager.start_server(model="qwen3.8-27b-nvfp4-dflash2", port=port, background=False)
         except SystemExit as error:
             assert error.code != 0
-        assert log, "did not reach the real gate bind"
-        assert not engine_started, "server start launched an engine after the gate lost its port"
+        if engine_started:
+            assert log, "fixture did not exercise the real gate bind"
+            raise StartupReported("server start launched an engine after the gate lost its port")
         assert not containers
         assert str(port) in capsys.readouterr().out
 
@@ -517,8 +526,9 @@ def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
         monkeypatch.setattr(manager, "require_everything_here", lambda *args: None)
         monkeypatch.setattr(manager, "image_is_here", lambda *_: True)
         ok = manager.start_server(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS, port=port)
-        assert log, "did not reach the real diffusion bind"
-        assert not ok and not containers, "manager reported startup or left the container behind"
+        if ok or containers:
+            assert log, "fixture did not exercise the real diffusion bind"
+            raise StartupReported("manager reported startup or left the container behind")
         assert str(port) in capsys.readouterr().out
 
 

@@ -37,6 +37,20 @@ fn main() {
         std::process::exit(ask(Path::new(&state), what));
     }
     match what.as_str() {
+        "watch" => {
+            let address = rest[0].parse().expect("watch address");
+            if let Err(message) = ragon_remote_node::watch::serve(address, || panic!("observer started before binding")) {
+                eprintln!("{message}");
+                std::process::exit(1);
+            }
+        }
+        "advisor" => {
+            let front = rest[0].parse().expect("front port");
+            let words = ["--stage", "0", "--model-dir", ".", "--peer", "peer"].map(String::from);
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let code = ragon_supervisor::advisor_stage::run(home, &words, (1, front), &|_| None, &stop);
+            std::process::exit(code);
+        }
         "doors" => doors(home, id, rest),
         "port" => port(&NodePort::new(&directory(home))),
         "authorize" => {
