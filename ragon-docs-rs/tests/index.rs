@@ -1610,7 +1610,10 @@ fn an_arabic_line_detected_in_pieces_is_read_from_the_right() {
 fn a_lock_on_another_file_system_is_not_held() {
     use std::os::unix::fs::MetadataExt;
     if std::env::var_os("RAGON_DOCS_LOCK_CHILD").is_some() {
-        let (mine, other) = (Path::new("/var/tmp/runner.lock"), Path::new("/mnt/runner.lock"));
+        let (mine, other) = (
+            Path::new("/var/tmp/runner.lock"),
+            Path::new("/mnt/runner.lock"),
+        );
         let held = std::fs::File::create(mine).unwrap();
         std::fs::File::create(other).unwrap();
         let (a, b) = (

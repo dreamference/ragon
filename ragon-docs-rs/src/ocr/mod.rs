@@ -453,7 +453,10 @@ fn arabic_lines(pieces: Vec<(det::Quad, Line)>) -> Vec<Line> {
         }
         let text: Vec<&str> = row.iter().map(|&i| pieces[i].1.text.as_str()).collect();
         let weight = |i: usize| pieces[i].1.text.chars().count() as f32;
-        let score = row.iter().map(|&i| pieces[i].1.score * weight(i)).sum::<f32>()
+        let score = row
+            .iter()
+            .map(|&i| pieces[i].1.score * weight(i))
+            .sum::<f32>()
             / row.iter().map(|&i| weight(i)).sum::<f32>().max(1.0);
         lines.push(Line {
             // From the right, whatever stands leftmost on the page.
@@ -711,7 +714,10 @@ mod tests {
         let columns = vec![piece("تفتح", 20.0, 30.0), piece("المكتبة", 600.0, 30.0)];
         assert_eq!(texts(columns), ["تفتح", "المكتبة"]);
         // A line with no Arabic in it is left as it came.
-        assert_eq!(texts(row(&["Opening", "hours"], 30.0)), ["Opening", "hours"]);
+        assert_eq!(
+            texts(row(&["Opening", "hours"], 30.0)),
+            ["Opening", "hours"]
+        );
         // A box of its own.
         assert_eq!(texts(row(&["صباح"], 30.0)), ["صباح"]);
     }
