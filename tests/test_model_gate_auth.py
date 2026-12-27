@@ -82,9 +82,14 @@ class Engine(BaseHTTPRequestHandler):
 
 
 @pytest.fixture
-def live(tmp_path, monkeypatch):
+def live(tmp_path, monkeypatch, request):
     from dreamference.accounts import AccountsService, AccountsStore
 
+    from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+    tls = getattr(request, "param", None) == "tls"
+    if tls:
+        monkeypatch.setattr(ModelGateTls, "names", lambda: ["gate.test", "localhost"])
     lines: list[str] = []
     monkeypatch.setattr(ModelGateService, "log", classmethod(lambda cls, line: lines.append(line)))
     Engine.seen = []
@@ -106,6 +111,7 @@ def live(tmp_path, monkeypatch):
         ("127.0.0.1", engine.server_address[1]),
         str(state),
         accounts=("127.0.0.1", accounts.server_address[1]),
+        tls_dir=str(ModelGateTls.ensure()) if tls else None,
     )
     port = loop.run_until_complete(service.start())
     thread = threading.Thread(target=loop.run_forever, daemon=True)

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from test_model_gate_auth import Engine, enforce, live  # noqa: F401 - shared gate fixture
 
 from dreamference.runner import openhands_runner as mod
 from dreamference.runner.openhands_runner import OpenHandsRunner
@@ -111,50 +112,58 @@ def test_exit_code_is_propagated(env):
         assert OpenHandsRunner(CONFIG).run_session() == 7
 
 
-def test_local_container_authenticates_over_verified_tls(env, monkeypatch, tmp_path):
+@pytest.mark.parametrize("live", ["tls"], indirect=True)
+def test_local_container_authenticates_over_verified_tls(env, live, monkeypatch):
     import http.client
     import socket
     import ssl
-    import threading
-    from http.server import BaseHTTPRequestHandler, HTTPServer
     from secrets import token_hex
     from urllib.parse import urlsplit
 
     from dreamference.node.service_key import ServiceKey
     from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
-    key = "sk-ragon-" + token_hex(24)
-    ServiceKey.write(key)
-    monkeypatch.setattr(ModelGateTls, "names", lambda: ["gate.test", "localhost"])
-    folder = ModelGateTls.ensure()
+    enforce(live, True)
+    store = live["store"]
+    store.create_user("fixture", token_hex(24))
+    ServiceKey.write(store.mint_key("fixture"))
+    config = SimpleNamespace(vllm_host=f"http://localhost:{live['port']}", model="m")
+    assert OpenHandsRunner(config).run_session() == 0
+    args = env.sub.call.call_args.args[0]
+    settings = env.sub.call.call_args.kwargs.get("env", {})
+    endpoint = urlsplit(
+        next(arg.split("=", 1)[1] for arg in args if arg.startswith("LLM_BASE_URL="))
+    )
+    assert endpoint.scheme == "https"
+    assert f"{endpoint.hostname}:host-gateway" in args
+    ca = ModelGateTls.directory() / CA_CERT
+    assert f"{ca}:/run/ragon-model-ca.pem:ro" in args
+    assert "RAGON_MODEL_CA=/run/ragon-model-ca.pem" in args
+    assert "SSL_CERT_FILE=/tmp/ragon-model-roots.pem" in args
+    assert "REQUESTS_CA_BUNDLE=/tmp/ragon-model-roots.pem" in args
+    assert "LLM_API_KEY" in args
+    assert all(settings["LLM_API_KEY"] not in arg for arg in args)
+    # Resolve Docker's added host inside this fixture while retaining its real TLS name.
+    resolve = socket.getaddrinfo
 
-    class Endpoint(BaseHTTPRequestHandler):
-        def do_POST(self):
-            valid = self.headers.get("Authorization") == "Bearer " + key
-            self.send_response(200 if valid and self.path == "/v1/chat/completions" else 401)
-            self.end_headers()
+    def resolve_gateway(host, *args, **kwargs):
+        return resolve("127.0.0.1" if host == endpoint.hostname else host, *args, **kwargs)
 
-    with HTTPServer(("127.0.0.1", 0), Endpoint) as server:
-        server.socket = ModelGateTls.server_context(folder).wrap_socket(server.socket, server_side=True)
-        config = SimpleNamespace(vllm_host=f"http://localhost:{server.server_port}", model="m")
-        assert OpenHandsRunner(config).run_session() == 0
-        args = env.sub.call.call_args.args[0]
-        settings = env.sub.call.call_args.kwargs.get("env", {})
-        endpoint = urlsplit(next(arg.split("=", 1)[1] for arg in args if arg.startswith("LLM_BASE_URL=")))
-        assert endpoint.scheme == "https"
-        assert f"{endpoint.hostname}:host-gateway" in args
-        assert any(arg.startswith(str(folder / CA_CERT) + ":") and arg.endswith(":ro") for arg in args)
-        assert "LLM_API_KEY" in args and settings.get("LLM_API_KEY") == key
-        assert all(key not in arg for arg in args)
-        context = ssl.create_default_context(cafile=str(folder / CA_CERT))
-        worker = threading.Thread(target=server.serve_forever)
-        worker.start()
-        try:
-            client = http.client.HTTPSConnection(endpoint.hostname, endpoint.port, context=context, timeout=5)
-            client._create_connection = lambda addr, *a, **kw: socket.create_connection(server.server_address, timeout=5)
-            client.request("POST", endpoint.path + "/chat/completions", headers={"Authorization": "Bearer " + settings["LLM_API_KEY"]})
-            assert client.getresponse().status == 200
-            client.close()
-        finally:
-            server.shutdown()
-            worker.join()
+    monkeypatch.setattr(socket, "getaddrinfo", resolve_gateway)
+    context = ssl.create_default_context(cafile=str(ca))
+    client = http.client.HTTPSConnection(
+        endpoint.hostname, endpoint.port, context=context, timeout=5
+    )
+    Engine.release.set()
+    try:
+        client.request(
+            "POST",
+            endpoint.path + "/chat/completions",
+            body=b"{}",
+            headers={"Authorization": "Bearer " + settings["LLM_API_KEY"]},
+        )
+        response = client.getresponse()
+        assert response.status == 200 and b"data: one" in response.read()
+        assert any("request user=fixture" in line for line in live["lines"])
+    finally:
+        client.close()
