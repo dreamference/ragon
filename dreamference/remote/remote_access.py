@@ -15,6 +15,7 @@ no sudo). It lets the box be checked before the node is touched; `setup` without
 """
 
 import base64
+import contextlib
 import ipaddress
 import json
 import os
@@ -32,8 +33,8 @@ from dreamference.remote.remote_bundle_options import BundleOptions
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_control_plane import RemoteControlPlane
 from dreamference.remote.remote_enrolment import OLDER_CLIENT, RemoteEnrolment
+from dreamference.remote.remote_hooks import LOCK_FILE, RemoteHooks
 from dreamference.remote.remote_hooks import RECORD_KEY as HOOKS_RECORD_KEY
-from dreamference.remote.remote_hooks import RemoteHooks
 from dreamference.remote.remote_join_script import RemoteJoinScript
 from dreamference.remote.remote_node_peer import RemoteNodePeer
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
@@ -1670,48 +1671,135 @@ class RemoteAccess:
         Returns:
             int: The exit status.
         """
-        record = RemoteSettings.read()
-        if record is None and not RemoteSettings.folder().exists():
+        if not os.path.lexists(RemoteSettings.folder()):
             print("Remote access is not set up.")
             return 0
-        dns_name = (record or {}).get("dns_name")
         what = "the box's relay and haproxy, the tunnel" + (
             ", the control plane, the node's CA and every enrolment" if purge else ""
         )
         if cls._public_route_stays() or (not yes and not cls._confirm(f"Remove {what}?")):
             print("Nothing changed.")
             return 1
-        # The hooks name first: its exposure closes before the box's units go.
-        status = RemoteHooks.off_if_on(record)
-        if dns_name and not RemoteBox.remove(dns_name, ssh_to=(record or {}).get("ssh")):
-            status = 1
-        RemoteTunnel.remove()
+        # `hooks on`, `certificate` or a setup may have changed the records since the question: they
+        # are read again under the lock, which stays held until everything they name is gone.
+        with RemoteHooks.lock():
+            if cls._public_route_stays():
+                print("Nothing changed.")
+                return 1
+            status, left = cls._remove_parts(purge, yes)
         if purge:
-            left = [] if RemoteControlPlane.stop() else ["the control plane's container"]
-            RemoteControlPlane.remove_proxy()
-            RemotePublicCertificate.remove_timer()
-            enrolled = bool(
-                record and (record.get("node_peer") or record.get("peer_check_pending"))
-            )
-            if enrolled and not RemoteNodePeer.leave(yes):
-                left.append("the node's own peer on the overlay")
-            import shutil
-
-            shutil.rmtree(RemoteSettings.folder(), ignore_errors=True)
-            cls._advertise(None)
-            if enrolled and not cls._refresh_gate_leaf():
-                left.append("the overlay name on the gate certificate")
-            if left:
-                print(f"❌ Not removed: {', '.join(left)}.")
-                status = 1
-            elif status == 0:
-                print("✅ Remote access removed, CA and enrolments included.")
-        elif status == 0:
+            left = left or cls._remove_folder()
+        if left:
+            print(f"❌ Not removed: {', '.join(left)}.")
+            return 1
+        if status == 0:
             print(
-                "✅ The box and the tunnel are removed. The control plane, the CA and the enrolments are kept: "
-                "`ragon-admin remote setup <name>` on a new box under the same name brings everyone back."
+                "✅ Remote access removed, CA and enrolments included."
+                if purge
+                else "✅ The box and the tunnel are removed. The control plane, the CA and the enrolments "
+                "are kept: `ragon-admin remote setup <name>` on a new box under the same name brings "
+                "everyone back."
             )
         return status
+
+    @classmethod
+    def _remove_parts(cls, purge: bool, yes: bool) -> tuple[int, list[str]]:
+        """What `remove` does after the answer, with the hooks lock held.
+
+        A `remote.json` that cannot be used does not name the box: this machine's side is closed all
+        the same, and the record stays, so that the command can finish once it is restored.
+
+        Args:
+            purge: As in `remove`.
+            yes: Never wait for input.
+
+        Returns:
+            tuple[int, list[str]]: The exit status of the steps that print their own failure, and
+            what is left otherwise.
+        """
+        record, unusable, left = None, False, []
+        try:
+            record = RemoteSettings.read()
+        except RemoteRecordError as error:
+            unusable = True
+            print(
+                f"❌ {error}. It does not say which box this is, so only this machine's side is removed. "
+                "Repair or restore the file and run this again; delete it when the box is gone for good."
+            )
+            left.append("the box's relay and haproxy")
+        # The hooks name first: its exposure closes before the box's units go.
+        status = RemoteHooks.off_if_on()
+        if record and not RemoteBox.remove(record["dns_name"], ssh_to=record.get("ssh")):
+            status = 1
+        RemoteTunnel.remove()
+        if RemoteTunnel.state() != ABSENT:
+            left.append(f"the tunnel (systemctl --user stop {TUNNEL_UNIT})")
+        if purge:
+            left += cls._purge(record, unusable, yes)
+        return status, left
+
+    @classmethod
+    def _purge(cls, record: dict[str, Any] | None, unusable: bool, yes: bool) -> list[str]:
+        """The node's own half of remote access: container, timer, overlay peer and files.
+
+        Args:
+            record: `remote.json`, or None.
+            unusable: `remote.json` is there and cannot be used: it stays.
+            yes: Never wait for input.
+
+        Returns:
+            list[str]: What is left.
+        """
+        left = [] if RemoteControlPlane.stop() else ["the control plane's container"]
+        RemoteControlPlane.remove_proxy()
+        RemotePublicCertificate.remove_timer()
+        enrolled = unusable or bool(
+            record and (record.get("node_peer") or record.get("peer_check_pending"))
+        )
+        if enrolled and not RemoteNodePeer.leave(yes):
+            left.append("the node's own peer on the overlay")
+        left += cls._delete_files({LOCK_FILE, "remote.json"} if unusable else {LOCK_FILE})
+        cls._advertise(None)
+        if enrolled and not cls._refresh_gate_leaf():
+            left.append("the overlay name on the gate certificate")
+        return left
+
+    @staticmethod
+    def _delete_files(keep: set[str]) -> list[str]:
+        """Deletes what the folder of remote access holds.
+
+        Args:
+            keep: The names that stay.
+
+        Returns:
+            list[str]: The paths that could not be deleted (the control plane's container writes some
+            as another user).
+        """
+        import shutil
+
+        folder, left = RemoteSettings.folder(), []
+        try:
+            paths = [path for path in sorted(folder.iterdir()) if path.name not in keep]
+        except OSError:
+            return [str(folder)]
+        for path in paths:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                with contextlib.suppress(OSError):
+                    path.unlink()
+            if os.path.lexists(path):
+                left.append(str(path))
+        return left
+
+    @staticmethod
+    def _remove_folder() -> list[str]:
+        """The last of `--purge`, once the lock is released: the lock's file and the folder."""
+        folder = RemoteSettings.folder()
+        with contextlib.suppress(OSError):
+            (folder / LOCK_FILE).unlink(missing_ok=True)
+            folder.rmdir()
+        return [str(folder)] if os.path.lexists(folder) else []
 
     @classmethod
     def summary(cls) -> dict[str, Any]:

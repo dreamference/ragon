@@ -236,8 +236,13 @@ class RemoteTunnel:
 
     @classmethod
     def remove(cls) -> None:
-        """Stops, disables and deletes the unit; the key stays unless the folder is purged."""
-        cls._run(["systemctl", "--user", "disable", "--now", TUNNEL_UNIT])
+        """Stops, disables and deletes the unit; the key stays unless the folder is purged.
+
+        A unit that systemd did not stop keeps its file, so `state` still says that it is there.
+        """
+        stopped = cls._run(["systemctl", "--user", "disable", "--now", TUNNEL_UNIT])
+        if stopped.returncode != 0 and cls.unit_path().is_file():
+            return
         cls.unit_path().unlink(missing_ok=True)
         cls._run(["systemctl", "--user", "daemon-reload"])
 

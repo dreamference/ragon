@@ -71,6 +71,7 @@ RECORD_KEY: Final[str] = "hooks_name"
 # `--pem` and `--pfx` bundles.
 LEGO_SUFFIXES: Final[frozenset[str]] = frozenset({"crt", "key", "issuer.crt", "json", "pem", "pfx"})
 SETTINGS_FILE: Final[str] = "hooks.json"
+LOCK_FILE: Final[str] = "hooks.lock"
 SETTINGS_KEYS: Final[frozenset[str]] = frozenset({"enabled", "name", "port"})
 SETTINGS_LIMIT: Final[int] = 4096  # bytes; the listener reads no more (ragon-rs/chat/src/hooks.rs)
 # Nested arrays and objects: its JSON reader (serde_json) takes no more.
@@ -718,7 +719,7 @@ class RemoteHooks:
         folder = RemoteSettings.folder()
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         flags = os.O_RDWR | os.O_CREAT
-        with os.fdopen(_open_nofollow(folder / "hooks.lock", flags, 0o600), "r+b") as handle:
+        with os.fdopen(_open_nofollow(folder / LOCK_FILE, flags, 0o600), "r+b") as handle:
             try:
                 FileLock.lock(handle, wait=False)
             except BlockingIOError:
@@ -1017,16 +1018,16 @@ class RemoteHooks:
         )
 
     @classmethod
-    def off_if_on(cls, record: dict[str, Any] | None) -> int:
+    def off_if_on(cls) -> int:
         """`remote remove`'s first step: closes the hooks name unless both files say closed.
 
-        Args:
-            record: `remote.json`, or None.
+        Called with `lock` held.
 
         Returns:
             int: 0 when it was not on or is closed now; 1 while anything is left.
         """
-        return cls.off() if cls._to_close(record) else 0
+        record, fault = cls._read()
+        return cls._off() if fault or cls._to_close(record) else 0
 
     @classmethod
     def _check(cls, name: str) -> int:
