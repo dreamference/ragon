@@ -17,12 +17,13 @@ import random
 import subprocess
 import sys
 import tarfile
+import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, BinaryIO, Final
 
 from dreamference.node.node_identity import NodeIdentity
-from dreamference.node.node_job import DEFAULT_MEMORY, DEFAULT_TIME, JOB_ID, NodeJob
+from dreamference.node.node_job import DEFAULT_MEMORY, DEFAULT_TIME, FINAL_STATUSES, JOB_ID, NodeJob
 from dreamference.node.node_pairing import NodePairing
 from dreamference.runner.safe_git import SafeGit
 
@@ -30,6 +31,9 @@ SLUG_SAFE_PUNCTUATION: Final[str] = "._-"
 WINDOWS_OS_NAME: Final[str] = "nt"
 IPV6_SEPARATOR: Final[str] = ":"
 SSH_CONNECTION_LOST: Final[int] = 255
+SUBMIT_REFUSED: Final[int] = 2
+OUT_FILES: Final[str] = "out_files"
+NO_OUT_MESSAGE: Final[bytes] = b"this job kept no --out files"
 COMMAND_SEPARATOR: Final[str] = "--"
 OPTION_ASSIGN: Final[str] = "="
 
@@ -265,12 +269,10 @@ class NodeJobSender:
                 f"`ragon-admin node logs {request['id']}` shows it, `node fetch` brings it back."
             )
             return code
-        cls._fetch_branch(request["id"], quiet_when_absent=True)
-        if out:
-            cls._fetch_out(request["id"], quiet_when_absent=True)
-        # A refused job has no record there, so the node ignores this; a job that exited 2 has one.
-        NodePairing.run(record, f"job-fetched {request['id']}")
-        return code
+        received = cls._receive(
+            record, request["id"], check_out=bool(out), refused=code == SUBMIT_REFUSED
+        )
+        return code or int(not received)
 
     @classmethod
     def split_run_arguments(cls, words: list[str]) -> Any:
@@ -391,15 +393,56 @@ class NodeJobSender:
             job_id: The job's id.
 
         Returns:
-            int: 0 when anything came back.
+            int: 0 when the complete result arrived.
         """
-        branch = cls._fetch_branch(job_id, quiet_when_absent=False)
-        files = cls._fetch_out(job_id, quiet_when_absent=True)
         sent = cls._sent(job_id)
         record = NodePairing.find(sent["node"], browse=False) if sent else None
-        if record is not None and (branch or files):
-            NodePairing.run(record, f"job-fetched {job_id}")
-        return 0 if branch or files else 1
+        if record is None:
+            _say(f"❌ No job {job_id} was sent from this machine to a node that is still paired.")
+            return 1
+        return int(not cls._receive(record, job_id, check_out=True))
+
+    @classmethod
+    def _receive(
+        cls, record: dict[str, Any], job_id: str, *, check_out: bool, refused: bool = False
+    ) -> bool:
+        """Acknowledge a finished job only after every advertised result has arrived."""
+        retry = f"Try `ragon-admin node fetch {job_id}`."
+        answer = NodePairing.run(record, "job-list")
+        try:
+            rows = (json.loads(line) for line in answer.stdout.splitlines() if line.startswith("{"))
+            job = (
+                next((row for row in rows if row.get("id") == job_id), None)
+                if answer.returncode == 0
+                else None
+            )
+        except ValueError:
+            job = None
+        if job is None or job.get("status") not in FINAL_STATUSES:
+            if not (refused and answer.returncode == 0 and job is None):
+                _say(f"⚠️  Could not confirm a finished result for {job_id}. {retry}")
+            return False
+        branch_ok = not job.get("branch") or cls._fetch_branch(job_id, quiet_when_absent=False)
+        expected = job.get(OUT_FILES)
+        unknown_out = OUT_FILES not in job
+        files_ok = True
+        if expected or (unknown_out and check_out):
+            files_ok = cls._fetch_out(
+                job_id,
+                quiet_when_absent=False,
+                expected=expected,
+                allow_absent=unknown_out,
+            )
+        if job.get("result_unsaved"):
+            _say(f"⚠️  {job.get('note') or 'The job result could not be saved on the node.'}")
+            return False
+        if not (branch_ok and files_ok):
+            _say(f"⚠️  The complete result has not arrived. {retry}")
+            return False
+        confirmed = NodePairing.run(record, f"job-fetched {job_id}").returncode == 0
+        if not confirmed:
+            _say(f"⚠️  The result arrived, but the node did not confirm receipt. {retry}")
+        return confirmed
 
     # -- pieces ----------------------------------------------------------------------------------
 
@@ -436,50 +479,62 @@ class NodeJobSender:
         )
         if fetched.returncode != 0:
             if not quiet_when_absent:
-                _say(
-                    f"No result branch for {job_id}: the job changed no file, or has not finished."
-                )
+                _say(f"No result branch received for {job_id}: {fetched.stderr.strip()[-200:]}")
             return False
         _say(f"📥 The job's changes are on branch {branch} (review: git diff HEAD...{branch}).")
         return True
 
     @classmethod
-    def _fetch_out(cls, job_id: str, quiet_when_absent: bool) -> bool:
+    def _fetch_out(
+        cls,
+        job_id: str,
+        quiet_when_absent: bool,
+        expected: int | None = None,
+        allow_absent: bool = False,
+    ) -> bool:
         """Copies the files a job kept under `--out` to `received_dir`, from the node's tar stream."""
         sent = cls._sent(job_id)
         record = NodePairing.find(sent["node"], browse=False) if sent else None
         if sent is None or record is None:
             return False
         target = cls.received_dir(job_id)
-        try:
-            process = subprocess.Popen(
-                NodePairing.ssh_command(record, f"job-out {job_id}"),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-            )
-        except (OSError, LookupError):
-            return False
-        count = 0
-        try:
-            with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
-                target.mkdir(parents=True, exist_ok=True)
-                for member in archive:
-                    # The node is paired, not trusted with this machine's files: nothing may land
-                    # outside the job's folder, and no link may point out of it.
-                    archive.extract(member, target, filter="data")
-                    count += member.isfile()
-        except (tarfile.TarError, OSError):
-            pass
-        # A stream the reader stopped in would otherwise leave the node writing to a full pipe.
-        if process.stdout is not None:
-            process.stdout.close()
-        process.wait()
-        if process.returncode != 0 or not count:
+        with tempfile.TemporaryFile() as errors:
+            try:
+                process = subprocess.Popen(
+                    NodePairing.ssh_command(record, f"job-out {job_id}"),
+                    stdout=subprocess.PIPE,
+                    stderr=errors,
+                )
+            except (OSError, LookupError):
+                return False
+            assert process.stdout is not None
+            with process.stdout as stream:
+                count = cls._read_out(stream, target)
+            process.wait()
+            if allow_absent and process.returncode == 1:
+                errors.seek(0)
+                if errors.read(128).strip() == NO_OUT_MESSAGE:
+                    return True
+        if process.returncode != 0 or not count or (expected is not None and count != expected):
             if not quiet_when_absent:
-                _say(f"No --out files for {job_id}.")
+                _say(f"No --out files confirmed for {job_id}.")
             return False
         _say(f"📥 {count} --out file(s) of {job_id} are in {target}")
         return True
+
+    @classmethod
+    def _read_out(cls, stream: BinaryIO, target: Path) -> int:
+        """Return the number of files extracted, or zero on an incomplete stream."""
+        try:
+            with tarfile.open(fileobj=stream, mode="r|") as archive:
+                target.mkdir(parents=True, exist_ok=True)
+                count = 0
+                for member in archive:
+                    archive.extract(member, target, filter="data")
+                    count += (target / member.name).is_file()
+                return count
+        except (tarfile.TarError, OSError, EOFError):
+            return 0
 
     @classmethod
     def _remember(cls, job_id: str, record: dict[str, Any], repo: str, slug: str) -> None:
