@@ -1710,11 +1710,35 @@ pub fn count_porcelain_lines_sync(server: &Server, checkout_dir: &Path) -> u32 {
     buf.split(|&b| b == b'\n').filter(|line| !line.is_empty()).count() as u32
 }
 
-/// Reads `$CODEX_HOME/chat-repos/index.json` (empty list when missing).
+/// Reads `$CODEX_HOME/chat-repos/index.json` to look something up: empty when missing or unreadable,
+/// without the records that cannot be read. What is saved back comes from `load_index_to_change`.
 pub fn load_index(codex_home: &Path) -> Vec<CheckoutRecord> {
     let Ok(text) = std::fs::read_to_string(index_path(codex_home)) else { return Vec::new() };
     let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&text) else { return Vec::new() };
     items.iter().filter_map(CheckoutRecord::from_json).collect()
+}
+
+/// Reads the index to save it back whole: empty only when there is no file yet. Anything else that
+/// cannot be read is an error, or the save would erase the checkouts it hides.
+fn load_index_to_change(codex_home: &Path) -> std::io::Result<Vec<CheckoutRecord>> {
+    let read = || {
+        let text = match std::fs::read_to_string(index_path(codex_home)) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(err),
+        };
+        let items: Vec<Value> = serde_json::from_str(&text)?;
+        items
+            .iter()
+            .map(|item| CheckoutRecord::from_json(item).ok_or_else(|| std::io::Error::other("a record in it is damaged")))
+            .collect()
+    };
+    read().map_err(|err| unreadable("index.json", &err))
+}
+
+/// The error for a file under `chat-repos/` that is left as it is because it cannot be read.
+fn unreadable(name: &str, err: &std::io::Error) -> std::io::Error {
+    std::io::Error::new(err.kind(), format!("chat-repos/{name} cannot be read, so it was not changed: {err}"))
 }
 
 /// Atomically writes `$CODEX_HOME/chat-repos/index.json` via a temp file + rename (`0600`).
@@ -1778,11 +1802,14 @@ pub fn is_repo_thread(codex_home: &Path, thread_id: &str) -> bool {
 /// Appends `thread_id` to `app_threads` on the checkout record in `$CODEX_HOME/chat-repos/index.json`
 /// whose `dir` matches `cwd` (after canonicalisation when the folder exists on disk), writing the index whole.
 pub fn record_app_thread(codex_home: &Path, cwd: &Path, thread_id: &str) -> std::io::Result<bool> {
-    if thread_id.is_empty() || !is_repo_checkout(codex_home, cwd) {
+    if thread_id.is_empty() {
+        return Ok(false);
+    }
+    let mut records = load_index_to_change(codex_home)?;
+    if !is_repo_checkout(codex_home, cwd) {
         return Ok(false);
     }
     let canonical = cwd.canonicalize().ok();
-    let mut records = load_index(codex_home);
     let mut matched = false;
     let mut changed = false;
     for record in &mut records {
@@ -2666,7 +2693,16 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
         return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err.to_string() }));
     }
 
-    let snapshot = load_index(&server.config.codex_home);
+    let snapshot = {
+        let _io_guard = server.chat_repos.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
+        load_index_to_change(&server.config.codex_home)
+    };
+    let snapshot = match snapshot {
+        Ok(records) => records,
+        Err(err) => {
+            return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err.to_string() }));
+        }
+    };
     let existing_snapshot = if let Some(tid) = requested_thread {
         let Some(rec) = snapshot.iter().find(|r| r.thread == tid && r.repo == forge_repo.repo).cloned() else {
             return json_response(
@@ -2775,6 +2811,7 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
         };
 
     let candidate_dir_str = candidate_worktree_dir.to_string_lossy().into_owned();
+    let new_branch = candidate_branch.clone();
     let now = now_secs();
 
     enum OpenIndexOutcome {
@@ -2789,13 +2826,17 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
             remove_branch: Option<String>,
         },
         NotFound(String),
+        ReadErr(String),
         SaveErr(String),
     }
 
-    let outcome = {
+    let outcome = 'index: {
         let _idx_guard = server.chat_repos.index_lock.lock().await;
         let _io_guard = server.chat_repos.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut records = load_index(&server.config.codex_home);
+        let mut records = match load_index_to_change(&server.config.codex_home) {
+            Ok(records) => records,
+            Err(e) => break 'index OpenIndexOutcome::ReadErr(e.to_string()),
+        };
         if let Some(tid) = requested_thread {
             if let Some(item) = records.iter_mut().find(|r| r.thread == tid && r.repo == forge_repo.repo) {
                 item.last_used = now;
@@ -2894,6 +2935,13 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
         }
         OpenIndexOutcome::NotFound(msg) => {
             return json_response(StatusCode::NOT_FOUND, json!({ "error": msg }));
+        }
+        // No record names the worktree this request made, and nothing is in it yet.
+        OpenIndexOutcome::ReadErr(err) => {
+            if created_new_worktree {
+                cleanup_losing_worktree(&server, &base_git, &candidate_worktree_dir, new_branch.as_deref()).await;
+            }
+            return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err }));
         }
         OpenIndexOutcome::SaveErr(err) => {
             return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err }));
@@ -5205,7 +5253,12 @@ async fn repo_main(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
     {
         let _idx_guard = server.chat_repos.index_lock.lock().await;
         let _io_guard = server.chat_repos.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut records = load_index(&server.config.codex_home);
+        let mut records = match load_index_to_change(&server.config.codex_home) {
+            Ok(records) => records,
+            Err(err) => {
+                return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err.to_string() }));
+            }
+        };
         if let Some(item) = records.iter_mut().find(|r| r.thread == record.thread) {
             item.branch = Some(default_branch.clone());
             item.last_used = now_secs();
