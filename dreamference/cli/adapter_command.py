@@ -305,7 +305,7 @@ class AdapterCommand:
 
     @classmethod
     def _remove(cls, args: argparse.Namespace, base: dict[str, str] | None) -> int:
-        """`adapter remove <name>`: off the gate's list, then its files, its entry last.
+        """`adapter remove <name>`: off the gate's list, then its files, then its entry.
 
         In this order an interrupted removal is finished by running it again, and so is one that
         could not delete every file.
@@ -325,6 +325,15 @@ class AdapterCommand:
             print(
                 f"    {args.name} stays in the installed set. Clear the cause, then run "
                 f"`ragon-admin adapter remove {args.name}` again to finish."
+            )
+            return 1
+        try:
+            # A server start that took its port in between still found the adapter installed.
+            AdapterServing.withdraw(args.name)
+        except OSError as error:
+            print(
+                f"❌ {args.name} is removed, but the gate's list may still name it: {error}. Run "
+                "`ragon-admin server start` again to have it refused."
             )
             return 1
         print(

@@ -4,6 +4,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
 
+from dreamference.vllm_server.adapter_lists import Stamp
+
 
 @dataclass(frozen=True)
 class AdapterStart:
@@ -16,10 +18,13 @@ class AdapterStart:
         adapters: The installed entries the engine is given; empty when it serves the base alone.
         library: The start's library in the gate's own folder; None where the hub is it.
         key: The engine's key, which the gate reads from its file.
-        record: The list published for the gate; None when there is none.
+        record: The list for the gate, which `AdapterServing.confirm()` writes once the port is this
+            start's; None when there is none.
         refused: Whether adapters were to be served and could not be prepared.
         lease: The start's hold on its library, or on its names in the hub, open until
             `AdapterServing.release()`.
+        found: The stamp of the one list this start may withdraw: the one it found when it came,
+            then the one it wrote. None when there is none, or it was not to be read.
     """
 
     adapters: tuple[dict[str, object], ...] = ()
@@ -28,6 +33,7 @@ class AdapterStart:
     record: dict[str, Any] | None = field(default=None, repr=False)
     refused: bool = False
     lease: IO[str] | None = field(default=None, repr=False, compare=False)
+    found: Stamp | None = field(default=None, repr=False, compare=False)
 
 
 __all__ = ["AdapterStart"]

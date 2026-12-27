@@ -11,8 +11,10 @@ Where the hub cannot be ragon-serve's library, every start fills a folder of its
   gate's list names. Leases are asked before containers, so a start that hands over in between
   is seen by one of the two. When Docker does not answer, nothing is removed.
 - **Every gate has a list of its own** (`adapter_lists.py`), which belongs to the start on its port
-  that wrote it last. A start may withdraw only that list, and only as it found it when it came;
-  that check and the removal are one step under the list's lock.
+  that wrote it last. A start writes or withdraws it only once the engine of the port is gone, so a
+  start that breaks off before that leaves the engine with its list. It may withdraw only that list,
+  and only as it found it when it came or wrote it itself; that check and the removal are one step
+  under the list's lock.
 - **What cannot be read is not absent.** While one list, or which lists there are, is not known,
   nothing is removed. Nor is anything written, mounted or removed through a library folder that
   leads out of the gate's own.
@@ -22,8 +24,9 @@ Three locks, taken in this order and never the other way round:
 1. `adapter-library.lock` (all gates of this folder): the library's folder. Filling and sweeping.
 2. `.locks/ragon-adapters.lock` in the hub (every gate of that hub): the names `lora.*` there. Only
    a name on record as made here (`library-links.json`) is ever changed or removed, and one that
-   leads to an existing snapshot only while no other gate's list names it and no other start holds a
-   lease. A start that needs a taken name for something else takes a generation of its own.
+   leads to an existing snapshot only while no gate's list names it, that of the start's own port
+   included, and no other start holds a lease. A start that needs a taken name for something else
+   takes a generation of its own; the next start after it finds the name free.
 3. `adapters-<port>.json.lock` (one gate): its list. Held for one read and one write, never for a copy.
 
 `engine.key.lock` (all gates of this folder) covers the first start's making of the engine's key and

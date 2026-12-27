@@ -331,6 +331,10 @@ class VLLMServerManager:
         self.watchdog: MemoryPressureWatchdog | None = None
         self.psi_guard_running = False
         self.image_check_timed_out: bool = False
+        # Of the launch under way: whether the engine that ran on its port is gone, and what of the
+        # adapters this one has.
+        self.old_engine_gone = False
+        self.adapter_start: object = None
 
         from dreamference.vllm_server.diagnostics import ContainerDiagnostics
 
@@ -2997,7 +3001,8 @@ class VLLMServerManager:
             "no_draft": no_draft,
         }
         # What serving adapters needs, before the engine starts: the patched /v1/responses and the
-        # gate's list. If the patch cannot be prepared, this start serves the base alone.
+        # library. If they cannot be prepared, this start serves the base alone. The engine that
+        # runs keeps its names and its gate's list until `_launch()` has removed it.
         from dreamference.vllm_server.adapter_serving import AdapterServing
 
         serve_adapters = AdapterServing.prepare(
@@ -3137,13 +3142,15 @@ class VLLMServerManager:
         self.watchdog = None
         self.psi_guard_running = False
         replaced, recorded = not in_docker, False
+        self.old_engine_gone, self.adapter_start = False, prepared
         try:
             if in_docker:
                 recorded = self._replace_old_engine(container_name, port)
-                replaced = True
-                AdapterServing.confirm(prepared, port)
-                AdapterServing.sweep_libraries(prepared)
+                replaced = self.old_engine_gone = True
+                cmd = self._hand_over_adapters(cmd, launch, gate)
                 cmd = self._take_public_port(cmd, launch, revision, gate)
+                if not AdapterServing.served_by(cmd):  # Also when the gate did not start.
+                    AdapterServing.unserve(self.adapter_start, port)
             _say(f"🚀 Starting GB10 vLLM Server: {' '.join(cmd)}")
             if in_docker:
                 if recorded:
@@ -3170,6 +3177,9 @@ class VLLMServerManager:
                 self._abandon_launch(port)
             else:
                 self._disarm(container_name)
+            # The list names what the removed engine had, or what this one was to have.
+            if self.old_engine_gone and self._proven_stopped(container_name):
+                AdapterServing.unserve(self.adapter_start, port)
             raise
         if not background:
             self._disarm(container_name)
@@ -3186,6 +3196,28 @@ class VLLMServerManager:
         )
         self.streamer.start_streaming(self.process.stdout)
         return self.process
+
+    def _hand_over_adapters(self, cmd: list[str], launch: dict[str, Any], gate: bool) -> list[str]:
+        """Puts this start's adapters in place of the removed engine's: the gate's list, the names.
+
+        Args:
+            cmd: The engine's command.
+            launch: What the command was built from.
+            gate: Whether the model gate takes the public port.
+
+        Returns:
+            list[str]: The engine's command, without adapters when the gate's list was not written.
+        """
+        from dreamference.vllm_server.adapter_serving import AdapterServing
+
+        given = AdapterServing.confirm(self.adapter_start, launch["port"])
+        self.adapter_start = given
+        AdapterServing.sweep_libraries(given)
+        if not AdapterServing.served_by(cmd) or getattr(given, "adapters", ()):
+            return cmd
+        return HostMountSources.ensure(
+            self.build_launch_command(**launch, gate=gate, serve_adapters=given)
+        )
 
     def _take_public_port(
         self, cmd: list[str], launch: dict[str, Any], revision: str | None, gate: bool
@@ -3312,6 +3344,21 @@ class VLLMServerManager:
         self.psi_guard_running = False
 
     @staticmethod
+    def _proven_stopped(container_name: str) -> bool:
+        """Whether docker says that no container of this name runs; False when it does not answer."""
+        try:
+            running = subprocess.run(
+                ["docker", "ps", "-q", "--filter", f"name=^/{container_name}$"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return running.returncode == 0 and not running.stdout.strip()
+
+    @staticmethod
     def _remove_container(container_name: str) -> str:
         """Removes a container; what docker said when it is not proven gone, empty otherwise."""
         removed = subprocess.run(
@@ -3391,6 +3438,7 @@ class VLLMServerManager:
             if recorded:
                 ContainerRecord.put_back(container_name)  # The old engine may run on.
             raise
+        self.old_engine_gone = True
         if recorded:
             ContainerRecord.drop_aside(container_name)
             return True
