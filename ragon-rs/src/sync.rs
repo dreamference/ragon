@@ -22,7 +22,7 @@ fn resolve_node(codex_home: &std::path::Path, port: u16) -> Result<HubEndpoint, 
     }
     let os = crate::remote_attach::Host::current().map_err(|err| err.to_string())?;
     let pin = crate::remote_attach::load_machine_pin(os, codex_home, &id).map_err(|err| err.to_string())?;
-    HubEndpoint::remote(&host, port, &addresses, pin.pem.as_bytes())
+    HubEndpoint::remote(&host, port, &addresses, &pin.node_id, pin.pem.as_bytes())
 }
 
 fn node_target(resolution: Resolution, inputs: node::Inputs) -> Result<(String, String, Vec<IpAddr>), String> {

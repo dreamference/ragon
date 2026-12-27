@@ -221,11 +221,11 @@ async fn existing_device_reaches_the_real_hub_over_paired_tls_only() {
 
     let addresses = ["127.0.0.1".parse().unwrap()];
     let other_ca = node_tls::ca_pem(&other_tls_dir).unwrap();
-    let endpoint = HubEndpoint::remote(host, port, &addresses, other_ca.as_bytes()).unwrap();
+    let endpoint = HubEndpoint::remote(host, port, &addresses, "fixture", other_ca.as_bytes()).unwrap();
     assert!(HubClient::with_endpoint(&endpoint, &secret).unwrap().status().await.is_err());
     let ca = node_tls::ca_pem(&tls_dir).unwrap();
     let mut environment = environment(&laptop, &dir.join("home"), false);
-    environment.resolve_node = Arc::new(move |port| HubEndpoint::remote(host, port, &addresses, ca.as_bytes()));
+    environment.resolve_node = Arc::new(move |port| HubEndpoint::remote(host, port, &addresses, "fixture", ca.as_bytes()));
     let endpoint = (environment.resolve_node)(port).unwrap();
     assert!(HubClient::with_endpoint(&endpoint, &secret).unwrap().status().await.is_ok());
     assert_eq!(run_cli(&args(&["agent", "--once"]), environment).await, 0);

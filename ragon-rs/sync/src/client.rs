@@ -4,6 +4,7 @@
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::time::Duration;
 
+use ragon_remote_node::primary_trust::Trust;
 use serde_json::Value;
 use serde_json::json;
 
@@ -40,7 +41,7 @@ pub struct HubClient {
 /// A validated destination for pairing and for the existing sync agent.
 pub struct HubEndpoint {
     base: String,
-    tls: Option<(String, Vec<SocketAddr>, reqwest::Certificate)>,
+    tls: Option<(String, Vec<SocketAddr>, Trust)>,
 }
 
 impl HubEndpoint {
@@ -48,7 +49,7 @@ impl HubEndpoint {
         Self { base: format!("http://127.0.0.1:{port}"), tls: None }
     }
 
-    pub fn remote(host: &str, port: u16, addresses: &[IpAddr], ca: &[u8]) -> Result<Self, String> {
+    pub fn remote(host: &str, port: u16, addresses: &[IpAddr], node: &str, ca: &[u8]) -> Result<Self, String> {
         let literal = host.parse::<IpAddr>().ok();
         if literal.is_none() && (host.is_empty() || !host.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'))) {
             return Err("The sync hub requires a host name and port".to_string());
@@ -70,8 +71,8 @@ impl HubEndpoint {
         if sockets.is_empty() || sockets.iter().any(|socket| !ragon_airgapped::private_ip(socket.ip().to_canonical())) {
             return Err("The sync hub must be on your own network".to_string());
         }
-        let ca = reqwest::Certificate::from_pem(ca).map_err(|err| format!("The sync hub's paired certificate is invalid: {err}"))?;
-        Ok(Self { base, tls: Some((name.to_string(), sockets, ca)) })
+        let trust = Trust { pem: ca.to_vec(), node: Some(node.to_string()), at_door: false, system: false, any_name: false };
+        Ok(Self { base, tls: Some((name.to_string(), sockets, trust)) })
     }
 
     pub fn base(&self) -> &str {
@@ -97,9 +98,9 @@ impl HubEndpoint {
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))
             .timeout(timeout);
-        if let Some((host, addresses, ca)) = &self.tls {
-            builder = builder.https_only(true).tls_built_in_root_certs(false)
-                .add_root_certificate(ca.clone()).resolve_to_addrs(host, addresses);
+        if let Some((host, addresses, trust)) = &self.tls {
+            let config = trust.config().map_err(|err| format!("The sync hub's paired certificate is invalid: {err}"))?;
+            builder = builder.https_only(true).use_preconfigured_tls(config).resolve_to_addrs(host, addresses);
         }
         builder.build().map_err(|err| format!("Could not make a sync client: {err}"))
     }
