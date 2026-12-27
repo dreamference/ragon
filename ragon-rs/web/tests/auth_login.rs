@@ -2092,3 +2092,234 @@ async fn the_access_status_route_answers_the_monitors_status_to_the_served_accou
     assert_eq!(body["items"][0]["id"], "monitor", "{body}");
     assert_eq!(std::fs::read_to_string(&asked).unwrap(), "status --json\nhistory\n");
 }
+
+/// Revoking or unbinding a chat or Signal binding key at the primary closes its open `/ws` and
+/// `/ws/answers` relay sockets once the 30-second verification cache expires, while the served
+/// account on the node is unchanged, and prevents any further turn from reaching the app-server
+/// (tracker #3635).
+#[tokio::test(flavor = "multi_thread")]
+async fn revoking_a_bridge_binding_at_the_primary_closes_its_open_relay_sockets_and_blocks_turns() {
+    use std::time::{Duration, Instant};
+    use futures::StreamExt;
+    use tokio_tungstenite::tungstenite::{Error, Message, client::IntoClientRequest};
+
+    let live = Arc::new(AtomicBool::new(true));
+    let accounts_listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let accounts_addr = accounts_listener.local_addr().unwrap().to_string();
+    let live_for_accounts = live.clone();
+    let primary = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = accounts_listener.accept().await else { return };
+            let live = live_for_accounts.clone();
+            tokio::spawn(async move {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&raw);
+                let active = live.load(Ordering::SeqCst);
+                let (status, answer) = if text.starts_with("GET /ragon/v1/users/me")
+                    && text.contains("Authorization: Bearer sk-ragon-bk-revoked")
+                {
+                    if active {
+                        (200, json!({ "username": "ann", "user_id": "7", "role": "admin", "key_name": "bridge-0123456789abcdef", "binding_verified": true }))
+                    } else {
+                        (401, json!({ "error": "invalid_token" }))
+                    }
+                } else if text.starts_with("GET /ragon/v1/users/me")
+                    && text.contains("Authorization: Bearer sk-ragon-bk-unbound")
+                {
+                    (200, json!({ "username": "ann", "user_id": "7", "role": "admin", "key_name": "bridge-fedcba9876543210", "binding_verified": active }))
+                } else {
+                    (401, json!({ "error": "invalid_token" }))
+                };
+                let payload = answer.to_string();
+                let reply = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+
+    let (server, _dir) = server_for_at("primary-revoke", accounts_addr).await;
+    std::fs::create_dir_all(server.config.socket.parent().unwrap()).unwrap();
+    let app_listener = ragon_web_server::app_server::TestListener::bind(&server.config.socket).unwrap();
+    let forwarded: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let forwarded_for_app = forwarded.clone();
+    let app_server = tokio::spawn(async move {
+        loop {
+            let Ok(stream) = app_listener.accept().await else { return };
+            let forwarded = forwarded_for_app.clone();
+            tokio::spawn(async move {
+                let Ok(mut link) = tokio_tungstenite::accept_async(stream).await else { return };
+                while let Some(Ok(frame)) = link.next().await {
+                    if let Message::Text(text) = frame
+                        && let Ok(msg) = serde_json::from_str::<Value>(text.as_str())
+                    {
+                        forwarded.lock().unwrap().push(msg);
+                    }
+                }
+            });
+        }
+    });
+
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = server::router(server.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let serving = tokio::spawn(async move { axum::serve(listener, app).await });
+    let open = async |path: &str, token: &str| {
+        let mut upgrade = format!("ws://{HOST}{path}").into_client_request().unwrap();
+        upgrade.headers_mut().insert(header::ORIGIN, format!("http://{HOST}").parse().unwrap());
+        upgrade.headers_mut().insert(header::AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        match tokio_tungstenite::client_async(upgrade, tcp).await {
+            Ok((socket, _)) => Ok(socket),
+            Err(Error::Http(response)) => Err(response.status().as_u16()),
+            Err(err) => panic!("{path} {token}: {err}"),
+        }
+    };
+
+    // Populate the 30-second Bearer cache at t0 and open an idle socket whose 30 s tick fires first.
+    let t0 = Instant::now();
+    let mut idle_revoked = open("/ws", "sk-ragon-bk-revoked").await.expect("live binding opens /ws");
+    assert!(server.login.verify("sk-ragon-bk-unbound").await.is_some());
+
+    // Open the active sockets slightly later so their 30 s idle ticks trail cache expiry, exercising
+    // the inbound-message re-check as well as idle closure.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let mut active_revoked = open("/ws", "sk-ragon-bk-revoked").await.expect("live binding opens /ws");
+    let mut answers_revoked = open("/ws/answers", "sk-ragon-bk-revoked").await.expect("live binding opens /ws/answers");
+    let mut active_unbound = open("/ws", "sk-ragon-bk-unbound").await.expect("live binding opens /ws");
+
+    async fn call_ws(
+        socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+        call: u32,
+        message: Value,
+    ) -> Value {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        socket.send(Message::text(json!({ "call": call, "message": message }).to_string())).await.unwrap();
+        loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if let Message::Text(text) = frame
+                && let Ok(answer) = serde_json::from_str::<Value>(text.as_str())
+                && answer["answer"] == call
+            {
+                break answer;
+            }
+        }
+    }
+
+    for socket in [&mut active_revoked, &mut answers_revoked, &mut active_unbound] {
+        let started = call_ws(socket, 1, json!({ "type": "work/start" })).await;
+        assert!(started.get("error").is_none(), "{started}");
+    }
+    let turn = |id: u32, text: &str| {
+        json!({
+            "type": "work/send",
+            "message": { "id": id, "method": "turn/start", "params": { "threadId": "t-1", "input": [{ "type": "text", "text": text }] } }
+        })
+    };
+    assert!(call_ws(&mut active_revoked, 2, turn(10, "before-revoke")).await.get("error").is_none());
+    assert!(call_ws(&mut active_unbound, 2, turn(11, "before-unbind")).await.get("error").is_none());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while forwarded.lock().unwrap().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("turns before revocation reach the app-server");
+
+    // Revoke / unbind at the primary while the node's served-account.json remains user 7.
+    live.store(false, Ordering::SeqCst);
+    forwarded.lock().unwrap().clear();
+    while t0.elapsed() < Duration::from_millis(30_250) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // Attempt to start turns over the already-open sockets: every one must fail or see a closed
+    // socket, and nothing may be forwarded to the app-server.
+    async fn expect_ended(
+        socket: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+        call: u32,
+        message: Value,
+    ) {
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let sent = socket.send(Message::text(json!({ "call": call, "message": message }).to_string())).await;
+        let mut answered = None;
+        if sent.is_ok() {
+            loop {
+                match tokio::time::timeout(std::time::Duration::from_secs(10), socket.next())
+                    .await
+                    .expect("revoked socket neither refused nor closed")
+                {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(answer) = serde_json::from_str::<Value>(text.as_str())
+                            && answer["answer"] == call
+                        {
+                            answered = Some(answer);
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                    Some(Ok(_)) => {}
+                }
+            }
+        }
+        if let Some(answer) = answered {
+            assert!(answer.get("result").is_none(), "revoked binding request succeeded: {answer}");
+            assert!(answer.get("error").is_some(), "expected error on revoked binding: {answer}");
+        }
+        let closed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while let Some(Ok(frame)) = socket.next().await {
+                if matches!(frame, Message::Close(_)) {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(closed.is_ok(), "open socket remained open after primary revocation");
+    }
+
+    expect_ended(&mut active_revoked, 3, turn(20, "after-revoke")).await;
+    expect_ended(&mut active_unbound, 3, turn(21, "after-unbind")).await;
+    expect_ended(&mut answers_revoked, 3, json!({ "type": "work/start" })).await;
+
+    let idle_closed = tokio::time::timeout(Duration::from_secs(15), async {
+        while let Some(Ok(frame)) = idle_revoked.next().await {
+            if matches!(frame, Message::Close(_)) {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(idle_closed.is_ok(), "idle open /ws socket did not close after primary revocation");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        forwarded.lock().unwrap().is_empty(),
+        "post-revocation requests reached the app-server: {:?}",
+        *forwarded.lock().unwrap()
+    );
+    assert_eq!(open("/ws", "sk-ragon-bk-revoked").await.err(), Some(401));
+    assert_eq!(open("/ws", "sk-ragon-bk-unbound").await.err(), Some(401));
+    assert_eq!(open("/ws/answers", "sk-ragon-bk-revoked").await.err(), Some(401));
+
+    serving.abort();
+    app_server.abort();
+    primary.abort();
+}
