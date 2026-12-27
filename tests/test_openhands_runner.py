@@ -113,7 +113,7 @@ def test_exit_code_is_propagated(env):
 
 
 @pytest.mark.parametrize("live", ["tls"], indirect=True)
-def test_local_container_authenticates_over_verified_tls(env, live, monkeypatch):
+def test_local_container_authenticates_over_verified_tls(env, live, monkeypatch):  # noqa: F811
     import http.client
     import socket
     import ssl
