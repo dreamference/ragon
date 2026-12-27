@@ -114,10 +114,29 @@ def test_remote_server_gets_a_nonsecret_client_key(env, monkeypatch):
     assert value and value not in ("fixture-ambient", ServiceKey.read())
 
 
-def test_local_gate_without_a_service_key_refuses_launch(env, capsys):
+def test_keyless_loopback_launches_with_the_plain_bridge(env, monkeypatch, capsys):
+    config = SimpleNamespace(vllm_host="http://localhost:8123", model="m")
+    monkeypatch.setenv("LLM_API_KEY", "fixture-ambient")
+    monkeypatch.setattr(
+        "dreamference.chat.docker_bridge.DockerBridge.gateway", lambda: "bridge.test"
+    )
+    assert OpenHandsRunner(config).run_session() == 0
+    launch = env.sub.call.call_args
+    args = launch.args[0]
+    assert "LLM_BASE_URL=http://bridge.test:8123/v1" in args
+    assert "LLM_API_KEY" in args and launch.kwargs["env"]["LLM_API_KEY"] == "unused"
+    assert not any("ragon-model-ca.pem" in arg for arg in args[: args.index(mod.OPENHANDS_IMAGE)])
+    message = capsys.readouterr().out.lower()
+    assert "gated" in message and "service key" in message
+
+
+def test_local_key_without_its_ca_refuses_launch(env, capsys):
+    from dreamference.node.service_key import ServiceKey
+
+    ServiceKey.write("sk-ragon-fixture-local")
     config = SimpleNamespace(vllm_host="http://localhost:8000", model="m")
     assert OpenHandsRunner(config).run_session() == 1
-    assert "service key" in capsys.readouterr().out.lower()
+    assert "ca certificate" in capsys.readouterr().out.lower()
     env.sub.run.assert_not_called()
     env.sub.call.assert_not_called()
 
