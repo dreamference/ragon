@@ -744,8 +744,23 @@ mod desk_send_subcommand_tests {
     #[test]
     async fn app_server_ignores_the_root_approval_sandbox_and_folder_flags() {
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
-        let write = |text: &str| std::fs::write(home.join("config.toml"), format!("{text}[features]\ndesk_work = true\n")).unwrap();
+        let home_buf = dir.path().join("home");
+        let home = home_buf.as_path();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(home).unwrap();
+        std::fs::create_dir_all(project.join(".codex")).unwrap();
+        std::fs::write(project.join(".git"), "gitdir: here\n").unwrap();
+        let project_str = project.to_str().unwrap();
+        let project_key = toml::Value::String(project_str.to_string()).to_string();
+        let write = |text: &str| {
+            std::fs::write(
+                home.join("config.toml"),
+                format!("{text}[features]\ndesk_work = true\n[projects.{project_key}]\ntrust_level = 'trusted'\n"),
+            )
+            .unwrap()
+        };
+        let write_project =
+            |text: &str| std::fs::write(project.join(".codex/config.toml"), text).unwrap();
 
         write("approval_policy = 'never'\n");
         assert_eq!(
@@ -753,6 +768,18 @@ mod desk_send_subcommand_tests {
             Some(false),
             "config never must win"
         );
+        write_project("approval_policy = 'on-request'\n");
+        assert_eq!(
+            allowed(home, &["ragon", "-C", project_str]).await,
+            Some(true),
+            "trusted -C folder overrides user config for TUI"
+        );
+        assert_eq!(
+            allowed(home, &["ragon", "-C", project_str, "app-server"]).await,
+            Some(false),
+            "config never must win over -C folder for app-server"
+        );
+        write_project("");
         write("sandbox_mode = 'danger-full-access'\n");
         assert_eq!(
             allowed(home, &["ragon", "-s", "workspace-write", "app-server"]).await,
@@ -760,6 +787,18 @@ mod desk_send_subcommand_tests {
             "config full access must win"
         );
         write("");
+        write_project("approval_policy = 'never'\n");
+        assert_eq!(
+            allowed(home, &["ragon", "-C", project_str]).await,
+            Some(false),
+            "blocking -C folder refuses TUI"
+        );
+        assert_eq!(
+            allowed(home, &["ragon", "-C", project_str, "app-server"]).await,
+            Some(true),
+            "app-server ignores blocking -C folder"
+        );
+        write_project("");
         for args in [
             vec!["ragon", "-a", "never", "app-server"],
             vec!["ragon", "-s", "danger-full-access", "app-server"],
