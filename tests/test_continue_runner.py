@@ -3,6 +3,7 @@
 Everything is mocked: no server, no VS Code and no home folder is touched.
 """
 
+import errno
 import json
 import subprocess
 
@@ -129,3 +130,22 @@ def test_session_returns_1_when_vscode_binary_disappears(runner, monkeypatch, ca
     monkeypatch.setattr(ContinueInstaller, "get_vscode_executable", classmethod(lambda cls: None))
     assert runner.run_session() == 1
     assert "❌ Failed to launch" in capsys.readouterr().out
+
+
+def test_failed_write_preserves_valid_settings(runner, tmp_path, monkeypatch):
+    user_file = tmp_path / ".continue" / "config.json"
+    user_file.parent.mkdir()
+    original = b'{ "models": [], "userKey": {"enabled": true} }\n'
+    user_file.write_bytes(original)
+
+    def disk_full(data, stream, **kwargs):
+        stream.write('{"models":')
+        stream.flush()
+        raise OSError(errno.ENOSPC, "disk full")
+
+    monkeypatch.setattr(json, "dump", disk_full)
+    with pytest.raises(OSError) as exc:
+        runner.ensure_continue_config()
+    assert exc.value.errno == errno.ENOSPC
+    assert user_file.read_bytes() == original
+    assert list(user_file.parent.iterdir()) == [user_file]
