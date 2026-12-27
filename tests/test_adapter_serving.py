@@ -156,10 +156,13 @@ def test_an_installed_adapter_turns_on_the_recipes_lora_flags_behind_the_gate(
     if os.name != "nt":
         assert (AdapterServing.gate_dir() / KEY_FILE).stat().st_mode & 0o777 == 0o600
     image = next(a for a in cmd if a.startswith("lmsysorg/sglang@sha256:"))
-    mount = cmd[cmd.index(image) - 1]
-    assert mount.endswith(
-        "/sgl-workspace/sglang/python/sglang/srt/entrypoints/openai/serving_responses.py:ro"
-    )
+    (mount,) = [
+        argument
+        for argument in cmd[: cmd.index(image)]
+        if argument.endswith(
+            "/sgl-workspace/sglang/python/sglang/srt/entrypoints/openai/serving_responses.py:ro"
+        )
+    ]
     # The file with the adapters' patch, never the recipe's own alone.
     recipe = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, SGLANG)
     with_lora, plain_patch = (

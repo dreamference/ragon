@@ -204,6 +204,73 @@ def test_the_callers_tensorizer_choice_overrides_the_recipe_and_reaches_the_draf
     assert launch.seen["downloads"] == [("model", False), ("drafter", False)]
 
 
+# -- which drafter is sized, checked and fetched ------------------------------------------------------
+
+
+@pytest.fixture
+def drafters(launch, monkeypatch):
+    """`launch` on a recipe with a pinned drafter; `asked` lists the checked weights."""
+    launch.state["recipe"] = {
+        "gpu_memory_utilization": 0.5,
+        "speculative_config": {"model": "recipe/drafter", "revision": "recipe-pin"},
+    }
+    launch.asked = []
+    monkeypatch.setattr(
+        ModelDownloader,
+        "is_model_complete",
+        classmethod(lambda cls, *asked: launch.asked.append(asked) or True),
+    )
+    monkeypatch.setattr(
+        ModelMatrixRegistry,
+        "pinned_revision",
+        classmethod(lambda cls, key: {"drafter": "own-pin"}.get(key)),
+    )
+    monkeypatch.setattr(
+        "dreamference.hardware.download_recipe_companions",
+        lambda model, **k: launch.seen["downloads"].append(("companions of", model)),
+    )
+
+    def enough(*args, **kwargs):
+        raise SeenEnoughError
+
+    monkeypatch.setattr(launch.mgr, "_reset_stale_compile_cache", enough)
+    monkeypatch.setattr(launch.mgr, "ragon_serve_plan", enough)
+    monkeypatch.setattr(
+        "dreamference.vllm_server.sglang_runtime_patcher.SGLangRuntimePatcher.for_launch", enough
+    )
+    return launch
+
+
+def test_a_named_drafter_is_checked_at_its_own_commit_and_the_recipes_is_left_out(drafters):
+    # The recipe's drafter would not fit: the engine never loads it, so it must not count.
+    drafters.state["weights"] = {"model": 40.0, "drafter": 1.0, "recipe/drafter": 90.0}
+
+    with pytest.raises(SeenEnoughError):
+        drafters.go(draft_model="drafter", use_tensorizer=False)
+    assert drafters.asked == [("model", None, True), ("drafter", "own-pin", False)]
+    assert drafters.seen["downloads"] == [("model", False), ("drafter", False)]
+
+
+def test_without_a_named_drafter_the_recipes_is_checked_at_the_recipes_commit(drafters):
+    with pytest.raises(SeenEnoughError):
+        drafters.go(use_tensorizer=False)
+    assert drafters.asked == [("model", None, True), ("recipe/drafter", "recipe-pin", False)]
+    assert drafters.seen["downloads"] == [("model", False), ("companions of", "model")]
+
+
+@pytest.mark.parametrize("engine", ["sglang", "ragon"])
+def test_an_engine_that_takes_only_its_recipes_drafter_says_so_and_fetches_no_other(
+    drafters, capsys, engine
+):
+    drafters.state["recipe"]["engine"] = engine
+
+    with pytest.raises(SeenEnoughError):
+        drafters.go(draft_model="drafter", use_tensorizer=False)
+    assert drafters.asked == [("model", None, True), ("recipe/drafter", "recipe-pin", False)]
+    assert drafters.seen["downloads"] == [("model", False), ("companions of", "model")]
+    assert "draft model 'drafter' is not used" in capsys.readouterr().out
+
+
 # -- a launch given up, and a stop -------------------------------------------------------------------
 
 

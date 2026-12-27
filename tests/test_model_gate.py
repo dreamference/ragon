@@ -1120,8 +1120,9 @@ def test_server_start_prepares_the_recipes_runtime_patch_before_the_engine(monke
     # SGLang's recipe carries runtime patches; ragon-serve, the default since 0.9.0, carries none.
     mgr.start_server(model="qwen3.8-27b-nvfp4-dflash2", background=False, engine="sglang")
     image = get_model_launch_overrides("qwen3.8-27b-nvfp4-dflash2", "sglang")["docker_image"]
-    assert ("patch", image, 1) in events
-    assert events.index(("patch", image, 1)) < events.index(("docker", "run"))
+    # Two files of the image are patched: its Responses endpoint and its model list.
+    assert ("patch", image, 2) in events
+    assert events.index(("patch", image, 2)) < events.index(("docker", "run"))
 
 
 def test_a_runtime_patch_that_cannot_be_prepared_stops_the_start(monkeypatch):

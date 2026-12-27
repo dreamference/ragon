@@ -64,6 +64,12 @@ class _Monitor:
 _MODEL = "qwen3.8-27b-nvfp4-dflash2"
 
 
+@pytest.fixture(autouse=True)
+def _no_model_list(monkeypatch):
+    """No server runs behind these starts, so none lists the context it holds."""
+    monkeypatch.setattr(VLLMServerManager, "served_context", lambda self: None, raising=False)
+
+
 def _start(
     monkeypatch, monitor, *, start_server=None, warm=1.0, post=None, extra=("--model", _MODEL)
 ):
@@ -435,10 +441,15 @@ def test_server_start_serves_the_model_that_init_saved(launched_after_init):
     assert "--speculative-config" not in cmd
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4063: server start ignores the configured draft model")
 def test_server_start_gives_the_engine_the_drafter_that_init_saved(launched_after_init):
     speculative = json.loads(_value(launched_after_init(), "--speculative-config") or "{}")
     assert speculative.get("model") == resolve_model_hf_repo("qwen2.5-coder-1.5b")
+
+
+def test_the_saved_drafter_is_not_given_to_another_model(launched_after_init, capsys):
+    cmd = launched_after_init("--model", DRAFTED_MODEL)
+    assert "qwen2.5-coder-1.5b" not in (_value(cmd, "--speculative-config") or "").lower()
+    assert "qwen2.5-coder-1.5b" in capsys.readouterr().out
 
 
 def test_server_start_draft_model_is_the_drafter_the_engine_is_given(monkeypatch):

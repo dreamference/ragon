@@ -12,6 +12,7 @@ from rich.console import Console
 
 from dreamference.cli import dreamference_cli_controller as mod
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as Ctl
+from dreamference.hardware.model_matrix_registry import QWEN38_SGLANG_IMAGE
 
 INSPECT_ARGS = "dreamference.cli.model_deep_inspector.ModelDeepInspector"
 
@@ -160,7 +161,7 @@ def test_an_sglang_container_from_before_an_update_is_not_a_recipe_match(monkeyp
     before = [entry for entry in now if not entry.startswith(name)]
 
     def facts(env):
-        ran = _inspect(cmd)
+        ran = _inspect(cmd, image=QWEN38_SGLANG_IMAGE)
         config = json.loads(ran.stdout)
         config[0]["Config"]["Env"] = env
         ran.stdout = json.dumps(config)
@@ -180,6 +181,40 @@ def test_an_sglang_container_from_before_an_update_is_not_a_recipe_match(monkeyp
         assert "1 setting(s) differ" in rows["Recipe Match"]
         assert "server stop && ragon-admin server start --engine sglang" in rows["Recipe Match"]
         assert rows[f"  drift {name}"] == f"running={running}  recipe=false"
+
+
+@pytest.mark.parametrize("engine", ["sglang", "ragon"])
+def test_a_container_of_another_image_than_the_recipes_is_not_a_recipe_match(monkeypatch, engine):
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+
+    model = "qwen3.8-27b-nvfp4-dflash2"
+    monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
+    cmd = VLLMServerManager().build_launch_command(
+        model=model, port=8000, gate=False, engine=engine
+    )
+    pinned = mod.ModelMatrixRegistry.get_launch_overrides(model, engine)["docker_image"]
+    assert pinned in cmd
+
+    def facts(image):
+        # As `docker inspect` answers: the reference the container was created from.
+        with (
+            patch("subprocess.run", return_value=_inspect(cmd, image=image)),
+            patch.object(Ctl, "_image_fact", return_value="img"),
+            patch.object(Ctl, "_read_kv_pool_facts", return_value={}),
+            patch.object(Ctl, "_served_key", return_value=model),
+        ):
+            return Ctl._collect_engine_facts(8000, "http://h", "alias")
+
+    assert facts(pinned)["Recipe Match"] == "Running flags match the registry recipe"
+    # An image that was not read says nothing.
+    assert facts("")["Recipe Match"] == "Running flags match the registry recipe"
+    rows = facts("registry.example/engine:before-the-update")
+    assert "1 setting(s) differ" in rows["Recipe Match"]
+    assert "ragon-admin server stop && ragon-admin server start" in rows["Recipe Match"]
+    assert ("--engine sglang" in rows["Recipe Match"]) == (engine == "sglang")
+    assert rows["  drift Image"] == (
+        f"running=registry.example/engine:before-the-update  recipe={pinned}"
+    )
 
 
 def test_recipe_drift_engines_and_failures():

@@ -163,6 +163,17 @@ def test_a_draft_model_is_layered_onto_a_drafter_recipe_without_touching_the_reg
     assert named["model"] == "example/vllm-dflash-drafter" and named["num_speculative_tokens"] == 12
 
 
+def test_a_named_drafter_is_not_launched_at_the_replaced_drafters_commit(vllm_recipes, monkeypatch):
+    overrides = ModelMatrixRegistry.MATRIX["test-vllm-dflash"].launch_overrides
+    monkeypatch.setitem(overrides["speculative_config"], "revision", "a" * 40)
+    resolve = VLLMServerManager.resolve_speculative_config
+    # The commit belongs to the recipe's drafter; another repository does not have it.
+    assert "revision" not in resolve("test-vllm-dflash", "example/drafter", 6)
+    # Named by hand, the recipe's own drafter keeps the commit it was measured on.
+    assert resolve("test-vllm-dflash", "test-vllm-dflash-draft")["revision"] == "a" * 40
+    assert resolve("test-vllm-dflash")["revision"] == "a" * 40
+
+
 def test_a_served_id_finds_its_registry_entry(vllm_recipes):
     assert model_key_for_served_id("example/vllm-moe-NVFP4") == "test-vllm-nvfp4"
     # An adapter's id names its base.

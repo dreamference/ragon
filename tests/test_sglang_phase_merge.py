@@ -129,9 +129,12 @@ def test_the_patch_is_pinned_to_the_recipes_image_and_the_images_own_file():
     for model in (DEFAULT_MODEL_ALIAS, MINIMA):
         recipe = ModelMatrixRegistry.get_launch_overrides(model, "sglang")
         patches = [SGLANG_PHASE_MERGE_PATCH, SGLANG_STREAM_PHASE_PATCH, SGLANG_IMAGE_BUDGET_PATCH]
-        assert recipe["runtime_patches"] == patches, model
+        *same_file, model_list = recipe["runtime_patches"]
+        assert same_file == patches, model
+        assert model_list["path"].endswith("/srt/entrypoints/http_server.py"), model
+        assert model_list["image"] == QWEN38_SGLANG_IMAGE, model
         assert recipe["docker_image"] == QWEN38_SGLANG_IMAGE, model
-    # All substitutions for the file pin the same original and share one mount.
+    # All substitutions for that file pin the same original and share one mount.
     (lora,) = QWEN38_LORA_RECIPE["runtime_patches"]
     for key in ("path", "sha256", "image"):
         assert lora[key] == SGLANG_PHASE_MERGE_PATCH[key]
@@ -303,7 +306,8 @@ def response_budget(
 
 @pytest.fixture
 def budget_source() -> str:
-    (patch,) = SGLangRuntimePatcher.for_launch(QWEN38_SGLANG_RECIPE, lora=False)
+    patches = SGLangRuntimePatcher.for_launch(QWEN38_SGLANG_RECIPE, lora=False)
+    (patch,) = [p for p in patches if p["path"] == SGLANG_IMAGE_BUDGET_PATCH["path"]]
     ((anchor, replacement),) = SGLANG_IMAGE_BUDGET_PATCH["substitutions"]
     assert [anchor, replacement] in patch["substitutions"]
     source, failed = ChatTemplatePatcher.apply(RESPONSES_BUDGET, [(anchor, replacement)])
@@ -394,7 +398,7 @@ def mounts(cmd: list[str]) -> list[str]:
 
 def test_every_sglang_launch_mounts_the_patched_file_without_adapters(verified):  # noqa: F811
     recipe = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, "sglang")
-    (patch,) = SGLangRuntimePatcher.for_launch(recipe, lora=False)
+    patch, _ = SGLangRuntimePatcher.for_launch(recipe, lora=False)
     written = SGLangRuntimePatcher.host_dir() / SGLangRuntimePatcher.file_name(patch)
     expected = f"{written}:{SGLANG_SERVING_RESPONSES}:ro"
     mgr = VLLMServerManager()
@@ -408,7 +412,7 @@ def test_every_sglang_launch_mounts_the_patched_file_without_adapters(verified):
 def test_with_adapters_the_one_mounted_file_carries_all_patches(verified):  # noqa: F811
     install()
     recipe = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, "sglang")
-    (both,) = SGLangRuntimePatcher.for_launch(recipe, lora=True)
+    both, model_list = SGLangRuntimePatcher.for_launch(recipe, lora=True)
     assert both["substitutions"] == [
         *SGLANG_PHASE_MERGE_PATCH["substitutions"],
         *SGLANG_STREAM_PHASE_PATCH["substitutions"],
@@ -423,7 +427,8 @@ def test_with_adapters_the_one_mounted_file_carries_all_patches(verified):  # no
     assert mount.startswith(
         f"{SGLangRuntimePatcher.host_dir() / SGLangRuntimePatcher.file_name(both)}:"
     )
-    (alone,) = SGLangRuntimePatcher.for_launch(recipe, lora=False)
+    alone, same_list = SGLangRuntimePatcher.for_launch(recipe, lora=False)
+    assert same_list == model_list
     assert SGLangRuntimePatcher.file_name(alone) != SGLangRuntimePatcher.file_name(both)
 
 
