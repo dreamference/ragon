@@ -39,6 +39,7 @@ DEFAULT_MAX_LOADED: Final[int] = 8
 FILE_MODE: Final[int] = 0o600
 GIB: Final[float] = float(1024**3)
 LIBRARY_PREFIX: Final[str] = "lora."
+LIBRARY_HUB_FIELD: Final[str] = "library_hub"
 LINKS_FILE: Final[str] = "library-links.json"
 WINDOWS_OS: Final[str] = "nt"
 
@@ -198,7 +199,7 @@ class AdapterServing:
         return f"{LIBRARY_PREFIX}{entry['name']}"
 
     @classmethod
-    def link_library(cls, adapters: list[dict[str, object]]) -> None:
+    def link_library(cls, adapters: list[dict[str, object]]) -> str:
         """Links each adapter's snapshot into the hub under its library name.
 
         ragon-serve takes one name per adapter and loads only what resolves inside
@@ -211,15 +212,18 @@ class AdapterServing:
         Args:
             adapters: The adapters this start serves.
 
+        Returns:
+            str: The host hub where these aliases were prepared.
+
         Raises:
             OSError: A link or the ownership record cannot be used, or a snapshot is outside the
                 hub the container sees.
         """
         planned = cls._planned_links(adapters)
-        hub = ModelDownloader.get_hf_cache_dir()
+        hub = ModelDownloader.get_hf_cache_dir().resolve()
         hub_key = str(hub)
         records = cls._read_links()
-        owned = records[hub_key] if hub_key in records else cls._listed_links()
+        owned = records[hub_key] if hub_key in records else cls._listed_links(hub_key)
         kept = cls._sweep_library(hub, planned, owned)
         records[hub_key] = dict(kept)
         cls._write_links(records)
@@ -235,6 +239,7 @@ class AdapterServing:
                 with suppress(OSError):
                     cls._write_links(records)
                 raise
+        return hub_key
 
     @classmethod
     def _planned_links(cls, adapters: list[dict[str, object]]) -> dict[str, str]:
@@ -267,13 +272,15 @@ class AdapterServing:
         return kept
 
     @classmethod
-    def _listed_links(cls) -> dict[str, str]:
-        """The links the last start made, by the gate's list: older versions kept no other record."""
+    def _listed_links(cls, hub_key: str) -> dict[str, str]:
+        """Reads the last published aliases only if the list identifies this host hub."""
         try:
             record = json.loads((cls.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
-        adapters = record.get("adapters") if isinstance(record, dict) else None
+        if not isinstance(record, dict) or record.get(LIBRARY_HUB_FIELD) != hub_key:
+            return {}
+        adapters = record.get("adapters")
         if not isinstance(adapters, dict):
             return {}
         mount = f"{ModelDownloader.CONTAINER_HF_HUB_DIR}/"
@@ -457,14 +464,18 @@ class AdapterServing:
         if adapters and cls.ragon_serves(recipe):
             # No patch of an image's Python: the engine serves adapters itself.
             try:
-                cls.link_library(adapters)
+                hub_key = cls.link_library(adapters)
             except OSError as error:
                 say(f"⚠️  Adapters are not served at this start: {error}.")
                 cls.clear()
                 return False
             ragon_lora = ModelMatrixRegistry.get_lora_recipe(model_key) or {}
             cls.publish(
-                ModelMatrixRegistry.resolve_hf_repo(model_key), adapters, ragon_lora, ENGINE_RAGON
+                ModelMatrixRegistry.resolve_hf_repo(model_key),
+                adapters,
+                ragon_lora,
+                ENGINE_RAGON,
+                hub_key,
             )
             say(
                 f"🧩 Adapters served behind the gate: {', '.join(str(e['name']) for e in adapters)}"
@@ -494,6 +505,7 @@ class AdapterServing:
         adapters: list[dict[str, object]],
         lora: dict[str, Any],
         engine: str | None = None,
+        library_hub: str | None = None,
     ) -> None:
         """Writes the verified list the gate loads from.
 
@@ -502,10 +514,12 @@ class AdapterServing:
             adapters: The verified adapters.
             lora: The recipe's `lora` key.
             engine: `ragon` when ragon-serve serves them (its ids are not rewritten); None for SGLang.
+            library_hub: The host hub returned when its library links were prepared.
         """
         record = {
             "base": base_id,
             **({ENGINE_FIELD: engine} if engine else {}),
+            **({LIBRARY_HUB_FIELD: library_hub} if library_hub is not None else {}),
             "max_loaded": int(lora.get("max_loaded_loras", DEFAULT_MAX_LOADED)),
             "adapters": {
                 str(entry["name"]): {
