@@ -94,7 +94,7 @@ class ProcessAdvisorEngine:
         self._alive = alive or self._pid_alive
         self._identity = identity or self._start_identity
         self.port = DEFAULT_PORT  # the loopback port of half 0's front; replaceable
-        self.link_port = LINK_PORT  # the port of the stage link; replaceable
+        self.link_port = LINK_PORT  # the port of the stage link without drafts; replaceable
         self.start_wait_s = START_WAIT_S  # how long a stage may load; replaceable
         # Whether stage 0 calls all stages ready, asked by the others, and what the other machines'
         # stages run; both replaceable, "no" and nothing until they are set.
@@ -205,6 +205,13 @@ class ProcessAdvisorEngine:
             return None
         return done.stdout.strip() or None
 
+    def _stage_port(self) -> int:
+        """The port of the stage link: a setup with drafts has the next one.
+
+        So two halves that differ in drafts never connect, whatever each knew of the other before.
+        """
+        return self.link_port + bool(AdvisorState.read(self.root).draft)
+
     def argv(self, model_dir: Path, half: int) -> list[str]:
         """The stage command of `half`, with the drafts that its setup recorded.
 
@@ -220,12 +227,12 @@ class ProcessAdvisorEngine:
         if last > 1:  # two stages have one cut, and `--layers` says it
             argv += ["--stage-cuts", ",".join(map(str, layout.firsts[1:]))]
         if half > 0:
-            argv += ["--listen", str(self.link_port)]
+            argv += ["--listen", str(self._stage_port())]
         if half < last:
             address = self.peer_address()
             if not address:
                 raise RuntimeError("the peer is not on the network")
-            argv += [PEER, f"{address}:{self.link_port}"]
+            argv += [PEER, f"{address}:{self._stage_port()}"]
             argv += ["--up-wait", str(NEXT_WAIT_S)] if last > 1 else []
         if draft := AdvisorState.read(self.root).draft:
             argv += [DRAFT, str(draft)]
@@ -346,7 +353,7 @@ class ProcessAdvisorEngine:
             out.write(f"{line}\n")
 
     def _port(self, half: int) -> int:
-        return self.port if half == 0 else self.link_port
+        return self.port if half == 0 else self._stage_port()
 
     def _wait_listening(self, pid: int, argv: list[str], half: int, log: StageLog) -> str:
         """Waits for the process's own socket on its port; another process there does not count.
