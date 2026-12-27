@@ -130,7 +130,7 @@ class ForgeAppIni:
                     # The pages link under `ragon web`'s `/forge/`, which takes the prefix off on
                     # the way in: Forgejo serves at its own root, so git, the API and the mirrors
                     # keep using `http://<node>:3200/<owner>/<repo>.git` (measured on 15.0.11).
-                    "ROOT_URL": f"http://{domain}:{WEB_PORT}{WEB_PATH}",
+                    "ROOT_URL": f"https://{domain}:{WEB_PORT}{WEB_PATH}",
                     # Inside the container; where it is reachable from is decided by `docker run -p`,
                     # one address at a time (ForgeBind).
                     "HTTP_ADDR": "0.0.0.0",
