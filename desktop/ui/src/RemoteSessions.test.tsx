@@ -109,3 +109,20 @@ it("says to pair again when the sign-in it was opened with was replaced", async 
   await act(async () => bridge.listener!({ closed: true }));
   expect(host.querySelector("[role=status]")!.textContent).toBe("The remote connection closed.");
 });
+
+it("says that the turn waits for an approval or an answer on the other computer, while it does (#1188)", async () => {
+  await press("Show paired devices");
+  await press("Studio");
+  await type(host.querySelector("select")!, "t1");
+  const says = () => [...host.querySelectorAll('[role="status"]')].map((entry) => entry.textContent);
+  const status = (activeFlags: string[], threadId = "t1") => act(async () => bridge.listener!({
+    notification: { method: "thread/status/changed", params: { threadId, status: { type: "active", activeFlags } } },
+  } as RemoteSessionEvent));
+  expect(says()).toEqual([]);
+  await status(["waitingOnApproval"]);
+  expect(says()).toEqual(["Waiting for approval on Studio: answer it there."]);
+  await status(["waitingOnUserInput"]);
+  expect(says()).toEqual(["Waiting for an answer on Studio: give it there."]);
+  await status([]);
+  expect(says()).toEqual([]);
+});
