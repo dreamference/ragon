@@ -680,7 +680,16 @@ async fn guard(config: Arc<PublicConfig>, mut request: Request, next: Next) -> R
         next.run(request).await
     };
     let headers = response.headers_mut();
-    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
+    // A proxied policy can narrow the public policy. Only our known app and resume
+    // policies already meet the public script and framing requirements on their own.
+    let policies: Vec<_> = headers.get_all(header::CONTENT_SECURITY_POLICY).iter().cloned().collect();
+    let app_policy = policies.iter().any(|p| p == crate::server::CSP || p == crate::server::RESUME_CSP);
+    if !app_policy {
+        headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
+        for policy in policies {
+            headers.append(header::CONTENT_SECURITY_POLICY, policy);
+        }
+    }
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));

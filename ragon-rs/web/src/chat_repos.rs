@@ -5486,6 +5486,7 @@ async fn repo_access(
             if let Err(resp) = consume_mutation_nonce(&server, &mreq, "access") {
                 return resp;
             }
+            crate::public_log::admin_action("full-access");
             server.chat_repos.grant_full_access(&mreq.record.thread);
             json_response(StatusCode::OK, json!({ "level": "full" }))
         }

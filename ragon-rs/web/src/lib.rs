@@ -68,6 +68,7 @@ pub mod primary_only;
 pub mod project_folders;
 pub mod prompts;
 pub mod public_limits;
+pub mod public_log;
 pub mod public_serve;
 pub mod public_session;
 pub mod public_signin;

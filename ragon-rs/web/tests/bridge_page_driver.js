@@ -26,7 +26,7 @@ const record = { fetches: [], sockets: 0, socketUrls: [], upgraded: 0, socketRef
 
 function fetch(url, init = {}) {
   return new Promise((resolve, reject) => {
-    const headers = { Host: host, Origin: origin, ...(init.headers || {}) };
+    const headers = { Host: host, Origin: origin, ...Object.fromEntries(new Headers(init.headers)) };
     // A browser sends the cookie jar unless the page asked for credentials: "omit".
     if (jar.size && init.credentials !== "omit") headers.Cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
     const body = init.body === undefined ? null : Buffer.from(init.body);
@@ -52,7 +52,7 @@ function fetch(url, init = {}) {
             at: Date.now(),
           });
           const text = Buffer.concat(chunks).toString("utf8");
-          resolve({ status: res.statusCode, json: () => Promise.resolve(JSON.parse(text)) });
+          resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, text: async () => text, json: () => Promise.resolve(JSON.parse(text)) });
         });
       },
     );
@@ -69,10 +69,10 @@ const document = {
   addEventListener() {},
   createElement() { const n = { children: [], textContent: "", style: {}, append(...c) { n.children.push(...c); } }; return n; },
 };
-const hash = `#tgWebAppData=${encodeURIComponent(initData)}&tgWebAppThemeParams=%7B%7D`;
+const hash = expected === "public" ? "" : `#tgWebAppData=${encodeURIComponent(initData)}&tgWebAppThemeParams=%7B%7D`;
 const window = {
   __ragonPollMs: 20,
-  location: { hash, pathname: "/", search, protocol: "https:", host },
+  location: { href: origin + "/", origin, hash, pathname: "/", search, protocol: "https:", host },
   history: { replaceState(_s, _t, url) { const q = url.indexOf("?"); window.location.search = q === -1 ? "" : url.slice(q); } },
   sessionStorage: { getItem: () => null, setItem() {} },
   localStorage: { getItem: () => null },
@@ -85,7 +85,7 @@ const window = {
 // A WebSocket that performs the real upgrade handshake against the server, with the page's Host and
 // Origin and the cookie jar, as a browser does for a same-origin socket.
 class WebSocket {
-  constructor(url) {
+  constructor(url, protocols) {
     this.readyState = 0;
     this.listeners = {};
     record.sockets++;
@@ -99,6 +99,7 @@ class WebSocket {
       "Sec-WebSocket-Version": "13",
       "Sec-WebSocket-Key": require("crypto").randomBytes(16).toString("base64"),
     };
+    if (protocols?.length) headers["Sec-WebSocket-Protocol"] = protocols.join(", ");
     if (jar.size) headers.Cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
     const req = http.request({ host: "localhost", family: 4, port, path, headers });
     req.on("upgrade", (_res, socket) => {
@@ -117,7 +118,7 @@ class WebSocket {
 }
 WebSocket.OPEN = 1;
 const context = {
-  ...window, window, document, WebSocket, URLSearchParams, JSON, Promise, setTimeout, encodeURIComponent,
+  ...window, window, document, WebSocket, URL, Headers, URLSearchParams, JSON, Promise, setTimeout, encodeURIComponent,
   MessageEvent: class { constructor(_t, init) { Object.assign(this, init); } }, Number, Boolean, parseInt,
   fetch,
 };
@@ -125,8 +126,12 @@ context.window = context;
 context.history = window.history;
 context.location = window.location;
 vm.createContext(context);
-vm.runInContext(source, context);
-context.electronBridge.sendMessageFromView({ hello: 1 });
+async function openPage() {
+  const script = expected === "public" ? await (await fetch("/bridge.js")).text() : source;
+  vm.runInContext(script, context);
+  context.electronBridge.sendMessageFromView({ hello: 1 });
+}
+openPage().catch(() => { console.error("Could not start the served browser bridge"); process.exit(1); });
 const finish = () => {
   record.openTarget = typeof context.electronBridge.openTarget === "function" ? context.electronBridge.openTarget() : null;
   record.jar = [...jar.keys()];
@@ -140,7 +145,7 @@ const deadline = setTimeout(() => {
   process.exit(1);
 }, 20000);
 const lastFetchAt = () => record.fetches.length ? record.fetches[record.fetches.length - 1].at : Date.now();
-const tick = setInterval(() => {
+const tick = setInterval(async () => {
   const done = expected === "refused"
     ? record.body !== null && record.body.includes("not paired")
     : expected === "signedout"
@@ -149,6 +154,10 @@ const tick = setInterval(() => {
   if (done) {
     clearInterval(tick);
     clearTimeout(deadline);
+    if (expected === "public") {
+      const result = await context.fetch("/auth/logout", { method: "POST" });
+      record.logout = result.status;
+    }
     finish();
   }
 }, 20);

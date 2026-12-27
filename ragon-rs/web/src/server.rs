@@ -160,6 +160,8 @@ pub const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval';
 font-src 'self' data:; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; worker-src 'self' blob:; \
 base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
+pub(crate) const RESUME_CSP: &str = "default-src 'none'; script-src 'sha256-oAmQD761XsyKSVgtxVz0gVeZ976Ls4SN7colDlbdFFs='; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
+
 /// Everything a running `ragon web` needs to know.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -236,6 +238,7 @@ pub struct Server {
     /// The internet page's name and its live "closed" flag (`public_wiring::Running::closed_flag`), for the
     /// Admin page's standing notice (PW-54).
     pub public_page: std::sync::OnceLock<(String, tokio::sync::watch::Receiver<bool>)>,
+    pub public_signin_counts: Arc<crate::public_log::Counts>,
     /// The way to the telemetry writer, while `[features] telemetry` is on.
     pub telemetry: ragon_log::telemetry::Channel,
     #[cfg(target_os = "linux")]
@@ -354,6 +357,7 @@ impl Server {
             monitor: Default::default(),
             public_certificate: Default::default(),
             public_page: Default::default(),
+            public_signin_counts: Default::default(),
             telemetry: ragon_log::telemetry::Channel::new("web", Some(config.codex_home.join("config.toml"))),
             #[cfg(target_os = "linux")]
             monitor_notice_reads: Arc::new(tokio::sync::Semaphore::new(4)),
@@ -1346,7 +1350,7 @@ if (state && sessionStorage.getItem('ragon-forge-return') !== state) {
             // signed in stays here instead of looping.
             // The hash permits only the fixed script in RESUME. Callback parameters stay in the URL.
             response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-                "default-src 'none'; script-src 'sha256-oAmQD761XsyKSVgtxVz0gVeZ976Ls4SN7colDlbdFFs='; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+                RESUME_CSP,
             ));
             return secured(response);
         }
@@ -1639,8 +1643,13 @@ async fn asset(headers: HeaderMap, axum::extract::Path(path): axum::extract::Pat
     }
 }
 
-async fn bridge_js() -> Response {
-    (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], assets::BRIDGE_JS).into_response()
+async fn bridge_js(public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
+    let source = if public.is_some() {
+        format!("document.documentElement.dataset.publicSession = '1';\n{}", assets::BRIDGE_JS).into()
+    } else {
+        std::borrow::Cow::Borrowed(assets::BRIDGE_JS)
+    };
+    (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], source).into_response()
 }
 
 /// The phone page's checks, run in the handler as well as in `guard`: the page's own switch, off
@@ -2342,7 +2351,9 @@ async fn websocket(
     let route = crate::phone::route_of(crate::phone::host_of(&headers), overlay, server.through_proxy(&headers) && !overlay);
     let local_route = route != crate::phone::Route::Internet;
     let here = public.is_none() && server.local_to_node(peer.map(|info| info.0.0.ip()), interface.map(|local| local.0), &headers);
-    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, Some(credential), browser.map(|d| d.0.0), bridge, answers, watch, public, local_route, here))
+    let audit = crate::public_log::socket_audit();
+    upgrade.on_upgrade(move |socket| crate::public_log::serve_socket(audit,
+        crate::relay::run_tab_held(socket, server, Some(credential), browser.map(|d| d.0.0), bridge, answers, watch, public, local_route, here)))
 }
 
 /// The air-gap level, for clients that cannot read the user's configuration: the Signal bridge runs

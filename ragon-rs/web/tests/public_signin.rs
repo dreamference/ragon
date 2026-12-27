@@ -364,6 +364,70 @@ async fn signed_in(_r: &Rig, app: &Router, user: &str) -> (String, String) {
 // ---- the cookie and what the answer carries ----
 
 #[tokio::test]
+async fn the_public_log_records_signin_results_without_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("log");
+    let app = ragon_web_server::public_log::logged(rig().app(), folder.clone(), None, Default::default());
+    let refused = login(&app, "fixture-absent", GOOD).await;
+    assert_eq!(refused.status, 401);
+    let wrong = login(&app, "member", "incorrect fixture value").await;
+    assert_eq!(wrong.status, 401);
+    let ok = login(&app, "member", GOOD).await;
+    assert_eq!(ok.status, 200);
+    let refused = send(&app, post_with("/api/upload", &ok.cookie_id(), None, "")).await;
+    assert_eq!(refused.status, 403);
+    let path = std::fs::read_dir(folder).unwrap().next().unwrap().unwrap().path();
+    let lines = std::fs::read_to_string(&path).unwrap();
+    let events: Vec<serde_json::Value> = lines.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0]["reason"], "UnknownAccount");
+    assert_eq!(events[0]["status"], 401);
+    assert_eq!(events[1]["reason"], "WrongPassword");
+    assert_eq!(events[2]["reason"], "Signed");
+    assert_eq!(events[2]["account"], "member");
+    assert_eq!(events[3]["account"], "member");
+    assert_eq!(events[3]["route"], "/api/upload");
+    assert_eq!(events[3]["reason"], "RequestRefused");
+    assert!(!lines.contains("incorrect fixture value"));
+    assert!(!lines.contains(GOOD));
+    assert!(!lines.contains(ok.json()["csrf"].as_str().unwrap()));
+    assert!(!lines.contains(ok.header("set-cookie").unwrap().split(';').next().unwrap().split_once('=').unwrap().1));
+    #[cfg(unix)] {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_public_log_notifies_the_monitor_on_a_new_lockout() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("log");
+    let monitor = home.path().join("monitor");
+    // The stand-in is local to this fixture; the real monitor is never invoked.
+    std::fs::write(&monitor, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.receipt\"\n").unwrap();
+    std::fs::set_permissions(&monitor, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = public_limits::Config { pair_failures: 1, account_failures: 1, ..Default::default() };
+    let r = rig_with(config, Default::default(), 500);
+    let app = ragon_web_server::public_log::logged(r.app(), folder.clone(), Some(monitor), Default::default());
+    assert_eq!(login(&app, "member", "incorrect fixture value").await.status, 401);
+    assert_eq!(login(&app, "member", GOOD).await.status, 401);
+    let path = std::fs::read_dir(folder).unwrap().next().unwrap().unwrap().path();
+    let text = std::fs::read_to_string(path).unwrap();
+    let rows: Vec<serde_json::Value> = text.lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+    assert_eq!(rows.iter().filter(|row| row["lockout"] == true).count(), 1);
+    assert!(rows.iter().any(|row| row["reason"] == "Refused(Locked)"));
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let receipt = std::fs::read_to_string(home.path().join("monitor.receipt")).unwrap_or_default();
+            if receipt.contains("notice-add") && receipt.contains("web public log --failures") { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_good_sign_in_sets_one_cookie_with_every_attribute_of_pw_29_and_leaks_no_token() {
     let r = rig();
     let app = r.app();

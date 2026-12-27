@@ -271,6 +271,18 @@ async fn the_public_guard_retains_the_document_sandbox() {
     assert!(policies.iter().any(|value| value.to_str().unwrap().split(';').any(|directive| directive.trim() == "sandbox")));
 }
 
+#[tokio::test]
+async fn the_public_app_keeps_its_blob_media_and_worker_policy() {
+    use axum::{body::Body, http::{Request, header}};
+    use tower::ServiceExt;
+    let app = Router::new().route("/", get(|| async { ([(header::CONTENT_SECURITY_POLICY, ragon_web_server::server::CSP)], "fixture") }));
+    let app = public::public_router(PublicConfig::new(NAME, false).unwrap(), app);
+    let response = app.oneshot(Request::get("/").header(header::HOST, NAME).body(Body::empty()).unwrap()).await.unwrap();
+    let policies: Vec<_> = response.headers().get_all(header::CONTENT_SECURITY_POLICY).iter().collect();
+    assert_eq!(policies, [ragon_web_server::server::CSP]);
+    assert_eq!(response.headers()[header::X_FRAME_OPTIONS], "DENY");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn tls_1_2_and_1_3_both_work_and_a_wildcard_bind_is_refused() {
     let f = fixture();
