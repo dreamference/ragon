@@ -1196,10 +1196,21 @@ fn command_card(adapter: &str, command: Option<&str>, below: &str) -> Option<Str
     if let Some((whole, _)) = card(total) {
         return Some(whole);
     }
-    // The text only grows with what is shown, so the most that fits is found by halving.
-    let shown = most(total.min(COMMAND_SHOWN + 1), |shown| card(shown).is_some());
+    // What is written does not only grow with the cut: a letter of its own takes the escapes of the
+    // look-alikes before it away, and so does text after a space or a line break that ended the cut.
+    // So the cuts are tried from the longest down. None is written in fewer characters than it has,
+    // which leaves at most `COMMAND_SHOWN + 1` of them, each about that short.
+    let mut characters = 0;
+    let longest = command
+        .graphemes(true)
+        .take(total.saturating_sub(1))
+        .take_while(|one| {
+            characters += one.chars().count();
+            characters <= COMMAND_SHOWN + 1
+        })
+        .count();
     // In the unit it is shown in: a family of four is one character and takes the room of twenty-eight.
-    card(shown).filter(|(_, part)| shown > 0 && *part > COMMAND_SHOWN_MIN).map(|(text, _)| text)
+    (1..=longest).rev().find_map(card).filter(|(_, part)| *part > COMMAND_SHOWN_MIN).map(|(text, _)| text)
 }
 
 /// The approval of a change of files: each file in a block, as many as `adapter`'s messenger has room
@@ -1213,7 +1224,8 @@ fn files_card(adapter: &str, files: &[String], below: &str) -> Option<String> {
         let note = if left > 0 { format!("⚠️ {left} more files are not shown.\n") } else { String::new() };
         Some(format!("Ragon wants to change files:\n{note}```\n{list}\n```{below}")).filter(|text| fits(adapter, text))
     };
-    // The text only grows with what is shown, so the most that fits is found by halving.
+    // Each file is written out already, so the text only grows with the number shown (a file adds at
+    // least the line break that the count above it can lose) and the most that fits is found by halving.
     card(files.len()).or_else(|| {
         let shown = most(files.len(), |shown| card(shown).is_some());
         if shown == 0 { None } else { card(shown) }
