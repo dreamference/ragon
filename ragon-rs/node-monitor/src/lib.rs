@@ -39,6 +39,8 @@ mod repair_tests;
 pub mod sampler;
 pub mod server;
 pub mod store;
+#[cfg(target_os = "linux")]
+pub mod telemetry_writer;
 pub mod tracker;
 pub mod units;
 

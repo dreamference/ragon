@@ -423,7 +423,11 @@ fn run_sampler(args: Vec<String>) -> i32 {
         .parent()
         .filter(|_| health_worker.is_some())
         .map(|dir| Reporter::new(dir, format!("{}-{}", now(), std::process::id())));
+    #[cfg(target_os = "linux")]
+    let mut telemetry = ragon_node_monitor::telemetry_writer::TelemetryWriter::of_the_user();
     loop {
+        #[cfg(target_os = "linux")]
+        telemetry.follow_switch();
         for worker in [
             &mut fleet_worker,
             &mut health_worker,
