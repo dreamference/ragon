@@ -315,7 +315,7 @@ describe("the real AdminRunner forge answers through ragon web (shared contract 
         sentTo: ["node-b"],
         errorCode: null,
         latestHeld: null,
-        destinationWarning: null,
+        destinationWarning: "missing",
         savedToFolder: false,
       });
       expect(snap.status?.githubMirror).toEqual({
