@@ -1153,6 +1153,24 @@ def test_switching_hubs_keeps_a_live_shortcut_listed_by_the_previous_hub(
     assert (hub / "lora.cpp").is_dir()
 
 
+def test_an_unscoped_gate_list_cannot_replace_an_occupied_alias(verified, tmp_path):
+    _require_symlinks(tmp_path)
+    old = install()
+    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon")
+    gate = AdapterServing.gate_dir()
+    (gate / "library-links.json").unlink()
+    listing = gate / LIST_FILE
+    record = json.loads(listing.read_text(encoding="utf-8"))
+    record.pop("library_hub", None)
+    listing.write_text(json.dumps(record), encoding="utf-8")
+
+    install(commit="4" * 40)
+    assert not AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon")
+    alias = ModelDownloader.get_hf_cache_dir() / "lora.rust"
+    assert alias.readlink() == pathlib.Path(old["snapshot"])
+    assert not listing.exists()
+
+
 def test_the_first_start_after_an_update_keeps_serving_an_existing_alias(verified, tmp_path):
     _require_symlinks(tmp_path)
     entry = install()
