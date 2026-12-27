@@ -153,3 +153,5 @@ speech_port = 9002
 ```
 
 The ports are on `127.0.0.1`, and are read when the node starts. Every request needs an API key or a sign-in, and HTTPS from another machine. The service never sees that credential. A route whose service is not set up answers 503 with the code `service_unavailable`, and so does one whose service is not running.
+
+With the switch on, the engine never answers `/v1/embeddings`, whatever model it serves. A node whose main model is itself an embedding model then answers with the vectors of the service in the table, or with that 503 while the service does not run. To get the main model's own vectors, leave the switch off: the request then goes to the engine as before.
