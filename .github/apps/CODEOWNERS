@@ -1494,6 +1494,7 @@
 /tests/data/mac_stage_options.json              @dreamference/nodes
 /tests/test_advisor_two_boxes.py                @dreamference/nodes
 /tests/fixtures/advisor/release_manifest.json     @dreamference/nodes
+/tests/fixtures/advisor/mac_chain_manifest.json    @dreamference/nodes
 /tests/fixtures/advisor/windows_pair_memory.json    @dreamference/nodes
 /ragon-rs/advise/src/setup.rs                    @dreamference/agent
 /ragon-rs/advise/tests/setup.rs                  @dreamference/agent

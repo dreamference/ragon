@@ -23,6 +23,9 @@ from dreamference.advisor import (
     AdvisorEnv,
     AdvisorState,
     HuggingFaceSource,
+    ManifestEntry,
+    ModelHashError,
+    ModelStore,
     ProcessAdvisorEngine,
     StubAdvisorEngine,
 )
@@ -556,6 +559,26 @@ def test_the_command_of_each_stage(tmp_path: Path) -> None:
         start = ["ragon-mac-stage", "--ckpt", "/m", "--stage", str(stage)]
         assert engine.argv(Path("/m"), stage) == start + words
     assert GIVE_UP_S > 0  # setup hears the program say which stage is not there
+
+
+def test_mac_setup_accepts_only_the_release_manifest(tmp_path, monkeypatch) -> None:
+    config = tmp_path / "ragon.toml"
+    config.write_text(ON)
+    chain = AdvisorCommand.default_env(str(config)).chain
+    assert chain is not None
+    recorded = Path(__file__).parent / "fixtures" / "advisor" / "mac_chain_manifest.json"
+    entries = [ManifestEntry(*row) for row in json.loads(recorded.read_text())]
+    monkeypatch.setattr(chain.source, "manifest", lambda: entries)
+    store = ModelStore(tmp_path, chain.manifest_sha256)
+    for stage, expected in enumerate((106_390_811_518, 76_174_380_282, 76_174_380_282)):
+        wanted = store.wanted(chain.source, stage)
+        assert sum(entry.size for entry in wanted) == expected
+        assert {"config.json", "generation_config.json", "tokenizer.json"} <= {
+            entry.name for entry in wanted
+        }
+    entries.pop()
+    with pytest.raises(ModelHashError, match="not the one pinned"):
+        store.wanted(chain.source, 0)
 
 
 def test_no_file_of_a_model_without_a_pinned_manifest_is_asked_for(env, capsys) -> None:
