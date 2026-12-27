@@ -447,31 +447,54 @@ mod tests {
     }
 
     #[test]
-    fn a_start_that_is_no_longer_wanted_leaves_no_endpoint_and_frees_the_lock() {
+    fn a_start_told_no_at_any_question_leaves_no_endpoint_and_frees_the_lock() {
         let home = tempfile::tempdir().unwrap();
         let dir = home.path().join("telemetry");
-        for made in 0..components().len() {
-            let endpoints = || {
-                let paths = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
-                paths
-                    .filter(|p| p.extension() == Some("sock".as_ref()))
-                    .count()
-            };
+        for yes in 0.. {
             let asked = std::cell::Cell::new(0);
             let wanted = || {
-                assert!(
-                    dir.join("traces").is_dir(),
-                    "asked before the store is open"
-                );
-                #[cfg(unix)]
-                assert_eq!(endpoints(), asked.get());
                 asked.set(asked.get() + 1);
-                asked.get() <= made
+                asked.get() <= yes
             };
-            assert!(Writer::start_while(wanted, &dir).unwrap().is_none());
-            assert_eq!((asked.get(), endpoints()), (made + 1, 0));
+            let writer = Writer::start_while(wanted, &dir).unwrap();
+            if asked.get() <= yes {
+                assert!(writer.is_some());
+                // The disk may hold each endpoint's own start.
+                assert!(yes >= components().len());
+                break;
+            }
+            assert!(writer.is_none(), "served after a no, question {yes}");
+            for file in std::fs::read_dir(&dir).into_iter().flatten() {
+                let file = file.unwrap().path();
+                assert!(file.extension() != Some("sock".as_ref()), "{file:?}");
+            }
         }
-        assert!(Writer::start_while(|| true, &dir).unwrap().is_some());
+    }
+
+    /// The switch goes off while an endpoint is being made, and a producer is quick enough to send.
+    #[cfg(unix)]
+    #[test]
+    fn what_reaches_an_endpoint_made_while_the_switch_goes_off_is_not_stored() {
+        for component in components() {
+            let home = tempfile::tempdir().unwrap();
+            let dir = home.path().join("telemetry");
+            let wire = std::cell::RefCell::new(None);
+            let wanted = || {
+                if wire.borrow().is_none()
+                    && let Ok(mut producer) = ipc::connect(&dir, component)
+                {
+                    let report = super::super::frame(br#"{"dropped":{"unavailable":1}}"#).unwrap();
+                    producer.write_all(&report).unwrap();
+                    *wire.borrow_mut() = Some(producer);
+                }
+                wire.borrow().is_none()
+            };
+            let writer = Writer::start_while(wanted, &dir).unwrap();
+            assert!(wire.borrow().is_some(), "{component}");
+            assert!(writer.is_none(), "{component} is served after a no");
+            assert!(!dir.join(format!("{component}.sock")).exists());
+            assert!(!dir.join("counters.json").exists());
+        }
     }
 
     /// The Rust, the Python and the desktop producer are held to the `totals` of the same file.
