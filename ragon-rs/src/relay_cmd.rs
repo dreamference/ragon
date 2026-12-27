@@ -39,7 +39,7 @@ when this machine cannot find it.";
 
 /// A 404 for the route itself, not for a code or a host: a primary with remote control off (the
 /// default), a secondary, and a gate without these routes all answer so.
-const NOT_SERVED: &str = "Remote control through the node is not available at that address: it is switched off there (the default), or the address is not the primary's. To switch it on, set remote_sessions = true under [features] in the config.toml of the primary's gate.";
+const NOT_SERVED: &str = "Remote control through the node is not available at that address: it is switched off there (the default), or the address is not the primary's. To switch it on, set remote_sessions = true under [features] in ~/.ragon/config.toml on the primary, then run `ragon server stop` and `ragon server start` there.";
 
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -904,6 +904,19 @@ mod tests {
         // Whatever the search returns, only the primary counts.
         let wrong = |_: &str| Some(node("S", "spark-2", "10.1.2.4"));
         assert!(primary_base("P", None, Path::new("/nowhere"), wrong).await.is_err());
+    }
+
+    #[test]
+    fn the_switched_off_hint_names_the_file_the_primary_reads_and_the_restart() {
+        // The server start stages the switch from the primary's agent configuration (#1331).
+        for needed in [
+            "under [features] in ~/.ragon/config.toml on the primary",
+            "set remote_sessions = true",
+            "then run `ragon server stop` and `ragon server start` there",
+        ] {
+            assert!(NOT_SERVED.contains(needed), "{needed}: {NOT_SERVED}");
+        }
+        assert!(!NOT_SERVED.contains("gate"), "{NOT_SERVED}");
     }
 
     #[test]
