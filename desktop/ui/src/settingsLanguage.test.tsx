@@ -277,3 +277,12 @@ it("the avatar menu speaks the chosen language, and keeps its own English", asyn
   const { menuHelp, whatsNew, keyboardShortcuts, userGuide, logOut } = desktopMessages.pt;
   expect(await read("pt")).toEqual([menuHelp, whatsNew, keyboardShortcuts, userGuide, logOut]);
 });
+
+describe("the pet's card (#2202)", () => {
+  it("opens Settings > General, where Quick Entry is set up, from Customize", async () => {
+    const setPage = vi.fn();
+    await show(null, dialog("pets", { setPage }));
+    await act(async () => host.querySelector<HTMLButtonElement>(".pet-preview-customize")!.click());
+    expect(setPage).toHaveBeenCalledWith("general");
+  });
+});

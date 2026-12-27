@@ -424,3 +424,15 @@ describe("OutputView, as the user drives it (tracker #3504 #3509 #3512)", () => 
     expect(props.onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("copying output over plain http (#4321)", () => {
+  it("copies through execCommand where the page has no navigator.clipboard", async () => {
+    const copied: string[] = [];
+    let field = { value: "", style: {} as Record<string, string>, setAttribute: () => {}, select: () => {}, remove: () => {}, focus: () => {} };
+    vi.stubGlobal("navigator", {});
+    vi.stubGlobal("document", { createElement: () => field, body: { appendChild: () => {}, removeChild: () => {} }, activeElement: null, execCommand: () => { copied.push(field.value); return true; }, getSelection: () => null });
+    await expect(copyOutputText("line one")).resolves.toBe("Copied");
+    expect(copied).toEqual(["line one"]);
+    vi.unstubAllGlobals();
+  });
+});

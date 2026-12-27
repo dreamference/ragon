@@ -534,3 +534,33 @@ test("a computer that was controllable stops being so when remote sessions are s
     remove();
   }
 });
+
+test("Settings › Browser › Clear empties the preview's own session and nothing of the app's other sessions (tracker #3229)", async () => {
+  const { app, page, close } = await open();
+  try {
+    // Three cookies in the real Electron sessions: one in the preview's partition (what a previewed page would hold),
+    // one in another persistent partition and one in the app's default session, both of which the button must leave alone.
+    const set = (partition: string | null, name: string) => app.evaluate(async ({ session }, args) => {
+      const target = args.partition ? session.fromPartition(args.partition) : session.defaultSession;
+      await target.cookies.set({ url: "http://127.0.0.1/", name: args.name, value: "kept", expirationDate: Math.floor(Date.now() / 1000) + 3600 });
+    }, { partition, name });
+    const names = (partition: string | null) => app.evaluate(async ({ session }, name) => {
+      const target = name ? session.fromPartition(name) : session.defaultSession;
+      return (await target.cookies.get({})).map((cookie) => cookie.name);
+    }, partition);
+    await set("persist:ragon-preview", "preview-cookie");
+    await set(null, "app-cookie");
+    await set("persist:ragon-other", "other-cookie");
+    expect(await names("persist:ragon-preview")).toEqual(["preview-cookie"]);
+
+    await page.keyboard.press("ControlOrMeta+,");
+    await page.locator(".settings-nav").getByRole("button", { name: "Browser", exact: true }).click();
+    await page.getByRole("button", { name: "Clear the preview's cookies, storage and cache" }).click();
+    await expect(page.getByText("The preview's cookies, storage and cache are cleared.")).toBeVisible();
+    await expect.poll(() => names("persist:ragon-preview")).toEqual([]);
+    expect(await names(null)).toEqual(["app-cookie"]);
+    expect(await names("persist:ragon-other")).toEqual(["other-cookie"]);
+  } finally {
+    await close();
+  }
+});

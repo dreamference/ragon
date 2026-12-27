@@ -62,3 +62,12 @@ describe.skipIf(process.platform === "win32")("the .deb's control file", () => {
     }
   });
 });
+
+// Tracker #4267: what the package manager shows must be as true as the privacy page (website/en/privacy).
+describe("the .deb's description", () => {
+  it("claims no more than the privacy page: no analytics or crash reports, no telemetry by default", () => {
+    const { description } = debOptions();
+    expect(description).not.toMatch(/nothing leaves|never leaves|no data leaves/i);
+    expect(description).toContain("No analytics or crash reports, and no telemetry by default.");
+  });
+});

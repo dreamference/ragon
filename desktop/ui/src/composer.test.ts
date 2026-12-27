@@ -381,6 +381,13 @@ describe("@Browser in the composer (BU28, P4.6)", () => {
     expect(applyCompletion("look @Br", trigger!, BROWSER_MENTION)).toEqual({ text: "look @Browser ", caret: 14 });
   });
 
+  it("tells /airgapped apart from an administrator's policy (#2860)", () => {
+    expect(browserState(false, false, null, new Set(), false, true)).toBe("airgapped");
+    expect(browserState(false, false, null, new Set())).toBe("off");
+    expect(browserState(true, false, null, new Set(), false, true)).toBe("on");
+    expect(browserChipText("airgapped")).toContain("/airgapped");
+  });
+
   it("says in plain words whether the mention takes effect", () => {
     expect(browserChipText("on")).toContain("Browser use is on for this chat");
     expect(browserChipText("switchable")).toContain("turns it on for this chat only");
