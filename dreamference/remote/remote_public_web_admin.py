@@ -100,7 +100,10 @@ class PublicWebAdmin:
         # A day's newest lines are in `x.log`, its older ones in `x.log.1`, `.2`, ...
         files = sorted(
             kept.glob("access-*.log*"),
-            key=lambda path: (path.name[:17], -int(path.suffix[1:]) if path.suffix[1:].isdigit() else 0),
+            key=lambda path: (
+                path.name[:17],
+                -int(path.suffix[1:]) if path.suffix[1:].isdigit() else 0,
+            ),
             reverse=True,
         )
         for path in files:
