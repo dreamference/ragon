@@ -10,16 +10,11 @@ function Get-RunSmokeServices {
 function Remove-RunSmokeService($Service, [string]$FixturePattern) {
     if ($Service.Name -notmatch '^RagonAutomationsSmoke([1-9][0-9]{0,9})$') { return }
     $testPid = $Matches[1]
-    if ($Service.PathName -notmatch ('^"(' + $FixturePattern + ')\\ragon smoke [^\\"]+\\bin\\ragon-automations-serve\.exe" --service ')) {
+    if ($Service.PathName -notmatch ('^"' + $FixturePattern + '\\ragon smoke [^\\"]+\\bin\\ragon-automations-serve\.exe" --service ')) {
         return
     }
-    $testImage = Join-Path $Matches[1] 'target/release/deps'
-    # A reused PID is fine when its current image is known to be outside this fixture.
-    $process = Get-CimInstance Win32_Process -Filter "ProcessId = $testPid"
-    if ($process -and (!$process.ExecutablePath -or
-        $process.ExecutablePath.StartsWith($testImage + '\', [StringComparison]::OrdinalIgnoreCase))) {
-        return
-    }
+    # Be conservative about reused PIDs. A live process can still own the service.
+    if (Get-CimInstance Win32_Process -Filter "ProcessId = $testPid") { return }
 
     # Delete first so the SCM cannot restart the service after failure.
     $name = $Service.Name
