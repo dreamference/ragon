@@ -6,6 +6,7 @@ import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import type { AddressInfo } from "node:net";
+import tls from "node:tls";
 import { describe, expect, it, vi } from "vitest";
 
 import { AdminRefusal } from "../../shared/policy";
@@ -443,6 +444,36 @@ describe("the session and the trust root", () => {
     fs.writeFileSync(pinnedCaPath(home, NODE), CA);
     return { home, auth };
   }
+
+  // #3814: "Admin could not connect to the primary" was all that was left of a sign-in that got no answer.
+  it.each([
+    ["a refused connection", () => { throw Object.assign(new Error("connect https://primary.example:3100 refused"), { code: "ECONNREFUSED" }); }, "ECONNREFUSED"],
+    ["an error with no code of its own", () => { throw new Error("https://primary.example:3100 token=fixture"); }, "NO_ANSWER"],
+    ["a code that is not a code", () => { throw Object.assign(new Error("x"), { code: "primary.example:3100" }); }, "NO_ANSWER"],
+    ["a server error", () => ({ status: 503, body: "primary.example is restarting" }), "HTTP 503"],
+    ["an answer with no Admin grant", () => ({ status: 200, body: JSON.stringify({ access_token: jwt("ragon") }) }), "NO_ADMIN_GRANT"],
+    ["an answer that is not one", () => ({ status: 200, body: "<html>" }), "NO_ADMIN_GRANT"],
+  ])("keeps the cause of a sign-in that did not connect: %s", async (_name, login, cause) => {
+    const { home } = accountFixture();
+    try {
+      const session = new AdminSession(() => home, home, async (request) =>
+        request.method === "GET" ? { status: 200, body: JSON.stringify({ password: true }) } : login());
+      const asked = await session.state();
+      if (!asked.wants) throw new Error("no password is asked for");
+      expect(await session.adminSignIn("fixture-password", asked.binding)).toEqual({ ok: false, reason: "unreachable", cause });
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("names a refused connection by its code", async () => {
+    const closed = https.createServer();
+    await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
+    const { port } = closed.address() as AddressInfo;
+    await new Promise((resolve) => closed.close(resolve));
+    await expect(pinnedHttps({ url: `https://127.0.0.1:${port}/`, method: "GET", ca: tls.rootCertificates[0], node: NODE, headers: {}, body: null }))
+      .rejects.toMatchObject({ code: "ECONNREFUSED" });
+  });
 
   it("uses the replacement password to open the Admin session after app-server sign-in", async () => {
     const { home } = accountFixture();

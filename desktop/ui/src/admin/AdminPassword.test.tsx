@@ -93,3 +93,16 @@ it("asks again when main refused because another sign-in is active", async () =>
   expect(retry).toHaveBeenCalledTimes(1);
   expect(host.querySelector('[data-admin-control="admin-password-error"]')).toBeNull();
 });
+
+it.each([
+  ["ECONNREFUSED", "Admin could not connect to the primary. (ECONNREFUSED)"],
+  ["HTTP 503", "Admin could not connect to the primary. (HTTP 503)"],
+  // Only a code is shown: nothing that could carry an address or a secret.
+  ["https://primary.example/?token=fixture", "Admin could not connect to the primary."],
+])("shows why the primary was not reached: %s", async (cause, said) => {
+  signIn.mockResolvedValue({ ok: false, reason: "unreachable", cause });
+  await show("asked-1");
+  await type("fixture-password");
+  await submit();
+  expect(host.querySelector('[data-admin-control="admin-password-error"]')?.textContent).toBe(said);
+});
