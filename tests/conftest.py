@@ -4019,6 +4019,11 @@ def _profile_listing() -> set[str]:
 
 
 _PROFILE_AT_START: set[str] | None = None
+# A hosted Windows runner gains these (AppData's Roaming\Mozilla and Local\Mozilla, seen through
+# their old names) once per machine, also during files that open no browser. Every test already has
+# a temporary profile (`_isolate_home`); the program that makes them is not known, so no setting of
+# the run's own can point it elsewhere. Only these two exact folders pass.
+_MADE_BY_THE_MACHINE = {"Application Data/Mozilla", "Local Settings/Mozilla"}
 
 
 def pytest_sessionstart(session):
@@ -4032,7 +4037,7 @@ def pytest_sessionfinish(session, exitstatus):
     """Windows: fail the run if a test created anything in the real profile."""
     if _PROFILE_AT_START is None or hasattr(session.config, "workerinput"):
         return
-    gained = sorted(_profile_listing() - _PROFILE_AT_START)
+    gained = sorted(_profile_listing() - _PROFILE_AT_START - _MADE_BY_THE_MACHINE)
     if gained:
         sys.stderr.write(f"\nthe run created entries in the real profile: {gained[:40]}\n")
         session.exitstatus = pytest.ExitCode.TESTS_FAILED
