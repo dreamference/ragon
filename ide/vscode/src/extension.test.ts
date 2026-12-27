@@ -2111,10 +2111,11 @@ describe("native IDE diffs and undo", () => {
         expect(await pressAccept(byAddress)).toEqual([STRINGS.approvalGone]);
         expect(answers(fixture.child)).toEqual([]);
 
-        // A list that can be read again takes the text's place, and is what an Accept is for.
+        // A list that can be read again takes the text's place; what was asked before it takes no Accept any more.
         patched(fixture, [update("file.txt")], "patch");
         expect(texts()).toEqual(["before\n", "after\n"]);
-        expect(offered()).toEqual([[sides[1].toString()], true]);
+        expect(offered()).toEqual([[], false]);
+        expect(await pressAccept(byAddress)).toEqual([STRINGS.approvalReplaced]);
 
         patched(fixture, [{ ...update("file.txt"), kind: { type: "swapped" } }], "patch");
         registered.warnings.length = 0;
