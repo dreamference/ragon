@@ -10,7 +10,9 @@ certificate authority.
   carries the public key, later calls are checked against the stored key. A signed time must be within
   5 minutes of the service's clock and later than the last update (replay).
 - **Names:** 3 to 32 lowercase letters, digits, inner single hyphens; the reserved list is in
-  `src/rules.rs` (a name or its hyphen-stripped form). Addresses must be public (no private, loopback,
+  `src/rules.rs` (a name or its hyphen-stripped form). `dreamference` is reserved anywhere in a name,
+  and `ragon` too, except inside an ordinary word such as `dragon` or `paragon` that is a whole
+  hyphen part. Only new claims are refused; a held name can still be updated and released. Addresses must be public (no private, loopback,
   link-local, CGNAT, multicast, unique-local).
 - **Store:** `names.json`, four fields per name (name, address, public key, time); a test reads it.
   Expiry 90 days; a request or `sweep` releases the stale names.
