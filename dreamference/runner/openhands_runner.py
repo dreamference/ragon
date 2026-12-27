@@ -6,16 +6,20 @@ and launches the OpenHands web UI.
 """
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 from typing import Final
+from urllib.parse import urlsplit
 
 from dreamference.config import DreamferenceConfig
 from dreamference.config.container_log_options import ContainerLogOptions
+from dreamference.node.service_key import ServiceKey
 from dreamference.runner.openhands_installer import OPENHANDS_IMAGE, OpenHandsInstaller
 from dreamference.runner.vllm_readiness_waiter import VLLMReadinessWaiter
 from dreamference.vllm_server import VLLMServerManager
+from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 from dreamference.vllm_server.vllm_server_manager import (
     CONTAINER_TELEMETRY_OPT_OUT,
     TELEMETRY_OPT_OUT_ARGS,
@@ -49,6 +53,8 @@ LIBRARY_OPT_OUT: Final[dict[str, str]] = {"ANONYMIZED_TELEMETRY": "false"}
 SANDBOX_ENVIRONMENT: Final[str] = json.dumps({**CONTAINER_TELEMETRY_OPT_OUT, **LIBRARY_OPT_OUT})
 # The image's own command, after the configuration class ($1) is in place.
 START_SCRIPT: Final[str] = (
+    'if [ -n "${RAGON_MODEL_CA:-}" ]; then '
+    'cat /etc/ssl/certs/ca-certificates.crt "$RAGON_MODEL_CA" > "$SSL_CERT_FILE" || exit 1; fi; '
     f"printf '%s' \"$1\" > /app/{CONFIG_MODULE}.py"
     " && exec uvicorn openhands.server.listen:app --host 0.0.0.0 --port 3000"
 )
@@ -125,18 +131,46 @@ class OpenHandsRunner:
         hf_model = VLLMReadinessWaiter.served_model(self.vllm_manager, self.config.model)
         container_name = "dreamference-openhands"
 
+        from dreamference.chat.docker_bridge import DockerBridge
+
+        host = self.config.vllm_host
+        local = ServiceKey.local_endpoint(host)
+        key = ServiceKey.read() if local else None
+        environment = os.environ.copy()
+        connection: list[str] = []
+        if key:
+            ca = ModelGateTls.directory() / CA_CERT
+            if not ca.is_file():
+                return self._refuse(
+                    "The local model gate needs its CA certificate.",
+                    "Start the node with TLS before launching OpenHands.",
+                )
+            name = ModelGateTls.names()[0]
+            api_base = f"https://{name}:{urlsplit(host).port or 8000}/v1"
+            connection = [
+                "--add-host",
+                f"{name}:host-gateway",
+                "-v",
+                f"{ca}:/run/ragon-model-ca.pem:ro",
+                "-e",
+                "RAGON_MODEL_CA=/run/ragon-model-ca.pem",
+                "-e",
+                "SSL_CERT_FILE=/tmp/ragon-model-roots.pem",
+                "-e",
+                "REQUESTS_CA_BUNDLE=/tmp/ragon-model-roots.pem",
+                "-e",
+                "LLM_API_KEY",
+            ]
+            environment["LLM_API_KEY"] = key
+        else:
+            api_base = DockerBridge.container_vllm_url(host)
+
         # Remove stale container if present
         subprocess.run(
             ["docker", "rm", "-f", container_name],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
-
-        # From inside the container `localhost` is the container itself, so a loopback vLLM URL
-        # is rewritten to the Docker bridge gateway.
-        from dreamference.chat.docker_bridge import DockerBridge
-
-        api_base = DockerBridge.container_vllm_url(self.config.vllm_host)
 
         cmd: list[str] = [
             "docker",
@@ -150,8 +184,7 @@ class OpenHandsRunner:
             f"LLM_MODEL=openai/{hf_model}",
             "-e",
             f"LLM_BASE_URL={api_base}",
-            "-e",
-            "LLM_API_KEY=gb10-local-token",
+            *connection,
             "-e",
             f"WORKSPACE_BASE={cwd}",
             # For the libraries in it; OpenHands itself reads none of these names.
@@ -191,7 +224,7 @@ class OpenHandsRunner:
         _say(f"   Workspace Dir:   {cwd}\n")
 
         try:
-            return subprocess.call(cmd)
+            return subprocess.call(cmd, env=environment)
         except OSError as e:
             _say(f"❌ Failed to launch OpenHands: {e}")
             return 1

@@ -5176,7 +5176,9 @@ class DreamferenceCLIController:
 
         vllm_host = config.vllm_host
         api_base = f"{vllm_host}/v1/chat/completions"
-        api_key = "gb10-local-token"
+        from dreamference.node.service_key import ServiceKey
+
+        api_key = ServiceKey.read() if ServiceKey.local_endpoint(vllm_host) else None
 
         model_name, max_model_len = cls._inspect_resolve_model(session, vllm_host, config.model)
 
@@ -5186,7 +5188,9 @@ class DreamferenceCLIController:
             )
             sys.exit(1)
 
-        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
 
         capabilities = cls._inspect_probe_capabilities(
             session, api_base, vllm_host, model_name, headers
