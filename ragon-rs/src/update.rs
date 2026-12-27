@@ -2584,15 +2584,57 @@ pub fn parse_launcher_version_output(stdout: &str) -> Option<String> {
     Some(version.to_owned())
 }
 
+/// How long an installed launcher has to say its version. The caller holds the destination lock meanwhile.
+const VERSION_ANSWER: Duration = Duration::from_secs(20);
+
+/// What `command` prints until it ends, or `None` when it has not ended after `limit`: then it is stopped, with
+/// what it started where the system can tell. Nothing here waits longer, also not for a program that cannot be
+/// stopped, or for one that it left behind with its output open (tracker #2704).
+fn output_within(command: &mut std::process::Command, limit: Duration) -> std::io::Result<Option<std::process::Output>> {
+    use std::process::Stdio;
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(command, 0);
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    fn read(pipe: Option<impl Read + Send + 'static>) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.map(|mut pipe| pipe.read_to_end(&mut bytes));
+            let _ = send.send(bytes);
+        });
+        receive
+    }
+    let (stdout, stderr) = (read(child.stdout.take()), read(child.stderr.take()));
+    let end = std::time::Instant::now() + limit;
+    let left = || end.saturating_duration_since(std::time::Instant::now());
+    let mut status = child.try_wait()?;
+    while status.is_none() && !left().is_zero() {
+        std::thread::sleep(Duration::from_millis(10));
+        status = child.try_wait()?;
+    }
+    if let Some(status) = status
+        && let Ok(stdout) = stdout.recv_timeout(left())
+        && let Ok(stderr) = stderr.recv_timeout(left())
+    {
+        return Ok(Some(std::process::Output { status, stdout, stderr }));
+    }
+    // SAFETY: no pointers; the group is the one made above, and a member of it is still there.
+    #[cfg(unix)]
+    unsafe {
+        libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
+    }
+    let _ = child.kill();
+    std::thread::spawn(move || child.wait());
+    Ok(None)
+}
+
 fn installed_launcher_version(install_dir: &Path, launcher_name: &str) -> anyhow::Result<String> {
     let launcher = install_dir.join(launcher_name);
-    let output = std::process::Command::new(&launcher)
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
-        .with_context(|| format!("could not run `{} --version`", launcher.display()))?;
+    let output = output_within(std::process::Command::new(&launcher).arg("--version"), VERSION_ANSWER)
+        .with_context(|| format!("could not run `{} --version`", launcher.display()))?
+        .with_context(|| {
+            format!("`{} --version` did not answer within {} s and was stopped", launcher.display(), VERSION_ANSWER.as_secs())
+        })?;
     if !output.status.success() {
         bail!(
             "`{} --version` exited with {}: {}",
