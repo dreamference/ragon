@@ -12,7 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
-use windows::{plain, schtasks, whoami};
+use windows::{alone, plain, schtasks, whoami};
 
 const NODE: &str = "ragon-node";
 const NIGHT: &str = "ragon-node-night";
@@ -72,11 +72,14 @@ struct Node {
     /// For the rest of the test, as the machine asks for one that outlives it.
     manager: &'static StandIn,
     night: String,
+    /// All tests of this file have one stand-in boot job.
+    _turn: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Node {
     /// A node that was set up while it had its own service alone, and then got the one beside it.
     fn new() -> Self {
+        let turn = alone();
         let root = tempfile::tempdir().unwrap();
         let base = plain(root.path());
         let installed = base.join("Program Files\\Ragon");
@@ -104,6 +107,7 @@ impl Node {
                 ragon.display()
             ),
             _root: root,
+            _turn: turn,
         };
         node.manager.define(
             NODE,
@@ -138,19 +142,22 @@ impl Node {
     }
 
     fn record(&self, state: State) {
+        let generation = |version: &str| Generation {
+            id: version.into(),
+            version: version.into(),
+            manifest: String::new(),
+        };
+        // A record of a running operation names it and its target, or it is refused as a whole.
+        let busy = matches!(state, State::Claimed | State::Held | State::Checking);
         let record = Record {
             format: FORMAT,
             state,
-            installed: Generation {
-                id: "0.9.13".into(),
-                version: "0.9.13".into(),
-                manifest: String::new(),
-            },
+            installed: generation("0.9.13"),
             previous: None,
             activated: 0,
             since: None,
-            operation: None,
-            target: None,
+            operation: busy.then_some(Operation::Update),
+            target: busy.then(|| generation("0.9.14")),
             operation_id: String::new(),
             asked_by: "test".into(),
             was_healthy: true,
