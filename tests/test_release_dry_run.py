@@ -99,6 +99,7 @@ def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> Non
         "promote",
         "validate",
         "mac-clients",
+        "advisor-program",
         "build",
         "suites",
         "release",
@@ -111,7 +112,13 @@ def test_the_release_keeps_only_its_own_jobs_and_calls_the_shared_build() -> Non
     assert jobs["jetbrains-marketplace"]["uses"] == "./.github/workflows/jetbrains-plugin.yml"
     assert jobs["jetbrains-marketplace"]["with"]["upload"] is True
     assert jobs["build"]["uses"] == "./.github/workflows/release-build.yml"
-    assert jobs["release"]["needs"] == ["validate", "build", "mac-clients", "suites"]
+    assert jobs["release"]["needs"] == [
+        "validate",
+        "build",
+        "mac-clients",
+        "advisor-program",
+        "suites",
+    ]
     assert "needs.build.result == 'success'" in jobs["release"]["if"]
     # Every input the release dispatch takes for its builds reaches the shared workflow.
     inputs = trigger(workflow("release.yml"))["workflow_dispatch"]["inputs"]
@@ -275,15 +282,19 @@ def test_only_the_release_job_can_write_and_only_a_dispatch_starts_it() -> None:
     assert release["permissions"] == {"contents": "read"}
     for name, job in release["jobs"].items():
         writes = {key for key, value in job.get("permissions", {}).items() if value == "write"}
-        # And mac-clients, which only reads the draft holding the Mac files staged from our own Mac
-        # (only a token that can write sees a draft): contents alone, no environment, no secret.
+        # And the two that only read a draft holding files staged from our own machines (only a
+        # token that can write sees a draft): contents alone, no environment, no secret.
         reader = job.get("permissions") == {"contents": "write"} and "environment" not in job
         if name == "promote":
             assert job["uses"] == "./.github/workflows/release-promote.yml"
             assert writes == {"contents", "packages", "id-token", "attestations"}
             assert "steps" not in job
             continue
-        assert not writes or name == "release" or (name == "mac-clients" and reader), name
+        assert (
+            not writes
+            or name == "release"
+            or (name in ("mac-clients", "advisor-program") and reader)
+        ), name
     assert release["jobs"]["release"]["permissions"]["contents"] == "write"
     # An input reaches shell code only as a validated boolean; any other goes through env.
     inputs = trigger(release)["workflow_dispatch"]["inputs"]
