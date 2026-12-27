@@ -12,6 +12,7 @@ import com.intellij.diff.util.DiffUserDataKeys
 import com.intellij.ide.impl.OpenProjectTask
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ex.ProjectManagerEx
@@ -380,5 +381,42 @@ class DiffToolbarTest {
         val item = Json.asObject(Json.asObject(started["params"])!!["item"])!! + ("status" to "completed")
         server(started + mapOf("method" to "item/completed", "params" to ids + ("item" to item)))
         assertEquals(emptyList(), labels(open().single()))
+    }
+
+    /** A toolbar draws an action that has no icon as a blank placeholder: each button has one, and says what it does. */
+    @Test fun acceptAndDeclineStandInTheToolbarWithTheirWords() = inTheIde {
+        server(changes("a.txt"), asks())
+        val window = open().single()
+        for (key in listOf("accept", "decline")) {
+            val button = action(window, key)
+            assertNotNull(button.templatePresentation.icon, key)
+            val event = TestActionEvent.createTestEvent(button)
+            button.update(event)
+            assertEquals(true, event.presentation.getClientProperty(ActionUtil.SHOW_TEXT_IN_TOOLBAR), key)
+        }
+    }
+
+    @Test fun bothButtonsAreOffOnceTheRequestIsAnswered() = inTheIde {
+        server(changes("a.txt"), asks())
+        val window = open().single()
+        press(action(window, "accept"))
+        waitFor("the answer") { sent().isNotEmpty() }
+        for (key in listOf("accept", "decline")) assertFalse(enabled(action(window, key)), key)
+    }
+
+    @Test fun bothButtonsAreOffOnceTheCardHasAnswered() = inTheIde {
+        server(changes("a.txt"), asks())
+        val window = open().single()
+        assertEquals(null, service.answerApproval(approvals, approvals.pendingFileApprovals().single(), "decline"))
+        waitFor("the answer") { sent().isNotEmpty() }
+        for (key in listOf("accept", "decline")) {
+            assertFalse(enabled(action(window, key)), key)
+            press(action(window, key))
+        }
+        // Whatever those presses sent comes before this one.
+        server(changes("a.txt"), asks() + ("id" to 8))
+        press(action(open().single(), "decline"))
+        waitFor("the last answer") { sent().size > 1 }
+        assertEquals(Json.stringify(listOf(answer("decline"), answer("decline") + ("id" to 8L))), Json.stringify(sent()))
     }
 }
