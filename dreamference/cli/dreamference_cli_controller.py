@@ -1446,6 +1446,8 @@ class DreamferenceCLIController:
             "schedule-renewal": lambda: PublicWebAdmin().schedule(),
             "deny": lambda: PublicWebAdmin().deny(args.user),
             "allow": lambda: PublicWebAdmin().allow(args.user),
+            "unlock": lambda: PublicWebAdmin().unlock(args.user),
+            "log": lambda: PublicWebAdmin().log(args.lines),
             _ARG_NAME: lambda: PublicWebName.run(
                 args.name_command,
                 getattr(args, "name", None),
@@ -3937,10 +3939,14 @@ class DreamferenceCLIController:
         for bar, said in (
             ("deny", "Bar an account from the internet sign-in (PW-6); it stays valid on the LAN"),
             ("allow", "Lift an account's internet bar"),
+            ("unlock", "Lift an account's sign-in lockout (PW-43)"),
         ):
             web_public_subparsers.add_parser(bar, help=said).add_argument(
                 "user", help="The account name"
             )
+        web_public_subparsers.add_parser(
+            "log", help="The newest lines of the internet page's access log"
+        ).add_argument("--lines", type=int, default=100, help="How many lines (default: 100)")
         cls._add_public_name_parser(web_public_subparsers)
         cloud_parser = cls._add_cloud_parser(subparsers)
 
