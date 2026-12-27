@@ -852,6 +852,7 @@ mod tests {
     #[test]
     fn protected_transitions_use_the_reserved_segments() {
         let home = tempfile::tempdir().unwrap();
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let mut log = AccessFile::open(home.path(), 42).unwrap();
         log.file.set_len(SEGMENT_BYTES).unwrap();
         let time = 42 * 86400;
@@ -874,6 +875,7 @@ mod tests {
     #[test]
     fn refusal_overflow_counts_per_address_and_minute_in_its_own_allowance() {
         let home = tempfile::tempdir().unwrap();
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let time = 42 * 86400;
         let mut log = AccessFile::open(home.path(), 42).unwrap();
         // Pre-fill only fixture files, without generating traffic.
