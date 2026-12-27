@@ -256,7 +256,7 @@ What grows is everything around the repositories: job logs, artefacts, dumps, an
 
 ## 6. Backups, moving the role, and failover
 
-- **Nightly backup:** `forgejo dump` on the first node (06:30 local by default), copied by name over SSH to **one** other node, the first that accepts it, which then stays the same. An advisor machine is never that node: it runs no forge and holds no copy (tracker #2862). A node alone is asked once, at set-up, for a folder outside its main disk; without one the backup stays on the same disk, and the status says that it does not protect against a disk failure.
+- **Nightly backup:** `forgejo dump` on the first node (06:30 local by default), copied by name over SSH to **one** other node, the first that accepts it, which then stays the same until it leaves the fleet or becomes an advisor machine. An advisor machine is never that node: it runs no forge and holds no copy (tracker #2862). A node alone is asked once, at set-up, for a folder outside its main disk; without one the backup stays on the same disk, and the status says that it does not protect against a disk failure.
 - **Restore test:** monthly, the forge's node restores the latest dump into a scratch instance and compares every ref.
 ### 6.1 Moving the role (planned)
 
