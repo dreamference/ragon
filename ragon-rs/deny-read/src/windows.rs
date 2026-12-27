@@ -443,9 +443,9 @@ impl Os for Windows {
         list.replace(&before, object)
     }
 
-    fn guarded(&self, folder: &Path) -> io::Result<bool> {
+    fn guarded(&self, folder: &Object) -> io::Result<bool> {
         let mut allowed = false;
-        for entry in List::read(&self.open(folder)?)?.entries(self.psid)? {
+        for entry in List::read(folder)?.entries(self.psid)? {
             allowed |= !entry.denies;
             if !allowed && entry.denies && entry.for_us && entry.mask & FILE_GENERIC_WRITE == FILE_GENERIC_WRITE {
                 return Ok(true);

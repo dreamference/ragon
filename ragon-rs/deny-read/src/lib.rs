@@ -17,6 +17,7 @@
 //! The ledger is in `.sandbox-secrets`: the sandbox's group can write to `.sandbox`.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs::File;
 use std::fs::TryLockError;
 use std::io;
@@ -54,6 +55,13 @@ pub struct Denial {
     pub ours: usize,
 }
 
+/// What a record has to be: nothing that leads elsewhere passes for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Folder,
+    File,
+}
+
 /// The system calls, for one sandbox principal.
 pub trait Os {
     type Object;
@@ -66,8 +74,30 @@ pub trait Os {
     fn add(&self, object: &Self::Object) -> io::Result<()>;
     /// Takes off one entry exactly as [`Os::add`] makes it, and changes no other.
     fn remove(&self, object: &Self::Object) -> io::Result<()>;
-    /// Whether the principal cannot write in this folder.
-    fn guarded(&self, folder: &Path) -> io::Result<bool>;
+    /// Opens a record itself: a link is an error, and so is one that is not directly in `inside`. While
+    /// a folder is open it cannot be moved or replaced.
+    fn open_record(&self, path: &Path, kind: Kind, inside: Option<&Self::Object>) -> io::Result<Self::Object> {
+        let _ = (path, kind, inside);
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// The names in an open folder, whatever its path leads to now.
+    fn names(&self, folder: &Self::Object) -> io::Result<Vec<OsString>> {
+        let _ = folder;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Whether the principal is kept from writing in this folder, by whatever entry.
+    fn guarded(&self, folder: &Self::Object) -> io::Result<bool>;
+    /// Whether nobody of the principal can change this record, take it away or give out rights to it. A
+    /// folder needs an entry of its own for that, which holds for what is in it too.
+    fn protected(&self, record: &Self::Object) -> io::Result<bool> {
+        let _ = record;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Gives a folder that entry, unless it has it.
+    fn protect(&self, folder: &Self::Object) -> io::Result<()> {
+        let _ = folder;
+        Err(io::ErrorKind::Unsupported.into())
+    }
     /// How long the machine has been running, in milliseconds.
     fn uptime(&self) -> u64;
 }
@@ -203,7 +233,7 @@ fn lift<O: Os>(
         return Ok(());
     }
     let folder = codex_home.join(".sandbox-secrets");
-    let needs = match os.guarded(&folder) {
+    let needs = match os.open(&folder).and_then(|folder| os.guarded(&folder)) {
         Ok(true) => lease::needs(codex_home, os.uptime()),
         Ok(false) => Err(io::Error::other(format!("the sandbox may write in {}", folder.display()))),
         Err(error) => Err(error),

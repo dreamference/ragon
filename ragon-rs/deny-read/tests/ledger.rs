@@ -5,6 +5,8 @@
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -15,6 +17,7 @@ use std::sync::atomic::Ordering;
 
 use ragon_deny_read::Crew;
 use ragon_deny_read::Denial;
+use ragon_deny_read::Kind;
 use ragon_deny_read::Lease;
 use ragon_deny_read::Os;
 use ragon_deny_read::sync_with;
@@ -39,6 +42,11 @@ struct System {
     add_fails: Cell<bool>,
     add_does_nothing: Cell<bool>,
     remove_fails: Cell<bool>,
+    /// Folders with an entry of their own that keeps the sandbox out.
+    protected: RefCell<BTreeSet<String>>,
+    /// Records that the sandbox may write all the same, or owns.
+    in_its_hands: RefCell<BTreeSet<String>>,
+    protect_fails: Cell<bool>,
 }
 
 impl System {
@@ -50,6 +58,11 @@ impl System {
     fn put(&self, path: &Path, entries: &[Entry]) {
         let identity = self.identity(&self.open(path).unwrap()).unwrap();
         self.lists.borrow_mut().insert(identity, entries.to_vec());
+    }
+
+    fn hand_over(&self, record: &Path) {
+        let identity = self.identity(&self.open(record).unwrap()).unwrap();
+        self.in_its_hands.borrow_mut().insert(identity);
     }
 }
 
@@ -97,9 +110,41 @@ impl Os for System {
         Ok(())
     }
 
-    fn guarded(&self, folder: &Path) -> io::Result<bool> {
+    fn open_record(&self, path: &Path, kind: Kind, inside: Option<&PathBuf>) -> io::Result<PathBuf> {
+        let there = std::fs::symlink_metadata(path)?;
+        if !(if kind == Kind::Folder { there.is_dir() } else { there.is_file() }) {
+            return Err(io::Error::other(format!("not a real {kind:?}")));
+        }
+        let object = self.open(path)?;
+        if inside.is_some_and(|folder| object.parent() != Some(folder)) {
+            return Err(io::Error::other("elsewhere"));
+        }
+        Ok(object)
+    }
+
+    fn names(&self, folder: &PathBuf) -> io::Result<Vec<OsString>> {
+        std::fs::read_dir(folder)?.map(|file| file.map(|file| file.file_name())).collect()
+    }
+
+    fn guarded(&self, folder: &PathBuf) -> io::Result<bool> {
         assert!(folder.ends_with(".sandbox-secrets"));
         Ok(!self.open_to_the_sandbox.get())
+    }
+
+    fn protected(&self, record: &PathBuf) -> io::Result<bool> {
+        let identity = self.identity(record)?;
+        // A file has what its folder hands down.
+        let entry = if record.is_dir() { identity.clone() } else { self.identity(&record.parent().unwrap().into())? };
+        Ok(self.protected.borrow().contains(&entry) && !self.in_its_hands.borrow().contains(&identity))
+    }
+
+    fn protect(&self, folder: &PathBuf) -> io::Result<()> {
+        if self.protect_fails.get() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        assert!(folder.ends_with("deny-read-leases"));
+        self.protected.borrow_mut().insert(self.identity(folder)?);
+        Ok(())
     }
 
     fn uptime(&self) -> u64 {
@@ -165,6 +210,10 @@ impl Place {
         self.home().join(".sandbox-secrets").join("deny-read.json")
     }
 
+    fn leases(&self) -> PathBuf {
+        self.home().join(".sandbox-secrets").join("deny-read-leases")
+    }
+
     fn noted(&self, part: &str) -> usize {
         self.notes.borrow().iter().filter(|note| note.contains(part)).count()
     }
@@ -172,7 +221,7 @@ impl Place {
 
 /// An owner that died: its lease stays, and nobody holds it.
 fn die(place: &Place, lease: Lease) {
-    let leases = place.home().join(".sandbox-secrets").join("deny-read-leases");
+    let leases = place.leases();
     let kept: Vec<_> = std::fs::read_dir(&leases).unwrap().map(|file| file.unwrap().path()).collect();
     let texts: Vec<_> = kept.iter().map(|path| std::fs::read(path).unwrap()).collect();
     std::mem::forget(lease);
@@ -328,7 +377,7 @@ fn a_lease_that_cannot_be_read_holds_everything() {
     let place = Place::new();
     let secret = place.folder("secret");
     place.sync(&[&secret]);
-    let leases = place.home().join(".sandbox-secrets").join("deny-read-leases");
+    let leases = place.leases();
     std::fs::create_dir_all(&leases).unwrap();
     std::fs::write(leases.join("1-0"), "1{").unwrap();
     place.sync(&[]);
@@ -344,6 +393,188 @@ fn nothing_comes_off_when_the_sandbox_could_write_the_records() {
     place.sync(&[]);
     assert_eq!(place.system.list(&secret), [Entry::Ours]);
     assert_eq!(place.noted("the sandbox may write"), 1);
+}
+
+/// The folder of the leases, moved aside. Not deleted: a new folder could get its number.
+fn without_leases(place: &Place) -> PathBuf {
+    let aside = place.root.path().join("leases aside");
+    std::fs::rename(place.leases(), &aside).unwrap();
+    aside
+}
+
+#[test]
+fn the_folder_of_the_leases_gets_an_entry_of_its_own_before_a_denial_is_added() {
+    for begun in [false, true] {
+        let place = Place::new();
+        let secret = place.folder("secret");
+        // The command makes the folder, before a setup could protect it.
+        let lease = begun.then(|| place.command(&[&secret]));
+        place.system.add_fails.set(true);
+        place.sync_in(&place.home(), &[&secret]).unwrap_err();
+        assert!(place.leases().is_dir(), "begun: {begun}");
+        assert!(place.system.protected(&place.leases().canonicalize().unwrap()).unwrap(), "begun: {begun}");
+        // No denial was there that somebody could have relied on: nothing waits for a restart.
+        place.system.add_fails.set(false);
+        place.sync(&[&secret]);
+        drop(lease);
+        place.sync(&[]);
+        assert_eq!(place.system.list(&secret), [], "begun: {begun}");
+    }
+}
+
+#[test]
+fn nothing_comes_off_when_the_sandbox_could_write_the_leases() {
+    let place = Place::new();
+    let secret = place.folder("secret");
+    let lease = place.command(&[&secret]);
+    place.sync(&[&secret]);
+    drop(lease);
+    place.system.hand_over(&place.leases());
+    place.sync(&[]);
+    assert_eq!(place.system.list(&secret), [Entry::Ours]);
+    assert_eq!(place.noted("the sandbox may write in"), 1);
+    assert_eq!(place.noted("deny-read-leases"), 1);
+}
+
+#[test]
+fn nothing_comes_off_when_the_leases_cannot_be_protected() {
+    let place = Place::new();
+    let secret = place.folder("secret");
+    place.system.protect_fails.set(true);
+    place.sync(&[&secret]);
+    place.sync(&[]);
+    assert_eq!(place.system.list(&secret), [Entry::Ours]);
+    // What was in it until it is protected is in doubt until a restart.
+    place.system.protect_fails.set(false);
+    place.sync(&[]);
+    assert_eq!(place.system.list(&secret), [Entry::Ours]);
+    place.system.uptime.set(1_000);
+    place.sync(&[]);
+    assert_eq!(place.system.list(&secret), []);
+}
+
+#[test]
+fn nothing_comes_off_when_the_leases_are_not_a_folder_in_the_records() {
+    for link in [true, false] {
+        let place = Place::new();
+        let secret = place.folder("secret");
+        let lease = place.command(&[&secret]);
+        place.sync(&[&secret]);
+        let aside = without_leases(&place);
+        if link {
+            // The same folder, with its entry, and yet not the one in the records.
+            std::os::unix::fs::symlink(&aside, place.leases()).unwrap();
+        } else {
+            std::fs::write(place.leases(), "").unwrap();
+        }
+        drop(lease);
+        let before = std::fs::read_dir(&aside).unwrap().count();
+        place.sync(&[]);
+        assert_eq!(place.system.list(&secret), [Entry::Ours], "link: {link}");
+        assert_eq!(place.noted("who relies on them cannot be told"), 1, "link: {link}");
+        assert_eq!(std::fs::read_dir(&aside).unwrap().count(), before, "link: {link}");
+    }
+}
+
+#[test]
+fn nothing_comes_off_when_the_records_are_a_link() {
+    let place = Place::new();
+    let secret = place.folder("secret");
+    place.sync(&[&secret]);
+    let records = place.home().join(".sandbox-secrets");
+    let aside = place.root.path().join("elsewhere").join(".sandbox-secrets");
+    std::fs::create_dir(aside.parent().unwrap()).unwrap();
+    std::fs::rename(&records, &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &records).unwrap();
+    place.sync(&[]);
+    assert_eq!(place.system.list(&secret), [Entry::Ours]);
+}
+
+#[test]
+fn nothing_comes_off_after_the_leases_were_lost_until_a_restart() {
+    // The folder is gone, or a command has made it again.
+    for made_again in [false, true] {
+        let place = Place::new();
+        let secret = place.folder("secret");
+        let lease = place.command(&[&secret]);
+        place.sync(&[&secret]);
+        lease.runs(Box::new(Processes::default())).unwrap();
+        std::mem::forget(lease);
+        without_leases(&place);
+        if made_again {
+            drop(place.command(&[&place.folder("other")]));
+        }
+        for _ in 0..2 {
+            place.sync(&[]);
+            assert_eq!(place.system.list(&secret), [Entry::Ours], "made again: {made_again}");
+        }
+        place.system.uptime.set(1_000);
+        place.sync(&[]);
+        assert_eq!(place.system.list(&secret), [], "made again: {made_again}");
+    }
+}
+
+#[test]
+fn a_lease_the_sandbox_could_write_holds_everything_and_none_is_touched() {
+    let place = Place::new();
+    let secret = place.folder("secret");
+    let lease = place.command(&[&secret]);
+    place.sync(&[&secret]);
+    drop(lease);
+    // Each says that its command never ran; only what the sandbox cannot write is believed.
+    let text = r#"0{"paths":[],"uptime":60000}"#;
+    let names = ["1-0", "1-1", "1-2", "1-3.new"];
+    for name in names {
+        std::fs::write(place.leases().join(name), text).unwrap();
+    }
+    place.system.hand_over(&place.leases().join("1-1"));
+    place.sync(&[]);
+    assert_eq!(place.system.list(&secret), [Entry::Ours]);
+    assert_eq!(place.noted("1-1"), 1);
+    for name in names {
+        assert_eq!(std::fs::read_to_string(place.leases().join(name)).unwrap(), text, "{name}");
+    }
+}
+
+#[test]
+fn a_lease_that_is_not_a_file_of_the_folder_holds_everything() {
+    let place = Place::new();
+    let secret = place.folder("secret");
+    let lease = place.command(&[&secret]);
+    place.sync(&[&secret]);
+    drop(lease);
+    let elsewhere = place.root.path().join("elsewhere");
+    std::fs::write(&elsewhere, r#"0{"paths":[],"uptime":60000}"#).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, place.leases().join("1-0")).unwrap();
+    place.sync(&[]);
+    assert_eq!(place.system.list(&secret), [Entry::Ours]);
+    std::fs::remove_file(place.leases().join("1-0")).unwrap();
+    place.sync(&[]);
+    assert_eq!(place.system.list(&secret), []);
+}
+
+#[test]
+fn an_earlier_versions_list_waits_until_its_doubt_can_be_written_down() {
+    let place = Place::new();
+    let secret = place.folder("secret");
+    let lease = place.command(&[&secret]);
+    place.sync(&[&secret]);
+    drop(lease);
+    let aside = without_leases(&place);
+    std::os::unix::fs::symlink(&aside, place.leases()).unwrap();
+    let list = earlier_version_ran(&place, &[&secret]);
+    place.sync(&[]);
+    assert_eq!(place.system.list(&secret), [Entry::Ours]);
+    assert!(std::fs::read_to_string(&list).unwrap().contains(SID), "taken over without a doubt");
+    // The folder is back, with its entry: the earlier version's command is still in doubt.
+    std::fs::remove_file(place.leases()).unwrap();
+    std::fs::rename(&aside, place.leases()).unwrap();
+    place.sync(&[]);
+    assert_eq!(place.system.list(&secret), [Entry::Ours]);
+    assert!(!std::fs::read_to_string(&list).unwrap().contains(SID));
+    place.system.uptime.set(1_000);
+    place.sync(&[]);
+    assert_eq!(place.system.list(&secret), []);
 }
 
 #[test]

@@ -10,6 +10,7 @@ use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
 use windows_sys::Win32::Security::SetFileSecurityW;
 
 use super::*;
+use crate::Kind;
 use crate::sync_with;
 
 /// Principals no process has.
@@ -166,6 +167,103 @@ fn nothing_is_lifted_when_the_sandbox_may_write_the_records() {
     set_entries(&home.path().join(".sandbox-secrets"), "(A;OICI;FA;;;WD)");
     sync(home.path(), &[]);
     assert_eq!(entries(&folder), denied);
+}
+
+const PROTECTED: &str = "(D;OICI;0x1f0156;;;S-1-5-21-10-20-30-1256)";
+
+fn leases(home: &Path) -> PathBuf {
+    home.join(".sandbox-secrets").join("deny-read-leases")
+}
+
+/// The command makes the folder first, without rights of its own; the setup adds them once, and what is
+/// in it already gets them too.
+#[test]
+fn the_folder_of_the_leases_gets_its_own_entry_and_hands_it_down() {
+    let home = home();
+    // As before the first setup: the records' folder is not locked yet.
+    set_entries(&home.path().join(".sandbox-secrets"), "(A;OICI;FA;;;WD)");
+    let folder = folder(home.path());
+    let lease = Lease::begin(home.path(), std::slice::from_ref(&folder)).expect("lease").expect("a lease");
+    let file = std::fs::read_dir(leases(home.path())).expect("leases").next().expect("one").expect("one").path();
+    assert!(!entries(&file).contains(SID), "{}", entries(&file));
+    sync(home.path(), &[&folder]);
+    sync(home.path(), &[&folder]);
+    let now = entries(&leases(home.path()));
+    assert!(now.starts_with(PROTECTED), "{now}");
+    assert_eq!(now.matches("0x1f0156").count(), 1, "{now}");
+    assert!(entries(&file).starts_with(&format!("(D;ID;0x1f0156;;;{SID})")), "{}", entries(&file));
+    let system = system(SID);
+    let open = system.open_record(&file, Kind::File, None).expect("the lease");
+    assert!(system.protected(&open).expect("its rights"));
+    drop(lease);
+}
+
+#[test]
+fn nothing_is_lifted_when_the_sandbox_may_write_the_leases() {
+    // Only inherited rights, too few, not for the files, after an allowance.
+    for open in [
+        "(A;OICI;FA;;;WD)".to_owned(),
+        format!("(D;OICI;FW;;;{SID})(A;OICI;FA;;;WD)"),
+        format!("(D;;0x1f0156;;;{SID})(A;OICI;FA;;;WD)"),
+        format!("(A;OICI;FA;;;WD){PROTECTED}"),
+    ] {
+        let home = home();
+        let folder = folder(home.path());
+        sync(home.path(), &[&folder]);
+        let denied = entries(&folder);
+        set_entries(&leases(home.path()), &open);
+        sync(home.path(), &[]);
+        assert_eq!(entries(&folder), denied, "{open}");
+    }
+}
+
+#[test]
+fn nothing_is_lifted_when_the_sandbox_may_write_one_lease() {
+    let home = home();
+    let folder = folder(home.path());
+    sync(home.path(), &[&folder]);
+    let denied = entries(&folder);
+    let file = leases(home.path()).join("1-0");
+    std::fs::write(&file, "0{}").expect("a lease");
+    set_entries(&file, "(A;;FA;;;WD)");
+    sync(home.path(), &[]);
+    assert_eq!(entries(&folder), denied);
+    assert!(file.exists());
+}
+
+/// A junction needs no right that an ordinary user lacks.
+#[test]
+fn a_junction_does_not_pass_for_the_folder_of_the_leases() {
+    let home = home();
+    let folder = folder(home.path());
+    sync(home.path(), &[&folder]);
+    let denied = entries(&folder);
+    let elsewhere = home.path().join("elsewhere");
+    std::fs::rename(leases(home.path()), &elsewhere).expect("move");
+    let made = Command::new("cmd").args(["/c", "mklink", "/j"]).arg(leases(home.path())).arg(&elsewhere).status();
+    assert!(made.expect("mklink").success());
+    sync(home.path(), &[]);
+    assert_eq!(entries(&folder), denied);
+}
+
+#[test]
+fn a_record_is_opened_only_where_it_should_be() {
+    let home = home();
+    let folder = folder(home.path());
+    std::fs::write(folder.join("1-0"), "").expect("a file");
+    let system = system(SID);
+    let open = |path: &Path, kind, inside| system.open_record(path, kind, inside);
+    let (root, inside) = (open(home.path(), Kind::Folder, None), open(&folder, Kind::Folder, None));
+    let (root, inside) = (root.expect("the home"), inside.expect("the folder"));
+    assert!(open(&folder, Kind::Folder, Some(&root)).is_ok());
+    assert!(open(&folder.join("1-0"), Kind::File, Some(&inside)).is_ok());
+    assert!(open(&folder.join("1-0"), Kind::File, Some(&root)).is_err(), "in another folder");
+    assert!(open(&folder.join("1-0"), Kind::Folder, Some(&inside)).is_err(), "a file");
+    assert!(open(&folder, Kind::File, Some(&root)).is_err(), "a folder");
+    assert_eq!(system.names(&inside).expect("names"), ["1-0"]);
+    assert_eq!(system.names(&inside).expect("the same names again"), ["1-0"]);
+    // While it is open nobody puts another in its place.
+    assert!(std::fs::rename(&folder, home.path().join("moved")).is_err());
 }
 
 #[test]
