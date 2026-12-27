@@ -1,11 +1,14 @@
 # The graphics memory and page file set-up on a real node (tracker #4440): from the values Windows came
-# with, over the one restart, to a started model. RESTARTS THIS PC in the steps "factory", "set" and "back".
+# with, over the one restart, to a started model. RESTARTS THIS PC in the steps "factory",
+# "set", "restore" and "back".
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\node-memory-proof.ps1 -Step before
 #   ... -Step factory -RestartsThisPc (only on a PC that is set up already: the values Windows came with,
 #                                      to be done before "before"; the PC restarts)
 #   ... -Step set -RestartsThisPc     (the PC restarts)
 #   ... -Step after                   (once the node is up again)
+#   ... -Step restore -RestartsThisPc (what an uninstall does with both values, tracker #4443; the PC
+#                                      restarts, and "before" then finds the values and no record again)
 #   ... -Step back -RestartsThisPc    (both values as they were at the very start; the PC restarts)
 #
 # Run elevated, on a PC with an installed node that is announced for it, never beside other work. It starts
@@ -15,7 +18,7 @@
 # Where the driver does not let the program set the graphics memory, "before" passes with a refusal that says
 # what to choose, and "set" stops.
 param(
-    [Parameter(Mandatory = $true)][ValidateSet("factory", "before", "set", "after", "back")][string]$Step,
+    [Parameter(Mandatory = $true)][ValidateSet("factory", "before", "set", "after", "restore", "back")][string]$Step,
     [switch]$RestartsThisPc,
     [string]$Ragon = (Join-Path $env:ProgramFiles "Ragon\current\bin\ragon.exe"),
     [string]$Record = (Join-Path $env:ProgramFiles "Ragon-Node-Settings\memory.json"),
@@ -45,10 +48,10 @@ function Invoke-Memory([string[]]$Words) {
 $Principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw "run this elevated" }
 if (-not (Test-Path -LiteralPath $Ragon)) { throw "no installed node: $Ragon" }
-if ($Step -in "factory", "set", "back" -and -not $RestartsThisPc) { throw "the step $Step restarts this PC: pass -RestartsThisPc once that is agreed" }
+if ($Step -in "factory", "set", "restore", "back" -and -not $RestartsThisPc) { throw "the step $Step restarts this PC: pass -RestartsThisPc once that is agreed" }
 $Known = Join-Path $Work "known.json"
 $Original = Join-Path $Work "original.json"
-if ($Step -in "set", "after", "back" -and -not (Test-Path -LiteralPath $Known)) { throw "run -Step before first" }
+if ($Step -in "set", "after", "restore", "back" -and -not (Test-Path -LiteralPath $Known)) { throw "run -Step before first" }
 
 function Get-Present { return [int](((& $Graphics read) -match "^present_mib ") -replace "\D", "") }
 # The page file's setting first: the driver restarts the PC at once when the graphics memory changes.
@@ -116,14 +119,30 @@ switch ($Step) {
         }
         Check "the node's model answers" $Healthy
     }
-    "back" {
+    "restore" {
         $Written = Get-Content -LiteralPath $Record -Raw | ConvertFrom-Json
-        $Files = [string[]]@($Written.before.page_files); $Mib = [int]$Written.before.graphics_option_mib
+        $Old = @($Written.before.page_files) -join "|"
+        $Text = ($null | & $Ragon server setup --restore --plan 2>&1 | Out-String)
+        $Exit = $LASTEXITCODE
+        Write-Host $Text
+        Check "the plan names both values and changes nothing" ($Exit -eq 3 -and $Text -match "back +graphics memory: 96 GB now" -and $Text -match "back +page file: " -and (Test-Path -LiteralPath $Record))
+        if ($Failures) { break }
+        $Text = ($null | & $Ragon server setup --restore --yes 2>&1 | Out-String)
+        $Exit = $LASTEXITCODE
+        Write-Host $Text
+        Check "it is put back and the restart is on its way" ($Exit -eq 0)
+        Check "the page file's setting is the old one" ((Get-Setting) -ceq $Old)
+        Check "the record is gone" (-not (Test-Path -LiteralPath $Record))
+    }
+    "back" {
         if (Test-Path -LiteralPath $Original) {
             $Start = Get-Content -LiteralPath $Original -Raw | ConvertFrom-Json
             $Files = [string[]]@($Start.PageFiles); $Mib = [int]$Start.Mib
+        } else {
+            $Written = Get-Content -LiteralPath $Record -Raw | ConvertFrom-Json
+            $Files = [string[]]@($Written.before.page_files); $Mib = [int]$Written.before.graphics_option_mib
         }
-        Remove-Item -LiteralPath $Record
+        Remove-Item -LiteralPath $Record -ErrorAction SilentlyContinue
         Remove-Item -Recurse -LiteralPath $Work
         Set-Both $Files $Mib
     }
