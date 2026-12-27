@@ -501,6 +501,9 @@ function nodesFrom(answer: ObjectValue): NodeInfo[] {
     return {
       id: node.id,
       name: node.name,
+      ...(node.id === answer.primary && Array.isArray(answer.publicSignInCounts) && answer.publicSignInCounts.length === 2 &&
+          answer.publicSignInCounts.every((value) => Number.isSafeInteger(value) && value >= 0)
+        ? { publicSignInCounts: answer.publicSignInCounts as [number, number] } : {}),
       ...(typeof answer.publicCertificateWarning === "string" && answer.publicCertificateWarning.length <= 1024
         ? { publicCertificateWarning: answer.publicCertificateWarning } : {}),
       ...(typeof answer.publicPage === "string" && HOST_NAME_RE.test(answer.publicPage) ? { publicPage: answer.publicPage } : {}),

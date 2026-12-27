@@ -324,6 +324,32 @@ describe("every Settings group is the one card", () => {
     expect([...main().querySelectorAll("h4")].map((title) => title.textContent)).toEqual(["On this computer", "Messenger bridges"]);
   });
 
+  it("lists internet sessions and revokes the selected session from Devices", async () => {
+    document.documentElement.dataset.publicSession = "1";
+    const sessions = [{ handle: "other", current: false, last_seen: 100 }, { handle: "this", current: true, last_seen: 200 }];
+    const request = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === "/auth/sessions" && !init?.method) return Response.json({ sessions });
+      if (path === "/auth/sessions/other" && init?.method === "DELETE") {
+        sessions.shift();
+        return new Response(null, { status: 204 });
+      }
+      throw new Error("unexpected request");
+    });
+    vi.stubGlobal("fetch", request);
+    try {
+      await show("connections", { connection: { pane: "devices" } });
+      const group = main().querySelector('fieldset[aria-label="Internet sessions"]')!;
+      expect(group.querySelectorAll("li")).toHaveLength(2);
+      expect(group.querySelector("a")?.getAttribute("href")).toBe("/auth/signout");
+      await act(async () => group.querySelector("button")!.click());
+      expect(group.querySelectorAll("li")).toHaveLength(1);
+      expect(request).toHaveBeenCalledWith("/auth/sessions/other", { method: "DELETE" });
+    } finally {
+      vi.unstubAllGlobals();
+      delete document.documentElement.dataset.publicSession;
+    }
+  });
+
   it("Devices says that a phone signs in with a Ragon username and password", async () => {
     const devices = { connection: { pane: "devices" } } as const;
     const card = (locale: AdminLocale | null = null) =>

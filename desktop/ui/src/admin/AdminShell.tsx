@@ -1,3 +1,4 @@
+import { desktopLine } from "../i18n/desktop";
 import { PowerPage } from "./pages/power/PowerPage";
 import { NightPage } from "./pages/night/NightPage";
 import { transportNight } from "./pages/night/api";
@@ -589,6 +590,9 @@ export function AdminLayout({ session, transport, modes, phone, initialArea = "d
     <main ref={main}><AdminPreview.Provider value={transport.preview === true}>{askBox.button}<label>{en.node} <select value={node.id} data-admin-control="target-node" onChange={event => openArea(activeArea, event.target.value)}>
       {transport.nodes.map(item => <option key={item.id} value={item.id}>● {item.name} · {en[item.state]}</option>)}</select></label>
       {node.publicPage && <p className="public-page-notice" role="note">{en.publicPage(node.publicPage, "ragon-admin web public disable")}</p>}
+      {node.publicSignInCounts && <p>{desktopLine("internetSignInCounts", adminLocale(), {
+        failures: node.publicSignInCounts[0], lockouts: node.publicSignInCounts[1],
+      })}</p>}
       {node.publicCertificateWarning && <p className="public-cert-warning" role="alert">{node.publicCertificateWarning}</p>}
       {transport.preview && <p className="admin-preview">{en.preview}</p>}
       {firstRunOffer && <FirstRunOffer
