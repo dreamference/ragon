@@ -565,8 +565,8 @@ class RemoteHooks:
         RemoteBox.report_ipv6(done)
         return True
 
-    @staticmethod
-    def _record_fault(record: dict[str, Any] | None) -> str | None:
+    @classmethod
+    def _record_fault(cls, record: dict[str, Any] | None) -> str | None:
         """Why `remote.json` cannot say whether a name is open; None when it can or there is none."""
         if record is None:
             there = os.path.lexists(RemoteSettings.path("remote.json"))
@@ -576,7 +576,14 @@ class RemoteHooks:
                 return f"{key} in remote.json is malformed"
         if not isinstance((record.get(JOURNAL) or {}).get("name"), str | None):
             return f"{JOURNAL}.name in remote.json is malformed"
+        if cls._open_without_name(record) and not cls._recorded_name(record):
+            return f"{JOURNAL} in remote.json says open without a name"
         return None
+
+    @staticmethod
+    def _open_without_name(record: dict[str, Any]) -> bool:
+        """Whether the cleanup record says open while no open name is recorded."""
+        return bool((record.get(JOURNAL) or {}).get("active")) and not record.get(RECORD_KEY)
 
     @staticmethod
     def _recorded_name(record: dict[str, Any]) -> str | None:
@@ -843,6 +850,8 @@ class RemoteHooks:
         if not name and switch.closed:
             _say("The hooks name is not on.")
             return 0
+        if cls._open_without_name(record):
+            record[RECORD_KEY] = name  # closed like any other, also when `off` is repeated
         other = switch.other(name)
         # What only the switch says stays in it, closed, until everything below is confirmed.
         unconfirmed = not switch.closed and (not record.get(RECORD_KEY) or other is not None)
@@ -1039,6 +1048,8 @@ class RemoteHooks:
         if fault is None and not switch.closed and (not name or switch.other(name)):
             held = f"is for {switch.name!a}" if switch.name else "does not say closed"
             fault = f"hooks.json {held}, remote.json has {name or 'no hooks name'}"
+        if record and not fault and cls._open_without_name(record):
+            fault = f"{JOURNAL} in remote.json says {cls._recorded_name(record)} is open"
         if fault:
             _say(f"hooks: not confirmed, {fault}: run `ragon-admin remote hooks off`.")
             return 1
