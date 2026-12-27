@@ -150,7 +150,7 @@ class PromotionStatus:
                 *NodePairing.ssh_options(record),
                 "--",
                 f"{record['user']}@{address}",
-                "info",
+                "accounts-role",
             ],
             capture_output=True,
             text=True,
@@ -162,7 +162,7 @@ class PromotionStatus:
         info = json.loads(reply.stdout)
         if not isinstance(info, dict) or info.get("node") != record["node"]:
             raise ValueError("The SSH peer has another node ID.")
-        return info.get("accounts_role", {"node": record["node"], "number": 0, "former": []})
+        return info
 
     @classmethod
     def peers(cls) -> list[tuple[str, int]]:

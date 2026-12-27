@@ -908,6 +908,11 @@ class NodeServe:
         """
         if operation in ADMIN_COMMANDS and not arguments:
             return cls.run_admin(ADMIN_COMMANDS[operation])
+        if operation == "accounts-role" and not arguments:
+            from dreamference.node.promotion_status import PromotionStatus
+
+            _say(json.dumps(PromotionStatus.document()))
+            return 0
         if operation == INFO_OPERATION and not arguments:
             if key_tag:
                 # The primary checks its new key with this request: only now is the node paired.
@@ -1307,7 +1312,6 @@ class NodeServe:
         from dreamference.night_shift.night_shift_host import NightShiftHost
         from dreamference.night_shift.night_shift_queue import NightShiftQueue
         from dreamference.node.node_advertiser import NodeAdvertiser
-        from dreamference.node.promotion_status import PromotionStatus
 
         available: int | None
         total: int | None
@@ -1318,7 +1322,6 @@ class NodeServe:
             available = total = None
         return {
             "node": NodeIdentity.read(),
-            "accounts_role": PromotionStatus.document(),
             "name": socket.gethostname(),
             "user": getpass.getuser(),
             "version": __version__,
