@@ -13,6 +13,7 @@ SHA-256 on the node and again on the box), and the client's release archive for 
 
 import contextlib
 import ipaddress
+import logging
 import os
 import tempfile
 from pathlib import Path
@@ -20,6 +21,9 @@ from typing import Any, Final
 
 from dreamference.node.service_key import set_windows_acl
 from dreamference.remote import stored_json
+from dreamference.remote.remote_record_error import RemoteRecordError
+
+LOG: Final[logging.Logger] = logging.getLogger(__name__)
 
 NETBIRD_VERSION: Final[str] = "0.80.0"
 
@@ -177,6 +181,22 @@ class RemoteSettings:
         except (OSError, ValueError):
             return None
         return value if isinstance(value, dict) and value.get("dns_name") else None
+
+    @classmethod
+    def read_or_log(cls, without: str) -> dict[str, Any] | None:
+        """`remote.json` for a reader that must go on when it cannot be used, and says so.
+
+        Args:
+            without: What the reader does without it, for the log.
+
+        Returns:
+            Optional[Dict[str, Any]]: `remote.json`, or None when it is absent or cannot be used.
+        """
+        try:
+            return cls.read()
+        except RemoteRecordError as error:
+            LOG.error(f"❌ {error}. {without}")
+            return None
 
     @classmethod
     def write(cls, record: dict[str, Any]) -> None:
