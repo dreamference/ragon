@@ -613,6 +613,7 @@
 /ragon-rs/src/web.rs                             @dreamference/web
 /ragon-rs/src/images.rs                          @dreamference/web
 
+/runs/4951.sh                                    @dreamference/desktop
 /desktop/ui/src/ArtifactView.test.tsx                     @dreamference/desktop
 /desktop/ui/src/admin/pages/power/powerClick.test.tsx      @dreamference/desktop
 /desktop/ui/src/admin/pages/backups/backupsClick.test.tsx  @dreamference/desktop
@@ -717,6 +718,9 @@
 /desktop/ui/src/admin/accessSignin.test.ts        @dreamference/desktop
 /desktop/ui/src/admin/accessInvite.test.ts        @dreamference/desktop
 /desktop/ui/src/DeskView.tsx                    @dreamference/desktop
+/desktop/ui/src/destination.ts                  @dreamference/desktop
+/desktop/ui/src/destination.test.ts             @dreamference/desktop
+/desktop/ui/src/selection.test.ts               @dreamference/desktop
 /desktop/ui/src/desk.ts                         @dreamference/desktop
 /desktop/ui/src/desk.test.ts                    @dreamference/desktop
 /desktop/ui/src/desk-approvals.ts               @dreamference/desktop
