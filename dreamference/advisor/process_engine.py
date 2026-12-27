@@ -20,7 +20,7 @@ from dreamference.advisor.draft_check import DRAFT, OFFERED, OLD_PROGRAM, WITHOU
 from dreamference.advisor.http_constants import DEFAULT_PORT, HOST, MODELS_PATH
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link_binding import KEY_NAME, NEXT_NAME, PEERS_NAME
-from dreamference.advisor.mac_processes import MACOS, MacProcesses
+from dreamference.advisor.mac_processes import MACOS, PS, MacProcesses
 from dreamference.advisor.pair_settings import OFFERED as WEIGHTS_OFFERED
 from dreamference.advisor.pair_settings import OLD_PROGRAM as NO_EIGHT_BIT
 from dreamference.advisor.pair_settings import WEIGHTS, PairSettings
@@ -221,7 +221,7 @@ class ProcessAdvisorEngine:
             pass
         try:
             done = subprocess.run(
-                ["ps", "-o", "lstart=", "-p", str(pid)],
+                [PS if sys.platform == MACOS else "ps", "-o", "lstart=", "-p", str(pid)],
                 capture_output=True,
                 text=True,
                 timeout=PS_TIMEOUT_S,
