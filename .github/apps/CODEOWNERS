@@ -1860,6 +1860,12 @@
 /runs/3347.sh @dreamference/quality
 
 /runs/ @dreamference/release
+/runs/4761.sh @dreamference/release
+/runs/784.sh @dreamference/release
+/runs/1285.sh @dreamference/release
+/runs/4131.sh @dreamference/release
+/runs/4259.sh @dreamference/release
+/runs/984.ps1 @dreamference/release
 
 /runs/test-common.bash @dreamference/release
 /runs/773.sh                                   @dreamference/quality
