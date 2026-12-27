@@ -51,6 +51,9 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
 
 1. **Every change that goes into the release is on main** before the steps below start. A change that lands
    later either waits for the next release or starts the rehearsal again.
+   The engine pins land in this step. For 0.9.12, PR 2004 (the Windows engine job's check that the packed
+   engine answers) lands together with the 0.9.12 Windows engine pin or after it, never before: with the
+   engine of 0.9.11 still pinned, every release dry run fails at that check.
 2. **The English notes are final**, then the 19 translations: Ragon rows first (one `ragon exec` row per
    language, the same prompt as the release-note job), the small model only for a row that Ragon cannot
    do. Each file passes `scripts/release_notes.py --check-row`, the folder passes `--check-bundle`, and a
