@@ -305,8 +305,9 @@ def test_nightly_backup_reaches_one_node_and_restores_there(tmp_path, monkeypatc
 
     monkeypatch.setenv("HOME", str(primary))
     nodes.pop(0)
-    assert ForgeBackup.run() == 1
-    assert attempts == ["receiver"] and not other.exists()
+    assert ForgeBackup.run() == 0
+    assert attempts == ["receiver", "other"], "a node that left the fleet is replaced"
+    assert ForgeBackup.status()["sent_to"] == ["other"]
 
 
 def test_single_node_folder_backup_warns_about_the_same_disk(tmp_path, monkeypatch, capsys):
