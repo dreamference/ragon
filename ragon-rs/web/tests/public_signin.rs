@@ -2330,6 +2330,7 @@ async fn the_access_log_names_each_request_and_holds_no_secret() {
     login(&app, "ann", "a-wrong-password-here").await;
     let (id, _) = signed_in(&r, &app, "ann").await;
     assert_eq!(send(&app, get_with("/thing?token=query-secret", &id)).await.status, 200);
+    assert_eq!(send(&app, post_with("/thing", &id, None, "")).await.status, 403);
     // `audit_lines` also checks that every file is the owner's alone.
     let text = audit_lines(&logs);
     let rows: Vec<serde_json::Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -2337,6 +2338,8 @@ async fn the_access_log_names_each_request_and_holds_no_secret() {
         ("/auth/login", 401, serde_json::json!("WrongPassword")),
         ("/auth/login", 200, serde_json::json!("Signed")),
         ("other", 200, serde_json::json!(null)),
+        // Refused for the missing CSRF token: still the account's request.
+        ("other", 403, serde_json::json!("RequestRefused")),
     ] {
         let named = |row: &&serde_json::Value| row["route"] == route && row["status"] == status && row["reason"] == reason;
         let row = rows.iter().find(named).unwrap_or_else(|| panic!("{route} {status}: {text}"));
