@@ -1,16 +1,18 @@
 //! A tag in an allowed Signal group by someone who is not the owner or a named member
 //! (specs/DREAMFERENCE_RAGON_MESSENGER_GROUPS.md GR-9 to GR-11): an answer, and nothing else.
 //!
-//! Pure, like `group_turns`, and apart from it on purpose: such a question never joins the group's
+//! Apart from `group_turns` on purpose: such a question never joins the group's
 //! thread, so a named member's later "do it" cannot run what a stranger asked for (GR-10). Each one
 //! is a thread of its own on an answers-only link of its own (`agent::answer`), which `ragon web`
 //! holds to the profile. One runs per group at a time and a few wait behind it.
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::path::Path;
 
 use crate::group_turns::INPUT_KEEP;
 use crate::group_turns::WAITING;
+use crate::groups;
 
 /// Questions counted per person per hour (owner answer Q120).
 pub const USER_PER_HOUR: usize = 10;
@@ -60,7 +62,60 @@ fn within(window: &mut VecDeque<u64>, now: u64) -> bool {
     !window.is_empty()
 }
 
+// Keep the newest entries if an old log has more rows than the current limit.
+fn restore_window(windows: &mut HashMap<String, VecDeque<u64>>, key: &str, at: u64, limit: usize) {
+    if windows.len() >= KEYS && !windows.contains_key(key) {
+        return;
+    }
+    let window = windows.entry(key.to_string()).or_default();
+    let index = window.partition_point(|previous| *previous <= at);
+    window.insert(index, at);
+    if window.len() > limit {
+        window.pop_front();
+    }
+}
+
 impl Strangers {
+    /// Restore the refusal audit budget from the existing log's second-resolution timestamps.
+    /// The log contains no record of accepted questions.
+    pub(crate) fn from_admin_log(dir: &Path, now: u64) -> std::io::Result<Self> {
+        let mut state = Self::default();
+        groups::read_admin_log(dir, |row, _| {
+            let Some(row) = row else { return Ok(()) };
+            let Some(at) = row["at"].as_u64().and_then(|seconds| seconds.checked_mul(1000)) else {
+                return Ok(());
+            };
+            if at > now || now - at >= HOUR_MS
+                || row["change"].as_str() != Some("refusal")
+                || row["role"].as_str() != Some("answers-only")
+            {
+                return Ok(());
+            }
+            let Some(group) = row["group"].as_str().filter(|id| groups::valid_id(id)) else {
+                return Ok(());
+            };
+            let Some(user) = row["user"].as_str().filter(|id| groups::valid_id(id)) else {
+                return Ok(());
+            };
+            match row["kind"].as_str() {
+                Some("rate-limit") => {
+                    if let Some(previous) = state.logged_rest.get_mut(group) {
+                        *previous = (*previous).max(at);
+                    } else if state.logged_rest.len() < KEYS {
+                        state.logged_rest.insert(group.to_string(), at);
+                    }
+                }
+                Some("refused-rate-user" | "refused-rate-group" | "refused-capacity") => {
+                    restore_window(&mut state.logged_users, user, at, USER_PER_HOUR);
+                    restore_window(&mut state.logged_groups, group, at, GROUP_PER_HOUR);
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok(state)
+    }
+
     /// A tag that `groups::decide` gave the answers-only role.
     pub fn message(&mut self, group: &str, sender: &str, text: &str, now: u64) -> Next {
         for windows in [&mut self.users, &mut self.groups] {
@@ -152,6 +207,38 @@ mod tests {
     use super::*;
 
     const NOW: u64 = 1_800_000_000_000;
+
+    #[test]
+    fn bug_2958_replays_the_group_budget_and_expires_restored_rows() {
+        use serde_json::json;
+
+        let dir = std::env::temp_dir().join(format!("signal-refusal-replay-{:032x}", rand::random::<u128>()));
+        std::fs::create_dir(&dir).unwrap();
+        let log = dir.join("group-admin.log");
+        let recent = (NOW - HOUR_MS + 1000) / 1000;
+        let row = |at, role, kind, user: String| {
+            json!({"at":at,"change":"refusal","group":"room","role":role,"kind":kind,"user":user})
+        };
+        let mut rows: Vec<_> = (0..GROUP_PER_HOUR - 1)
+            .map(|n| row(recent, "answers-only", "refused-capacity", format!("visitor-{n}")))
+            .collect();
+        rows.push(row(recent - 1, "answers-only", "refused-rate-user", "expired".into()));
+        rows.push(row(recent, "member", "refused-capacity", "member".into()));
+        rows.push(row(recent, "answers-only", "rate-limit", "visitor".into()));
+        let log_text = rows.iter().map(|row| format!("{row}\n")).collect::<String>();
+        std::fs::write(log, log_text).unwrap();
+
+        let mut state = Strangers::from_admin_log(&dir, NOW).unwrap();
+        let mut refuse = |now| {
+            state.refused = Some("refused-capacity");
+            state.refusal_line("room", "visitor", now)
+        };
+        assert_eq!(refuse(NOW), Some("refused-capacity"), "one group entry remains");
+        assert_eq!(refuse(NOW), None, "the restored overflow line covers this refusal");
+        assert_eq!(refuse(NOW + 1000), Some("refused-capacity"), "restored entries expire at one hour");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
 
     fn ask(group: &str, text: &str) -> Next {
         Next::Ask { group: group.to_string(), text: text.to_string() }

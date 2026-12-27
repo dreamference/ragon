@@ -416,6 +416,12 @@ pub(crate) async fn serve_inner(
         std::sync::Arc::new(move |id: &str| groups::Groups::load(&dir).is_allowed(id)) as crate::rpc::GroupFilter
     });
     let (mut daemon, mut messages) = start_daemon(DaemonStart { state_dir, runtime_dir, config, cookie, fallback_cookie, conversation_out, launch: &launch, group_filter, conversation: &conversation })?;
+    daemon.strangers = Strangers::from_admin_log(state_dir, now_ms()).unwrap_or_else(|err| {
+        eprintln!("ragon signal: could not restore group refusal counts: {err}");
+        Strangers::default()
+    });
+    let mut group_admin_retention = groups::AdminRetention::default();
+    group_admin_retention.tick(state_dir, now_ms() / 1000);
     daemon.sweep_attachments(SystemTime::now());
     daemon.poll_airgap().await;
     daemon.poll_settings().await;
@@ -480,6 +486,7 @@ pub(crate) async fn serve_inner(
                     return Err(Stop::Unlinked);
                 }
                 let now = now_ms();
+                group_admin_retention.tick(state_dir, now / 1000);
                 if daemon.agent.is_none() && now >= daemon.next_attempt_ms {
                     daemon.connect().await;
                 }

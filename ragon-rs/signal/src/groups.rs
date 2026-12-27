@@ -26,6 +26,9 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::fs::OpenOptions;
+use std::io;
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
 use serde_json::Value;
@@ -151,8 +154,7 @@ impl Groups {
     /// The groups cannot be saved.
     pub fn apply(dir: &Path, change: &Change<'_>) -> std::io::Result<bool> {
         std::fs::create_dir_all(dir)?;
-        let lock = policy_file(&dir.join("groups.lock"), std::fs::OpenOptions::new().create(true).read(true).write(true))?;
-        lock.lock()?;
+        let _lock = lock_group_files(dir)?;
         let mut groups = Groups::read(dir)?;
         let (done, label, group, user) = match *change {
             Change::Allow { group, name } => {
@@ -179,15 +181,104 @@ fn log_change(dir: &Path, change: &str, group: &str, user: &str) {
     log_line(dir, json!({ "change": change, "group": group, "user": user }));
 }
 
+const ADMIN_LOG: &str = "group-admin.log";
+const ADMIN_RECORD_BYTES: u64 = 4096;
+const DAY_SECS: u64 = 24 * 60 * 60;
+const ADMIN_KEEP_SECS: u64 = 30 * DAY_SECS;
+
+fn lock_group_files(dir: &Path) -> io::Result<std::fs::File> {
+    let lock = policy_file(&dir.join("groups.lock"), OpenOptions::new().create(true).truncate(false).read(true).write(true))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+// Both callers hold groups.lock so an append cannot race with a retention replacement.
 fn log_line(dir: &Path, mut line: Value) {
-    use std::io::Write;
     line["at"] = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0).into();
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    if let Ok(mut file) = policy_file(&dir.join("group-admin.log"), &mut options) {
+    if let Ok(mut file) = policy_file(&dir.join(ADMIN_LOG), OpenOptions::new().create(true).append(true)) {
         let _ = writeln!(file, "{line}");
+    }
+}
+
+pub(crate) fn read_admin_log(
+    dir: &Path,
+    mut visit: impl FnMut(Option<Value>, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    let file = match policy_file(&dir.join(ADMIN_LOG), OpenOptions::new().read(true)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let mut reader = BufReader::new(file);
+    let mut bytes = Vec::new();
+    loop {
+        bytes.clear();
+        if (&mut reader).take(ADMIN_RECORD_BYTES).read_until(b'\n', &mut bytes)? == 0 {
+            return Ok(());
+        }
+        if bytes.len() as u64 == ADMIN_RECORD_BYTES && bytes.last() != Some(&b'\n') {
+            reader.skip_until(b'\n')?;
+            visit(None, &[])?;
+        } else {
+            visit(serde_json::from_slice(&bytes).ok(), &bytes)?;
+        }
+    }
+}
+
+fn purge_admin_log(dir: &Path, now: u64) -> io::Result<()> {
+    let path = dir.join(ADMIN_LOG);
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    }
+    let _lock = lock_group_files(dir)?;
+    let tmp = dir.join(format!(".group-admin-{:032x}.tmp", rand::random::<u128>()));
+    let file = policy_file(&tmp, OpenOptions::new().write(true).create_new(true))?;
+    let result = (|| {
+        let mut out = BufWriter::new(file);
+        let mut changed = false;
+        read_admin_log(dir, |row, bytes| {
+            let at = row.and_then(|row| row["at"].as_u64());
+            if at.is_some_and(|at| now.saturating_sub(at) <= ADMIN_KEEP_SECS) {
+                out.write_all(bytes)?;
+            } else {
+                changed = true;
+            }
+            Ok(())
+        })?;
+        if changed {
+            let file = out.into_inner().map_err(io::IntoInnerError::into_error)?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&tmp, &path)?;
+        }
+        Ok(changed)
+    })();
+    if !matches!(result, Ok(true)) {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result.map(|_| ())
+}
+
+/// Removes expired administration records on startup and daily, retrying failures after a minute.
+#[derive(Default)]
+pub(crate) struct AdminRetention {
+    next: u64,
+}
+
+impl AdminRetention {
+    pub(crate) fn tick(&mut self, dir: &Path, now: u64) {
+        if now >= self.next {
+            let delay = match purge_admin_log(dir, now) {
+                Ok(()) => DAY_SECS,
+                Err(err) => {
+                    eprintln!("ragon signal: could not purge the group administration log: {err}");
+                    60
+                }
+            };
+            self.next = now.saturating_add(delay);
+        }
     }
 }
 
@@ -195,7 +286,9 @@ fn log_line(dir: &Path, mut line: Value) {
 /// sender's id and role (`answers-only` or `member`), never text. A request with no verified sender
 /// is written with a null id and the role `unverified`.
 pub fn log_refusal(dir: &Path, kind: &str, group: &str, user: Option<&str>, role: &str) {
-    log_line(dir, json!({ "change": "refusal", "kind": kind, "group": group, "user": user, "role": role }));
+    if let Ok(_lock) = lock_group_files(dir) {
+        log_line(dir, json!({ "change": "refusal", "kind": kind, "group": group, "user": user, "role": role }));
+    }
 }
 
 /// What a turn may do for the person who sent it (one role per turn).
@@ -486,6 +579,27 @@ mod tests {
         assert_eq!(decide(&groups, &mut memory, false, true, own(), Some("aci-owner"), NOW - 1, NOW, &message), Decision::Drop(Drop::NotLinked));
         assert_eq!(decide(&groups, &mut memory, true, true, Own::default(), Some("aci-owner"), NOW - 1, NOW, &message), Decision::Drop(Drop::OwnAccountUnknown));
         assert_eq!(decide(&groups, &mut memory, true, true, own(), None, NOW - 1, NOW, &message), Decision::Drop(Drop::UnknownSender));
+    }
+
+    #[test]
+    fn bug_2958_retention_keeps_the_exact_thirty_day_boundary() {
+        let dir = dir("admin-retention");
+        let path = dir.join(ADMIN_LOG);
+        let cut = NOW / 1000 - ADMIN_KEEP_SECS;
+        let old = json!({"at":cut - 1,"change":"disallow","group":"g2","user":""});
+        let exact = format!("  {{\"at\":{cut}, \"change\":\"allow\", \"group\":\"g1\", \"user\":\"\"}}\r\n");
+        let recent = json!({"at":cut + 1,"change":"refusal","group":"g1","user":null,"role":"unverified"});
+        let keep = format!("{exact}{recent}\n");
+        std::fs::write(&path, format!("{old}\n{keep}")).unwrap();
+
+        let mut retention = AdminRetention::default();
+        retention.tick(&dir, NOW / 1000);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), keep);
+        retention.tick(&dir, NOW / 1000 + 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), keep, "no second purge before the next tick is due");
+        retention.tick(&dir, NOW / 1000 + DAY_SECS);
+        assert!(std::fs::read_to_string(&path).unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
