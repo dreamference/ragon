@@ -4145,6 +4145,61 @@ def test_a_piped_node_install_checks_verified_fit_before_host_preparation(
     assert logged(tmp_path, "apt.log") == ""
 
 
+def run_strix_with_the_release_fit(home, release_server, fixture, *args):
+    """Runs install.sh on a fit fixture's Strix Halo, with the fit.sh a release ships."""
+    assets = node_release(target=STRIX_RELEASE_TARGET)
+    assets["fit.sh"] = FIT_SH.read_bytes()
+    server = release_server(sign(assets))
+    facts = FIT_FIXTURES / fixture
+    machine = strix_machine(
+        home,
+        vram=int((facts / "vram").read_text(encoding="utf-8")),
+        mem_kb=int((facts / "meminfo").read_text(encoding="utf-8").split()[1]),
+    )
+    result = run_install(
+        home,
+        server,
+        *args,
+        uname_m="x86_64",
+        uname_r="7.0.0-43-generic",
+        nvidia_smi=False,
+        pci=STRIX_PCI,
+        env_extra={**machine, "RAGON_FIT_FIXTURES": str(facts)},
+    )
+    return result, server
+
+
+def test_a_64_gb_strix_halo_installs_the_client_by_default(tmp_path, release_server):
+    """Tracker #4747: the fit check's "client only" ended the default install with exit 1."""
+    result, _ = run_strix_with_the_release_fit(tmp_path, release_server, "amd-gfx1151-linux-64")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "fit: client only" in result.stdout and "Not installing the node" in result.stdout
+    assert "64 GB is not enough" in result.stdout and "role: client" in result.stdout
+    assert (tmp_path / ".local/bin/ragon").is_symlink()
+    assert logged(tmp_path, "admin.log") == "" and logged(tmp_path, "root.log") == ""
+
+
+def test_a_64_gb_strix_halo_named_a_node_is_refused_before_any_install(tmp_path, release_server):
+    result, server = run_strix_with_the_release_fit(
+        tmp_path, release_server, "amd-gfx1151-linux-64", "--role", "node"
+    )
+    assert result.returncode == 1
+    assert "cannot be a Ragon node" in result.stderr and "Nothing was installed" in result.stderr
+    assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS", "fit.sh"]
+    assert not (tmp_path / ".local").exists()
+    assert logged(tmp_path, "sudo.log") == ""
+
+
+def test_a_128_gb_strix_halo_is_a_node_by_default_with_the_release_fit(tmp_path, release_server):
+    (tmp_path / "groups-db").write_text("tester docker video render\n", encoding="utf-8")
+    result, _ = run_strix_with_the_release_fit(
+        tmp_path, release_server, "amd-gfx1151-linux-carveout"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "fit: full node" in result.stdout and "role: node" in result.stdout
+    assert "server start" in logged(tmp_path, "admin.log")
+
+
 @pytest.mark.parametrize(
     ("failure", "message"),
     [
