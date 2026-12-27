@@ -13,6 +13,7 @@ import pathlib
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from typing import Optional
 
 import pytest
 from test_cli_controller_server_start import _launched
@@ -23,15 +24,12 @@ from dreamference.vllm_server.sglang_runtime_patcher import SGLangRuntimePatcher
 from dreamference.vllm_server.vllm_server_manager import CONTEXT_SINK
 
 HTTP_SERVER = "/sgl-workspace/sglang/python/sglang/srt/entrypoints/http_server.py"
-EXCERPT = (
-    pathlib.Path(__file__).parent
-    / "fixtures"
-    / "sglang"
-    / "http_server_v0.5.21_models_excerpt.py.txt"
-).read_text(encoding="utf-8")
+FIXTURES = pathlib.Path(__file__).parent / "fixtures" / "sglang"
+EXCERPT = (FIXTURES / "http_server_v0.5.21_models_excerpt.py.txt").read_text(encoding="utf-8")
+LENGTH_CHECK = FIXTURES / "utils_v0.5.21_input_length_excerpt.py.txt"
 SETTING = 262_144
-# A pool of 213,341 tokens, as measured on a Spark at the default memory share: the longest prompt
-# the scheduler takes is `max_req_input_len`, which it derives from the pool.
+# A pool of 213,341 tokens, as measured on a Spark at the default memory share. The scheduler derives
+# `max_req_input_len` from it and refuses a prompt of that length: the longest it takes is one less.
 POOL = {"max_total_num_tokens": 213_341, "max_req_input_len": 213_335}
 
 
@@ -74,9 +72,10 @@ def served_source():
 @pytest.mark.parametrize(
     ("info", "served"),
     [
-        (POOL, 213_335),
+        (POOL, 213_334),
         ({"max_total_num_tokens": SETTING, "max_req_input_len": SETTING - 6}, SETTING),
         ({"max_total_num_tokens": 468_227, "max_req_input_len": SETTING - 6}, SETTING),
+        ({"max_total_num_tokens": 213_341}, SETTING),  # a pool without a limit of its own
         ({}, SETTING),  # an engine that reports no pool keeps its setting
         (None, SETTING),
     ],
@@ -86,10 +85,23 @@ def test_the_model_list_names_the_smaller_of_the_setting_and_the_pool(info, serv
     assert handlers(info, served_source()) == ([served, None], served)
 
 
+def test_the_listed_length_is_exactly_the_longest_prompt_the_engine_takes():
+    upstream = {"Req": SimpleNamespace, "Optional": Optional}
+    exec(LENGTH_CHECK.read_text(encoding="utf-8"), upstream)
+
+    def refusal(length):
+        request = SimpleNamespace(origin_input_ids=[0] * length)
+        return upstream["validate_input_length"](request, POOL["max_req_input_len"], False)
+
+    _, listed = handlers(POOL, served_source())
+    assert refusal(listed) is None
+    assert "exceeds the maximum allowed length" in refusal(listed + 1)
+
+
 @pytest.fixture
 def listing():
     """A server whose model list names `card["max_model_len"]`, and `/v1/models` alone."""
-    card = {"id": "served", "max_model_len": 213_335}
+    card = {"id": "served", "max_model_len": 213_334}
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -134,8 +146,8 @@ def started(listing, monkeypatch, capsys):
 def test_a_start_whose_pool_is_smaller_than_the_setting_says_it_once(started):
     told, out = started()
     # None: a start withdraws what an earlier one told before it settles on its own.
-    assert told == [None, SETTING, 213_335]
-    assert out.count("213,335") == 1
+    assert told == [None, SETTING, 213_334]
+    assert out.count("213,334") == 1
     assert "262,144" in out
 
 

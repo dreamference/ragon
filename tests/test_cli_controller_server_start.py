@@ -452,6 +452,86 @@ def test_the_saved_drafter_is_not_given_to_another_model(launched_after_init, ca
     assert "qwen2.5-coder-1.5b" in capsys.readouterr().out
 
 
+SAVED_MODEL, SAVED_DRAFTER = "qwen2.5-coder-32b", "qwen2.5-coder-1.5b"
+OTHER_DRAFTER = "example/another-drafter"
+
+
+def _launched_drafter(cmd):
+    return json.loads(_value(cmd, "--speculative-config") or "{}").get("model")
+
+
+@pytest.mark.parametrize(
+    ("env_model", "env_drafter", "flag_model", "drafter"),
+    [
+        # The file's pair alone, and beside a model from the environment.
+        (None, None, None, SAVED_DRAFTER),
+        (None, None, DRAFTED_MODEL, None),
+        (SAVED_MODEL, None, None, SAVED_DRAFTER),
+        (DRAFTED_MODEL, None, None, None),
+        (DRAFTED_MODEL, None, SAVED_MODEL, SAVED_DRAFTER),
+        (DRAFTED_MODEL, None, DRAFTED_MODEL, None),
+        # The environment's drafter is for the model in force there: its own, else the file's.
+        (None, OTHER_DRAFTER, None, OTHER_DRAFTER),
+        (None, OTHER_DRAFTER, DRAFTED_MODEL, None),
+        (SAVED_MODEL, OTHER_DRAFTER, None, OTHER_DRAFTER),
+        (SAVED_MODEL, OTHER_DRAFTER, DRAFTED_MODEL, None),
+        # Two pairs: the started model gets its own.
+        (DRAFTED_MODEL, OTHER_DRAFTER, SAVED_MODEL, SAVED_DRAFTER),
+        (DRAFTED_MODEL, OTHER_DRAFTER, None, OTHER_DRAFTER),
+        # An empty drafter in the environment is "none" for the model in force there.
+        (None, "", None, None),
+    ],
+)
+def test_a_configured_drafter_starts_only_with_the_model_of_its_own_source(
+    launched_after_init, monkeypatch, env_model, env_drafter, flag_model, drafter
+):
+    for name, value in (
+        ("DREAMFERENCE_MODEL", env_model),
+        ("DREAMFERENCE_DRAFT_MODEL", env_drafter),
+    ):
+        if value is not None:
+            monkeypatch.setenv(name, value)
+
+    cmd = launched_after_init(*(["--model", flag_model] if flag_model else []))
+
+    started = flag_model or env_model or SAVED_MODEL
+    assert cmd[cmd.index("serve") + 1] == resolve_model_hf_repo(started)
+    configured = {resolve_model_hf_repo(name) for name in (SAVED_DRAFTER, OTHER_DRAFTER)}
+    given = _launched_drafter(cmd)
+    # A model that gets no configured drafter keeps its recipe's own.
+    assert (given if given in configured else None) == (drafter and resolve_model_hf_repo(drafter))
+
+
+@pytest.mark.parametrize("flag_model", [None, DRAFTED_MODEL])
+def test_the_environments_pair_needs_no_file(monkeypatch, tmp_path, flag_model):
+    empty = tmp_path / "empty.toml"
+    empty.touch()
+    monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(empty))
+    monkeypatch.setenv("DREAMFERENCE_MODEL", SAVED_MODEL)
+    monkeypatch.setenv("DREAMFERENCE_DRAFT_MODEL", SAVED_DRAFTER)
+
+    cmd, _ = _launched(monkeypatch, *(["--model", flag_model] if flag_model else []), model=None)
+
+    given = _launched_drafter(cmd) == resolve_model_hf_repo(SAVED_DRAFTER)
+    assert given is (flag_model is None)
+
+
+def test_the_notice_names_the_model_the_saved_drafter_is_for(
+    launched_after_init, monkeypatch, capsys
+):
+    monkeypatch.setenv("DREAMFERENCE_MODEL", DRAFTED_MODEL)
+    launched_after_init()
+    assert f"'{SAVED_DRAFTER}' is for {SAVED_MODEL};" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("model", [SAVED_MODEL, _MODEL])
+def test_only_an_sglang_start_asks_the_server_for_the_context_it_holds(monkeypatch, model):
+    asked = []
+    monkeypatch.setattr(VLLMServerManager, "served_context", lambda self: asked.append(self.host))
+    _launched(monkeypatch, "--max-context", "12000", model=model)
+    assert asked == []
+
+
 def test_server_start_draft_model_is_the_drafter_the_engine_is_given(monkeypatch):
     cmd, _ = _launched(monkeypatch, "--draft-model", "qwen2.5-coder-1.5b")
     assert json.loads(_value(cmd, "--speculative-config"))["model"] == resolve_model_hf_repo(

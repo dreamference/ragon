@@ -165,7 +165,7 @@ def test_the_container_name_comes_from_the_port_of_any_host_url(monkeypatch, hos
     diagnostics.ContainerDiagnostics(host).get_diagnostics_line()
     mgr = VLLMServerManager(host=host)
     monkeypatch.setattr(mgr, "check_health", lambda: False)
-    monkeypatch.setattr(mgr, "_requests_in_hand", lambda: 0.0, raising=False)
+    monkeypatch.setattr(mgr, "_engine_metrics", list, raising=False)
     mgr.get_server_status()
     assert targets and set(targets) == {"dreamference-vllm-8000"}
 
