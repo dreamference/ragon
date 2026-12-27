@@ -207,6 +207,87 @@ describe("managed worktrees", () => {
       expect(await worktree.remove(source, bare, root, "thread-2")).toBeNull();
       expect(fs.existsSync(bare)).toBe(false);
     }, 45_000);
+
+    it("are not removed when an uninitialised submodule folder holds a file, and are when it is empty", async () => {
+      const { source, root } = await nested("tip");
+      const empty = (await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root })).root;
+      expect(fs.existsSync(path.join(empty, "lib", ".git"))).toBe(false);
+      expect(await worktree.remove(source, empty, root, "thread-1")).toBeNull();
+      expect(fs.existsSync(empty)).toBe(false);
+
+      const filled = (await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root })).root;
+      expect(fs.existsSync(path.join(filled, "lib", ".git"))).toBe(false);
+      fs.writeFileSync(path.join(filled, "lib", "notes.txt"), "keep\n");
+      await expect(worktree.remove(source, filled, root, "thread-2")).rejects.toThrow("lib is a git repository of its own");
+      expect(fs.readFileSync(path.join(filled, "lib", "notes.txt"), "utf8")).toBe("keep\n");
+    }, 45_000);
+
+    async function ignoredClone(): Promise<{ source: string; root: string; checkout: string; ignored: string }> {
+      const { source, root } = repo();
+      const upstream = path.join(path.dirname(source), "lib");
+      fs.mkdirSync(upstream);
+      run(upstream, "init", "-q");
+      fs.writeFileSync(path.join(upstream, "lib.py"), "one\n");
+      run(upstream, "add", "-A");
+      run(upstream, "commit", "-q", "-m", "lib");
+      const checkout = (await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root })).root;
+      const ignored = path.join(checkout, "build", "lib");
+      fs.mkdirSync(path.dirname(ignored), { recursive: true });
+      run(checkout, "-c", "protocol.file.allow=always", "clone", "-q", pathToFileURL(upstream).href, ignored);
+      return { source, root, checkout, ignored };
+    }
+
+    it.each([
+      ["an unpushed commit", (ignored: string) => commitIn(ignored)],
+      ["an edit", (ignored: string) => fs.writeFileSync(path.join(ignored, "lib.py"), "two\n")],
+    ])("are not removed while a repository in an ignored folder holds %s", async (_what, work) => {
+      const { source, root, checkout, ignored } = await ignoredClone();
+      work(ignored);
+      const before = run(ignored, "for-each-ref") + run(ignored, "status", "--porcelain");
+      await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow("build/lib is a git repository of its own");
+      expect(run(ignored, "for-each-ref") + run(ignored, "status", "--porcelain")).toBe(before);
+    }, 45_000);
+
+    it("are removed when a clone in an ignored folder is clean and every commit is on its remote", async () => {
+      const { source, root, checkout, ignored } = await ignoredClone();
+      const marker = path.join(path.dirname(source), "ran-fsmonitor");
+      const probe = path.join(path.dirname(source), "probe.mjs");
+      fs.writeFileSync(probe, `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
+      run(ignored, "config", "core.fsmonitor", `"${process.execPath}" "${probe}"`);
+      expect(await worktree.remove(source, checkout, root, "thread-1")).toBeNull();
+      expect(fs.existsSync(checkout)).toBe(false);
+      expect(fs.existsSync(marker)).toBe(false);
+    }, 45_000);
+
+    it("do not follow a symbolic link to a repository outside the worktree", async () => {
+      const { source, root, checkout } = await nested(null);
+      const outside = path.join(path.dirname(source), "outside");
+      fs.mkdirSync(outside);
+      run(outside, "init", "-q");
+      commitIn(outside);
+      fs.mkdirSync(path.join(checkout, "build"), { recursive: true });
+      fs.symlinkSync(outside, path.join(checkout, "build", "linked"), "junction");
+      expect(await worktree.remove(source, checkout, root, "thread-1")).toBeNull();
+      expect(fs.existsSync(checkout)).toBe(false);
+      expect(fs.readFileSync(path.join(outside, "work.py"), "utf8")).toBe("print(1)\n");
+    }, 45_000);
+
+    it("are not removed when a folder in the worktree cannot be read", async () => {
+      const { source, root, checkout } = await nested(null);
+      const locked = path.join(checkout, "build", "locked");
+      fs.mkdirSync(locked, { recursive: true });
+      try {
+        userFs.setUserFs({
+          readdir: (place) => (place === locked
+            ? Promise.reject(Object.assign(new Error("EACCES: locked"), { code: "EACCES" }))
+            : fs.promises.readdir(place, { withFileTypes: true })),
+        });
+        await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow("EACCES");
+        expect(fs.existsSync(checkout)).toBe(true);
+      } finally {
+        userFs.setUserFs(null);
+      }
+    }, 45_000);
   });
 
   it("made to stay are marked on disk: listed as permanent, and refused by every removal (#4000)", async () => {
