@@ -129,3 +129,18 @@ def test_session_returns_1_when_vscode_binary_disappears(runner, monkeypatch, ca
     monkeypatch.setattr(ContinueInstaller, "get_vscode_executable", classmethod(lambda cls: None))
     assert runner.run_session() == 1
     assert "❌ Failed to launch" in capsys.readouterr().out
+
+
+def test_jsonc_migration_preserves_existing_backup(runner, tmp_path):
+    settings = tmp_path / ".continue" / "config.json"
+    settings.parent.mkdir()
+    original = b'{\r\n  // local settings\r\n  "models": []\r\n}\r\n'
+    settings.write_bytes(original)
+    backup = settings.with_suffix(".json.bak")
+    backup.write_bytes(b"previous settings")
+
+    runner.ensure_continue_config()
+
+    assert backup.read_bytes() == b"previous settings"
+    assert original in [path.read_bytes() for path in settings.parent.glob("config.json.bak*")]
+    assert json.loads(settings.read_bytes())["models"][0]["model"] == "example.invalid/node-a-27b"
