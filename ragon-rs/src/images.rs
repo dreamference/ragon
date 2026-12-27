@@ -376,4 +376,34 @@ mod tests {
         assert_eq!(native_for(&ragon, &data), None);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// Tracker #4392: on a node whose service has a state folder of its own name, the tool was not offered
+    /// until the sidecar had written its secret, and the tool's first call is what starts the sidecar.
+    #[test]
+    fn a_node_with_a_state_folder_of_its_own_name_offers_the_tool_before_its_first_start() {
+        const CHILD: &str = "RAGON_TEST_NAMED_STATE_IMAGES";
+        if let Some(root) = std::env::var_os(CHILD).map(PathBuf::from) {
+            let server = native_for(&root.join("bin/ragon.exe"), &root.join("pd")).expect("the tool is offered");
+            let out = strings(&with_server(vec!["ragon".into()], Some(&server))).join("\n");
+            // A session's own environment does not name the folder, so the declaration does.
+            let state = root.join("pd/Ragon/two");
+            assert!(out.contains(&format!("RAGON_NODE_STATE_DIR={}", toml::Value::String(state.display().to_string()))), "{out}");
+            return;
+        }
+        let root = scratch_home("named-state");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("pd/Ragon/two")).unwrap();
+        for program in ["ragon.exe", "ragon-image-search.exe"] {
+            std::fs::write(root.join("bin").join(program), "").unwrap();
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "images::tests::a_node_with_a_state_folder_of_its_own_name_offers_the_tool_before_its_first_start", "--nocapture"])
+            .env(CHILD, &root)
+            .env("RAGON_NODE_STATE_DIR", root.join("pd/Ragon/two"))
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let said = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&child.stderr));
+    }
 }
