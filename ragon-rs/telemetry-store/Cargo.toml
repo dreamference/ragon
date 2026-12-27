@@ -1,0 +1,29 @@
+# `ragon-telemetry-store`: the node's local telemetry store (specs/DREAMFERENCE_OBSERVABILITY.md O1). It
+# takes OTLP JSON records on private local endpoints, holds them in bounded memory and writes OTLP
+# JSON-lines files. A library: the program that owns the monitoring switch starts itself again with the
+# hidden subcommand `telemetry-store`, so a disk that hangs is in a process that can be ended, and never
+# in the watchdog's. There is no exporter here and no crate that can send over a network: tests/deps.rs
+# reads the tree of dependencies. Versions, not `workspace = true`: its host programs are tested in a copy
+# of their folders, outside the Codex workspace. They are the workspace's own.
+[package]
+name = "ragon-telemetry-store"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "ragon_telemetry_store"
+path = "src/lib.rs"
+
+[dependencies]
+ragon-log = { path = "../log" }
+serde_json = "1"
+tokio = { version = "1", default-features = false, features = ["io-util", "net", "rt", "signal", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.182"
+
+[dev-dependencies]
+tempfile = "3.23.0"
+tokio = { version = "1", default-features = false, features = ["macros", "test-util"] }

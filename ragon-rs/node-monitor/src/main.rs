@@ -32,8 +32,12 @@ const USAGE: &str =
 
 fn main() {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|arg| arg == child_probe::COMMAND) {
+    let first = args.next();
+    if first.as_ref().is_some_and(|arg| arg == child_probe::COMMAND) {
         std::process::exit(i32::from(child_probe::worker(args).is_err()));
+    }
+    if first.is_some_and(|arg| arg == ragon_telemetry_store::COMMAND) {
+        std::process::exit(ragon_telemetry_store::main(args));
     }
     std::process::exit(run(std::env::args().skip(1).collect()));
 }

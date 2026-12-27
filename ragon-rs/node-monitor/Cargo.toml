@@ -26,6 +26,8 @@ path = "src/main.rs"
 ragon-log = { path = "../log" }
 ragon-monitor = { path = "../monitor" }
 ragon-safegit = { path = "../safegit" }
+# The hidden subcommand `telemetry-store`: the telemetry store as a process of its own.
+ragon-telemetry-store = { path = "../telemetry-store" }
 serde = { version = "1", features = ["derive"] }
 libc = "0.2.182"
 serde_json = "1"
