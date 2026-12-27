@@ -81,6 +81,9 @@ def check_stop_tokens(folder: Path) -> None:
     if not path.is_file():
         raise ValueError(f"{folder} has no {STOP_TOKENS}: {NO_END}")
     config = json.loads(path.read_text(encoding="utf-8"))
+    text = config.get("text_config") if isinstance(config, dict) else None
+    if isinstance(config, dict) and "eos_token_id" not in config and isinstance(text, dict):
+        config = text  # the program looks there too, but only when the file itself has no such name
     named = config.get("eos_token_id") if isinstance(config, dict) else None
     if END_OF_TURN not in (named if isinstance(named, list) else [named]):
         raise ValueError(f"{path} does not name {END_OF_TURN}: {NO_END}")
@@ -190,7 +193,8 @@ class AnswerRecord:
         it, so it is cut off and asked again.
 
         Raises:
-            ValueError: The answers that are there were given to other questions or by other weights.
+            ValueError: The answers that are there were given to other questions or by other weights, or
+                their run could not stop at the end of a turn.
         """
         if self.answers.exists() and self.answers.stat().st_size:
             if more := self._not_counted():
@@ -198,7 +202,7 @@ class AnswerRecord:
                 print(
                     f"{self.answers}: its record does not count the last answer, so it is asked again."
                 )
-            read_answers(self.answers)
+            the_run(self.answers, read_answers(self.answers))
         self.write()
 
     def check(self) -> None:

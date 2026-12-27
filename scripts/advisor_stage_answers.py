@@ -41,7 +41,6 @@ from advisor_answer_record import (
     read_answers,
     read_questions,
     take_list,
-    the_run,
 )
 
 if TYPE_CHECKING:
@@ -84,7 +83,6 @@ def ask(
     end_when_told()
     out = record.answers
     given = read_answers(out)
-    the_run(out, given)
     if other := [key for key in given if key not in questions]:
         raise ValueError(f"{out} has an answer that was not asked: {' '.join(other[0])}")
     left = [key for key in questions if key not in given]
