@@ -381,7 +381,7 @@ async fn send(env: &Env, spec: &Spec) -> (StatusCode, String) {
     (status, body)
 }
 
-async fn send_head(env: &Env, spec: &Spec) -> (StatusCode, axum::http::HeaderMap, String) {
+fn admin_request(spec: &Spec) -> Request<Body> {
     let mut builder = Request::builder().method(spec.method).uri(&spec.path).header(header::HOST, spec.host);
     if let Some(token) = spec.token {
         builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
@@ -404,10 +404,32 @@ async fn send_head(env: &Env, spec: &Spec) -> (StatusCode, axum::http::HeaderMap
     if let Some(interface) = spec.interface {
         request.extensions_mut().insert(Interface(interface.parse().unwrap()));
     }
+    request
+}
+
+async fn send_head(env: &Env, spec: &Spec) -> (StatusCode, axum::http::HeaderMap, String) {
+    let request = admin_request(spec);
     let response = server::router(env.server.clone()).oneshot(request).await.unwrap();
     let (status, headers) = (response.status(), response.headers().clone());
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (status, headers, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tokio::test]
+async fn the_public_log_names_the_dispatched_admin_action() {
+    let env = env("public-log-action", true, &[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("log");
+    let router = ragon_web_server::public_log::logged(server::router(env.server.clone()), folder.clone(), None, Default::default());
+    let request = admin_request(&Spec::post("run", run_body(N1, "dashboard.summary", json!({}), 1)));
+    let response = router.oneshot(request).await.unwrap();
+    assert!(response.status().is_success(), "{}", response.status());
+    let path = std::fs::read_dir(folder).unwrap().next().unwrap().unwrap().path();
+    let text = std::fs::read_to_string(path).unwrap();
+    let row: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(row["action"], "dashboard.summary");
+    assert_eq!(row["route"], "/api/admin/run");
+    assert!(!text.contains(ANA));
 }
 
 fn json_of(text: &str) -> Value {
