@@ -1297,7 +1297,8 @@ def test_a_setup_whose_session_is_gone_is_undone_without_its_output(box, monkeyp
     monkeypatch.setattr(box.engine, "load", dropped)
     assert box.setup() == 1
     assert box.started_servers() == [SERVER_START]
-    assert box.states()[SEARCH] == "running" and box.units.on
+    assert box.states()[SEARCH] == "running"
+    assert box.units.on is False, "an old copy of the forge stays off"
     assert not AdvisorServeOnly.on()
 
 
@@ -1729,6 +1730,7 @@ def test_a_late_refusal_leaves_the_server_that_a_removal_brought_back(box, monke
 
 
 def test_a_late_refusal_leaves_the_forge_that_a_removal_brought_back(advisor):
+    ForgeSettings.update_state(role=ROLE_RECORD)
     assert run(advisor.env, "remove") == 0 and advisor.units.on
     AdvisorServeOnly().note_forge()
     assert advisor.units.on and AdvisorState.read(advisor.root).services_off == []
