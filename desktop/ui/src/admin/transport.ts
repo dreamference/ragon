@@ -102,6 +102,17 @@ const deviceSession = () => (globalThis as typeof globalThis & {
 const storedAccountToken = () => localStorage.getItem(ACCOUNT_TOKEN_KEY);
 const accountAccess = async () => deviceSession()?.check() ?? { token: storedAccountToken(), refused: false };
 
+/** The role that the stored web account's token names, checked by nobody: only for what the page offers. */
+export function storedAccountRole(): string | null {
+  try {
+    const claims = (storedAccountToken() ?? "").split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const role = JSON.parse(atob(claims))["https://api.openai.com/auth"].chatgpt_plan_type;
+    return typeof role === "string" ? role : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function accountToken(): Promise<string | null> {
   return (await accountAccess()).token;
 }

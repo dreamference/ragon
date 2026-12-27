@@ -99,6 +99,7 @@ import { predict } from "./suggestions";
 import { MessageBoardView } from "./MessageBoardView";
 import { boardOn, sqliteHome } from "./board";
 import { commandText } from "./i18n/commandText";
+import { WebSignIn } from "./WebSignIn";
 import { DesktopLanguage, desktopLabel, desktopLanguagesEnabled, desktopLine, desktopNumber, useDesktopLanguage, useDesktopText, withParts } from "./i18n/desktop";
 import { adminLocale, adminLocaleAttributes, createAdminI18n } from "./i18n";
 import { SettingsDialog, settingsNavigation, settingsPageOf, type SettingsPage } from "./SettingsDialog";
@@ -164,7 +165,7 @@ import { adminLocation, navigateAdmin, principalChanged, readAdminRoute, watchAd
 import { connectAdmin, webAdminMessage } from "./admin/production";
 import { connectAsk } from "./admin/ask/connect";
 import type { AskPorts } from "./admin/ask/port";
-import { adminOnlyInBrowser, canAdmin, mockPrimary, webBrowserOnly, webWindowOwner, webSession, type AdminTransport, type Session } from "./admin/transport";
+import { adminOnlyInBrowser, canAdmin, mockPrimary, storedAccountRole, webBrowserOnly, webWindowOwner, webSession, type AdminTransport, type Session } from "./admin/transport";
 import { AskFiles } from "./AskFiles";
 import { BrowserCard } from "./BrowserCard";
 import { type BrowserModeState, isBrowserToolCall, threadBrowserModes, vettedBrowserShotPath } from "./browserCardModel";
@@ -559,7 +560,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const allowed = !POPOUT && canAdmin(adminSession);
   // A node without accounts: the app asks the primary nothing and says where Admin is opened (adminOnlyInBrowser).
   const adminInBrowser = allowed && adminOnlyInBrowser(HOST, adminSession);
-  const canOpenAdmin = allowed || webSignInRequired;
+  // A refused account that was no admin's gains nothing from Admin's sign-in: the switch stays away.
+  const canOpenAdmin = allowed || (webSignInRequired && storedAccountRole() !== "user");
   const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
   const previewTransport = useMemo(() => adminPreview && principal ? mockPrimary() : null, [adminPreview, principal]);
   const [connectAttempt, setConnectAttempt] = useState(0);
@@ -5159,12 +5161,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [workThreads, prefs.pinnedThreads, sectioned]);
 
   if (adminOpen && webSignInRequired) {
-    return <main className="startup">
-      <RagonMark size={24} />
-      <h1>Sign in</h1>
-      <a href="/signin?reauth=1">Sign in with your Ragon account</a>
-      <button type="button" onClick={() => navigateAdmin(null)}>Back to chat</button>
-    </main>;
+    return <WebSignIn back={() => navigateAdmin(null)} />;
   }
   if (adminOpen && allowed) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
