@@ -3,8 +3,10 @@
 Everything is mocked: no server, no VS Code and no home folder is touched.
 """
 
+import concurrent.futures
 import json
 import subprocess
+import threading
 
 import pytest
 
@@ -62,6 +64,60 @@ def test_non_dict_file_is_replaced_but_backed_up(runner, tmp_path):
     assert (tmp_path / ".continue" / "config.json.bak").read_text(
         encoding="utf-8"
     ) == '["just", "a", "list"]'
+
+
+def test_jsonc_migration_preserves_existing_backup(runner, tmp_path):
+    continue_dir = tmp_path / ".continue"
+    continue_dir.mkdir(parents=True)
+    first_backup = b'{\n  "saved": "original-backup",\n  "apiKey": "keep-first"\n}\n'
+    second_jsonc = b'{\n  // valid Continue JSONC with comment\n  "customKey": "keep-second"\n}\n'
+    third_jsonc = b'{\n  /* third JSONC config */\n  "customKey": "keep-third"\n}\n'
+    (continue_dir / "config.json.bak").write_bytes(first_backup)
+    (continue_dir / "config.json").write_bytes(second_jsonc)
+
+    runner.ensure_continue_config()
+
+    assert (continue_dir / "config.json.bak").read_bytes() == first_backup
+    assert (continue_dir / "config.json.bak.1").read_bytes() == second_jsonc
+    active = json.loads((continue_dir / "config.json").read_text(encoding="utf-8"))
+    assert active["models"][0]["model"] == "example.invalid/node-a-27b"
+
+    (continue_dir / "config.json").write_bytes(third_jsonc)
+    runner.ensure_continue_config()
+
+    assert (continue_dir / "config.json.bak").read_bytes() == first_backup
+    assert (continue_dir / "config.json.bak.1").read_bytes() == second_jsonc
+    assert (continue_dir / "config.json.bak.2").read_bytes() == third_jsonc
+
+
+def test_concurrent_jsonc_migrations_preserve_backups_and_write_valid_config(runner, tmp_path):
+    continue_dir = tmp_path / ".continue"
+    continue_dir.mkdir(parents=True)
+    first_backup = b'{\n  "saved": "original-backup"\n}\n'
+    incoming_jsonc = b'{\n  // concurrent JSONC launch\n  "userSetting": true\n}\n'
+    (continue_dir / "config.json.bak").write_bytes(first_backup)
+    (continue_dir / "config.json").write_bytes(incoming_jsonc)
+
+    workers = 4
+    barrier = threading.Barrier(workers)
+
+    def launch() -> None:
+        barrier.wait(timeout=5.0)
+        runner.ensure_continue_config()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(launch) for _ in range(workers)]
+        for future in futures:
+            future.result()
+
+    assert (continue_dir / "config.json.bak").read_bytes() == first_backup
+    extra_backups = sorted(continue_dir.glob("config.json.bak.*"))
+    assert extra_backups
+    assert any(path.read_bytes() == incoming_jsonc for path in extra_backups)
+    assert all(path.read_bytes() == incoming_jsonc for path in extra_backups)
+    assert not list(continue_dir.glob("*.tmp"))
+    active = json.loads((continue_dir / "config.json").read_text(encoding="utf-8"))
+    assert active["models"][0]["model"] == "example.invalid/node-a-27b"
 
 
 def test_unreadable_file_is_kept_and_backed_up(runner, tmp_path, monkeypatch):
