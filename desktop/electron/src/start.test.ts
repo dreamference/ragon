@@ -296,6 +296,9 @@ it("says so where an editor does not start, on every system", async () => {
   await expect(launch(path.join(dir, "gone"), [], dir)).rejects.toMatchObject({ code: "ENOENT" });
   await expect(launch(process.execPath, ["-e", "require('fs').writeFileSync('pid', String(process.pid))"], dir)).resolves.toBeUndefined();
   // Nobody waits for an editor. Windows removes no folder that a program still works in (ragon-tracker#4341).
+  const pid = () => Number(fs.readFileSync(path.join(dir, "pid"), { encoding: "utf8", flag: "a+" }));
+  await until(() => pid() > 0);
+  await until(() => { try { return !process.kill(pid(), 0); } catch { return true; } });
   if (process.platform === "linux") expect(worksIn(dir)).toEqual([]);
 }, 30_000);
 
