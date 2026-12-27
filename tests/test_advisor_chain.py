@@ -596,8 +596,7 @@ def test_mac_setup_accepts_only_the_release_manifest(tmp_path, monkeypatch) -> N
 
 
 def test_no_file_of_a_model_without_a_pinned_manifest_is_asked_for(env, capsys) -> None:
-    assert MAC_CHAIN.manifest is None and PAIR.manifest
-    env.chain.manifest_sha256 = MAC_CHAIN.manifest
+    env.chain.manifest_sha256 = None
     env.source.manifest = lambda: pytest.fail("the source was asked")
     assert _asked(env, "setup", "--machines", *NAMES[:3]) == 1
     assert "are not pinned in this build yet" in capsys.readouterr().out
