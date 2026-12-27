@@ -365,6 +365,14 @@ def test_a_first_node_is_the_record_and_a_stored_mirror_stays_one():
     assert ForgeService.decide_role() == "mirror", "nothing takes over by itself"
 
 
+@pytest.mark.parametrize("told", ["another-node", "unknown"])
+def test_a_first_node_told_of_another_record_waits(told):
+    """An earlier provisioning may have stored such a word; it is no reason to hold a second forge (#4079)."""
+    ForgeSettings.update_state(told_record={"node": told, "name": ""})
+    assert ForgeService.decide_role() is None
+    assert ForgeSettings.role() is None
+
+
 def test_the_memory_allowance_is_the_cap_while_the_forge_runs(monkeypatch):
     from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 

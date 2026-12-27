@@ -247,9 +247,7 @@ def test_a_half_made_mirror_is_named_and_not_shown_as_pulled(monkeypatch):
         "settings",
         classmethod(lambda cls, name: {"scope": "off", "github": None}),
     )
-    assert ForgeCommand.repository_lines() == [
-        "  o/r: shared, anonymity off, not a working mirror (`forge mirrors sync` on the record)"
-    ]
+    assert ForgeCommand.repository_lines() == ["  o/r: shared, anonymity off, not a working mirror"]
 
 
 def test_repositories_that_cannot_be_listed_are_reported_as_unreadable(monkeypatch):
