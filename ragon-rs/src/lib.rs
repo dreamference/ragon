@@ -1569,7 +1569,8 @@ async fn with_browser_server(
     let probe = || browser_first_run::Probe::real(airgapped::resolve(None).level == airgapped::Level::On);
     // Only an app-server publishes app state, and only its own. A terminal in the same home must leave it alone.
     if app_server && composer && binary.is_some() {
-        let first_run = (state == BrowserUse::On).then(|| probe().first_run());
+        // A switched-off chat that `@Browser` switches on needs its first-run card too; the app shows it then.
+        let first_run = (state != BrowserUse::Blocked).then(|| probe().first_run());
         browser_first_run::publish(codex_home, state == BrowserUse::OffBySettings, first_run.as_ref());
     }
     let Some(binary) = binary else { return args };

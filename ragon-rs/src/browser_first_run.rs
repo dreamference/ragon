@@ -116,6 +116,15 @@ const CLEAN_TRAFFIC: &str = "The clean browser is Ragon's own: it starts with it
 
 /// The message for a situation on a system.
 pub fn message(os: Os, situation: Situation) -> FirstRun {
+    let mut message = situation_message(os, situation);
+    // BR-5: the one thing macOS does not have is said wherever the browser is introduced.
+    if os == Os::MacOs {
+        message.lines.push("On macOS the browser runs without the sandbox confinement other platforms add.".to_string());
+    }
+    message
+}
+
+fn situation_message(os: Os, situation: Situation) -> FirstRun {
     let os_slug = os.slug();
     match situation {
         Situation::Attachable(browser) => {
@@ -188,8 +197,8 @@ pub fn message(os: Os, situation: Situation) -> FirstRun {
             key: format!("clean-node-{os_slug}"),
             title: "Browser use: the node's clean browser".to_string(),
             lines: vec![
-                "This session runs on a node, which has no browser of yours, so Ragon uses the node's own clean browser, \
-                 without a window."
+                "This session runs on a node or a machine without a screen, which has no browser of yours, so Ragon uses \
+                 its own clean browser, without a window."
                     .to_string(),
                 CLEAN_TRAFFIC.to_string(),
                 "You cannot watch it live in this version; the screenshots of each step are shown in the chat.".to_string(),
@@ -332,8 +341,7 @@ impl Probe {
 /// a window. A node is one by the same rule as `server`'s, not by the mere presence of the file.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn node_like(home: Option<&Path>, var: &impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
-    let _ = var;
-    home.is_some_and(|home| home.join(".config/dreamference/node-id").exists())
+    home.is_some_and(ragon_browser::status::is_node) || !ragon_browser::attach::session_has_screen(var)
 }
 
 /// No browser server is published on other systems.
