@@ -108,7 +108,7 @@ class RagonProjectService(private val project: Project) : Disposable {
         val coordinator = ApprovalCoordinator(
             object : ApprovalHost {
                 override fun sendResponse(id: Any, decision: Any, seen: Map<String, Any?>): Boolean =
-                    session.send(mapOf("id" to id, "result" to mapOf("decision" to decision)), generation) == null
+                    session.send(mapOf("id" to id, "result" to mapOf("decision" to decision), "seen" to seen), generation) == null
 
                 override fun requestServer(method: String, params: Map<String, Any?>) {
                     session.request(method, params, generation)

@@ -312,6 +312,8 @@ class ApprovalCoordinator(
     private var kindsLost = false
     /** By request id, also of requests that were answered or could not be read: a session gives an id to one request. */
     private val askedFor = HashMap<String, Asked>()
+    /** The requests an approval was sent for and that have not ended, by request id: the bridge may still refuse it. */
+    private val approved = HashMap<String, PendingApproval>()
     /**
      * The folder each thread works in, as the server said it last; [UNREADABLE_FOLDER] when that could not be read. The
      * server says it when a thread starts: one that is not here has no folder a relative path could start from.
@@ -570,10 +572,10 @@ class ApprovalCoordinator(
      * What waits no more once a turn ended or began: the server drops what a turn asked at its end and at the start of
      * another, and says so to nobody. A message that leaves out whose turn it is may be about any.
      */
-    private fun endedByTurn(method: String, params: Map<String, Any?>): List<PendingApproval> {
+    private fun endedByTurn(method: String, params: Map<String, Any?>, of: Collection<PendingApproval>): List<PendingApproval> {
         val thread = params["threadId"] as? String
         val turn = Json.asObject(params["turn"])?.get("id") as? String
-        return waiting().filter {
+        return of.filter {
             (thread == null || thread == it.threadId) &&
                 if (method == "turn/completed") turn == null || turn == it.turnId else turn != it.turnId
         }
@@ -641,9 +643,48 @@ class ApprovalCoordinator(
     /** The reason, also one of blanks: it is part of the request. */
     private fun reason(params: Map<String, Any?>): String? = (params["reason"] as? String)?.takeIf { it.isNotEmpty() }
 
-    /** One notification or request from the server (after the filter). */
+    /**
+     * What the card of a request showed, as the bridge holds it (`Asked::seen` in `approvals.rs`): an approval passes
+     * only while this says what the request asks. Asked for at the moment of sending, when the card is known to be as it is now.
+     */
+    private fun seen(entry: PendingApproval): Map<String, Any?> {
+        val file = entry.kind == ApprovalKind.FILE_CHANGE
+        val item = if (file) recordFor(entry)?.changes?.takeIf { it.isNotEmpty() }?.let { changes -> mapOf("changes" to changes.map(::said)) }
+        else if ((entry.params["command"] as? String).isNullOrEmpty()) commandOf(entry)?.command?.text?.let { mapOf("command" to it) }
+        else null
+        return linkedMapOf("method" to if (file) "item/fileChange/requestApproval" else "item/commandExecution/requestApproval",
+            "params" to entry.params, "item" to item)
+    }
+
+    /** One change without its text. */
+    private fun said(change: FileUpdateChange): Map<String, Any?> = mapOf("path" to change.path, "kind" to when (val kind = change.kind) {
+        PatchKind.Add -> mapOf("type" to "add")
+        PatchKind.Delete -> mapOf("type" to "delete")
+        is PatchKind.Update -> mapOf("type" to "update") + (kind.movePath?.let { mapOf("move_path" to it) } ?: emptyMap())
+    })
+
+    /**
+     * The bridge did not pass an approval on: its request still waits at the server, and only its card can decline it.
+     * It cannot be approved again, since its id has had its question. A refused decline brings nothing back: that says
+     * that nothing waits.
+     */
+    private fun bringBack(id: Any) {
+        val card = synchronized(lock) {
+            val k = key(id)
+            val entry = approved.remove(k)?.copy(requestToken = Any(), asked = Asked.SPENT) ?: return
+            if (entry.kind == ApprovalKind.FILE_CHANGE) fileCard(entry).also { pendingFiles[k] = entry }
+            else commandCard(entry).also { pendingCommands[k] = entry }
+        }
+        host.notify(ApprovalEvent.Pending(card))
+    }
+
+    /** One notification or request from the server (after the filter), or what the bridge says of an answer. */
     fun handleServerMessage(message: Map<String, Any?>) {
-        val method = message["method"] as? String ?: return
+        val method = message["method"] as? String
+        if (method == null) {
+            if (isRefusal(message)) message["id"]?.let(::bringBack)
+            return
+        }
         val params = Json.asObject(message["params"]) ?: emptyMap()
         val id = message["id"]
         val validId = id is String || id is Number
@@ -656,11 +697,13 @@ class ApprovalCoordinator(
                 // read: the one that waited under the id has ended.
                 val k = key(id!!)
                 (pendingFiles.remove(k) ?: pendingCommands.remove(k))?.let { events.add(ApprovalEvent.Resolved(id, null, "replaced")) }
+                approved.remove(k)
                 if (pendingFiles.size + pendingCommands.size >= 256) overloaded = true
                 else judged(k, digestOf(message), readRequest(id, method, params))?.let { request ->
                     // The server keeps one waiting question for each call of a turn: an answer to an older one would reach this one.
-                    waiting().filter { it.threadId == request.threadId && it.turnId == request.turnId && it.call == request.call }
-                        .forEach { events.add(end(it, "replaced")) }
+                    val older = { it: PendingApproval -> it.threadId == request.threadId && it.turnId == request.turnId && it.call == request.call }
+                    waiting().filter(older).forEach { events.add(end(it, "replaced")) }
+                    approved.values.removeIf(older)
                     val file = request.kind == ApprovalKind.FILE_CHANGE
                     (if (file) pendingFiles else pendingCommands)[k] = request
                     events.add(ApprovalEvent.Pending(if (file) fileCard(request) else commandCard(request)))
@@ -674,7 +717,10 @@ class ApprovalCoordinator(
                             pendingFiles.values.filter { of.covers(it.key) }.forEach { events.add(ApprovalEvent.Updated(fileCard(it))) }
                         }
                     }
-                    "turn/started", "turn/completed" -> endedByTurn(method, params).forEach { events.add(end(it, "server")) }
+                    "turn/started", "turn/completed" -> {
+                        endedByTurn(method, params, waiting()).forEach { events.add(end(it, "server")) }
+                        approved.values.removeAll(endedByTurn(method, params, approved.values).toSet())
+                    }
                     "item/started", "item/completed" -> ingestItem(params)
                     "item/fileChange/patchUpdated" -> {
                         val key = keyOf(params, params["itemId"])
@@ -686,6 +732,7 @@ class ApprovalCoordinator(
                         if (rid != null) {
                             val k = key(rid)
                             val gone = pendingFiles.remove(k) ?: pendingCommands.remove(k)
+                            approved.remove(k)
                             spend(k)
                             if (gone != null) events.add(ApprovalEvent.Resolved(rid, null, "server"))
                         }
@@ -808,7 +855,10 @@ class ApprovalCoordinator(
             (stale() ?: refused() ?: moved())?.let { return it }
             // Out of the pending set before the write: a second answer finds nothing and loses.
             pendingFiles.remove(k)
-            if (!host.sendResponse(entry.requestId, decision, emptyMap())) {
+            // Before the write too: the bridge may refuse before this returns.
+            if (decision in ApprovalScope.APPROVING) approved[k] = entry
+            if (!host.sendResponse(entry.requestId, decision, seen(entry))) {
+                approved.remove(k)
                 pendingFiles[k] = entry
                 host.notify(ApprovalEvent.Updated(fileCard(entry)))
                 return AnswerResult.Lost("sendFailed")
@@ -874,7 +924,9 @@ class ApprovalCoordinator(
             if (card != now) return AnswerResult.Lost("staleCard", message = ApprovalText.STALE_CARD)
             refusal(entry, decision)?.let { return AnswerResult.Lost(it) }
             pendingCommands.remove(k)
-            if (!host.sendResponse(entry.requestId, decision, emptyMap())) {
+            if (decision in ApprovalScope.APPROVING) approved[k] = entry
+            if (!host.sendResponse(entry.requestId, decision, seen(entry))) {
+                approved.remove(k)
                 pendingCommands[k] = entry
                 return AnswerResult.Lost("sendFailed")
             }
@@ -889,7 +941,7 @@ class ApprovalCoordinator(
     fun reset() {
         val gone = synchronized(lock) {
             val all = pendingFiles.values + pendingCommands.values
-            pendingFiles.clear(); pendingCommands.clear(); items.clear(); threadCwd.clear()
+            pendingFiles.clear(); pendingCommands.clear(); approved.clear(); items.clear(); threadCwd.clear()
             commands.clear(); commandTexts.clear(); commandChars = 0L; commandsLost = false
             kinds.clear(); kindsLost = false; askedFor.clear(); lastThread = null; overloaded = false; storedChars = 0L
             all.map { ApprovalEvent.Resolved(it.requestId, null, "reset") }
