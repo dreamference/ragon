@@ -259,6 +259,8 @@ pub struct Primary {
     pub gate: String,
     /// What `/ragon/v1/info` said, when the gate has one.
     pub info: Option<Info>,
+    /// An endpoint without a known Ragon identity explicitly answered 404 for its info route.
+    info_not_found: bool,
     /// The node id tied to this client's pin, or this machine's id for loopback.
     pub(super) verified_node_id: Option<String>,
     home: PathBuf,
@@ -334,6 +336,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
     // It answered without showing the authority this computer remembers.
     let mut unproven = false;
     let bound = crate::proxy::overlay_binding().filter(|bound| bound.covers(&gate));
+    let mut expects_info = bound.is_some();
     if crate::proxy::is_overlay_host(&gate) && bound.is_none() {
         // No first-use pin is ever taken over the overlay (REMOTE_ACCESS §16.4.2): nothing is asked.
         bail!("{}", super::NO_PIN_OVERLAY);
@@ -358,6 +361,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
         if ca_pem.is_none() {
             let remembered = pin::trusted_at(codex_home, &super::node_label(&gate))?.or_else(|| info.as_ref().map(|found| found.node_id.clone()));
             if let Some(id) = remembered {
+                expects_info = true;
                 let path = pin::path_at(codex_home, &id, &gate);
                 match std::fs::read(&path) {
                     Ok(pem) => {
@@ -385,8 +389,15 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
         verified_node_id = own_node_id();
     }
     let client = builder.build().context("could not build the HTTP client")?;
-    if info.is_none() {
-        info = get_text(&client, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(super::parse_info);
+    let mut info_not_found = false;
+    if info.is_none()
+        && let Ok(response) = client.get(format!("{gate}/ragon/v1/info")).send().await
+    {
+        let status = response.status();
+        info_not_found = !expects_info && status == reqwest::StatusCode::NOT_FOUND;
+        if status.is_success() {
+            info = response.text().await.ok().as_deref().and_then(super::parse_info);
+        }
     }
     if unproven
         && info.is_none()
@@ -399,7 +410,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
             super::node_label(&gate)
         );
     }
-    Ok(Primary { gate, info, verified_node_id, home: codex_home.to_path_buf(), client, ca_pem })
+    Ok(Primary { gate, info, info_not_found, verified_node_id, home: codex_home.to_path_buf(), client, ca_pem })
 }
 
 /// `ragon login status --json`: one JSON line the desktop app's account window is drawn from
@@ -410,6 +421,8 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
 /// gate has none); with accounts off, `local` is whether the gate is this machine's own. `signedIn` whether the stored entry holds a session, `user` and `role` its own claims (read offline, as `ragon
 /// doctor` does), `apiKey` whether the bearer is a key rather than a session,
 /// `apiKeyId` which key ([`key_mark`]) and `primaryId` the primary's own id, `null` while it does not answer.
+/// A 404 for the info route on an endpoint without a known Ragon identity also confirms reachability,
+/// with accounts off and no primary id.
 pub async fn status_json(gate: &str, codex_home: &Path, lang: Lang) -> Value {
     match connect(gate, codex_home).await {
         Ok(primary) => status_doc(&primary, lang).await,
@@ -504,8 +517,8 @@ pub async fn status_doc(primary: &Primary, lang: Lang) -> Value {
     let mut doc = status_base(lang);
     doc["node"] = Value::String(primary.node_name());
     doc["primary"] = Value::String(primary.primary_name());
+    doc["reachable"] = Value::Bool(primary.info.is_some() || primary.info_not_found);
     if let Some(info) = &primary.info {
-        doc["reachable"] = Value::Bool(true);
         doc["accounts"] = Value::Bool(info.accounts);
         doc["primaryId"] = Value::String(info.primary_id.clone());
     }
