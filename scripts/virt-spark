@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Run disposable Ubuntu proof guests on a reserved Spark with local LXD."""
+
+import argparse
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+import time
+import uuid
+
+
+CLIENT = ["/snap/bin/lxc", "--project", "default"]
+POOL = "sparkproof"
+GIB = 1024**3
+
+
+def lxc(*args, **kwargs):
+    return subprocess.run([*CLIENT, *args], check=True, **kwargs)
+
+
+def query(path):
+    return json.loads(lxc("query", "local:" + path, stdout=subprocess.PIPE).stdout)
+
+
+def exists(path, name):
+    return any(item.rsplit("/", 1)[-1] == name for item in query(path))
+
+
+def network_name(batch):
+    return "sp" + hashlib.sha256(batch.encode()).hexdigest()[:12]
+
+
+def ensure_resources(batch):
+    network = network_name(batch)
+    if not exists("/1.0/storage-pools", POOL):
+        lxc("storage", "create", "local:" + POOL, "dir")
+    if not exists("/1.0/networks", network):
+        lxc("network", "create", "local:" + network, "ipv4.address=auto",
+            "ipv4.nat=true", "ipv6.address=none", "user.proof.batch=" + batch)
+    net = query("/1.0/networks/" + network)
+    config = net["config"]
+    if (not net["managed"] or net["type"] != "bridge"
+            or config.get("ipv4.nat") != "true" or config.get("ipv6.address") != "none"
+            or config.get("user.proof.batch") != batch
+            or config.get("bridge.external_interfaces") or config.get("raw.dnsmasq")
+            or query("/1.0/networks/" + network + "/forwards")):
+        sys.exit("Proof network must be a managed IPv4 NAT bridge without forwards or uplinks")
+
+
+def admit(count, memory):
+    available = int(re.search(r"^MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text(), re.M)[1]) * 1024
+    # Reserve the full advertised size of other proof guests even if they are idle.
+    other = sum(int(vm["config"]["user.proof.gib"]) + 1
+                for vm in query("/1.0/instances?recursion=1")
+                if "user.proof.gib" in vm["config"])
+    if available < (32 + other + count * (memory + 1)) * GIB:
+        sys.exit("Insufficient available RAM for the guest caps and 32 GiB host reserve")
+
+
+def ready(name, deadline):
+    while time.monotonic() < deadline:
+        try:
+            lxc("exec", name, "--", "true", timeout=min(5, max(0.1, deadline-time.monotonic())),
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            time.sleep(0.5)
+    sys.exit("Guest agent missed its readiness deadline")
+
+
+def create(args, prefix):
+    if platform.machine() != "aarch64":
+        sys.exit("This pool requires an arm64 host")
+    if args.kind == "vm" and not os.access("/dev/kvm", os.R_OK | os.W_OK):
+        sys.exit("KVM unavailable; explicitly select --kind container for userspace proofs")
+    release = platform.freedesktop_os_release()
+    if release["ID"] != "ubuntu":
+        sys.exit("Expected an Ubuntu host")
+    admit(args.count, args.memory)
+    ensure_resources(args.batch)
+    names = [prefix + str(n) for n in range(1, args.count + 1)]
+    if any(exists("/1.0/instances", n) for n in names):
+        sys.exit("Batch already exists; choose a fresh batch")
+    for n in names:
+        # A partial create is resumable by inspecting and removing individual marked guests.
+        lxc("init", "ubuntu:" + release["VERSION_ID"], "local:" + n,
+            *(["--vm"] if args.kind == "vm" else []), "--no-profiles",
+            "--storage", POOL, "--network", network_name(args.batch), "-c", "limits.cpu=2",
+            "-c", f"limits.memory={args.memory}GiB", "-c", "boot.autostart=false",
+            "-c", "user.proof.batch=" + args.batch, "-c", f"user.proof.gib={args.memory}")
+        lxc("start", "local:" + n)
+    for n in names:
+        ready("local:" + n, time.monotonic() + 180)
+        lxc("exec", "local:" + n, "--", "cloud-init", "status", "--wait", timeout=300)
+        print(n, query("/1.0/instances/" + n)["config"]["volatile.base_image"], flush=True)
+
+
+def guest(args, prefix):
+    name = prefix + str(args.slot)
+    info = query("/1.0/instances/" + name)
+    if info["config"].get("user.proof.batch") != args.batch:
+        sys.exit("Guest does not belong to this proof batch")
+    remote = "local:" + name
+    if args.action == "remove":
+        with (Path("/run/virt-spark") / "capacity").open("a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            lxc("delete", remote, "--force")
+            network = network_name(args.batch)
+            net = query("/1.0/networks/" + network)
+            if net["config"].get("user.proof.batch") == args.batch and not net["used_by"]:
+                lxc("network", "delete", "local:" + network)
+    elif args.action == "snapshot":
+        lxc("stop", remote, "--timeout", "30")
+        try:
+            lxc("snapshot", remote, "clean")
+        finally:
+            lxc("start", remote)
+        ready(remote, time.monotonic() + 180)
+    elif args.action == "reset":
+        start = time.monotonic()
+        if info["status"] != "Stopped":
+            lxc("stop", remote, "--force")
+        lxc("restore", remote, "clean")
+        lxc("start", remote)
+        ready(remote, start + 60)
+        elapsed = time.monotonic() - start
+        if elapsed >= 60:
+            sys.exit("Reset took at least 60 seconds")
+        print(f"reset_to_ready_seconds={elapsed:.3f}")
+    elif args.action == "run-row":
+        # Fresh path per run prevents an old receipt satisfying a new row.
+        path = "/var/tmp/proof-" + uuid.uuid4().hex
+        if not args.script.is_file():
+            sys.exit("Missing proof script")
+        with args.output.open("xb") as receipt:
+            lxc("exec", remote, "--", "mkdir", "-m", "700", path)
+            try:
+                lxc("file", "push", str(args.script.resolve()), remote + path + "/row")
+                result = subprocess.run([*CLIENT, "exec", remote, "--cwd", path,
+                                         "--", "bash", "-eu", "./row"])
+                lxc("file", "pull", remote + path + "/receipt", "-", stdout=receipt)
+                if receipt.tell() == 0:
+                    sys.exit("Row produced an empty receipt")
+                return result.returncode
+            finally:
+                lxc("exec", remote, "--", "rm", "-rf", "--", path)
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("batch", help="unique lower-case job label, up to 36 characters")
+    actions = parser.add_subparsers(dest="action", required=True)
+    init = actions.add_parser("create")
+    init.add_argument("count", type=int, choices=range(1, 17))
+    init.add_argument("--memory", type=int, choices=range(1, 33), default=8, metavar="GiB")
+    init.add_argument("--kind", choices=("vm", "container"), default="vm")
+    for operation in ("snapshot", "reset", "run-row", "remove"):
+        sub = actions.add_parser(operation)
+        sub.add_argument("slot", type=int, choices=range(1, 17))
+        if operation == "run-row":
+            sub.add_argument("script", type=Path, help="shell row writing ./receipt")
+            sub.add_argument("output", type=Path, help="new host receipt file")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,35}", args.batch):
+        parser.error("invalid batch label")
+    if os.geteuid() != 0:
+        parser.error("run on the reserved host as root")
+    prefix = f"spark-proof-{args.batch}-"
+    lock = Path("/run/virt-spark")
+    lock.mkdir(mode=0o700, exist_ok=True)
+    with contextlib.ExitStack() as stack:
+        def acquire(key):
+            handle = stack.enter_context((lock / key).open("a"))
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        batch_lock = stack.enter_context((lock / (args.batch + ".batch")).open("a"))
+        fcntl.flock(batch_lock, fcntl.LOCK_EX if args.action == "create" else fcntl.LOCK_SH)
+        if args.action != "create":
+            acquire(f"{args.batch}.{args.slot}")
+        if args.action == "create":
+            acquire("capacity")
+            create(args, prefix)
+            return 0
+        return guest(args, prefix)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
