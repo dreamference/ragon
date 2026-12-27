@@ -441,7 +441,8 @@ def test_forward_registers_a_running_executor_until_the_forwarder_exits(tmp_path
             request = {"harness_public_key": public_key("client")}
             with pytest.raises(RelayError) as refused:
                 case.gate.exec_registry.operation(identity, "connect", request, "wss://localhost")
-            assert refused.value.status == 404
+            # The registration outlives its link: the client tries again, as after a cut (#2420).
+            assert (refused.value.status, refused.value.code) == (409, "environment_offline")
 
     asyncio.run(asyncio.wait_for(scenario(), 55))
 

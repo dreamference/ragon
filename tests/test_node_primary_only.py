@@ -12,9 +12,11 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import tempfile
 import threading
 import urllib.error
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,7 +33,7 @@ from dreamference.forge.forge_bind import ForgeBind
 from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_service import ForgeService
 from dreamference.forge.forge_settings import ForgeSettings
-from dreamference.node import node_provisioner
+from dreamference.node import cluster_upgrade, node_provisioner
 from dreamference.node.cluster_door import ClusterDoor
 from dreamference.node.cluster_tls import NODE_FILE, PAIRED_FILE, TRUST_FILE, ClusterTls
 from dreamference.node.cluster_upgrade import NO_DOOR, ClusterUpgrade
@@ -782,6 +784,29 @@ def test_an_update_makes_a_machine_with_people_the_primary_it_was_to_become(
     monkeypatch.setattr(ClusterUpgrade, "_become_primary", staticmethod(lambda: became.append(1)))
     ClusterUpgrade.decide()
     assert became == [1]
+
+
+def test_an_update_that_cannot_read_the_accounts_leaves_the_ports_as_they_are(
+    machine, added, monkeypatch, capsys
+):
+    """#4749: its people may make it the primary, so the notice closes nothing before that is known."""
+    from dreamference.accounts.accounts_store import AccountsStore
+
+    monkeypatch.setattr(cluster_upgrade, "ACCOUNTS_WAIT_S", 0.2, raising=False)
+    NodeSettings.write_value("ports_closed", None)
+    (ClusterTls.directory() / PAIRED_FILE).unlink(missing_ok=True)
+    machine.published = EVERY_INTERFACE
+    path = AccountsStore.default_path()
+    AccountsStore(path).create_user("alice", "correct horse battery")
+    settings = NodeSettings.path().read_bytes()
+    with closing(sqlite3.connect(path, isolation_level=None)) as busy:
+        busy.execute("BEGIN EXCLUSIVE")
+        for notice in (False, True):
+            assert ClusterUpgrade.run(notice=notice) not in (0, NO_DOOR)
+            assert "cannot be read: database is locked" in capsys.readouterr().err
+    # The accounts are free again, but the role is still not decided.
+    ClusterUpgrade.run(notice=True)
+    assert machine.published == EVERY_INTERFACE and NodeSettings.path().read_bytes() == settings
 
 
 def test_remove_with_lost_pin_keeps_the_pairing_key(added, capsys):

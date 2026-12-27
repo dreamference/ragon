@@ -960,6 +960,45 @@ def test_a_conversation_from_elsewhere_is_read(node):
     assert "unexpected `tool_use_id`" in node.gate.refused(messages=lost)
 
 
+@pytest.mark.parametrize(
+    ("content", "read", "left_out"),
+    [
+        ("Lisbon is sunny.", "Lisbon is sunny.", False),
+        (
+            [{"type": "text", "text": "Lisbon"}, {"type": "text", "text": "is sunny."}],
+            "Lisbon\n\nis sunny.",
+            False,
+        ),
+        (
+            [
+                {"type": "image", "source": {"type": "url", "url": PAGE}},
+                {"type": "text", "text": "x"},
+            ],
+            "x",
+            True,
+        ),
+        ([], "[This document could not be read on this node.]", True),
+    ],
+    ids=["string", "texts", "picture-and-text", "nothing"],
+)
+def test_the_text_of_a_page_given_as_content_reaches_the_model(node, content, read, left_out):
+    """#2148: the node read only pages that came as one text."""
+    document = {"type": "document", "title": "T", "source": {"type": "content", "content": content}}
+    page = {"type": "web_fetch_result", "url": PAGE, "content": document}
+    use = {"type": "server_tool_use", "id": "s1", "name": "web_fetch", "input": {"url": PAGE}}
+    result = {"type": "web_fetch_tool_result", "tool_use_id": "s1", "content": page}
+    words = [
+        *ASK["messages"],
+        {"role": "assistant", "content": [use, result]},
+        {"role": "user", "content": "And?"},
+    ]
+    chat, compat = node.gate.sent(messages=words)
+    assert chat["messages"][2]["content"] == (
+        f"<document>\n<source>{PAGE}</source>\n<title>T</title>\n{read}\n</document>"
+    )
+    assert ("document" in compat) is left_out, "a picture that is left out is named"
+
+
 @both
 def test_the_models_reasoning_goes_on_with_it_after_a_search(node, streaming):
     first, last = calls(search()), completion({"content": "Sunny."})

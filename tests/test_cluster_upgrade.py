@@ -5,9 +5,11 @@ certificate. The second box is a home folder of its own that real processes run 
 """
 
 import json
+import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -15,6 +17,7 @@ import pytest
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.admin.runner import AdminRunner
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+from dreamference.node import cluster_upgrade
 from dreamference.node.cluster_door_setup import SOCKET_UNIT, ClusterDoorSetup
 from dreamference.node.cluster_upgrade import NO_DOOR, ClusterUpgrade
 from dreamference.node.door_node_list import DoorNodeList
@@ -163,6 +166,29 @@ def test_a_box_with_accounts_and_no_role_takes_the_role(door, network, capsys):
     network.append({"node": ELSEWHERE, "name": "box-2", "auth": "primary"})
     assert ClusterUpgrade.run() == 0
     assert NodeSettings.auth_primary()
+
+
+def test_accounts_that_cannot_be_read_stop_the_upgrade_before_a_change(
+    door, network, capsys, monkeypatch
+):
+    """#4749: a busy database looked like one without people, so another machine kept the role."""
+    monkeypatch.setattr(cluster_upgrade, "ACCOUNTS_WAIT_S", 0.2, raising=False)
+    NodeIdentity.ensure()
+    AccountsStore().create_user("ada", "correct horse battery")
+    network.append({"node": ELSEWHERE, "name": "box-2", "auth": "primary"})
+    before = NodeSettings.path().read_bytes() if NodeSettings.path().exists() else None
+    with closing(sqlite3.connect(AccountsStore.default_path(), isolation_level=None)) as busy:
+        busy.execute("BEGIN EXCLUSIVE")
+        for notice in (False, True):
+            assert ClusterUpgrade.run(notice=notice) not in (0, NO_DOOR)
+            said = capsys.readouterr()
+            assert "cannot be read: database is locked" in said.err and said.out == ""
+            assert "run `ragon-admin node upgrade`" in said.err
+        assert (
+            NodeSettings.path().read_bytes() if NodeSettings.path().exists() else None
+        ) == before
+    assert ClusterUpgrade.run() == 0
+    assert NodeSettings.auth_primary(), "the next run finishes it"
 
 
 def test_a_box_that_waits_for_its_primary_goes_on_waiting(door, network, capsys):
