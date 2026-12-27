@@ -1,5 +1,6 @@
 #!/bin/bash
-# Run script for tracker #4747. est_minutes=1
+# Run script for tracker #4747.
+# est_minutes=1 needs=none platform=linux scope=shared kit=none
 # platform-specific: Linux on AMD Strix Halo. Runs on any Linux: the machine is a made-up /sys and
 # /proc in a temporary folder, and nothing is installed or started outside temporary folders.
 # For each carve-out, the platform check, the installer's own memory rule and the planner must
@@ -7,7 +8,8 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 python="${RAGON_TEST_PYTHON:-python3}"
-head="$(git rev-parse HEAD 2>/dev/null || echo "${RAGON_RUN_HEAD:-unknown}")"
+head="${RUN_HEAD:-$(git rev-parse HEAD)}"
+export PYTHONDONTWRITEBYTECODE=1
 work="$(mktemp -d)" || exit 1
 trap 'rm -rf "$work"' EXIT
 result=PASS
