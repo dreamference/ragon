@@ -14,6 +14,7 @@ from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.log_level_spec import LogLevelSpec
+from dreamference.config.removed_runners import REMOVED_RUNNERS
 from dreamference.config.ports import DEFAULT_VLLM_HOST
 from dreamference.hardware import check_model_compatibility
 from dreamference.hardware.model_matrix_registry import (
@@ -254,7 +255,8 @@ class DreamferenceConfig:
                 self.file_data.get("num_speculative_tokens", DEFAULT_SPECULATIVE_TOKENS)
             )
 
-        # 6. Agent runner ('codex' [default], 'cline', 'continue' or 'openhands')
+        # 6. Agent runner. Ragon's own, 'codex', is the only one; a removed runner's name left
+        # in a file or the environment is remembered, for the CLI to say so, and not used.
         self.agent_runner: str = (
             agent_runner
             if agent_runner is not None
@@ -266,6 +268,10 @@ class DreamferenceConfig:
                 ),
             )
         ).lower()
+        self.removed_runner: str | None = None
+        if self.agent_runner in REMOVED_RUNNERS:
+            self.removed_runner = self.agent_runner
+            self.agent_runner = DEFAULT_AGENT_RUNNER
 
         # 7. HuggingFace access token. Whether save_config() may write it is decided by where it
         # came from: a token from the environment stays there, because the file is by default

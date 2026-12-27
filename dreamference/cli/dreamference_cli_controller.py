@@ -25,6 +25,7 @@ from dreamference.config import DreamferenceConfig, ProxyBypass
 from dreamference.config.airgap_refusal_error import AirgapRefusalError
 from dreamference.config.dreamference_config import DEFAULT_DIFFUSION_MODEL, DEFAULT_MODEL
 from dreamference.config.ports import DEFAULT_MODEL_PORT
+from dreamference.config.removed_runners import RemovedRunners
 from dreamference.config.setup_logging import command_span, setup_logging
 from dreamference.forge.forge_command import ForgeCommand
 from dreamference.hardware import (
@@ -39,14 +40,8 @@ from dreamference.hardware import (
 from dreamference.hardware.model_matrix_registry import ModelMatrixRegistry
 from dreamference.mcp_server import main as run_mcp_server
 from dreamference.runner import (
-    ClineInstaller,
-    ClineRunner,
     CodexInstaller,
     CodexRunner,
-    ContinueInstaller,
-    ContinueRunner,
-    OpenHandsInstaller,
-    OpenHandsRunner,
 )
 from dreamference.vllm_server import (
     DEFAULT_DIFFUSION_PORT,
@@ -100,8 +95,6 @@ _SERVER_ERROR_MARKER: Final[str] = "391"
 _ARG_ANTARTIFACT: Final[str] = "<antArtifact"
 _ARG_BUILD: Final[str] = "build"
 _ARG_CLEAR: Final[str] = "clear"
-_ARG_CLINE: Final[str] = "cline"
-_ARG_CONTINUE: Final[str] = "continue"
 _ARG_DATA_DONE: Final[str] = "data: [DONE]"
 _ARG_DESKTOP: Final[str] = "desktop"
 _ARG_DIFFUSION_MODEL: Final[str] = "diffusion-model"
@@ -153,7 +146,6 @@ _ARG_MODEL_CACHE: Final[str] = "model-cache"
 _ARG_MOE: Final[str] = "moe"
 _ARG_NO_ENABLE_PREFIX_CACHING: Final[str] = "--no-enable-prefix-caching"
 _ARG_NO_THINKING: Final[str] = "No Thinking"
-_ARG_OPENHANDS: Final[str] = "openhands"
 _ARG_READ: Final[str] = "read"
 _ARG_RED_BLACK_TREES: Final[str] = "red-black trees"
 _ARG_RICHARD_FEYNMAN: Final[str] = "richard feynman"
@@ -220,7 +212,7 @@ _ARG_PROVISION: Final[str] = "provision"
 _ARG_REMOVE: Final[str] = "remove"
 _ARG_SEARXNG: Final[str] = "searxng"
 _ARG_ADVISOR: Final[str] = "advisor"
-_AGENT_CHOICES: Final = ["codex", "cline", "continue", "openhands"]
+_AGENT_CHOICES: Final = ["codex"]
 _WINDOWS: Final = "win32"
 _ADVISOR_SETUP: Final[str] = "setup"
 _ADVISOR_REMOVE: Final[str] = "remove"
@@ -1988,21 +1980,6 @@ class DreamferenceCLIController:
             vllm_str = f"[yellow]Starting ({vllm_status['loading_status']})[/yellow]"
         else:
             vllm_str = f"[red]Offline ({config.vllm_host})[/red]"
-        cline_str = (
-            "[green]Extension Ready[/green]"
-            if ClineInstaller.is_cline_extension_installed()
-            else "[yellow]Extension Available[/yellow]"
-        )
-        continue_str = (
-            "[green]Extension Ready[/green]"
-            if ContinueInstaller.is_continue_extension_installed()
-            else "[yellow]Extension Available[/yellow]"
-        )
-        openhands_str = (
-            "[green]Docker Image Ready[/green]"
-            if OpenHandsInstaller.is_image_downloaded()
-            else "[yellow]Docker Available[/yellow]"
-        )
         codex_str = (
             "[green]CLI Ready[/green]"
             if CodexInstaller.is_installed()
@@ -2058,9 +2035,6 @@ class DreamferenceCLIController:
             "MoE Kernel Backend",
             recipe.get("moe_backend") or "[yellow]vLLM default (no model recipe)[/yellow]",
         )
-        agent_table.add_row("Cline Extension Runtime", cline_str)
-        agent_table.add_row("Continue IDE Runtime", continue_str)
-        agent_table.add_row("OpenHands Docker Runtime", openhands_str)
         agent_table.add_row("ragon agent", codex_str)
         for name, value in cls._advisor_machine_rows():
             agent_table.add_row(name, value)
@@ -2172,7 +2146,7 @@ class DreamferenceCLIController:
     def handle_status(cls) -> None:
         """Execute `ragon-admin status`, showing hardware, server health, agent config and index telemetry.
 
-        Codex/Cline/Continue/OpenHands config and context engine index telemetry are shown
+        Codex config and context engine index telemetry are shown
         in formatted Rich panels.
         """
         from rich.panel import Panel
@@ -2325,7 +2299,7 @@ class DreamferenceCLIController:
             prog="ragon-admin",
             description=(
                 "Ragon by Dreamference: private AI on your NVIDIA GB10. Runs the model server, "
-                "the Ragon agent, the web chat and the desktop app; also drives Cline, Continue and OpenHands"
+                "the Ragon agent, the web chat and the desktop app"
             ),
         )
         cls._add_global_options(parser)
@@ -2349,6 +2323,7 @@ class DreamferenceCLIController:
         )
         init_parser.add_argument(
             "--agent",
+            type=RemovedRunners.argument,
             choices=agent_choices,
             default=argparse.SUPPRESS,
             help="Primary AI agent runner",
@@ -2368,6 +2343,7 @@ class DreamferenceCLIController:
         )
         run_parser.add_argument(
             "--agent",
+            type=RemovedRunners.argument,
             choices=agent_choices,
             default=argparse.SUPPRESS,
             help="Primary AI agent runner",
@@ -4054,6 +4030,7 @@ class DreamferenceCLIController:
         )
         parser.add_argument(
             "--agent",
+            type=RemovedRunners.argument,
             choices=_AGENT_CHOICES,
             default=None,
             help="Select primary AI agent runner (default: codex)",
@@ -6191,16 +6168,10 @@ class DreamferenceCLIController:
         )
         ProxyBypass.apply(os.environ, config.vllm_host)
 
-        # Instantiate selected runner (Codex by default, or Cline/Continue/OpenHands)
-        runner: ClineRunner | ContinueRunner | OpenHandsRunner | CodexRunner
-        if config.agent_runner == _ARG_CLINE:
-            runner = ClineRunner(config=config)
-        elif config.agent_runner == _ARG_CONTINUE:
-            runner = ContinueRunner(config=config)
-        elif config.agent_runner == _ARG_OPENHANDS:
-            runner = OpenHandsRunner(config=config)
-        else:
-            runner = CodexRunner(config=config)
+        if config.removed_runner:
+            # stderr: stdout is the command's own, and a protocol's for some.
+            print(RemovedRunners.message(config.removed_runner), file=sys.stderr)
+        runner = CodexRunner(config=config)
 
         # Rich from here on: the commands above it (`mcp`, `images mcp`) never draw with it.
         from rich.console import Console
