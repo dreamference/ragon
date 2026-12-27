@@ -1,17 +1,21 @@
 diff --git a/codex-rs/tui/src/chatwidget/tests/status_and_layout.rs b/codex-rs/tui/src/chatwidget/tests/status_and_layout.rs
 --- a/codex-rs/tui/src/chatwidget/tests/status_and_layout.rs
 +++ b/codex-rs/tui/src/chatwidget/tests/status_and_layout.rs
-@@ -3927,4 +3927,42 @@ async fn completed_turn_clears_visible_running_hook() {
+@@ -3927,4 +3927,47 @@ async fn completed_turn_clears_visible_running_hook() {
  }
  
 +/// Tracker #1371: while an advisor's hook waits, the status line names Alt+S and the key writes the
 +/// file the hook polls. For another hook, and once the advisor's is over, the key does nothing.
++/// Bug #4751: the file is the one of the thread on the screen, not one that all sessions share.
 +#[tokio::test]
 +async fn alt_s_skips_an_advisor_wait_and_nothing_else() {
 +    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
 +    let home = tempfile::tempdir().expect("temp dir");
-+    let file = home.path().join("advisor").join("skip");
-+    ragon_launcher::advise::skip_file_on_this_thread(file.clone());
++    let shared = home.path().join("advisor").join("skip");
++    ragon_launcher::advise::skip_file_on_this_thread(shared.clone());
++    let thread = ThreadId::new();
++    chat.thread_id = Some(thread);
++    let file = shared.with_file_name(format!("skip-{thread}"));
 +    let alt_s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::ALT);
 +    let run = |status, message| {
 +        hook_run("post-tool-use:0:/tmp/hooks.json", codex_app_server_protocol::HookEventName::PostToolUse, status, message, Vec::new())
@@ -34,7 +38,8 @@ diff --git a/codex-rs/tui/src/chatwidget/tests/status_and_layout.rs b/codex-rs/t
 +    chat.handle_key_event(KeyEvent::from(KeyCode::Char('s')));
 +    assert!(!file.exists(), "a typed s is text");
 +    chat.handle_key_event(alt_s);
-+    assert!(file.exists(), "Alt+S writes the skip file");
++    assert!(file.exists(), "Alt+S writes the skip file of this thread");
++    assert!(!shared.exists(), "no other session is skipped");
 +
 +    std::fs::remove_file(&file).expect("remove the skip file");
 +    handle_hook_completed(&mut chat, run(Completed, consult));
