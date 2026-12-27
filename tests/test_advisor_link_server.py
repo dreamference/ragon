@@ -361,7 +361,7 @@ def test_a_new_node_with_a_stale_peers_id_gets_its_first_model(pair, monkeypatch
 
 def test_the_node_check_lists_every_other_stage_of_a_chain_as_a_half_to_leave_alone(pair):
     """Bug #4074: the third Mac is no ordinary node when it is silent."""
-    cluster, front = pair  # noqa: F811
+    _cluster, front = pair
     third = "c" * 32
     machines = [
         {"name": "mini-a", "node": "", "key": ""},
