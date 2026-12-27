@@ -92,7 +92,11 @@ const MODIFY: u32 = 0x0013_01BF;
 const OBJECT_AND_CONTAINER_INHERIT: u8 = 3;
 
 fn grants<'a>(services: &'a [&'a str], job: Option<&'a str>) -> impl Iterator<Item = (&'a str, u32)> {
-    [(SYSTEM, FULL), (ADMINISTRATORS, FULL)].into_iter().chain(services.iter().copied().chain(job).map(|sid| (sid, MODIFY)))
+    let mut granted = std::collections::BTreeSet::new();
+    [(SYSTEM, FULL), (ADMINISTRATORS, FULL)]
+        .into_iter()
+        .chain(services.iter().copied().chain(job).map(|sid| (sid, MODIFY)))
+        .filter(move |(sid, _)| granted.insert(*sid))
 }
 
 /// The icacls arguments, one call each, that give the folder of the requests to the administrators and
