@@ -453,7 +453,9 @@ fn every_other_end_of_the_wait_is_named_and_leaves_no_record() {
 #[test]
 fn a_request_the_primary_does_not_take_is_not_waited_for() {
     for (answer, words) in [
-        (ok(429, "{}"), REFUSED),
+        (ok(404, "{}"), "The primary refused the pairing request. Request pairing is off on the primary."),
+        (ok(409, "{}"), "The primary refused the pairing request. An earlier request is still open for up to ten minutes."),
+        (ok(429, "{}"), "The primary refused the pairing request. Five requests already wait on the primary."),
         (ok(200, pending()), REFUSED),
         (ok(201, pending().replace("ABCD", "AB0D")), UNREADABLE),
         (Err(Fault::Invalid("no JSON".into())), UNREADABLE),

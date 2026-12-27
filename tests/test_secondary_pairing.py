@@ -255,6 +255,16 @@ def test_installer_selects_primary_and_displays_until_approved(
     assert record.host_key == HOST_KEY
 
 
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [(404, "pairing is off"), (409, "ten minutes"), (429, "Five requests")],
+)
+def test_new_request_explains_primary_refusal(status, reason, capsys):
+    link = PrimaryLink("primary-a", FINGERPRINT, lambda *_: (status, {}))
+    assert SecondaryPairing._request(link, ("primary.example", 443), {}, "") == 1
+    assert reason in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("outcome", ["expired", "refused", "cancelled"])
 def test_secondary_terminal_outcomes_stop_display(outcome, secondary, primary, monkeypatch, capsys):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
