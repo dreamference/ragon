@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run script for tracker #4747. est_minutes=1
 # platform-specific: Linux on AMD Strix Halo. Runs on any Linux: the machine is a made-up /sys and
-# /proc in a temporary folder, and nothing is installed or started.
+# /proc in a temporary folder, and nothing is installed or started outside temporary folders.
 # For each carve-out, the platform check, the installer's own memory rule and the planner must
 # agree: what is called a node starts at least one session, and nothing smaller is recommended.
 set -u
@@ -47,5 +47,11 @@ done <<'CASES'
 64 20 entry
 64 62 full
 CASES
+# The whole installer with the fit.sh a release ships: 64 GB ends as a client by default and is refused
+# as a named node; 128 GB is a node. A stand-in release and root tools, in the tests' own folders.
+installs="$("$python" -m pytest -q -p no:cacheprovider tests/test_release_install.py \
+    -k "64_gb_strix_halo or 128_gb_strix_halo" 2>&1)" || result=FAIL
+echo "$installs"
+grep -q '^3 passed' <<< "$installs" || result=FAIL
 echo "RUN-RESULT issue=4747 result=$result platform=linux head=$head needs=none"
 [ "$result" = PASS ]

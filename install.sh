@@ -1138,7 +1138,11 @@ fit_check() {
     say "🔎 fit: $word ($chip${mem:+, $mem GB})"
     if [ "$tier" = client ] && [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         sentence="$(sh "$1" 2>/dev/null < /dev/null | awk '/^  Tier:/ { t = 1; next } t && NF && !s { sub(/^ +/, ""); s = $0 } END { print s }')" || sentence=""
-        fail "this machine cannot be a Ragon node: ${sentence:-it is client only.} Nothing was installed. Install the client here (--role client) and use a node on your network."
+        sentence="${sentence:-it is client only.}"
+        # Only a node somebody asked for stops here; the default role becomes the client.
+        [ "$ROLE_DEFAULTED" = 1 ] || fail "this machine cannot be a Ragon node: $sentence Nothing was installed. Install the client here (--role client) and use a node on your network."
+        say "⚠️  Not installing the node: $sentence Installing the client."
+        ROLE="client"
     fi
     if [ "$short" -gt 0 ] 2>/dev/null && [ "$MAC_NODE" = 0 ]; then
         step off "⚠️  disk: free $short GB more before the node's model download"
