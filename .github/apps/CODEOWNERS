@@ -1889,3 +1889,4 @@
 /runs/4822.sh @dreamference/quality
 /tests/integration/openhands_keyless.py @dreamference/quality
 /runs/4773.sh @dreamference/release
+/runs/4774.sh @dreamference/desktop
