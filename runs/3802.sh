@@ -1,25 +1,22 @@
 #!/usr/bin/env bash
 # est_minutes=12 needs=none platform=mac scope=shared
+# covers: Unit request fields and packaged approval and routing smoke. Packaged checks do not assert additionalPermissions, grantRoot, or synced network host.
 set -euo pipefail
-source "${RUN_REPO:?}/runs/common.bash"
+[[ -n ${RUN_REPO:-} ]] || exit 1
+source "$RUN_REPO/runs/common.bash" || exit 1
 start_run 3802 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 
 copy_source desktop ragon-rs/web
 cd "$fixture/source/desktop/ui"
 install_js 2>&1 | tee "$RUN_EVIDENCE/npm.log"
+selection='shows every field of a request|shows .* of a waiting approval'
 npm test -- src/AppApproval.test.tsx src/SyncedView.test.tsx \
-    -t 'shows every field of a request|shows .* of a waiting approval' \
+    -t "$selection" \
     --reporter=json --outputFile="$RUN_EVIDENCE/cards.json"
-node - "$RUN_EVIDENCE/cards.json" <<'JS'
-const { numPassedTests, numFailedTests, success } = require(process.argv[2]);
-if (!success || numPassedTests !== 5 || numFailedTests !== 0) {
-  throw new Error("Expected the developer card and all four synced-device cases");
-}
-JS
+expect_vitest_passes "$RUN_EVIDENCE/cards.json" 5 "$selection" || exit 1
 
-require_mac_session
-: "${RUN_KIT:?}"
-RUN_KIT=$(cd "$RUN_KIT" && pwd -P)
+require_mac_session || exit 1
+require_kit || exit 1
 export RAGON_GATE_APP RAGON_REAL_BIN
 RAGON_GATE_APP=$(mac_app)
 RAGON_REAL_BIN="$(dirname "$RAGON_GATE_APP")/../Resources/ragon"
@@ -29,13 +26,8 @@ cd ../electron
 install_js 2>&1 | tee "$RUN_EVIDENCE/electron-deps.log"
 RAGON_RELEASE_GATE=1 npm test -- src/sync-host.real.test.ts \
     --reporter=json --outputFile="$RUN_EVIDENCE/sync.json"
-node - "$RUN_EVIDENCE/sync.json" <<'JS'
-const { numPassedTests, numFailedTests, numPendingTests, success } = require(process.argv[2]);
-if (!success || numPassedTests !== 3 || numFailedTests || numPendingTests) {
-  throw new Error("Expected three real sync-host cases");
-}
-JS
-RAGON_REAL_E2E=1 npm run e2e -- 'real-gate-approval\.e2e\.ts$' --workers=1 --retries=0 \
+expect_vitest_passes "$RUN_EVIDENCE/sync.json" 3 || exit 1
+FORCE_COLOR=0 RAGON_REAL_E2E=1 npm run e2e -- 'real-gate-approval\.e2e\.ts$' --workers=1 --retries=0 \
     --output="$fixture/playwright" 2>&1 | tee "$RUN_EVIDENCE/packaged.log"
-grep -Eq '^[[:space:]]+3 passed([[:space:]]|$)' "$RUN_EVIDENCE/packaged.log"
+expect_playwright_passes "$RUN_EVIDENCE/packaged.log" 3 || exit 1
 finish_run
