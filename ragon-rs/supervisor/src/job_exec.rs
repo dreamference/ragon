@@ -754,12 +754,14 @@ mod tests {
     /// git run for a job repository takes no repository location from the caller's environment.
     #[test]
     fn git_for_a_job_repository_inherits_no_repository_location() {
-        let command = git_command();
-        let removed: Vec<_> = command
-            .get_envs()
-            .filter(|(_, value)| value.is_none())
-            .map(|(name, _)| name.to_string_lossy().into_owned())
-            .collect();
+        let mut removed: Vec<String> = Vec::new();
+        git_command().configure(|command| {
+            removed = command
+                .get_envs()
+                .filter(|(_, value)| value.is_none())
+                .map(|(name, _)| name.to_string_lossy().into_owned())
+                .collect();
+        });
         let inherited = [
             "GIT_DIR",
             "GIT_WORK_TREE",
