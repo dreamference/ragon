@@ -221,7 +221,8 @@ export type AdminWants = "password" | "company" | "unknown" | null;
  * window's own account view may be older. `binding` is opaque and goes back with the password.
  */
 export type AdminState = { wants: null } | { wants: Exclude<AdminWants, null>; binding: string; account: string; node: string };
-export type AdminSignInAnswer = { ok: true } | { ok: false; reason: "changed" | "unreachable" } | { ok: false; reason: "password" | "limited"; seconds: number };
+export type AdminSignInAnswer = { ok: true } | { ok: false; reason: "changed" }
+  | { ok: false; reason: "unreachable"; cause?: string } | { ok: false; reason: "password" | "limited"; seconds: number };
 
 export type SignInAnswer =
   | { ok: true; username: string; role: string | null; mustChangePassword: boolean }

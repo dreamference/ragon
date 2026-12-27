@@ -177,10 +177,11 @@ export const pinnedHttps: AdminTransport = (request) =>
       clearTimeout(timer);
       done();
     };
-    const fail = (message: string): void => finish(() => reject(new Error(message)));
+    // `code` is what went wrong in a word, for the sign-in to show: never an address, a key or a token.
+    const fail = (message: string, code?: string): void => finish(() => reject(Object.assign(new Error(message), { code })));
     const { socket, proven } = primarySocket(url, request);
     const timer = setTimeout(() => {
-      fail(ADMIN_TEXT["admin.unreachable"]);
+      fail(ADMIN_TEXT["admin.unreachable"], "ETIMEDOUT");
       socket.destroy();
     }, ADMIN_TIMEOUT_MS);
     proven.then(() => {
@@ -227,9 +228,9 @@ export const pinnedHttps: AdminTransport = (request) =>
           response.on("close", () => fail(ADMIN_TEXT["admin.unreachable"]));
         },
       );
-      sent.once("error", () => fail(ADMIN_TEXT["admin.unreachable"]));
+      sent.once("error", (error: NodeJS.ErrnoException) => fail(ADMIN_TEXT["admin.unreachable"], error.code));
       sent.end(request.body ?? undefined);
-    }).catch((error: Error) => fail(error.message));
+    }).catch((error: NodeJS.ErrnoException) => fail(error.message, error.code));
   });
 
 type Lists = Record<string, readonly string[]>;

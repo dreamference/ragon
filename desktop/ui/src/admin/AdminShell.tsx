@@ -169,6 +169,11 @@ export function AdminConnection({ failed, retry, lastSuccess }: { failed: boolea
       check={{ phase: failed ? "failed" : "pending", lastSuccess }} retry={retry} /></section>;
 }
 
+/** The sentence with why after it, when why is a code or an HTTP status: nothing else of an error is shown. */
+function withCause(said: string, cause?: string): string {
+  return cause && /^(?:[A-Z][A-Z0-9_]{1,63}|HTTP \d{3})$/.test(cause) ? `${said} (${cause})` : said;
+}
+
 /** Admin's own sign-in in the desktop app: its grant is kept in memory only, so a restart asks for the password once. */
 export function AdminPassword({ account, node, signIn, done }: {
   /** Whose password, and for which node: the names main sends it by, not the ones the window shows elsewhere. */
@@ -198,7 +203,7 @@ export function AdminPassword({ account, node, signIn, done }: {
         // Another account, node or session is active by now and nothing was sent: Admin asks again, for that one.
         if (answer.ok || answer.reason === "changed") done();
         else if (answer.reason === "password") setWait(answer.seconds);
-        if (!answer.ok && answer.reason !== "changed") setError(answer.reason === "password" ? en.idleUnlockFailed : answer.reason === "limited" ? accountsText.lockedFor(Math.ceil(answer.seconds / 60)) : checkText.primaryFailed);
+        if (!answer.ok && answer.reason !== "changed") setError(answer.reason === "password" ? en.idleUnlockFailed : answer.reason === "limited" ? accountsText.lockedFor(Math.ceil(answer.seconds / 60)) : withCause(checkText.primaryFailed, "cause" in answer ? answer.cause : undefined));
       });
     }}>
       <p><bdi data-admin-field="account">{account}</bdi> · <bdi data-admin-field="node">{node}</bdi></p>

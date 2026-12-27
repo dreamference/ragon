@@ -57,13 +57,14 @@ export function primarySocket(url: URL, trust: PrimaryTrust): { socket: tls.TLSS
   const socket = tls.connect(options);
   const proven = new Promise<void>((resolve, reject) => {
     const refuse = (message: string) => {
-      reject(new Error(message));
+      reject(Object.assign(new Error(message), { code: "PIN_MISMATCH" }));
       socket.destroy();
     };
     // Stays for the life of the socket: an error nobody else listens for would end the app.
     socket.on("error", (error) => {
       const code = (error as NodeJS.ErrnoException).code ?? "";
-      reject(new Error(/CERT|SELF_SIGNED|UNABLE_TO|ERR_TLS|HOSTNAME/i.test(code) ? ADMIN_TEXT["admin.badPin"] : ADMIN_TEXT["admin.unreachable"]));
+      const said = /CERT|SELF_SIGNED|UNABLE_TO|ERR_TLS|HOSTNAME/i.test(code) ? ADMIN_TEXT["admin.badPin"] : ADMIN_TEXT["admin.unreachable"];
+      reject(Object.assign(new Error(said), { code }));
     });
     socket.once("close", () => reject(new Error(ADMIN_TEXT["admin.unreachable"])));
     socket.once("secureConnect", () => {

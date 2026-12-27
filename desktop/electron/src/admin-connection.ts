@@ -13,6 +13,7 @@ import { parseToml } from "./toml";
 // The node's web port. The end-to-end tests name another one (RAGON_E2E_ADMIN_WEB_PORT) because 3100 may be a
 // machine's own web server; nothing else sets it.
 const WEB_PORT = /^\d{2,5}$/.test(process.env.RAGON_E2E_ADMIN_WEB_PORT ?? "") ? process.env.RAGON_E2E_ADMIN_WEB_PORT! : "3100";
+const CAUSE_CODE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const RAGON_CLAIM = "https://ragon.dev/auth";
 const ROLE_CLAIM = "https://api.openai.com/auth";
 
@@ -20,7 +21,9 @@ const ROLE_CLAIM = "https://api.openai.com/auth";
  * What the password asked for on the Admin page came to: the page says which, never the server's words.
  * `seconds`: how long the server checks no other password, 0 for not at all.
  */
-export type AdminSignInResult = { ok: true } | { ok: false; reason: "changed" | "unreachable" } | { ok: false; reason: "password" | "limited"; seconds: number };
+export type AdminSignInResult = { ok: true } | { ok: false; reason: "changed" }
+  // `cause`: a code or an HTTP status, so that "could not connect" can be looked into. No address, key or token.
+  | { ok: false; reason: "unreachable"; cause: string } | { ok: false; reason: "password" | "limited"; seconds: number };
 
 /** "unknown": the node did not say whether the account has a password, so nothing is asked for. */
 export type AdminWants = "password" | "company" | "unknown" | null;
@@ -218,7 +221,7 @@ export class AdminSession {
     const generation = ++this.generation;
     const home = this.home();
     const primary = this.signedInPrimary();
-    if (!home || !primary) return { ok: false, reason: "unreachable" };
+    if (!home || !primary) return { ok: false, reason: "unreachable", cause: "NO_SIGNED_IN_PRIMARY" };
     if (this.binding(primary) !== binding) return { ok: false, reason: "changed" };
     return this.webGrant(primary, home, password, generation);
   }
@@ -257,19 +260,28 @@ export class AdminSession {
       const seconds = Number(reply.headers?.["retry-after"]) || 0;
       if (reply.status === 429) return { ok: false, reason: "limited", seconds: seconds || 60 };
       if ([400, 401, 403].includes(reply.status)) return { ok: false, reason: seconds < 60 ? "password" : "limited", seconds };
-      if (reply.status !== 200 || generation !== this.generation || home !== this.home() ||
-          !samePrimary(primary, this.readPrimary(primary))) return { ok: false, reason: "unreachable" };
-      const token = JSON.parse(reply.body)?.access_token;
+      if (reply.status !== 200) return { ok: false, reason: "unreachable", cause: `HTTP ${Number(reply.status)}` };
+      if (generation !== this.generation || home !== this.home() || !samePrimary(primary, this.readPrimary(primary))) {
+        return { ok: false, reason: "unreachable", cause: "SIGN_IN_CHANGED" };
+      }
+      let token = "";
+      try {
+        token = JSON.parse(reply.body)?.access_token;
+      } catch {
+        // Not an answer of the login route: no grant in it.
+      }
       const grant = claims(token);
       if (grant?.aud === "ragon-web" && grant.sub === primary.subject &&
           grant[RAGON_CLAIM]?.org === primary.nodeId && grant[ROLE_CLAIM]?.chatgpt_plan_type === "admin") {
         this.current = { primary, target: { url: primary.url, nodeId: primary.nodeId, token } };
         return { ok: true };
       }
-    } catch {
-      // Leave Admin disconnected if the pinned web grant is unavailable.
+    } catch (error) {
+      // Leave Admin disconnected if the pinned web grant is unavailable, and keep why.
+      const code = (error as NodeJS.ErrnoException)?.code;
+      return { ok: false, reason: "unreachable", cause: typeof code === "string" && CAUSE_CODE.test(code) ? code : "NO_ANSWER" };
     }
-    return { ok: false, reason: "unreachable" };
+    return { ok: false, reason: "unreachable", cause: "NO_ADMIN_GRANT" };
   }
 
   private readPrimary(primary: Primary): Primary | null {
