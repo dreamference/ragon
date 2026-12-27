@@ -756,8 +756,8 @@ describe("the session and the trust root", () => {
     [{ status: 400, body: "{}", headers: { "retry-after": "64" } }, { ok: false, reason: "limited", seconds: 64 }],
     [{ status: 400, body: "{}", headers: { "retry-after": "900" } }, { ok: false, reason: "limited", seconds: 900 }],
     [{ status: 429, body: "{}", headers: { "retry-after": "42" } }, { ok: false, reason: "limited", seconds: 42 }],
-    [{ status: 502, body: "" }, { ok: false, reason: "unreachable" }],
-    [{ status: 200, body: JSON.stringify({ access_token: jwt("ragon") }) }, { ok: false, reason: "unreachable" }],
+    [{ status: 502, body: "" }, { ok: false, reason: "unreachable", cause: "HTTP 502" }],
+    [{ status: 200, body: JSON.stringify({ access_token: jwt("ragon") }) }, { ok: false, reason: "unreachable", cause: "NO_ADMIN_GRANT" }],
   ])("says why Admin got no grant: %j", async (reply, result) => {
     const { home } = accountFixture();
     try {
@@ -874,12 +874,12 @@ describe("the session and the trust root", () => {
       const nothing = { wants: null };
       setToken(fixture, changed({ "https://api.openai.com/auth": { chatgpt_plan_type: "user" } }));
       expect(await session.state()).toEqual(nothing);
-      expect(await session.adminSignIn("fixture-password", binding)).toEqual({ ok: false, reason: "unreachable" });
+      expect(await session.adminSignIn("fixture-password", binding)).toEqual({ ok: false, reason: "unreachable", cause: "NO_SIGNED_IN_PRIMARY" });
       setToken(fixture, jwt("ragon"));
       expect(await session.state()).toMatchObject({ wants: "password", binding });
       fs.rmSync(pinnedCaPath(home, NODE));
       expect(await session.state()).toEqual(nothing);
-      expect(await session.adminSignIn("fixture-password", binding)).toEqual({ ok: false, reason: "unreachable" });
+      expect(await session.adminSignIn("fixture-password", binding)).toEqual({ ok: false, reason: "unreachable", cause: "NO_SIGNED_IN_PRIMARY" });
       expect(sent).toEqual([]);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
