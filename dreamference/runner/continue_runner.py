@@ -6,9 +6,10 @@ and launches VS Code.
 """
 
 import json
-import shutil
+import os
 import subprocess
 import sys
+from itertools import count
 from pathlib import Path
 from typing import Any
 
@@ -71,26 +72,36 @@ class ContinueRunner:
         }
 
         if config_path.exists():
-            merged = False
+            original = config_path.read_bytes()
             try:
-                with Path(config_path).open(encoding="utf-8") as f:
-                    existing = json.load(f)
-                if isinstance(existing, dict):
-                    existing["models"] = config_data["models"]
-                    existing["tabAutocompleteModel"] = config_data["tabAutocompleteModel"]
-                    config_data = existing
-                    merged = True
-            except (OSError, ValueError):
-                merged = False
-            if not merged:
-                # Continue reads JSON with comments, which json.load cannot: keep the user's file
-                # rather than lose it to ours.
-                shutil.copy2(config_path, config_path.with_name("config.json.bak"))
+                existing = json.loads(original.decode("utf-8"))
+            except ValueError:
+                existing = None
+            if isinstance(existing, dict):
+                existing["models"] = config_data["models"]
+                existing["tabAutocompleteModel"] = config_data["tabAutocompleteModel"]
+                config_data = existing
+            else:
+                self._backup_config(config_path, original)
 
         with Path(config_path).open("w", encoding="utf-8") as f:
             json.dump(config_data, f, indent=2)
 
         return config_path
+
+    @staticmethod
+    def _backup_config(config_path: Path, original: bytes) -> None:
+        """Save the unmerged bytes without overwriting a backup from another migration."""
+        for number in count():
+            suffix = f".bak.{number}" if number else ".bak"
+            backup = config_path.with_name(config_path.name + suffix)
+            try:
+                fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                continue
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(original)
+            return
 
     def run_session(self, prompt: str | None = None, debug: bool = False) -> int:
         """Configures Continue, checks vLLM health, installs extension, and opens VS Code.
