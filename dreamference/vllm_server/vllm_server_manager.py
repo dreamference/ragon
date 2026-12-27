@@ -28,6 +28,7 @@ from dreamference.config.ports import DEFAULT_MODEL_PORT, DEFAULT_VLLM_HOST
 from dreamference.config.setup_logging import telemetry_enabled
 from dreamference.hardware.gpu_platform import (
     PLATFORM_STRIX_HALO_LINUX,
+    STRIX_FIRMWARE_SETTING,
     STRIX_MIN_CONTEXT,
     current_platform,
     gpu_docker_args,
@@ -2461,8 +2462,7 @@ class VLLMServerManager:
                     "Not enough GPU memory for one ragon-serve session.",
                     "   The graphics memory carve-out is too small for the weights, the drafter and\n"
                     f"   a session of {STRIX_MIN_CONTEXT:,} tokens beside the engine's reserve.\n\n"
-                    "Raise the firmware's graphics memory (UMA Frame Buffer Size / iGPU Memory /\n"
-                    "Variable Graphics Memory: 64 GB on a 128 GB machine, 36-40 GB on a 64 GB machine)\n"
+                    f"Raise the firmware's graphics memory ({STRIX_FIRMWARE_SETTING})\n"
                     "and start again. Ragon does not borrow system RAM silently or change firmware.",
                 )
             recipe_sessions = int(overrides.get("sessions") or QWEN38_RAGON_SESSIONS)

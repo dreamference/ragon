@@ -279,9 +279,8 @@ kernel_meets_floor() {
 # system RAM is 4.5-7.3% slower to decode, 29-32% slower to prefill and loads 3-5x slower, so the weights,
 # the drafter and the KV page pool must sit in the carve-out. Keep these equal to STRIX_* in
 # dreamference/hardware/gpu_platform.py (a test does).
-STRIX_FULL_MIN_VRAM_GB=48    # a 128 GB machine with 64 GiB (68.7 GB) reserved: full speed
+STRIX_MIN_VRAM_GB=60       # the least that starts one session; a 128 GB machine reserves 64 GiB (68.7 GB)
 STRIX_FULL_MIN_RAM_GB=24   # Linux beside it
-STRIX_ENTRY_MIN_VRAM_GB=34   # a 64 GB machine with 36-40 GB reserved: an entry node
 STRIX_ENTRY_MIN_RAM_GB=16
 
 # Prints what the memory is on a Strix Halo and sets STRIX_TIER (full, entry or none) and STRIX_WHY.
@@ -310,15 +309,15 @@ strix_memory_facts() {
     say "   memory: GPU carve-out $(( best_vram * 10 / 1073741824 / 10 )).$(( best_vram * 10 / 1073741824 % 10 )) GiB, GTT $(( best_gtt * 10 / 1073741824 / 10 )).$(( best_gtt * 10 / 1073741824 % 10 )) GiB, RAM seen by Linux $(( ram * 10 / 1073741824 / 10 )).$(( ram * 10 / 1073741824 % 10 )) GiB ($(( ram_avail_kb / 1048576 )) GiB available), machine $(( (ram + best_vram) / 1073741824 )) GiB"
     say "   kernel $(uname -r), command line options:${options:- none of amdgpu.*, ttm.*, iommu}"
     STRIX_TIER="none"
-    local setting="the firmware's UMA Frame Buffer Size / iGPU Memory / Variable Graphics Memory (64 GB on a 128 GB machine, 36-40 GB on a 64 GB machine)"
-    if [ "$best_vram" -ge $(( STRIX_FULL_MIN_VRAM_GB * 1000000000 )) ] && [ "$ram" -ge $(( STRIX_FULL_MIN_RAM_GB * 1000000000 )) ]; then
+    local setting="the firmware's UMA Frame Buffer Size / iGPU Memory / Variable Graphics Memory (64 GB on a 128 GB machine; a 64 GB machine is client only)"
+    if [ "$best_vram" -ge $(( STRIX_MIN_VRAM_GB * 1000000000 )) ] && [ "$ram" -ge $(( STRIX_FULL_MIN_RAM_GB * 1000000000 )) ]; then
         STRIX_TIER="full"
         say "   memory: the carve-out holds the model, its drafter and the KV pool: full speed."
-    elif [ "$best_vram" -ge $(( STRIX_ENTRY_MIN_VRAM_GB * 1000000000 )) ] && [ "$ram" -ge $(( STRIX_ENTRY_MIN_RAM_GB * 1000000000 )) ]; then
+    elif [ "$best_vram" -ge $(( STRIX_MIN_VRAM_GB * 1000000000 )) ] && [ "$ram" -ge $(( STRIX_ENTRY_MIN_RAM_GB * 1000000000 )) ]; then
         STRIX_TIER="entry"
         say "   memory: an entry node: fewer conversations at once."
-    elif [ "$best_vram" -lt $(( STRIX_ENTRY_MIN_VRAM_GB * 1000000000 )) ]; then
-        STRIX_WHY="the GPU carve-out is $(( best_vram * 10 / 1073741824 / 10 )).$(( best_vram * 10 / 1073741824 % 10 )) GiB, below the $STRIX_ENTRY_MIN_VRAM_GB GB the model, its drafter and the KV pool need. Set $setting. Ragon never runs silently from borrowed system RAM (about 30% slower to prefill, 5-7% slower to decode, 3-5x slower to load) and never changes firmware, the boot loader or kernel arguments"
+    elif [ "$best_vram" -lt $(( STRIX_MIN_VRAM_GB * 1000000000 )) ]; then
+        STRIX_WHY="the GPU carve-out is $(( best_vram * 10 / 1073741824 / 10 )).$(( best_vram * 10 / 1073741824 % 10 )) GiB, below the $STRIX_MIN_VRAM_GB GB the model, its drafter, the KV pool and the engine's reserve need. Set $setting. Ragon never runs silently from borrowed system RAM (about 30% slower to prefill, 5-7% slower to decode, 3-5x slower to load) and never changes firmware, the boot loader or kernel arguments"
     else
         STRIX_WHY="the carve-out is too large: Linux is left $(( ram * 10 / 1073741824 / 10 )).$(( ram * 10 / 1073741824 % 10 )) GiB of RAM, below the $STRIX_ENTRY_MIN_RAM_GB GB it needs beside the GPU's memory. Set $setting. Ragon never changes firmware, the boot loader or kernel arguments"
     fi

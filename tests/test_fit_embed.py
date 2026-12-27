@@ -150,9 +150,7 @@ def test_the_release_workflow_runs_only_scripts_that_exist_and_embeds_end_to_end
 
 
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
-def test_the_embedded_table_answers_for_a_64_gb_amd_machine(
-    tmp_path: Path, os_name: str
-) -> None:
+def test_the_embedded_table_answers_for_a_64_gb_amd_machine(tmp_path: Path, os_name: str) -> None:
     interpreter = shutil.which("sh" if os_name == "linux" else "pwsh")
     if interpreter is None:
         pytest.skip(f"needs a shell for the {os_name} fixture")
