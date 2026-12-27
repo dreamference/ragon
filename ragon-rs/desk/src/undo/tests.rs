@@ -270,7 +270,7 @@ fn files_over_200_mib_are_not_stored_reported_and_preserved_across_undo() {
     assert_eq!(snap.snapshot.oversized[0].path, "recording.mp4");
     assert_eq!(snap.snapshot.oversized[0].bytes, MAX_FILE_BYTES + 1);
     assert_eq!(
-        snap.oversized_notices(),
+        snap.notices(),
         vec!["recording.mp4 is over 200 MiB and is not stored for Undo."]
     );
     assert!(

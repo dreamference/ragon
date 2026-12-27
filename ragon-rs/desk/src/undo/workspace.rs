@@ -100,6 +100,7 @@ pub(super) struct Scan {
     pub(super) entries: BTreeMap<RelPath, TreeEntry>,
     pub(super) empty_dirs: Vec<String>,
     pub(super) oversized: Vec<OversizedFile>,
+    pub(super) unkept: Vec<String>,
 }
 
 impl Scan {
@@ -182,6 +183,7 @@ impl Workspace {
         self.verify_root()?;
         scan.empty_dirs.sort();
         scan.oversized.sort_by(|a, b| a.path.cmp(&b.path));
+        scan.unkept.sort();
         Ok(scan)
     }
 
@@ -219,11 +221,14 @@ impl Workspace {
                 return Err(mount_error());
             }
             scan.seen.insert(rel.clone(), current);
-            let (mode, oid) = match current.kind() {
+            let (mode, oid, streams) = match current.kind() {
                 FileType::Directory => {
                     let child = directory(dir, name)?;
                     if mount_id(&child)? != mount || !current.same_dir(Stamp::for_file(&child)?) {
                         return Err(changed());
+                    }
+                    if !os::streams(&child)?.is_empty() {
+                        scan.unkept.push(rel.display_lossy());
                     }
                     let rights = folder_rights && os::has_folder_rights(dir, &child)?;
                     Self::visit(store, &child, Some(&rel), rights, max, scan)?;
@@ -246,14 +251,35 @@ impl Workspace {
                     if mount_id(&file)? != mount || Stamp::for_file(&file)? != current {
                         return Err(changed());
                     }
+                    let named = os::streams(&file)?;
+                    let bytes = named.iter().fold(current.size, |sum, (_, size)| sum.saturating_add(*size));
+                    if bytes > max {
+                        scan.oversized.push(OversizedFile { path: metadata_name(&rel)?, bytes });
+                        scan.unkept.push(rel.display_lossy());
+                        scan.protected_dirs.extend(rel.ancestors());
+                        continue;
+                    }
                     let mode = os::stored_mode(current, dir, &file, folder_rights)?;
-                    (mode, git_store::hash_blob(store, file.take(current.size))?)
+                    let mut streams = BTreeMap::new();
+                    for (name, size) in &named {
+                        let stream = os::open_stream(&file, name)?.take(*size);
+                        streams.insert(name.clone(), git_store::hash_blob(store, stream)?);
+                    }
+                    let oid = git_store::hash_blob(store, file.try_clone()?.take(current.size))?;
+                    if os::streams(&file)? != named {
+                        return Err(changed());
+                    }
+                    (mode, oid, streams)
                 }
                 FileType::Symlink => {
                     let target = os::read_link(dir, name)?;
+                    if !os::streams_at(dir, name)?.is_empty() {
+                        scan.unkept.push(rel.display_lossy());
+                    }
                     (
                         "120000",
                         git_store::hash_blob(store, io::Cursor::new(target))?,
+                        BTreeMap::new(),
                     )
                 }
                 _ => continue,
@@ -264,6 +290,7 @@ impl Workspace {
                 TreeEntry {
                     mode: mode.into(),
                     oid,
+                    streams,
                 },
             );
         }
@@ -500,7 +527,7 @@ impl Workspace {
         mut scan: Scan,
         max: u64,
     ) -> Result<(Vec<String>, bool), UndoError> {
-        let files = git_store::read_snapshot_tree(store, target.id)?;
+        let files = git_store::read_snapshot(store, target)?;
         let mut dirs = BTreeSet::new();
         for rel in files.keys() {
             dirs.extend(rel.ancestors());
@@ -519,8 +546,10 @@ impl Workspace {
             dirs.extend(rel.ancestors());
         }
         let mut kept = Vec::new();
+        let mut unstored = BTreeSet::new();
         for o in &scan.oversized {
             let rel = RelPath::from_bytes(o.path.as_bytes())?;
+            unstored.insert(rel.clone());
             if dirs.contains(&rel) || files.contains_key(&rel) {
                 return Err(UndoError::UnsafeFolder(format!(
                     "cannot replace unstored file {}",
@@ -548,7 +577,7 @@ impl Workspace {
             let keep = match s.kind() {
                 FileType::Directory => dirs.contains(rel) || scan.protected_dirs.contains(rel),
                 FileType::RegularFile => {
-                    s.size > max || omitted.contains(rel) || files.contains_key(rel)
+                    unstored.contains(rel) || omitted.contains(rel) || files.contains_key(rel)
                 }
                 FileType::Symlink => files.contains_key(rel),
                 _ => {
@@ -584,7 +613,7 @@ impl Workspace {
                             && sib_rel.ancestors() == ancestors
                         {
                             matched = true;
-                            if sib_stamp.kind() == FileType::RegularFile && sib_stamp.size > max {
+                            if unstored.contains(sib_rel) {
                                 return Err(UndoError::UnsafeFolder(format!(
                                     "cannot replace unstored file {}",
                                     sib_rel.display_lossy()
@@ -868,6 +897,17 @@ impl Temporary {
                     os::set_private(&file)?;
                 }
                 git_store::stream_blob(store, &entry.oid, file.try_clone()?, max)?;
+                for (name, oid) in &entry.streams {
+                    os::create_stream(&file, name)
+                        .map_err(UndoError::from)
+                        .and_then(|stream| git_store::stream_blob(store, oid, stream, max))
+                        .map_err(|err| {
+                            UndoError::UnsafeFolder(format!(
+                                "cannot put back a named stream of {}, so the file was not restored ({err})",
+                                destination.to_string_lossy()
+                            ))
+                        })?;
+                }
                 // A new inode cannot inherit the destination's ACL safely. Restore at most
                 // the owner's old access, with private defaults for absent destinations.
                 let access = dest

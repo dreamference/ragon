@@ -1,6 +1,6 @@
 //! Bare git object store operations, symlink-safe worktree walking, and atomic file restoration.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -9,7 +9,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use super::UndoError;
+use super::{SnapshotRecord, UndoError};
 use super::workspace::os;
 
 /// Maximum time to wait for the per-folder undo lock before failing.
@@ -580,7 +580,7 @@ pub(super) fn write_snapshot_tree(
 
 /// Git syncs newly written object data, but may reuse loose objects from an older
 /// store. Flush those files and their directory entries before publishing a recovery ID.
-pub(super) fn sync_recovery(store: &Path, id: u64) -> Result<(), UndoError> {
+pub(super) fn sync_recovery(store: &Path, id: u64, streams: bool) -> Result<(), UndoError> {
     fn sync_objects(path: &Path) -> Result<(), UndoError> {
         for entry in fs::read_dir(path)? {
             let entry = entry?;
@@ -606,14 +606,15 @@ pub(super) fn sync_recovery(store: &Path, id: u64) -> Result<(), UndoError> {
     }
 
     sync_objects(&store.join("objects"))?;
-    let reference = store.join(snapshot_ref(id));
-    match open_to_sync(&reference) {
-        Ok(file) => file.sync_all()?,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            run_git_checked(store, &["show-ref", "--verify", &snapshot_ref(id)], &[])?;
-            open_to_sync(&store.join("packed-refs"))?.sync_all()?;
+    for name in std::iter::once(snapshot_ref(id)).chain(streams.then(|| streams_ref(id))) {
+        match open_to_sync(&store.join(&name)) {
+            Ok(file) => file.sync_all()?,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                run_git_checked(store, &["show-ref", "--verify", &name], &[])?;
+                open_to_sync(&store.join("packed-refs"))?.sync_all()?;
+            }
+            Err(err) => return Err(err.into()),
         }
-        Err(err) => return Err(err.into()),
     }
     #[cfg(unix)]
     for dir in ["refs/snapshots", "refs", "."] {
@@ -626,6 +627,10 @@ pub(crate) fn snapshot_ref(id: u64) -> String {
     format!("refs/snapshots/{id}")
 }
 
+fn streams_ref(id: u64) -> String {
+    format!("refs/streams/{id}")
+}
+
 fn is_valid_oid(oid: &str) -> bool {
     matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -635,10 +640,82 @@ pub(crate) fn tree_exists(store_dir: &Path, id: u64) -> bool {
     run_git_checked(store_dir, &["cat-file", "-e", &spec], &[]).is_ok()
 }
 
-pub(crate) fn delete_snapshot_ref(store_dir: &Path, id: u64) -> Result<(), UndoError> {
-    let ref_name = snapshot_ref(id);
-    let _ = run_git_checked(store_dir, &["update-ref", "-d", &ref_name], &[])?;
+/// Lets go of a snapshot. What only it held is removed by the next [`prune_unreachable_objects`].
+pub(crate) fn delete_snapshot_refs(store_dir: &Path, record: &SnapshotRecord) -> Result<(), UndoError> {
+    run_git_checked(store_dir, &["update-ref", "-d", &snapshot_ref(record.id)], &[])?;
+    if record.streams.is_some() {
+        run_git_checked(store_dir, &["update-ref", "-d", &streams_ref(record.id)], &[])?;
+    }
     Ok(())
+}
+
+/// The name of the list in the tree of [`write_streams`]; its other entries are named by object ID.
+const STREAM_LIST: &str = "streams";
+
+/// Keeps which file has which named streams, in a tree of its own beside the snapshot's: a Git path
+/// cannot name a stream. Answers with the tree, or `None` where no file has any.
+pub(super) fn write_streams(
+    store_dir: &Path,
+    id: u64,
+    entries: &BTreeMap<RelPath, TreeEntry>,
+) -> Result<Option<String>, UndoError> {
+    let mut list = Vec::new();
+    let mut objects = BTreeSet::new();
+    for (rel, entry) in entries {
+        for (name, oid) in &entry.streams {
+            write!(list, "{oid} ")?;
+            list.extend_from_slice(rel.as_bytes());
+            list.push(b':');
+            list.extend_from_slice(name);
+            list.push(0);
+            objects.insert(oid);
+        }
+    }
+    if list.is_empty() {
+        return Ok(None);
+    }
+    let list = hash_blob(store_dir, io::Cursor::new(list))?;
+    // The tree names every object, so that none is pruned while the snapshot is kept.
+    let mut tree = format!("100644 blob {list}\t{STREAM_LIST}\0");
+    for oid in objects {
+        tree.push_str(&format!("100644 blob {oid}\t{oid}\0"));
+    }
+    let made = run_git_checked(store_dir, &["mktree", "-z"], tree.as_bytes())?;
+    let made = String::from_utf8_lossy(&made).trim().to_string();
+    if !is_valid_oid(&made) {
+        return Err(UndoError::Git(format!("unexpected tree oid {made:?}")));
+    }
+    run_git_checked(store_dir, &["update-ref", &streams_ref(id), &made], &[])?;
+    Ok(Some(made))
+}
+
+/// The files of a snapshot with their named streams. A list that is gone or damaged is an error.
+pub(super) fn read_snapshot(
+    store_dir: &Path,
+    record: &SnapshotRecord,
+) -> Result<BTreeMap<RelPath, TreeEntry>, UndoError> {
+    let mut entries = read_snapshot_tree(store_dir, record.id)?;
+    let Some(tree) = &record.streams else {
+        return Ok(entries);
+    };
+    let damaged = || UndoError::Git("the stored list of named streams is damaged".into());
+    if !is_valid_oid(tree) {
+        return Err(damaged());
+    }
+    let list = run_git_checked(store_dir, &["cat-file", "blob", &format!("{tree}:{STREAM_LIST}")], &[])?;
+    for line in list.split(|b| *b == 0).filter(|line| !line.is_empty()) {
+        let at = |byte| line.iter().position(|b| *b == byte).ok_or_else(damaged);
+        // Neither an object ID nor a path of Windows has a `:`.
+        let (space, colon) = (at(b' ')?, at(b':')?);
+        let oid = std::str::from_utf8(&line[..space]).map_err(|_| damaged())?;
+        let rel = RelPath::from_bytes(line.get(space + 1..colon).ok_or_else(damaged)?)?;
+        if !is_valid_oid(oid) {
+            return Err(damaged());
+        }
+        let entry = entries.get_mut(&rel).ok_or_else(damaged)?;
+        entry.streams.insert(line[colon + 1..].to_vec(), oid.to_string());
+    }
+    Ok(entries)
 }
 
 pub(crate) fn reset_index_empty(store_dir: &Path) -> Result<(), UndoError> {
@@ -696,6 +773,8 @@ pub(crate) fn directory_bytes(dir: &Path) -> Result<u64, UndoError> {
 pub(crate) struct TreeEntry {
     pub(crate) mode: String,
     pub(crate) oid: String,
+    /// The object of each named stream (Windows). [`read_snapshot`] fills it.
+    pub(crate) streams: BTreeMap<Vec<u8>, String>,
 }
 
 /// Reads all blob and symlink entries of `refs/snapshots/<id>`.
@@ -728,6 +807,7 @@ pub(crate) fn read_snapshot_tree(
             TreeEntry {
                 mode: mode.to_string(),
                 oid: oid.to_string(),
+                streams: BTreeMap::new(),
             },
         );
     }
