@@ -333,6 +333,18 @@ jobs:
           # Who may read or write the hooks secret: a Windows access list, so only this job compiles the test.
           cargo test --release -p ragon-chat --lib hooks::tests::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # The stop of an Advisor whose engine does not read a long question (tracker #3649), on real pipes
+      # and a real job object. The file is empty on every other system, so a run of no test is an error.
+      - name: Advisor stop test
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Set-Location $env:RAGON_EXPORT
+          $said = cargo test --release -p ragon-supervisor --test advisor_stage_windows 2>&1 | Out-String -Stream
+          $code = $LASTEXITCODE
+          $said | Write-Output
+          if ($code -ne 0) { exit $code }
+          if (-not ($said -match "^test result: ok\. 1 passed")) { throw "the Advisor stop test did not run" }
       # A sandboxed command without network reaches no service on this machine (tracker #3669). The
       # test creates the sandbox's accounts and filters, so it runs on GitHub's Arm runner only, which
       # is an administrator's and is thrown away. A test that did not run fails the step.
