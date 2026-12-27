@@ -402,17 +402,13 @@ def test_a_diffusion_start_says_what_became_of_its_service(
 ):
     """The container is the real service; only a model that loads is missing."""
     run, made, log = subprocess.run, "cd" * 32, tmp_path / "log"
-    if delay:
-        monkeypatch.setattr(diffusion_server_manager, "START_WAIT_S", 0.1)
+    monkeypatch.setattr(diffusion_server_manager, "START_WAIT_S", 0.1 if delay else 20)
     removed, children = [], []
     with contextlib.ExitStack() as held:
         stranger = held.enter_context(socket.socket())
         stranger.bind((LOCAL if late else OTHER_LOCAL, 0))
         port = stranger.getsockname()[1]
-        if late:
-            stranger.close()
-        else:
-            stranger.listen()
+        (stranger.close if late else stranger.listen)()
 
         def docker(command, **kwargs):
             out, asked = "", command[1]
