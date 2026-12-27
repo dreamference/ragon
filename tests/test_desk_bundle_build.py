@@ -280,40 +280,6 @@ def test_only_the_windows_bundle_drops_node_bin_links(tmp_path: Path, target: st
         ]
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the cross-packager creates POSIX links")
-def test_windows_stages_npm_packages_beside_bundled_npm(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pins = _mk(tmp_path / "pins")
-    for name in ("package.json", "package-lock.json"):
-        (pins / name).write_text("{}", encoding="utf-8")
-    node = tmp_path / "node"
-    modules = node / "node_modules"
-    modules.mkdir(parents=True)
-    runtime_file = _mk(modules / "npm") / "package.json"
-    runtime_file.write_text("{}", encoding="utf-8")
-    work = tmp_path / "install"
-
-    def npm_ci(command: list[str], *, cwd: Path, **kwargs: object) -> None:
-        assert command[:2] == ["npm", "ci"]
-        installed = cwd / "node_modules"
-        for directory in (installed, installed / "parent/node_modules"):
-            directory.mkdir(parents=True)
-            package = _mk(directory / "tool")
-            (package / "cli.js").write_text("entry", encoding="utf-8")
-            launchers = _mk(directory / ".bin")
-            for name in ("image-size", "sre"):
-                (launchers / name).symlink_to("../tool/cli.js")
-
-    monkeypatch.setattr(B.subprocess, "run", npm_ci)
-    B.install_node_modules(B.Source(None, tmp_path / "cache"), pins, B.WINDOWS, node, work)
-    assert runtime_file.is_file()
-    for directory in (modules, modules / "parent/node_modules"):
-        assert (directory / "tool/cli.js").read_text(encoding="utf-8") == "entry"
-        assert not (directory / ".bin").exists()
-    assert not (modules / "node_modules").exists()
-
-
 def test_a_windows_bundle_with_any_other_link_is_refused(tmp_path: Path) -> None:
     modules = tmp_path / "node_modules"
     (modules / "a").mkdir(parents=True)

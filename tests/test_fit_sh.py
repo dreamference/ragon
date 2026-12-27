@@ -32,8 +32,7 @@ CASES = {
         0,
     ),
     "amd-gfx1151-linux-carveout": ("full", "fc.full", 128, {"read_tps": 335}, "fc.next_node", 0),
-    # Tracker #4747: no carve-out of a 64 GB Linux machine starts the default model.
-    "amd-gfx1151-linux-64": ("client", "fc.client_memory", 64, None, "fc.next_client", 0),
+    "amd-gfx1151-linux-64": ("entry", "fc.entry", 64, None, "fc.next_node", 0),
     "amd-gfx1151-linux-auto2": ("full", "fc.full", 128, {"read_tps": 335}, "fc.next_node", 0),
     "m5max-128-macos26": (
         "full",
@@ -162,7 +161,7 @@ def test_the_text_answer_names_the_tier(case, tmp_path):
     words = {"full": "Tier: full node", "entry": "Tier: entry node", "client": "Tier: client only"}
     assert words[tier] in done.stdout
     assert ("What to expect" in done.stdout) == (tier != "client")
-    assert ("BIOS GPU carve-out is below 60 GB" in done.stdout) == (
+    assert ("BIOS GPU carve-out is below 34 GB" in done.stdout) == (
         case == "amd-gfx1151-linux-auto2"
     )
     if case == "amd-gfx1151-linux-auto2":

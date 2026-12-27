@@ -2,29 +2,21 @@
 
 import json
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 
 
 @dataclass(frozen=True)
 class StageRecord:
-    """The engine program's SHA-256, the pinned manifest's digest, the layers of each stage, the drafts.
-
-    `draft` is the drafted tokens a step. A stage says it only when it drafts: a program of before the
-    drafts takes the record of one that does not, and refuses the other.
-    """
+    """The engine program's SHA-256, the pinned model manifest's digest and the layers of each stage."""
 
     half: int
     build: str
     manifest: str
     split: str
-    draft: int = 0
 
     def to_json(self) -> str:
         """The record as one line, for the other box."""
-        said = asdict(self)
-        if not self.draft:
-            del said["draft"]
-        return json.dumps(said)
+        return json.dumps(asdict(self))
 
     @classmethod
     def from_json(cls, raw: bytes) -> "StageRecord | None":
@@ -36,12 +28,11 @@ class StageRecord:
             return None
         texts = (record.build, record.manifest, record.split)
         named = all(isinstance(text, str) and text for text in texts)
-        whole = type(record.half) is int and type(record.draft) is int
-        return record if named and whole else None
+        return record if named and type(record.half) is int else None
 
     def matches(self, other: "StageRecord") -> bool:
-        """Whether the two are of one setup: the same program, model, split and drafts."""
-        return replace(self, half=other.half) == other
+        """Whether the two are of one setup: the same program, model and split."""
+        return (self.build, self.manifest, self.split) == (other.build, other.manifest, other.split)
 
     @staticmethod
     def complete(records: Iterable["StageRecord | None"]) -> bool:

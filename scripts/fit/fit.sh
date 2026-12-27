@@ -300,11 +300,6 @@ decide() { # sets TIER, REASON, and ROW
         below_floor=1
         MEM_TIER=client
     fi
-    # the engine needs 60 GB of the memory reserved for the GPU, which a 64 GB Linux machine cannot
-    # spare (install.sh refuses it); the table's 64 GB tier is for the other platforms
-    if [ "$OS" = linux ] && [ "$(jstr id "$FAM")" = amd-gfx1151 ] && [ "$MEM_GB" -lt 96 ]; then
-        mem_tier=client; MEM_TIER=client
-    fi
     min_os=$(jstr min_os "$FAM")
     if [ -n "$min_os" ]; then
         if [ -z "$OS_VER" ] || ! version_ge "$OS_VER" "$min_os"; then
@@ -479,9 +474,9 @@ fi
 decide
 
 WARNING=
-if [ "$OS" = linux ] && [ "$(jstr id "$FAM")" = amd-gfx1151 ] && [ "$MEM_GB" -ge 96 ] &&
-    awk -v v="$STRIX_VRAM" 'BEGIN { exit !(v ~ /^[0-9]+$/ && v + 0 < 60000000000) }'; then
-    WARNING="BIOS GPU carve-out is below 60 GB. Set the UMA Frame Buffer Size to 64 GB on a 128 GB machine before installing the node. The factory Auto setting can reserve too little GPU memory."
+if [ "$OS" = linux ] && [ "$(jstr id "$FAM")" = amd-gfx1151 ] && [ "$MEM_GB" -ge 64 ] &&
+    awk -v v="$STRIX_VRAM" 'BEGIN { exit !(v ~ /^[0-9]+$/ && v + 0 < 34000000000) }'; then
+    WARNING="BIOS GPU carve-out is below 34 GB. Check the UMA Frame Buffer Size before installing the node. The factory Auto setting can reserve too little GPU memory."
 elif [ "$REASON" = fc.entry_48 ]; then
     WARNING=$MAC_TIGHT_WARNING
 fi

@@ -34,8 +34,9 @@ KFD_SVM_CAPABILITY=134217728                  # 0x08000000: CONFIG_HSA_AMD_SVM
 KERNEL_FLOOR_MAINLINE=6.18.4                  # AMD KFD fixes for gfx1151
 KERNEL_FLOOR_UBUNTU_HWE=6.17.0-19             # Ubuntu 24.04 HWE floor (7.0+ also passes)
 KERNEL_FLOOR_UBUNTU_OEM=6.14.0-1018           # Ubuntu OEM floor
-STRIX_MIN_VRAM_GB=60                          # least that starts one session; 64 GiB reserved is 68.7 GB
+STRIX_FULL_MIN_VRAM_GB=48                     # 128 GB machine with 64 GiB reserved (68.7 GB)
 STRIX_FULL_MIN_RAM_GB=24
+STRIX_ENTRY_MIN_VRAM_GB=34                    # 64 GB machine with 36-40 GB reserved
 STRIX_ENTRY_MIN_RAM_GB=16
 STRIX_STUCK_GPU_BYTES=8589934592              # 8 GiB: stuck VRAM/GTT limit with no ragon-serve
 G1_HEALTH_LIMIT_S=180                         # Container + /health + /v1/models readiness bound
@@ -332,15 +333,15 @@ check_G1() {
   vram_gb="$(awk -v b="$best_vram" 'BEGIN { printf "%.2f", b / 1e9 }')"
   ram_gb="$(awk -v b="$mem_total_b" 'BEGIN { printf "%.2f", b / 1e9 }')"
 
-  if num_ge "$vram_gb" "$STRIX_MIN_VRAM_GB" && num_ge "$ram_gb" "$STRIX_FULL_MIN_RAM_GB"; then
+  if num_ge "$vram_gb" "$STRIX_FULL_MIN_VRAM_GB" && num_ge "$ram_gb" "$STRIX_FULL_MIN_RAM_GB"; then
     tier="full"
-  elif num_ge "$vram_gb" "$STRIX_MIN_VRAM_GB" && num_ge "$ram_gb" "$STRIX_ENTRY_MIN_RAM_GB"; then
+  elif num_ge "$vram_gb" "$STRIX_ENTRY_MIN_VRAM_GB" && num_ge "$ram_gb" "$STRIX_ENTRY_MIN_RAM_GB"; then
     tier="entry"
   fi
   if [ -n "$tier" ]; then
     good="$good tier=$tier vram_gb=$vram_gb ram_gb=$ram_gb"
   else
-    bad="$bad carveout-refused(vram_gb=${vram_gb}<${STRIX_MIN_VRAM_GB}_or_ram_gb=${ram_gb}<${STRIX_ENTRY_MIN_RAM_GB})"
+    bad="$bad carveout-refused(vram_gb=${vram_gb}<${STRIX_ENTRY_MIN_VRAM_GB}_or_ram_gb=${ram_gb}<${STRIX_ENTRY_MIN_RAM_GB})"
   fi
 
   local engine_alive=0

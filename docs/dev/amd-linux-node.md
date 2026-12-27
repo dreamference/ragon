@@ -45,19 +45,16 @@ The GPU's memory has two parts on this chip:
 For that reason the installer does not run a node from borrowed memory. `strix_memory_facts` in
 `install.sh` reads the carve-out and the RAM Linux sees (`MemTotal`) and sets a tier:
 
-- **full**: carve-out of at least `STRIX_MIN_VRAM_GB` (60 GB) and RAM of at least
+- **full**: carve-out of at least `STRIX_FULL_MIN_VRAM_GB` (48 GB) and RAM of at least
   `STRIX_FULL_MIN_RAM_GB` (24 GB).
-- **entry**: the same carve-out and `STRIX_ENTRY_MIN_RAM_GB` (16 GB). The node runs fewer
-  conversations at once.
-- **none**: anything else. A carve-out below 60 GB is refused with its size and the firmware setting to
+- **entry**: at least `STRIX_ENTRY_MIN_VRAM_GB` (34 GB) and `STRIX_ENTRY_MIN_RAM_GB` (16 GB). The node
+  runs fewer conversations at once.
+- **none**: anything else. A carve-out below 34 GB is refused with its size and the firmware setting to
   change. A carve-out so large that Linux keeps less than 16 GB is also refused.
 
 It prints the GTT window and the kernel's `amdgpu.*`/`ttm.*` options, but the tier does not use them.
 With `--role node` a refusal stops the install. A Strix Halo with no `--role` installs the client and
-says why. The 60 GB is the least for which
-`strix_paged_plan` gives one 32,768-token session (59.1 GB), so a machine called a node can start its
-model. The engine has its own rule beside it: 12 GiB of the carve-out stay free. A 64 GB machine cannot
-reserve 60 GB and is client only. Keep the three constants equal to `STRIX_*` in `dreamference/hardware/gpu_platform.py`; a test
+says why. Keep the four constants equal to `STRIX_*` in `dreamference/hardware/gpu_platform.py`; a test
 checks it.
 
 The pre-flight refuses a start when memory stays allocated with no engine running:

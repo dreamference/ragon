@@ -8,7 +8,7 @@ Ragon runs the model on a machine called a node. Any other computer can use Rago
 | --- | --- | --- | --- |
 | **NVIDIA DGX Spark** and compatible machines | **128 GB** unified (full tier) | DGX OS 7 (Ubuntu 24.04) | 44 GB |
 | **Apple silicon Mac**: M5 family at full speed, measured on M5 Max and M5 Pro (a node needs M3 or later; M3 and M4 with at least 48 GB are accepted, slower) | **64 GB** entry tier · **128 GB** full tier (48 GB works, with little room for a long conversation) | macOS 27.2 or newer | 44 GB |
-| **AMD Ryzen AI Max+ 395** (Radeon 8060S, `gfx1151`), x86-64 | **64 GB** entry tier (Windows 11 only) · **128 GB** full tier | Ubuntu 24.04 or Windows 11 | 44 GB |
+| **AMD Ryzen AI Max+ 395** (Radeon 8060S, `gfx1151`), x86-64 | **64 GB** entry tier · **128 GB** full tier | Ubuntu 24.04 or Windows 11 | 44 GB |
 | **Any other computer** (client only) | none for the model | Linux (`arm64`, `x86-64`), macOS (Apple silicon and Intel), Windows 11 (`x64`, `arm64`) | small |
 
 Compatible DGX Spark machines (Acer Veriton GN100, ASUS Ascent GX10, Dell Pro Max with NVIDIA Grace Blackwell, Gigabyte AI TOP ATOM, HP ZGX Nano, Lenovo ThinkStation PGX, MSI EdgeXpert) use the same NVIDIA chip as the DGX Spark and ship with DGX OS 7. The disk figure is the free disk the fit check asks for before it reports a node (source: `release/fit-table.json`; the default model's weights are 21.9 GB); [Will it run on your machine?](will-it-run.md) checks your free disk for you.
@@ -17,7 +17,7 @@ See [how to install a node](installation.md#install-node), [Apple silicon Mac](.
 
 ## Memory tiers and 32 GiB refusal
 
-Every node platform uses the same 64 GB entry and 128 GB full memory tiers for the default 27B model, except Linux on AMD Ryzen AI Max, where a 64 GB machine is a client only:
+Every node platform uses the same 64 GB entry and 128 GB full memory tiers for the default 27B model:
 
 - **128 GB (full node):** runs the model with headroom for parallel conversations at the default 196,608-token context (up to 262,144 maximum).
 - **64 GB (entry node):** runs the same model at the same single-conversation speed, with fewer conversations at once.

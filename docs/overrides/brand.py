@@ -1,27 +1,17 @@
 """Make the product site's shared assets available in standalone documentation builds."""
 
-from __future__ import annotations
-
 import json
-import os
-import tomllib
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from typing import Any, Final
 
-if TYPE_CHECKING:
-    from mkdocs.structure.files import Files
+from mkdocs.structure.files import File, Files
 
 ROOT: Final = Path(__file__).resolve().parents[2]
 FONTS: Final = ROOT / "desktop/ui/src/fonts"
-SPARK_ADVISOR: Final = "terminal/advisor/"
 
 
 def on_config(config: Any) -> None:
-    """Read the release label and the languages used in the site navigation."""
-    path = Path(os.environ.get("DREAMFERENCE_CONFIG_PATH") or ROOT / "dreamference.toml")
-    settings = tomllib.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
-    features = settings.get("features", {})
-    config.extra["advisor_out_of_preview"] = features.get("advisor_out_of_preview", True) is True
+    """Expose the site's supported languages to the product navigation."""
     config.extra["product_languages"] = json.loads(
         (ROOT / "website/src/languages.json").read_text(encoding="utf-8")
     )
@@ -29,8 +19,6 @@ def on_config(config: Any) -> None:
 
 def on_files(files: Files, config: Any) -> None:
     """Ship original assets so both builds use exactly the same design tokens and type."""
-    from mkdocs.structure.files import File
-
     for target, source in (
         ("stylesheets/tokens.css", ROOT / "website/src/next/css/tokens.css"),
         ("assets/inter-latin-wght-normal.woff2", FONTS / "inter-latin-wght-normal.woff2"),
@@ -44,10 +32,7 @@ _MARKDOWN_COPIES: Final[dict[str, str]] = {}
 
 def on_page_markdown(markdown: str, page: Any, config: Any, files: Files) -> str:
     """Remember each page's Markdown source so the build can publish it beside the page."""
-    folder = page.file.dest_uri.removesuffix("index.html")
-    if folder == SPARK_ADVISOR and not config.extra["advisor_out_of_preview"]:
-        markdown = markdown.replace("# Advisor\n", "# Advisor (preview)\n", 1)
-    _MARKDOWN_COPIES[folder] = markdown
+    _MARKDOWN_COPIES[page.file.dest_uri.removesuffix("index.html")] = markdown
     return markdown
 
 

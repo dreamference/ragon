@@ -35,7 +35,6 @@ from dreamference.config.config_file_storage_manager import ConfigFileStorageMan
 from dreamference.config.config_path_resolver import ConfigPathResolver
 
 _WINDOWS: Final = "win32"
-_LINUX: Final = "linux"
 _STOP: Final = "stop"
 _REMOVE: Final = "remove"
 USAGE: Final[str] = (
@@ -59,12 +58,12 @@ class AdvisorCommand:
     """Runs the `advisor` group."""
 
     @staticmethod
-    def _enabled(feature: str, config_path: str | None, *, default: bool = False) -> bool:
-        """Whether `[features]` has `feature = true`; `default` when it is absent, else off."""
+    def _enabled(feature: str, config_path: str | None) -> bool:
+        """Whether `[features]` of the settings file has `feature = true`; anything else is off."""
         features = ConfigFileStorageManager.load_config_dict(
             ConfigPathResolver.resolve_path(config_path)
         ).get("features")
-        return (features.get(feature, default) if isinstance(features, dict) else default) is True
+        return isinstance(features, dict) and features.get(feature) is True
 
     @classmethod
     def chain_enabled(cls, config_path: str | None = None) -> bool:
@@ -144,9 +143,6 @@ class AdvisorCommand:
             windows=windows,
             windows_service=WindowsServiceManager() if windows else None,
             windows_pair_enabled=enabled,
-            drafts=cls._enabled("advisor_drafts", config_path),
-            out_of_preview=sys.platform == _LINUX
-            and cls._enabled("advisor_out_of_preview", config_path, default=True),
         )
         chain = replace(
             env,
@@ -154,7 +150,6 @@ class AdvisorCommand:
             source=HuggingFaceSource(layout=MAC_CHAIN),
             manifest_sha256=MAC_CHAIN.manifest,
             layout=MAC_CHAIN,
-            out_of_preview=False,
             own_names=cls._own_names,
         )
         if cls.chain_enabled(config_path):

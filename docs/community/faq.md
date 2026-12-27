@@ -6,8 +6,8 @@ Short answers about hardware, cost, privacy and Night Shift.
 
 ### Is a DGX Spark needed? {#do-i-need-a-gb10}
 
-To run the model, you need a node: a DGX Spark or a compatible 128 GB machine, a computer with
-AMD Ryzen AI Max (128 GB on Linux, 64 GB or more on Windows 11), or an Apple silicon Mac with M5 Max or M5 Pro
+To run the model, you need a node: a DGX Spark or a compatible 128 GB machine, a Linux or Windows 11
+computer with AMD Ryzen AI Max (64 GB or more), or an Apple silicon Mac with M5 Max or M5 Pro
 (64 GB or more). See [Nodes](../nodes/overview.md).
 
 Any Linux, macOS or Windows 11 computer can connect to your node as a

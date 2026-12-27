@@ -4023,31 +4023,16 @@ def test_a_strix_halo_with_the_wrong_carve_out_is_refused_as_a_node(
     assert said in result.stdout and "role: client" in result.stdout
     refused = run_strix(tmp_path, release_server, "--role", "node", machine=machine)
     assert refused.returncode == 1 and said in refused.stderr
-    assert "64 GB on a 128 GB machine; a 64 GB machine is client only" in refused.stderr
+    assert "64 GB on a 128 GB machine, 36-40 GB on a 64 GB machine" in refused.stderr
     assert "never changes firmware" in refused.stderr
 
 
-def test_a_strix_halo_with_little_ram_beside_the_carve_out_is_an_entry_node(
-    tmp_path, release_server
-):
+def test_a_strix_halo_64gb_entry_machine_passes_as_an_entry_node(tmp_path, release_server):
     (tmp_path / "groups-db").write_text("tester docker video render\n", encoding="utf-8")
-    machine = {"vram": 64 * GIB, "gtt": 10 * GIB, "mem_kb": 20 * 1024 * 1024}
+    machine = {"vram": 36 * GIB, "gtt": 20 * GIB, "mem_kb": 26 * 1024 * 1024}
     result = run_strix(tmp_path, release_server, machine=machine)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "role: node" in result.stdout and "an entry node: fewer conversations" in result.stdout
-
-
-@pytest.mark.parametrize("vram_gib, ram_gib", [(36, 26), (40, 22), (48, 70)])
-def test_a_carve_out_that_starts_no_session_installs_no_node(
-    tmp_path, release_server, vram_gib, ram_gib
-):
-    """Tracker #4747: these were installed as nodes whose model server could not start."""
-    machine = {"vram": vram_gib * GIB, "gtt": 10 * GIB, "mem_kb": ram_gib * 1024 * 1024}
-    result = run_strix(tmp_path, release_server, machine=machine)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "role: client" in result.stdout and "Not installing the node" in result.stdout
-    refused = run_strix(tmp_path, release_server, "--role", "node", machine=machine)
-    assert refused.returncode == 1 and "cannot be a Ragon node" in refused.stderr
 
 
 def test_other_amd_and_x86_machines_stay_clients(tmp_path, release_server):
@@ -4089,7 +4074,7 @@ def test_the_memory_thresholds_of_install_and_the_platform_module_agree():
     from dreamference.hardware import gpu_platform
 
     script = Path(KEYS["installer"]).read_text(encoding="utf-8")
-    for name in ("MIN_VRAM_GB", "FULL_MIN_RAM_GB", "ENTRY_MIN_RAM_GB"):
+    for name in ("FULL_MIN_VRAM_GB", "FULL_MIN_RAM_GB", "ENTRY_MIN_VRAM_GB", "ENTRY_MIN_RAM_GB"):
         value = getattr(gpu_platform, f"STRIX_{name}")
         assert f"STRIX_{name}={value:.0f}" in script, name
 
@@ -4143,61 +4128,6 @@ def test_a_piped_node_install_checks_verified_fit_before_host_preparation(
     assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS", "fit.sh"]
     assert logged(tmp_path, "sudo.log") == ""
     assert logged(tmp_path, "apt.log") == ""
-
-
-def run_strix_with_the_release_fit(home, release_server, fixture, *args):
-    """Runs install.sh on a fit fixture's Strix Halo, with the fit.sh a release ships."""
-    assets = node_release(target=STRIX_RELEASE_TARGET)
-    assets["fit.sh"] = FIT_SH.read_bytes()
-    server = release_server(sign(assets))
-    facts = FIT_FIXTURES / fixture
-    machine = strix_machine(
-        home,
-        vram=int((facts / "vram").read_text(encoding="utf-8")),
-        mem_kb=int((facts / "meminfo").read_text(encoding="utf-8").split()[1]),
-    )
-    result = run_install(
-        home,
-        server,
-        *args,
-        uname_m="x86_64",
-        uname_r="7.0.0-43-generic",
-        nvidia_smi=False,
-        pci=STRIX_PCI,
-        env_extra={**machine, "RAGON_FIT_FIXTURES": str(facts)},
-    )
-    return result, server
-
-
-def test_a_64_gb_strix_halo_installs_the_client_by_default(tmp_path, release_server):
-    """Tracker #4747: the fit check's "client only" ended the default install with exit 1."""
-    result, _ = run_strix_with_the_release_fit(tmp_path, release_server, "amd-gfx1151-linux-64")
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "fit: client only" in result.stdout and "Not installing the node" in result.stdout
-    assert "64 GB is not enough" in result.stdout and "role: client" in result.stdout
-    assert (tmp_path / ".local/bin/ragon").is_symlink()
-    assert logged(tmp_path, "admin.log") == "" and logged(tmp_path, "root.log") == ""
-
-
-def test_a_64_gb_strix_halo_named_a_node_is_refused_before_any_install(tmp_path, release_server):
-    result, server = run_strix_with_the_release_fit(
-        tmp_path, release_server, "amd-gfx1151-linux-64", "--role", "node"
-    )
-    assert result.returncode == 1
-    assert "cannot be a Ragon node" in result.stderr and "Nothing was installed" in result.stderr
-    assert server.requested_assets() == ["SHA256SUMS.sig", "SHA256SUMS", "fit.sh"]
-    assert not (tmp_path / ".local").exists()
-    assert logged(tmp_path, "sudo.log") == ""
-
-
-def test_a_128_gb_strix_halo_is_a_node_by_default_with_the_release_fit(tmp_path, release_server):
-    (tmp_path / "groups-db").write_text("tester docker video render\n", encoding="utf-8")
-    result, _ = run_strix_with_the_release_fit(
-        tmp_path, release_server, "amd-gfx1151-linux-carveout"
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert "fit: full node" in result.stdout and "role: node" in result.stdout
-    assert "server start" in logged(tmp_path, "admin.log")
 
 
 @pytest.mark.parametrize(

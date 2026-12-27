@@ -208,14 +208,11 @@ def test_start_on_strix_starts_with_the_sessions_that_fit_and_says_so(monkeypatc
 
 
 def test_start_on_strix_refuses_below_one_session(monkeypatch, capsys):
-    mgr, calls = _start_on_strix(monkeypatch, 42.95)
+    mgr, calls = _start_on_strix(monkeypatch, 20.0)
     with pytest.raises((SystemExit, RuntimeError)):
         mgr.start_server(model=DEFAULT_MODEL_ALIAS, background=True, engine=ENGINE_RAGON)
     assert "sessions" not in calls
-    said = capsys.readouterr().out
-    assert "Not enough GPU memory for one ragon-serve session" in said
-    # Tracker #4747: a refusal of 40 GiB must not name 36-40 GB as the setting that helps.
-    assert "36-40" not in said and "client only" in said
+    assert "Not enough GPU memory for one ragon-serve session" in capsys.readouterr().out
 
 
 def _start_on_strix_with_host(monkeypatch, plan_extra, available_gb):

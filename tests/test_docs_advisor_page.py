@@ -1,27 +1,23 @@
-"""The advisor guide, site navigation and release label."""
+"""The advisor has a user page in the site navigation that names it a preview."""
 
 from __future__ import annotations
 
 import re
-import runpy
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Final
-
-import pytest
 
 from dreamference.advisor.windows_pair_pins import WindowsPairPins
 
 REPO: Final[Path] = Path(__file__).resolve().parents[1]
 
 
-def test_advisor_page_is_listed_and_is_not_thin() -> None:
-    """The navigation uses the page title and the advisor guide has 250 words or more."""
+def test_advisor_page_is_listed_says_preview_and_is_not_thin() -> None:
+    """The advisor page is linked from the navigation, says preview and has 250 words or more."""
     nav = (REPO / "mkdocs.yml").read_text(encoding="utf-8")
     page = (REPO / "docs" / "terminal" / "advisor.md").read_text(encoding="utf-8")
 
-    assert "- terminal/advisor.md\n" in nav
-    assert page.startswith("# Advisor\n")
+    assert ": terminal/advisor.md\n" in nav
+    assert page.startswith("# Advisor (preview)\n")
     assert len(page.split()) >= 250
 
 
@@ -164,26 +160,3 @@ def test_the_setup_page_promises_an_earlier_setup_back_only_where_setup_restores
     ]
     assert "On Windows an earlier setup is not: " in setup
     assert "nothing is set up on that box until a setup succeeds" in setup
-
-
-@pytest.mark.parametrize(
-    "setting, title",
-    [("", "Advisor"), ("true", "Advisor"), ("false", "Advisor (preview)")],
-)
-def test_published_advisor_label(tmp_path, monkeypatch, setting, title):
-    """The site and its Markdown copy show the release label selected by the build."""
-    path = tmp_path / "release.toml"
-    if setting:
-        path.write_text(f"[features]\nadvisor_out_of_preview = {setting}\n")
-    monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(path))
-    hook = runpy.run_path(str(REPO / "docs/overrides/brand.py"))
-    config = SimpleNamespace(extra={})
-    hook["on_config"](config)
-    page = SimpleNamespace(file=SimpleNamespace(dest_uri="terminal/advisor/index.html"))
-    source = (REPO / "docs/terminal/advisor.md").read_text(encoding="utf-8")
-    rendered = hook["on_page_markdown"](source, page, config, [])
-    hook["on_post_build"]({"site_dir": str(tmp_path)})
-    assert rendered.splitlines()[0] == f"# {title}"
-    assert (tmp_path / "terminal/advisor/index.md").read_text() == rendered
-    if setting != "false":
-        assert "preview" not in rendered.replace("| Three Macs | Preview: see", "").lower()

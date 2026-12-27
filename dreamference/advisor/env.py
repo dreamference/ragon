@@ -32,10 +32,3 @@ class AdvisorEnv:
     layout: StageLayout = PAIR
     own_names: Callable[[], set[str]] = set  # what this machine may be called in `--machines`
     chain: "AdvisorEnv | None" = None  # for three stages; None while `advisor_mac_chain` is off
-    out_of_preview: bool = False  # release label for the Spark pair
-    drafts: bool = False  # `[features] advisor_drafts`
-
-    @property
-    def draft(self) -> int:
-        """The tokens a step that a setup made now drafts: the one place that decides it."""
-        return self.layout.drafts if self.drafts and not self.windows else 0

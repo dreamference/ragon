@@ -1,4 +1,4 @@
-# Advisor
+# Advisor (preview)
 
 SKELETON. Structure and limits only. Every number on this page is a `TODO(report)` marker that names the
 report that will supply it; nothing here is measured yet, and the page makes no comparison with any public figure.
@@ -116,18 +116,6 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
    change is reversible.
 4. Half 1 stays loaded. Half 0 loads its layers for each question and frees them after the answer. While the Advisor is set up the two
    boxes serve it only; a command switches them back.
-
-## Drafts (`advisor_drafts`)
-
-`[features] advisor_drafts = true` in the Dreamference config lets the pair of two DGX Spark guess three tokens a step with the model's own draft layer and check them together. It is off by default until its batch review (the switch `advisor-drafts`). On the real pair it gave 16.74 against 9.28 tokens a second, with 120 of 120 answers equal.
-
-- Set it on both boxes, then run `ragon-admin advisor setup` again on both. Setup writes the count (`StageLayout.drafts`) into the state file, and every start of a stage reads it there. So a pair that runs, an update and a setup that is undone keep the drafts they had, whatever the switch says meanwhile; `status` says when the two differ. Nothing starts a stage by itself after a restart of the box: that takes a setup, which reads the switch.
-- Each half's record names its drafts, so a pair with drafts on one half only is not healthy, and `status` on either box says which half has them. The engine itself would accept such a pair and answer without drafts, so the two never connect: a half 1 with drafts listens on port 7612, one without on port 7611, and half 0 asks the port of its own setup. For every question, and again right before its stage starts, a front with drafts asks the stage at that port whether it is there (milliseconds; it answers without leaving its work). If it is not, the question is refused with status 503 before a stage starts, whole and streamed answers alike, with the text of `status` when the other half's record says that the drafts differ. When the other half is set up anew after that check, stage 0 finds nobody at its port. It waits for a half there, up to the engine's 15 minutes, and ends; the question then gets the same 503.
-- A front without drafts works as it did before drafts existed. It asks nobody before its stage starts, and a stream has its headers at once. So a half 1 that comes back while stage 0 loads still answers. When half 1 has drafts, stage 0 finds nobody at port 7611 after its load and waits up to the engine's 15 minutes, as it does for a half 1 that is down. Then a whole answer gets status 503, and a stream ends without an answer and without `[DONE]`. `status` on either box says that the drafts differ. A half without drafts sends the same record as before.
-- Setup refuses, before it changes anything, an engine program whose `--help` does not name `--draft`, and before it starts anything a model without the draft layer (the layer behind the last one).
-- The engine program judges the memory: it refuses before it loads anything, and drafts leave its floor of 8,192 MiB as it is. They take about 6,000 MiB more on half 1 and 250 MiB on half 0. Half 1 loads in setup, so it is refused there. Half 0 loads for each question, so setup starts its stage program with one short question and stops it at its line `stage 0: plans ...`: the program writes that line once it has found the memory, before it opens the weights or dials half 1 (`DraftAdmission`). So this loads nothing and needs no half 1. The front opens only after that, so no question starts a second stage beside it. A refusal on either half ends the setup and puts an earlier one back; that one is started without being judged again.
-- Memory can become short after setup. Then a pair with drafts refuses the question with status 503, `error` and the reason `low_memory`, whole or streamed: the headers of a stream leave only when the stage has produced its first token. The refusal says how to go on without drafts; nothing is tried again without them. Without drafts a whole answer gets status 503 with the program's exit code, and a stream ends without `[DONE]`.
-- Three Macs and Windows have no drafts. With the switch on, setup and `status` say so there.
 
 ## Three Macs (`advisor_mac_chain`)
 
@@ -279,8 +267,7 @@ To pin another pack, run `python -m dreamference.cli.advisor_windows_weights pac
 - If the link drops, the answer fails cleanly, Ragon is never blocked, and the pair reconnects by itself.
 - Speed: TODO(P-speed report): tokens per second as measured on our own pair. No figure is claimed before that
   report, and none is compared with a public result unless we ran the same test ourselves (D-claims).
-- Sessions use the advisor by default after setup. To remove it, run `ragon-admin advisor remove`.
-- The DGX Spark pair is a product feature and carries no Preview label. Three Macs and Windows keep theirs. `[features] advisor_out_of_preview = false` brings the label back: `ragon-admin advisor` reads it from the Dreamference config, and the product site reads it at build time from `DREAMFERENCE_CONFIG_PATH` or the checkout’s `dreamference.toml`.
+- Preview: if the speed bar is not met by the release, the Advisor ships as Preview. It is ON by default: once `ragon-admin advisor setup` has run (it fetches the model; nothing is fetched before), every session uses it with no further switch, and `ragon-admin advisor setup` and `status` say "Preview". It may be slow; remove it any time with `ragon-admin advisor remove`. The release does not wait for it. The app's Advisor line carries the same label.
 
 ## 0.9.11 security review
 
