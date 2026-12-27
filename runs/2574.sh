@@ -99,42 +99,19 @@ PY
 
 browser_test=(cargo test --color never --release -j 2 --no-fail-fast)
 export CARGO_PROFILE_RELEASE_STRIP=debuginfo
-companion=(env CARGO_TARGET_DIR="$fixture/companion-target" cargo test --color never --release --locked -j 4
+companion=(env CARGO_TARGET_DIR="$fixture/companion-target" cargo test --color never --release --locked -j 4 --lib
     --manifest-path "$fixture/source/ragon-code-rs/Cargo.toml")
 cd "$fixture/export/codex-rs/ragon/browser" || exit 1
 # Resolve the seeded release lock as the release build does, then keep it fixed for the soak.
 "${browser_test[@]}" --no-run > "$RUN_EVIDENCE/build.log" 2>&1 || exit 1
 browser_test+=(--locked)
-"${browser_test[@]}" -- --list > "$RUN_EVIDENCE/tests.list" 2>> "$RUN_EVIDENCE/build.log" || exit 1
-"${browser_test[@]}" -- --ignored --list > "$RUN_EVIDENCE/ignored.list" 2>> "$RUN_EVIDENCE/build.log" || exit 1
-"${companion[@]}" --no-run > "$RUN_EVIDENCE/companion-build.log" 2>&1 || exit 1
-
-(
-    while [[ ! -e $fixture/stop-companion ]]; do
-        # Rebuild the product crate each time to sustain companion load. Its dependencies stay built.
-        touch "$fixture/source/ragon-code-rs/src/lib.rs" || exit 1
-        stamp=$(date -u +%FT%TZ) || exit 1
-        RUST_TEST_THREADS=4 "${companion[@]}" > "$RUN_EVIDENCE/companion-last.log" 2>&1 || exit 1
-        printf '%s\t%s\tPASS\n' "$stamp" "$(date -u +%FT%TZ)" >> "$RUN_EVIDENCE/companion.tsv" || exit 1
-    done
-) &
-companion_pid=$!
-
-load_sample() {
-    kill -0 "$companion_pid" 2>/dev/null || return 1
-    sysctl -n vm.loadavg | awk '$2 ~ /^[0-9]+([.][0-9]+)?$/ { print $2; ok=1 } END { exit !ok }'
-}
-
-companion_count() {
-    if [[ -s $RUN_EVIDENCE/companion.tsv ]]; then
-        wc -l < "$RUN_EVIDENCE/companion.tsv"
-    else
-        printf '0\n'
-    fi
-}
+"${browser_test[@]}" -- --list > "$RUN_EVIDENCE/browser.list" 2>> "$RUN_EVIDENCE/build.log" || exit 1
+"${browser_test[@]}" -- --ignored --list > "$RUN_EVIDENCE/browser-ignored.list" 2>> "$RUN_EVIDENCE/build.log" || exit 1
+"${companion[@]}" -- --list > "$RUN_EVIDENCE/companion.list" 2> "$RUN_EVIDENCE/companion-build.log" || exit 1
+"${companion[@]}" -- --ignored --list > "$RUN_EVIDENCE/companion-ignored.list" 2>> "$RUN_EVIDENCE/companion-build.log" || exit 1
 
 check_counts() {
-    "$python" - "$RUN_EVIDENCE/tests.list" "$RUN_EVIDENCE/ignored.list" "$1" <<'PY'
+    "$python" - "$RUN_EVIDENCE/$1.list" "$RUN_EVIDENCE/$1-ignored.list" "$2" "${3:-}" <<'PY'
 import re
 import sys
 from pathlib import Path
@@ -152,12 +129,41 @@ actual = [tuple(map(int, match)) for match in re.findall(
     log, re.M
 )]
 expected = [(n - skip, skip) for n, skip in zip(total, ignored)]
-smoke = "test the_air_gap_ends_a_real_chromium_that_no_call_is_using ... ok"
-if not total or len(total) != len(ignored) or actual != expected or log.splitlines().count(smoke) != 1:
-    sys.exit(f"Expected {expected} and one Chromium shutdown pass, got {actual}")
+required = sys.argv[4]
+if not total or len(total) != len(ignored) or actual != expected or not sum(n for n, _ in actual):
+    sys.exit(f"Expected nonzero passes with counts {expected}, got {actual}")
+if required and log.splitlines().count(f"test {required} ... ok") != 1:
+    sys.exit(f"Expected one pass of {required}")
 print(f"{sum(n for n, _ in actual)} passed, {sum(n for _, n in actual)} ignored by the crate")
 PY
 }
+
+
+(
+    while [[ ! -e $fixture/stop-companion ]]; do
+        # Rebuild the product crate each time to sustain companion load. Its dependencies stay built.
+        touch "$fixture/source/ragon-code-rs/src/lib.rs" || exit 1
+        stamp=$(date -u +%FT%TZ) || exit 1
+        RUST_TEST_THREADS=4 "${companion[@]}" > "$RUN_EVIDENCE/companion-last.log" 2>&1 || exit 1
+        result=$(check_counts companion "$RUN_EVIDENCE/companion-last.log") || exit 1
+        printf '%s\t%s\t%s\n' "$stamp" "$(date -u +%FT%TZ)" "$result" >> "$RUN_EVIDENCE/companion.tsv" || exit 1
+    done
+) &
+companion_pid=$!
+
+load_sample() {
+    kill -0 "$companion_pid" 2>/dev/null || return 1
+    sysctl -n vm.loadavg | awk '$2 ~ /^[0-9]+([.][0-9]+)?$/ { print $2; ok=1 } END { exit !ok }'
+}
+
+companion_count() {
+    if [[ -s $RUN_EVIDENCE/companion.tsv ]]; then
+        wc -l < "$RUN_EVIDENCE/companion.tsv"
+    else
+        printf '0\n'
+    fi
+}
+
 
 printf 'attempt\tUTC\texit\tload_before\tload_after\tcompanion_before\tcompanion_after\tcounted\n' > "$RUN_EVIDENCE/soak.tsv" || exit 1
 count=0
@@ -191,9 +197,10 @@ PYTHON
         exit 1
     fi
     counted=no
-    if [[ $status == 0 ]] && check_counts "$log" >> "$RUN_EVIDENCE/counts.log" 2>&1 &&
+    if [[ $status == 0 ]] &&
+        check_counts browser "$log" the_air_gap_ends_a_real_chromium_that_no_call_is_using >> "$RUN_EVIDENCE/counts.log" 2>&1 &&
         awk -v before="$before" -v after="$after" -v started="$started" -v completed="$completed" \
-            'BEGIN {exit !(before >= 4 && after >= 4 && completed > started)}'; then
+            'BEGIN {exit !(before >= 4 && after >= 4 && (completed + 0) > (started + 0))}'; then
         count=$((count + 1))
         counted=yes
     fi
