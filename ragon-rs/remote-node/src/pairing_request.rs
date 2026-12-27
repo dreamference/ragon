@@ -520,7 +520,13 @@ impl<'a> Flow<'a> {
             Err(_) => return self.console.said(UNREADABLE, 1),
         };
         if status != 201 {
-            return self.console.said(REFUSED, 1);
+            let reason = match status {
+                404 => " Request pairing is off on the primary.",
+                409 => " An earlier request is still open for up to ten minutes.",
+                429 => " Five requests already wait on the primary.",
+                _ => "",
+            };
+            return self.console.said(&format!("{REFUSED}{reason}"), 1);
         }
         let code = text(&answer, "code").to_string();
         record.request_id = text(&answer, "id").into();
