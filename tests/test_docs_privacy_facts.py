@@ -626,8 +626,10 @@ def test_the_download_row_names_github_for_the_release_hosted_model_files():
 
 
 def test_the_table_lists_what_remote_access_contacts():
-    """The relay box over SSH, NetBird's download, and for public certificates the CA and the DNS
-    provider with the node's DNS names (tracker #2276)."""
+    """The relay box over SSH, NetBird's download and, for public certificates, the CA and DNS provider.
+
+    The provider sees the node's DNS names (tracker #2276).
+    """
     rows = _network_rows()
     (relay,) = [r for r in rows if "remote access" in r.lower() and "relay box" in r]
     assert urlsplit(CLIENT_URL).hostname == "github.com"

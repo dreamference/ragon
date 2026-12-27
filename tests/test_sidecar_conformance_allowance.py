@@ -10,6 +10,7 @@ from dreamference.config.airgapped_resolver import AirgappedResolver
 
 def test_the_ragon_serve_allowance_check_runs_on_an_air_gapped_node(tmp_path, monkeypatch):
     """An air-gapped node, as a fresh one is: the check needs its own stand-in weights, not a download."""
+
     def no_symlink(*_args, **_kwargs):
         raise PermissionError("this runner cannot create symbolic links")
 

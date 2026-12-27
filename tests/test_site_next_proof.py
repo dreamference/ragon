@@ -451,10 +451,10 @@ def test_every_stated_licence_is_the_one_of_the_package() -> None:
         for key, text in json.loads(path.read_text(encoding="utf-8")).items():
             if key == "comparison.ragon.licence" and text != licence:
                 wrong.append(f"{path.relative_to(WEBSITE)} {key}: {text}")
-            elif key in ("companies.page_trust_licence", "companies.page_a_free"):
-                if licence not in text:
-                    wrong.append(f"{path.relative_to(WEBSITE)} {key}")
-            elif key in ("footer.trademark", "footer.p02") and f"GNU {licence}" not in text:
+            elif (
+                key in ("companies.page_trust_licence", "companies.page_a_free")
+                and licence not in text
+            ) or (key in ("footer.trademark", "footer.p02") and f"GNU {licence}" not in text):
                 wrong.append(f"{path.relative_to(WEBSITE)} {key}")
     short = re.compile(r"AGPL-3\.0(?!-or-later)|AGPL v3")
     pages = [WEBSITE.parent / "README.md", *WEBSITE.rglob("*.html")]
