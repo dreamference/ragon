@@ -389,9 +389,7 @@ def test_half_0_ends_a_raise_before_the_stage_of_each_question(
     """The shipped front, run in this process so that the kernel's stand-in reaches it."""
     from dreamference.advisor import http_server
     from dreamference.advisor.advisor_http_server import AdvisorHttpServer
-    from dreamference.advisor.stage_hello import StageHello
 
-    monkeypatch.setattr(StageHello, "answered", lambda self, timeout: True)  # half 1 is there
     started: list[AdvisorHttpServer] = []
     monkeypatch.setattr(AdvisorHttpServer, "serve_forever", lambda self: started.append(self))
     monkeypatch.setattr("signal.signal", lambda *_: None)

@@ -7,6 +7,8 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from http.client import HTTPConnection
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -89,6 +91,30 @@ def refused_as_in_status(pair: list[AdvisorBox]) -> None:
     assert started(pair[0]) == before
 
 
+def finds_nobody(pair: list[AdvisorBox]) -> None:
+    """A front without drafts goes on as it did before they existed: its stage starts, and nobody is there."""
+    before = len(started(pair[0]))
+    whole, streamed = post(pair, False), post(pair, True)
+    assert whole == (503, "application/json", json.dumps({"error": "the stage program exited 1"}))
+    assert streamed == (200, "text/event-stream", "")  # no word of an answer, and no [DONE]
+    assert len(started(pair[0])) == before + 2
+
+
+def asks_for_records(box: AdvisorBox) -> Path:
+    """A file that exists once this box has asked the other one for anything over ssh."""
+    asked, ssh = box.home / "asked", box.home / "bin" / "ssh"
+    ssh.write_text(ssh.read_text().replace("others =", f"open({str(asked)!r}, 'w')\nothers =", 1))
+    return asked
+
+
+def until_a_stage_starts(box: AdvisorBox, count: int) -> None:
+    """Returns once the box has started more than `count` stages."""
+    deadline = time.monotonic() + 20
+    while len(started(box)) == count and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert len(started(box)) == count + 1
+
+
 def without_records(box: AdvisorBox) -> None:
     """The other half's record cannot be had any more, while the stage link goes on."""
     ssh = box.home / "bin" / "ssh"
@@ -127,6 +153,40 @@ def test_without_the_switch_both_halves_run_the_command_of_before(boxes, setting
     assert ask(boxes)[0] == 200
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_without_the_switch_a_half_that_returns_during_the_load_answers(
+    boxes,  # noqa: F811
+    tmp_path: Path,
+    stream: bool,
+) -> None:
+    """The front asks nobody before its stage starts, and a stream has its headers at once."""
+    loads = tmp_path / "loads"
+    boxes[0].traits["loads_at"] = str(loads)
+    boxes[0].write()
+    for box in (boxes[1], boxes[0]):
+        box.setup()
+    boxes[1].run("remove")
+    asked = asks_for_records(boxes[0])
+    body = {"messages": [{"role": "user", "content": "hi"}], "stream": stream}
+    front = HTTPConnection("127.0.0.1", boxes[0].ports["front"], timeout=60)
+    with closing(front):
+        front.request("POST", "/v1/chat/completions", json.dumps(body))
+        try:
+            until_a_stage_starts(boxes[0], 0)
+            assert not asked.exists()
+            if stream:  # the stage still loads
+                front.sock.settimeout(10)
+                reply = front.getresponse()
+                assert reply.status == 200
+            boxes[1].setup()
+        finally:
+            loads.touch()
+        reply = reply if stream else front.getresponse()
+        answer = reply.read().decode()
+    assert reply.status == 200, answer
+    assert answer.endswith("data: [DONE]\n\n") if stream else json.loads(answer)["choices"]
+
+
 def test_with_the_switch_both_halves_draft_three_tokens(boxes) -> None:  # noqa: F811
     drafting(boxes)
     for box in (boxes[1], boxes[0]):
@@ -155,7 +215,7 @@ def test_a_pair_with_drafts_on_one_half_only_does_not_answer_and_says_why(boxes,
         here, there = ("on", "off") if box.half == on else ("off", "on")
         assert f"has drafts {here} and {NODES[1 - box.half]} has them {there}, so" in said
         assert SWITCH in said and "setup again on both" in said
-    refused_as_in_status(boxes)
+    (finds_nobody if on else refused_as_in_status)(boxes)
     switch(boxes[1 - on], True)
     assert set_up(boxes[1 - on])[0] == 0
     assert _verdicts(boxes) == (0, "ready", 0)
@@ -163,7 +223,7 @@ def test_a_pair_with_drafts_on_one_half_only_does_not_answer_and_says_why(boxes,
 
 
 @pytest.mark.parametrize("half", [0, 1])
-def test_halves_that_differ_only_after_the_ready_check_refuse_the_question(
+def test_halves_that_differ_only_after_the_ready_check_do_not_answer(
     boxes,  # noqa: F811
     half: int,
 ) -> None:
@@ -173,7 +233,7 @@ def test_halves_that_differ_only_after_the_ready_check_refuse_the_question(
     assert _verdicts(boxes) == (0, "ready", 0)
     switch(boxes[half], False)
     assert set_up(boxes[half])[0] == 0
-    refused_as_in_status(boxes)
+    (refused_as_in_status if half else finds_nobody)(boxes)
 
 
 def test_a_pair_with_drafts_has_a_stage_link_of_its_own(boxes) -> None:  # noqa: F811
@@ -207,18 +267,22 @@ def test_a_half_that_changes_its_drafts_after_the_check_answers_nothing(
     count = len(started(boxes[0]))
     with ThreadPoolExecutor(1) as pool:
         asked = pool.submit(post, boxes, stream)
-        until = time.monotonic() + 20
-        while len(started(boxes[0])) == count and time.monotonic() < until:
-            time.sleep(0.05)
+        until_a_stage_starts(boxes[0], count)
         try:
             switch(boxes[1], not before)
             assert set_up(boxes[1])[0] == 0
         finally:
             loads.touch()
         status, kind, body = asked.result()
-    assert (status, kind) == (503, "application/json"), body
-    error = json.loads(body)["error"]
-    assert error in boxes[0].run("status").stdout.splitlines() and SWITCH in error
+    if stream and not before:  # its headers had left, as ever without drafts
+        assert (status, kind, body) == (200, "text/event-stream", "")
+    else:
+        assert (status, kind) == (503, "application/json"), body
+        error = json.loads(body)["error"]
+        if before:
+            assert error in boxes[0].run("status").stdout.splitlines() and SWITCH in error
+        else:
+            assert error == "the stage program exited 1"
     assert len(started(boxes[0])) == count + 1
 
 
@@ -252,12 +316,18 @@ def test_halves_that_come_to_differ_while_memory_is_given_back_start_no_stage(
 
 
 @pytest.mark.parametrize("on", [0, 1])
-def test_halves_that_differ_refuse_though_nobody_can_ask_for_the_record(boxes, on: int) -> None:  # noqa: F811
+def test_halves_that_differ_do_not_answer_though_nobody_can_ask_for_the_record(
+    boxes,  # noqa: F811
+    on: int,
+) -> None:
     drafting(boxes)
     switch(boxes[1 - on], False)
     for box in (boxes[1], boxes[0]):
         assert set_up(box)[0] == 0
     without_records(boxes[0])
+    if on:
+        finds_nobody(boxes)
+        return
     before = started(boxes[0])
     for stream in (False, True):
         status, kind, body = post(boxes, stream)
@@ -413,7 +483,10 @@ def test_setup_of_half_0_learns_whether_drafts_fit_without_a_load(boxes) -> None
 
 
 @pytest.mark.parametrize("drafts", [True, False])
-def test_a_question_without_memory_says_so_whole_and_streamed(boxes, drafts: bool) -> None:  # noqa: F811
+def test_a_question_without_memory_says_so_with_drafts_and_ends_as_before_without(
+    boxes,  # noqa: F811
+    drafts: bool,
+) -> None:
     drafting(boxes)
     for box in (boxes[1], boxes[0]):
         switch(box, drafts)
@@ -423,12 +496,15 @@ def test_a_question_without_memory_says_so_whole_and_streamed(boxes, drafts: boo
     whole, streamed = post(boxes, False), post(boxes, True)
     assert whole[0] == 503
     answer = json.loads(whole[2])
+    if not drafts:  # as before there were any
+        assert answer == {"error": "the stage program exited 75"}
+        assert streamed == (200, "text/event-stream", "")
+        return
     error = answer["error"]
     assert "exited 75" in error and answer["reason"] == "low_memory"
-    assert (f"{SWITCH} = false" in error) is drafts
+    assert f"{SWITCH} = false" in error
     assert streamed == whole  # nothing was sent before the stage began to answer
-    if drafts:  # not tried without
-        assert all("--draft" in command for command in started(boxes[0]))
+    assert all("--draft" in command for command in started(boxes[0]))  # not tried without
 
 
 @pytest.mark.parametrize("half", [0, 1])
