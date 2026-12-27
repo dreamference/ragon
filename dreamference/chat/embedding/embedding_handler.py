@@ -5,18 +5,18 @@ from __future__ import annotations
 import json
 import sys
 import time
-from http.server import BaseHTTPRequestHandler
 from typing import TYPE_CHECKING, Any
 
 from . import limits
 from .caller_gone_error import CallerGoneError
 from .request_error import RequestError
+from .unread_body import UnreadBodyHandler
 
 if TYPE_CHECKING:
     from .embedding_service import EmbeddingService
 
 
-class EmbeddingHandler(BaseHTTPRequestHandler):
+class EmbeddingHandler(UnreadBodyHandler):
     """`GET /health` and `POST /v1/embeddings`."""
 
     service: EmbeddingService
@@ -39,14 +39,14 @@ class EmbeddingHandler(BaseHTTPRequestHandler):
         """Sends one refusal in the API's shape."""
         self.say(status, {"error": {"message": sentence}})
 
-    def do_GET(self) -> None:
+    def do_GET(self) -> None:  # noqa: N802 - base name
         """Says that the model is loaded."""
         if self.path == limits.HEALTH:
             self.say(limits.OK, {"status": "ok", "model": limits.MODEL_ID})
         else:
             self.refuse(limits.NOT_FOUND, "There is no such route here.")
 
-    def do_POST(self) -> None:
+    def do_POST(self) -> None:  # noqa: N802 - base name
         """Embeds the texts of one request."""
         if self.path != limits.ROUTE:
             self.refuse(limits.NOT_FOUND, "There is no such route here.")
@@ -90,6 +90,8 @@ class EmbeddingHandler(BaseHTTPRequestHandler):
         if int(length) > limits.MAX_BODY:
             raise RequestError(f"The body is over {limits.MAX_BODY >> 20} MiB.", limits.TOO_LARGE)
         try:
-            return json.loads(self.rfile.read(int(length)))
+            raw = self.rfile.read(int(length))
+            self.body_read = True
+            return json.loads(raw)
         except (ValueError, RecursionError):
             raise RequestError("The body is not JSON.") from None
