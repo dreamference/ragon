@@ -291,7 +291,7 @@ mod tests {
             ("user_\u{430}.txt", "user_a.txt"),
             ("v2\u{430}.txt", "v2a.txt"),
             ("\u{440}\u{430}\u{443}.txt", "pay.txt"),
-            ("\u{1e05}\u{430}d", "\u{1e05}ad"),
+            ("\u{1e05}\u{430}", "\u{1e05}a"),
             ("\u{441}\u{3bf}\u{43c}", "\u{441}\u{43e}\u{43c}"),
         ] {
             for write in [visible, literal, field, marked] {
