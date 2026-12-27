@@ -295,6 +295,10 @@ pub fn status_of(record: &Value) -> &str {
     record.get("status").and_then(Value::as_str).unwrap_or("")
 }
 
+pub fn result_unsaved(record: &Value) -> bool {
+    record.get("result_unsaved") == Some(&Value::Bool(true))
+}
+
 pub fn lane_of(record: &Value) -> &str {
     record.get("lane").and_then(Value::as_str).filter(|l| !l.is_empty()).unwrap_or(DEFAULT_LANE)
 }
@@ -564,7 +568,7 @@ impl Store {
     pub fn mark_fetched(&self, id: &str, now: &str) -> Result<bool, String> {
         let mut changed = false;
         self.update(id, |record| {
-            if is_final(status_of(record)) {
+            if is_final(status_of(record)) && !result_unsaved(record) {
                 if record.get("fetched").is_none_or(Value::is_null) {
                     record.set("fetched", Value::str(now));
                 }
