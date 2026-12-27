@@ -46,6 +46,7 @@
 /specs/DREAMFERENCE_RAGON_BRIDGES_ON_PRIMARY.md  @dreamference/docs
 /website/                                       @dreamference/docs
 /images/                                        @dreamference/docs
+/landing/                                        @dreamference/docs
 /README.md                                      @dreamference/docs
 /CHANGELOG.md                                   @dreamference/release
 /scratch/discord-phase0/                          @dreamference/messengers
