@@ -3,7 +3,10 @@
 Everything is mocked: no server, no VS Code and no home folder is touched.
 """
 
+import errno
 import json
+import os
+import stat
 import subprocess
 
 import pytest
@@ -84,6 +87,122 @@ def test_unreadable_file_is_kept_and_backed_up(runner, tmp_path, monkeypatch):
     assert (tmp_path / ".continue" / "config.json.bak").read_text(
         encoding="utf-8"
     ) == "not json at all"
+
+
+class _QuotaExceededHandle:
+    def __init__(self, inner, *, fail_on: str) -> None:
+        self._inner = inner
+        self._fail_on = fail_on
+        self._failed = False
+
+    def __enter__(self):
+        self._inner.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> bool:
+        self._inner.__exit__(exc_type, exc, tb)
+        if not self._failed and exc_type is None:
+            self._fail()
+        return False
+
+    def _fail(self) -> None:
+        self._failed = True
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def write(self, text: str) -> int:
+        if self._fail_on == "write":
+            self._inner.write(text[:10])
+            self._inner.flush()
+            self._fail()
+        return len(text)
+
+    def flush(self) -> None:
+        self._fail()
+
+    def fileno(self) -> int:
+        return self._inner.fileno()
+
+
+def _install_enospc_after_open(monkeypatch, path_cls, *, fail_on: str) -> None:
+    real_open = path_cls.open
+
+    def enospc_open(path, *args, **kwargs):
+        handle = real_open(path, *args, **kwargs)
+        file_mode = kwargs.get("mode", args[0] if args else "r")
+        if "w" in str(file_mode):
+            return _QuotaExceededHandle(handle, fail_on=fail_on)
+        return handle
+
+    monkeypatch.setattr(path_cls, "open", enospc_open)
+
+
+@pytest.mark.parametrize("fail_on", ["write", "flush"])
+def test_failed_write_preserves_valid_settings(runner, tmp_path, monkeypatch, fail_on):
+    user_file = tmp_path / ".continue" / "config.json"
+    user_file.parent.mkdir(parents=True)
+    original_bytes = (
+        b'{\n    "allowAnonymousTelemetry": false,\n'
+        b'    "models": [{"title": "old"}],\n'
+        b'    "userKey": 42\n}\n'
+    )
+    user_file.write_bytes(original_bytes)
+    if os.name != "nt":
+        user_file.chmod(0o640)
+    _install_enospc_after_open(monkeypatch, type(user_file), fail_on=fail_on)
+
+    with pytest.raises(OSError) as exc_info:
+        runner.ensure_continue_config()
+
+    assert exc_info.value.errno == errno.ENOSPC
+    assert user_file.read_bytes() == original_bytes
+    assert json.loads(user_file.read_text(encoding="utf-8"))["userKey"] == 42
+    if os.name != "nt":
+        assert stat.S_IMODE(user_file.stat().st_mode) == 0o640
+    assert [entry.name for entry in user_file.parent.iterdir()] == ["config.json"]
+
+
+def test_failed_write_in_run_session_preserves_valid_settings(runner, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    user_file = tmp_path / ".continue" / "config.json"
+    user_file.parent.mkdir(parents=True)
+    original_bytes = b'{\n  "customCommands": [{"name": "check"}],\n  "userKey": 42\n}\n'
+    user_file.write_bytes(original_bytes)
+    monkeypatch.setattr(VLLMServerManager, "check_health", lambda self: True)
+    monkeypatch.setattr(ContinueInstaller, "is_vscode_installed", classmethod(lambda cls: True))
+    monkeypatch.setattr(
+        ContinueInstaller, "install_continue_if_missing", classmethod(lambda cls: True)
+    )
+    monkeypatch.setattr(ContinueInstaller, "get_vscode_executable", classmethod(lambda cls: "code"))
+    launched = []
+    monkeypatch.setattr(subprocess, "call", lambda cmd: launched.append(cmd) or 0)
+    _install_enospc_after_open(monkeypatch, type(user_file), fail_on="flush")
+
+    with pytest.raises(OSError) as exc_info:
+        runner.run_session(prompt="check")
+
+    assert exc_info.value.errno == errno.ENOSPC
+    assert launched == []
+    assert user_file.read_bytes() == original_bytes
+    assert json.loads(user_file.read_text(encoding="utf-8"))["userKey"] == 42
+
+
+def test_failed_write_after_open_preserves_unparseable_file(runner, tmp_path, monkeypatch):
+    user_file = tmp_path / ".continue" / "config.json"
+    user_file.parent.mkdir(parents=True)
+    original = '{\n  // user comment\n  "userKey": 42\n}\n'
+    user_file.write_text(original, encoding="utf-8")
+    _install_enospc_after_open(monkeypatch, type(user_file), fail_on="write")
+
+    with pytest.raises(OSError) as exc_info:
+        runner.ensure_continue_config()
+
+    assert exc_info.value.errno == errno.ENOSPC
+    assert user_file.read_text(encoding="utf-8") == original
+    assert (tmp_path / ".continue" / "config.json.bak").read_text(encoding="utf-8") == original
+    assert sorted(entry.name for entry in user_file.parent.iterdir()) == [
+        "config.json",
+        "config.json.bak",
+    ]
 
 
 def test_session_returns_1_when_the_server_stays_down(runner, monkeypatch, capsys):
