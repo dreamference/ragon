@@ -184,7 +184,9 @@ struct Moved {
     /// The release's exporter is in place.
     new_exporter: bool,
     /// The engine folder of the same version is moved aside.
-    engine: bool,
+    old_engine: bool,
+    /// The staged engine folder is in place.
+    new_engine: bool,
 }
 
 /// Puts the old version back after a failed swap. Best effort and in order; returns what could not
@@ -207,8 +209,10 @@ fn undo(node: &MacNode, new_version: &str, moved: Moved) -> Vec<String> {
         // The node had none, so the version that runs again has none either.
         step(EXPORT_COMMAND, std::fs::remove_file(node.exporter()).map_err(Into::into));
     }
-    let _ = std::fs::remove_dir_all(node.engine_dir(new_version));
-    if moved.engine {
+    if moved.new_engine {
+        let _ = std::fs::remove_dir_all(node.engine_dir(new_version));
+    }
+    if moved.old_engine {
         step("engine folder", std::fs::rename(node.aside_engine(new_version), node.engine_dir(new_version)).map_err(Into::into));
     }
     left
@@ -295,14 +299,16 @@ pub fn swap(node: &MacNode, host: &dyn MacHost, new_version: &str) -> anyhow::Re
             let _ = std::fs::remove_dir_all(node.aside_engine(new_version));
             std::fs::rename(node.engine_dir(new_version), node.aside_engine(new_version))
                 .context("could not move the current engine folder aside")?;
-            moved.engine = true;
+            moved.old_engine = true;
         }
         std::fs::rename(node.staged_engine(new_version), node.engine_dir(new_version))
             .context("could not put the new engine folder in place")?;
+        moved.new_engine = true;
         point_link(&node.engine_link(), &format!("{ENGINE_PREFIX}{new_version}"))
     })();
     if let Err(e) = placed {
         let left = undo(node, new_version, moved);
+        let _ = std::fs::remove_dir_all(node.staged_engine(new_version));
         let _ = std::fs::remove_file(node.staged_ragon());
         let _ = std::fs::remove_file(node.staged_exporter());
         if !left.is_empty() {

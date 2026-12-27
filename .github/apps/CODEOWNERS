@@ -405,6 +405,8 @@
 /ragon-rs/src/node_update.rs                      @dreamference/release
 /ragon-rs/src/node_update/native_proof.rs         @dreamference/release
 /ragon-rs/src/mac_node_update.rs                  @dreamference/release
+/ragon-rs/tests/mac_node_update_daemon.rs         @dreamference/release
+/runs/4757.sh                                     @dreamference/release
 /ragon-rs/src/install_record.rs                   @dreamference/release
 /ragon-rs/src/uninstall_mac.rs                    @dreamference/release
 /ragon-rs/src/uninstall_mac_tests.rs              @dreamference/release
