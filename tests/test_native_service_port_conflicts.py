@@ -6,12 +6,13 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import ssl
 import subprocess
 import sys
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from queue import Queue
@@ -28,7 +29,9 @@ from tests.test_service_port_conflicts import (
     MissingAdviceError,
     StillServingError,
     accepting,
+    assert_session_gone,
     certificate,
+    fixed_port,
     pair,
 )
 
@@ -72,13 +75,19 @@ def result(command, port, tmp_path, companion=None):
 
 def collect_exit(command, env, port, tmp_path, companion):
     with subprocess.Popen(
-        command, env=env, cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
+        command,
+        env=env,
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
     ) as child:
         try:
             output, _ = child.communicate(timeout=DEADLINE)
         except subprocess.TimeoutExpired:
             serving = companion is not None and accepting(companion)
-            child.kill()
+            os.killpg(child.pid, signal.SIGKILL)
             output, _ = child.communicate(timeout=DEADLINE)
             assert str(port) in output and "in use" in output.lower(), output
             if companion is not None:
@@ -87,6 +96,7 @@ def collect_exit(command, env, port, tmp_path, companion):
                 f"port {port} refused, companion accepting={serving}: {output}"
             ) from None
     assert child.returncode > 0, (child.returncode, output)
+    assert_session_gone(child.pid)
     assert re.search(
         r"in use|not free|taken|addrinuse|cannot bind loopback speech port", output, re.I
     ), output
@@ -336,6 +346,14 @@ def test_matrix_sidecar_health_conflict(tmp_path, built_example, request):
             server.join(timeout=DEADLINE)
 
 
+@contextmanager
+def free_port():
+    with socket.socket() as holder:
+        holder.bind((LOCAL, 0))
+        holder.listen()
+        yield holder
+
+
 def shipped_listener_ports():
     folder = Path(__file__).resolve().parents[1] / "ragon-rs/supervisor/sidecars"
     for path in sorted(folder.glob("*.json")):
@@ -355,10 +373,8 @@ def test_supervisor_refuses_occupied_sidecar_port(descriptor, port_name, tmp_pat
     folder.mkdir()
     shutil.copyfile(descriptor.parent / "policy.json", folder / "policy.json")
     shutil.copyfile(descriptor, folder / descriptor.name)
-    with socket.socket() as holder:
-        fixed = target.get("advertise") == "forge-ssh"
-        holder.bind((LOCAL, target["port"] if fixed else 0))
-        holder.listen()
+    fixed = target.get("advertise") == "forge-ssh"
+    with fixed_port(target["port"]) if fixed else free_port() as holder:
         port = holder.getsockname()[1]
         settings = {service["id"]: {"enabled": True, "ports": {port_name: port}}}
         (tmp_path / "sidecars.json").write_text(json.dumps(settings))
@@ -439,9 +455,7 @@ def test_web_startup_with_occupied_public_http(tmp_path, built_example):
     binary = executable("RAGON_TEST_BIN", built_example)
     configure_public_web(tmp_path, "page.example.test")
     # public_wiring::start uses the enrolled tunnel's fixed HTTP port.
-    with socket.socket() as public, socket.socket() as local:
-        public.bind((LOCAL, 3480))
-        public.listen()
+    with fixed_port(3480), socket.socket() as local:
         local.bind((LOCAL, 0))
         front = local.getsockname()[1]
         local.close()
@@ -465,9 +479,7 @@ def test_watchdog_with_occupied_status_port(tmp_path, built_example):
     config.parent.mkdir(parents=True)
     config.write_text("[features]\nprimary_watchdog = true\n")
     env = dict(os.environ, HOME=str(tmp_path), STATE_DIRECTORY=str(state))
-    with socket.socket() as holder:
-        holder.bind((LOCAL, 3197))
-        holder.listen()
+    with fixed_port(3197) as holder:
         with subprocess.Popen(
             [binary, "run"],
             cwd=tmp_path,
