@@ -2016,3 +2016,4 @@
 /runs/4916.sh                                   @dreamference/nodes
 /runs/4916-other-systems.sh                     @dreamference/nodes
 /runs/4926.sh @dreamference/release
+/tests/test_removed_runners.py @dreamference/quality
