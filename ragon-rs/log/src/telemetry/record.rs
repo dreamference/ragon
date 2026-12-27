@@ -4,7 +4,7 @@
 use super::context::{TraceContext, hex, id};
 use serde_json::{Map, Value};
 
-const SCHEMA_VERSION: u64 = 1;
+pub(super) const SCHEMA_VERSION: u64 = 1;
 
 /// The registered `(component, operation)` pairs (§2.1).
 pub const OPERATIONS: [(&str, &str); 24] = [
@@ -58,8 +58,8 @@ impl Operation {
     }
 }
 
-/// The components that have an operation, in table order.
-pub(super) fn components() -> Vec<&'static str> {
+/// The components that have an operation, in table order: each has an endpoint.
+pub fn components() -> Vec<&'static str> {
     let mut out: Vec<&'static str> = OPERATIONS.iter().map(|(component, _)| *component).collect();
     out.dedup();
     out
@@ -216,12 +216,22 @@ impl Record {
         self.operation.component
     }
 
+    /// A span, and not an event.
+    pub fn is_span(&self) -> bool {
+        self.severity.is_none()
+    }
+
     fn failed(&self) -> bool {
         self.outcome.is_some_and(|o| o != Outcome::Ok)
     }
 
     /// The record as one line of JSON, without a newline.
     pub fn to_json(&self) -> String {
+        Value::Object(self.fields()).to_string()
+    }
+
+    /// The record by the names of the schema.
+    pub(super) fn fields(&self) -> Map<String, Value> {
         let mut out = Map::new();
         let mut put = |key: &str, value: Option<Value>| {
             if let Some(value) = value {
@@ -244,7 +254,7 @@ impl Record {
         put("attempt", self.attempt.map(Into::into));
         put("severity", self.severity.map(|s| s.word().into()));
         put("exportable", self.exportable.then_some(Value::Bool(true)));
-        Value::Object(out).to_string()
+        out
     }
 
     /// Reads a record, or refuses it: a field that is not in the schema, a value of another type or
@@ -253,6 +263,11 @@ impl Record {
         let Ok(Value::Object(fields)) = serde_json::from_slice(text) else {
             return None;
         };
+        Record::from_fields(&fields)
+    }
+
+    /// [`Record::from_json`] for fields that are read already.
+    pub(super) fn from_fields(fields: &Map<String, Value>) -> Option<Record> {
         let word = |key: &str| fields.get(key)?.as_str();
         let operation = Operation::registered(word("component")?, word("operation")?)?;
         let mut out = Record::new(operation, fields.get("ts")?.as_u64()?);
@@ -260,7 +275,7 @@ impl Record {
             return None;
         }
         let (mut trace, mut span) = (None, None);
-        for (key, value) in &fields {
+        for (key, value) in fields {
             match key.as_str() {
                 "schema_version" | "ts" | "component" | "operation" => {}
                 "trace_id" => trace = Some(id(value.as_str()?)?),

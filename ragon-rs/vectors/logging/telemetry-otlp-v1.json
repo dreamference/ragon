@@ -1,0 +1,484 @@
+{
+  "records": [
+    {
+      "name": "a span that is a root",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "web", "operation": "web.turn", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "ok", "duration_ns": 2500000},
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.web", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "web.turn", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "ok"}}], "status": {"code": 1}}]}]}]}
+    },
+    {
+      "name": "a span with every field",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "gate", "operation": "gate.route", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "timeout", "duration_ns": 2500000, "parent_span_id": "fedcba0987654321", "error_kind": "unavailable", "bytes": 18446744073709551615, "count": 18446744073709551615, "attempt": 4294967295, "exportable": true},
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a span that lasted no time",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "engine", "operation": "engine.request", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "ok", "duration_ns": 0},
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.engine", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "engine.request", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000000000000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "ok"}}], "status": {"code": 1}}]}]}]}
+    },
+    {
+      "name": "a span at the first and the last time there is",
+      "record": {"schema_version": 1, "ts": 0, "component": "app", "operation": "desktop.ipc", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "ok", "duration_ns": 18446744073709551615},
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.app", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "desktop.ipc", "kind": 1, "startTimeUnixNano": "0", "endTimeUnixNano": "18446744073709551615", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "ok"}}], "status": {"code": 1}}]}]}]}
+    },
+    {
+      "name": "a span that ended error",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "launcher", "operation": "tool.call", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "error", "duration_ns": 2500000},
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.launcher", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "tool.call", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a span that ended cancelled",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "launcher", "operation": "tool.call", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "cancelled", "duration_ns": 2500000},
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.launcher", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "tool.call", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "cancelled"}}], "status": {}}]}]}]}
+    },
+    {
+      "name": "a span that ended disconnected",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "launcher", "operation": "tool.call", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "disconnected", "duration_ns": 2500000},
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.launcher", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "tool.call", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "disconnected"}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a span that ended refused",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "launcher", "operation": "tool.call", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "refused", "duration_ns": 2500000},
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.launcher", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "tool.call", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "refused"}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a span that ended timeout",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "launcher", "operation": "tool.call", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "timeout", "duration_ns": 2500000},
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.launcher", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "tool.call", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "why it failed: invalid_request",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "launcher", "operation": "model.call", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "error", "duration_ns": 2500000, "error_kind": "invalid_request"},
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.launcher", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "model.call", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "invalid_request"}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "why it failed: not_authorized",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "launcher", "operation": "model.call", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "error", "duration_ns": 2500000, "error_kind": "not_authorized"},
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.launcher", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "model.call", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "not_authorized"}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "why it failed: unavailable",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "launcher", "operation": "model.call", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "error", "duration_ns": 2500000, "error_kind": "unavailable"},
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.launcher", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "model.call", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "why it failed: resource_exhausted",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "launcher", "operation": "model.call", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "error", "duration_ns": 2500000, "error_kind": "resource_exhausted"},
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.launcher", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "model.call", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "resource_exhausted"}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "why it failed: upstream_error",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "launcher", "operation": "model.call", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "error", "duration_ns": 2500000, "error_kind": "upstream_error"},
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.launcher", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "model.call", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "upstream_error"}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "why it failed: internal",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "launcher", "operation": "model.call", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "error", "duration_ns": 2500000, "error_kind": "internal"},
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.launcher", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "model.call", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "internal"}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "an event of level trace",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "admin", "operation": "admin.command", "severity": "trace"},
+      "payload": {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.admin", "version": "1"}, "logRecords": [{"timeUnixNano": "1700000000000000000", "severityNumber": 1, "severityText": "TRACE", "body": {"stringValue": "admin.command"}, "attributes": [{"key": "ragon.operation", "value": {"stringValue": "admin.command"}}]}]}]}]}
+    },
+    {
+      "name": "an event of level debug",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "admin", "operation": "admin.command", "severity": "debug"},
+      "payload": {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.admin", "version": "1"}, "logRecords": [{"timeUnixNano": "1700000000000000000", "severityNumber": 5, "severityText": "DEBUG", "body": {"stringValue": "admin.command"}, "attributes": [{"key": "ragon.operation", "value": {"stringValue": "admin.command"}}]}]}]}]}
+    },
+    {
+      "name": "an event of level info",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "admin", "operation": "admin.command", "severity": "info"},
+      "payload": {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.admin", "version": "1"}, "logRecords": [{"timeUnixNano": "1700000000000000000", "severityNumber": 9, "severityText": "INFO", "body": {"stringValue": "admin.command"}, "attributes": [{"key": "ragon.operation", "value": {"stringValue": "admin.command"}}]}]}]}]}
+    },
+    {
+      "name": "an event of level warn",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "admin", "operation": "admin.command", "severity": "warn"},
+      "payload": {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.admin", "version": "1"}, "logRecords": [{"timeUnixNano": "1700000000000000000", "severityNumber": 13, "severityText": "WARN", "body": {"stringValue": "admin.command"}, "attributes": [{"key": "ragon.operation", "value": {"stringValue": "admin.command"}}]}]}]}]}
+    },
+    {
+      "name": "an event of level error",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "admin", "operation": "admin.command", "severity": "error"},
+      "payload": {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.admin", "version": "1"}, "logRecords": [{"timeUnixNano": "1700000000000000000", "severityNumber": 17, "severityText": "ERROR", "body": {"stringValue": "admin.command"}, "attributes": [{"key": "ragon.operation", "value": {"stringValue": "admin.command"}}]}]}]}]}
+    },
+    {
+      "name": "an event with every field",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "app-server", "operation": "app-server.turn", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "error", "error_kind": "internal", "duration_ns": 18446744073709551615, "bytes": 0, "count": 3, "attempt": 1, "severity": "error", "exportable": true},
+      "payload": {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.app-server", "version": "1"}, "logRecords": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "timeUnixNano": "1700000000000000000", "severityNumber": 17, "severityText": "ERROR", "body": {"stringValue": "app-server.turn"}, "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "internal"}}, {"key": "ragon.bytes", "value": {"intValue": "0"}}, {"key": "ragon.count", "value": {"intValue": "3"}}, {"key": "ragon.attempt", "value": {"intValue": "1"}}, {"key": "ragon.operation", "value": {"stringValue": "app-server.turn"}}, {"key": "ragon.duration_ns", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}]}]}]}]}
+    },
+    {
+      "name": "the first word of a client",
+      "record": {"schema_version": 1, "ts": 1700000000000000000, "component": "web", "operation": "web.submit", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "duration_ns": 500000000, "severity": "info", "exportable": true},
+      "payload": {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.web", "version": "1"}, "logRecords": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "timeUnixNano": "1700000000000000000", "severityNumber": 9, "severityText": "INFO", "body": {"stringValue": "web.submit"}, "attributes": [{"key": "ragon.operation", "value": {"stringValue": "web.submit"}}, {"key": "ragon.duration_ns", "value": {"intValue": "500000000"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}]}]}]}]}
+    }
+  ],
+  "dropped": [
+    {
+      "name": "since the producer's start",
+      "producer": "fedcba9876543210",
+      "cumulative": true,
+      "totals": {"queue_full": 2, "record_too_large": 3, "unavailable": 4},
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "fedcba9876543210"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "queue_full"}}], "asInt": "2"}, {"attributes": [{"key": "ragon.reason", "value": {"stringValue": "record_too_large"}}], "asInt": "3"}, {"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "4"}], "aggregationTemporality": 2, "isMonotonic": true}}]}]}]}
+    },
+    {
+      "name": "one reason, since the producer's start",
+      "producer": "0123456789abcdef",
+      "cumulative": true,
+      "totals": {"unavailable": 5},
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "0123456789abcdef"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "5"}], "aggregationTemporality": 2, "isMonotonic": true}}]}]}]}
+    },
+    {
+      "name": "since the last report",
+      "producer": null,
+      "cumulative": false,
+      "totals": {"unavailable": 1},
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "1"}], "aggregationTemporality": 1, "isMonotonic": true}}]}]}]}
+    }
+  ],
+  "refused": [
+    {
+      "name": "nothing",
+      "payload": ""
+    },
+    {
+      "name": "no JSON",
+      "payload": "{"
+    },
+    {
+      "name": "no object",
+      "payload": "[]"
+    },
+    {
+      "name": "an empty object",
+      "payload": {}
+    },
+    {
+      "name": "two messages",
+      "payload": "{\"resourceSpans\": [{\"resource\": {\"attributes\": [{\"key\": \"service.name\", \"value\": {\"stringValue\": \"ragon\"}}]}, \"scopeSpans\": [{\"scope\": {\"name\": \"ragon.gate\", \"version\": \"1\"}, \"spans\": [{\"traceId\": \"1234567890abcdef1234567890abcdef\", \"spanId\": \"1234567890abcdef\", \"parentSpanId\": \"fedcba0987654321\", \"name\": \"gate.route\", \"kind\": 1, \"startTimeUnixNano\": \"1700000000000000000\", \"endTimeUnixNano\": \"1700000000002500000\", \"attributes\": [{\"key\": \"ragon.outcome\", \"value\": {\"stringValue\": \"timeout\"}}, {\"key\": \"ragon.error_kind\", \"value\": {\"stringValue\": \"unavailable\"}}, {\"key\": \"ragon.bytes\", \"value\": {\"intValue\": \"18446744073709551615\"}}, {\"key\": \"ragon.count\", \"value\": {\"intValue\": \"18446744073709551615\"}}, {\"key\": \"ragon.attempt\", \"value\": {\"intValue\": \"4294967295\"}}, {\"key\": \"ragon.exportable\", \"value\": {\"boolValue\": true}}], \"status\": {\"code\": 2}}]}]}]}{\"resourceSpans\": [{\"resource\": {\"attributes\": [{\"key\": \"service.name\", \"value\": {\"stringValue\": \"ragon\"}}]}, \"scopeSpans\": [{\"scope\": {\"name\": \"ragon.gate\", \"version\": \"1\"}, \"spans\": [{\"traceId\": \"1234567890abcdef1234567890abcdef\", \"spanId\": \"1234567890abcdef\", \"parentSpanId\": \"fedcba0987654321\", \"name\": \"gate.route\", \"kind\": 1, \"startTimeUnixNano\": \"1700000000000000000\", \"endTimeUnixNano\": \"1700000000002500000\", \"attributes\": [{\"key\": \"ragon.outcome\", \"value\": {\"stringValue\": \"timeout\"}}, {\"key\": \"ragon.error_kind\", \"value\": {\"stringValue\": \"unavailable\"}}, {\"key\": \"ragon.bytes\", \"value\": {\"intValue\": \"18446744073709551615\"}}, {\"key\": \"ragon.count\", \"value\": {\"intValue\": \"18446744073709551615\"}}, {\"key\": \"ragon.attempt\", \"value\": {\"intValue\": \"4294967295\"}}, {\"key\": \"ragon.exportable\", \"value\": {\"boolValue\": true}}], \"status\": {\"code\": 2}}]}]}]}"
+    },
+    {
+      "name": "the record as it was before OTLP",
+      "payload": {"schema_version": 1, "ts": 1700000000000000000, "component": "web", "operation": "web.turn", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "ok", "duration_ns": 2500000}
+    },
+    {
+      "name": "two records in one message",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.web", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "web.turn", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "ok"}}], "status": {"code": 1}}, {"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "web.turn", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "ok"}}], "status": {"code": 1}}]}]}]}
+    },
+    {
+      "name": "two components in one message",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.engine", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "engine.request", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000000000000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "ok"}}], "status": {"code": 1}}]}, {"scope": {"name": "ragon.web", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "web.turn", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "ok"}}], "status": {"code": 1}}]}]}]}
+    },
+    {
+      "name": "no record",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": []}]}]}
+    },
+    {
+      "name": "no resource",
+      "payload": {"resourceSpans": []}
+    },
+    {
+      "name": "two resources",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}, {"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "spans and events in one message",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}], "resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.app-server", "version": "1"}, "logRecords": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "timeUnixNano": "1700000000000000000", "severityNumber": 17, "severityText": "ERROR", "body": {"stringValue": "app-server.turn"}, "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "internal"}}, {"key": "ragon.bytes", "value": {"intValue": "0"}}, {"key": "ragon.count", "value": {"intValue": "3"}}, {"key": "ragon.attempt", "value": {"intValue": "1"}}, {"key": "ragon.operation", "value": {"stringValue": "app-server.turn"}}, {"key": "ragon.duration_ns", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}]}]}]}]}
+    },
+    {
+      "name": "a field beside the signal",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}], "note": "secret"}
+    },
+    {
+      "name": "another service",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "other"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a resource attribute more",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "host.name", "value": {"stringValue": "secret"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a component that is not in the table",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.secret", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a component without its prefix",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "an operation of another component",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "web.turn", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a schema version that is not known",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "2"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "no schema version",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a scope attribute",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1", "attributes": []}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a name of free text",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "secret", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a trace state",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}, "traceState": "a=secret"}]}]}]}
+    },
+    {
+      "name": "a span event",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}, "events": [{"name": "secret"}]}]}]}]}
+    },
+    {
+      "name": "a status message",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2, "message": "secret"}}]}]}]}
+    },
+    {
+      "name": "a status that is not that of the outcome",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 1}}]}]}]}
+    },
+    {
+      "name": "an enum by its name",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": "SPAN_KIND_INTERNAL", "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "another kind of span",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 2, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "no kind",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a trace id in capitals",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890ABCDEF1234567890ABCDEF", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a trace id of zeros",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "00000000000000000000000000000000", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a short span id",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "no span id",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a time as a number",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": 1700000000000000000, "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a time with a sign",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "+1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a time with a zero in front",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "01700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "an end before the start",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "an unknown attribute",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}, {"key": "ragon.message", "value": {"stringValue": "secret"}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "an attribute without the prefix",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}, {"key": "http.url", "value": {"stringValue": "secret"}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "an attribute twice",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}, {"key": "ragon.count", "value": {"intValue": "1"}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "an attribute that has its own place",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}, {"key": "ragon.trace_id", "value": {"stringValue": "1234567890abcdef1234567890abcdef"}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a span with a severity",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}, {"key": "ragon.severity", "value": {"stringValue": "info"}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "an outcome that is not in the table",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "secret"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "no outcome",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a kind of error that is not in the table",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "secret"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a kind of error without an error",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "ok"}}, {"key": "ragon.error_kind", "value": {"stringValue": "internal"}}], "status": {"code": 1}}]}]}]}
+    },
+    {
+      "name": "a number as a number",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": 12}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a number below zero",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "-1"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a number over 64 bits",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551616"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a number as a word",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"stringValue": "12"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "attempt 0",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "0"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "an attempt over 32 bits",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967296"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "exportable that says no",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": false}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "exportable as a word",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"stringValue": "true"}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "two values in one",
+      "payload": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout", "intValue": "1"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}]}]}]}
+    },
+    {
+      "name": "a body of free text",
+      "payload": {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.app-server", "version": "1"}, "logRecords": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "timeUnixNano": "1700000000000000000", "severityNumber": 17, "severityText": "ERROR", "body": {"stringValue": "secret"}, "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "internal"}}, {"key": "ragon.bytes", "value": {"intValue": "0"}}, {"key": "ragon.count", "value": {"intValue": "3"}}, {"key": "ragon.attempt", "value": {"intValue": "1"}}, {"key": "ragon.operation", "value": {"stringValue": "app-server.turn"}}, {"key": "ragon.duration_ns", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}]}]}]}]}
+    },
+    {
+      "name": "no body",
+      "payload": {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.app-server", "version": "1"}, "logRecords": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "timeUnixNano": "1700000000000000000", "severityNumber": 17, "severityText": "ERROR", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "internal"}}, {"key": "ragon.bytes", "value": {"intValue": "0"}}, {"key": "ragon.count", "value": {"intValue": "3"}}, {"key": "ragon.attempt", "value": {"intValue": "1"}}, {"key": "ragon.operation", "value": {"stringValue": "app-server.turn"}}, {"key": "ragon.duration_ns", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}]}]}]}]}
+    },
+    {
+      "name": "an event without its operation",
+      "payload": {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.app-server", "version": "1"}, "logRecords": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "timeUnixNano": "1700000000000000000", "severityNumber": 17, "severityText": "ERROR", "body": {"stringValue": "app-server.turn"}, "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "internal"}}, {"key": "ragon.bytes", "value": {"intValue": "0"}}, {"key": "ragon.count", "value": {"intValue": "3"}}, {"key": "ragon.attempt", "value": {"intValue": "1"}}, {"key": "ragon.duration_ns", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}]}]}]}]}
+    },
+    {
+      "name": "a severity that is not in the table",
+      "payload": {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.app-server", "version": "1"}, "logRecords": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "timeUnixNano": "1700000000000000000", "severityNumber": 17, "severityText": "FATAL", "body": {"stringValue": "app-server.turn"}, "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "internal"}}, {"key": "ragon.bytes", "value": {"intValue": "0"}}, {"key": "ragon.count", "value": {"intValue": "3"}}, {"key": "ragon.attempt", "value": {"intValue": "1"}}, {"key": "ragon.operation", "value": {"stringValue": "app-server.turn"}}, {"key": "ragon.duration_ns", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}]}]}]}]}
+    },
+    {
+      "name": "a severity in small letters",
+      "payload": {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.app-server", "version": "1"}, "logRecords": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "timeUnixNano": "1700000000000000000", "severityNumber": 17, "severityText": "error", "body": {"stringValue": "app-server.turn"}, "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "internal"}}, {"key": "ragon.bytes", "value": {"intValue": "0"}}, {"key": "ragon.count", "value": {"intValue": "3"}}, {"key": "ragon.attempt", "value": {"intValue": "1"}}, {"key": "ragon.operation", "value": {"stringValue": "app-server.turn"}}, {"key": "ragon.duration_ns", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}]}]}]}]}
+    },
+    {
+      "name": "a severity number of another level",
+      "payload": {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.app-server", "version": "1"}, "logRecords": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "timeUnixNano": "1700000000000000000", "severityNumber": 9, "severityText": "ERROR", "body": {"stringValue": "app-server.turn"}, "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "internal"}}, {"key": "ragon.bytes", "value": {"intValue": "0"}}, {"key": "ragon.count", "value": {"intValue": "3"}}, {"key": "ragon.attempt", "value": {"intValue": "1"}}, {"key": "ragon.operation", "value": {"stringValue": "app-server.turn"}}, {"key": "ragon.duration_ns", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}]}]}]}]}
+    },
+    {
+      "name": "an event with a parent",
+      "payload": {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.app-server", "version": "1"}, "logRecords": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "timeUnixNano": "1700000000000000000", "severityNumber": 17, "severityText": "ERROR", "body": {"stringValue": "app-server.turn"}, "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "internal"}}, {"key": "ragon.bytes", "value": {"intValue": "0"}}, {"key": "ragon.count", "value": {"intValue": "3"}}, {"key": "ragon.attempt", "value": {"intValue": "1"}}, {"key": "ragon.operation", "value": {"stringValue": "app-server.turn"}}, {"key": "ragon.duration_ns", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "parentSpanId": "fedcba0987654321"}]}]}]}
+    },
+    {
+      "name": "an observed time",
+      "payload": {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.app-server", "version": "1"}, "logRecords": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "timeUnixNano": "1700000000000000000", "severityNumber": 17, "severityText": "ERROR", "body": {"stringValue": "app-server.turn"}, "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "internal"}}, {"key": "ragon.bytes", "value": {"intValue": "0"}}, {"key": "ragon.count", "value": {"intValue": "3"}}, {"key": "ragon.attempt", "value": {"intValue": "1"}}, {"key": "ragon.operation", "value": {"stringValue": "app-server.turn"}}, {"key": "ragon.duration_ns", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "observedTimeUnixNano": "1"}]}]}]}
+    },
+    {
+      "name": "a trace without a span",
+      "payload": {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.app-server", "version": "1"}, "logRecords": [{"traceId": "1234567890abcdef1234567890abcdef", "timeUnixNano": "1700000000000000000", "severityNumber": 17, "severityText": "ERROR", "body": {"stringValue": "app-server.turn"}, "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "internal"}}, {"key": "ragon.bytes", "value": {"intValue": "0"}}, {"key": "ragon.count", "value": {"intValue": "3"}}, {"key": "ragon.attempt", "value": {"intValue": "1"}}, {"key": "ragon.operation", "value": {"stringValue": "app-server.turn"}}, {"key": "ragon.duration_ns", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}]}]}]}]}
+    },
+    {
+      "name": "another metric",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "fedcba9876543210"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.queue.wait", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "queue_full"}}], "asInt": "2"}, {"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "4"}], "aggregationTemporality": 2, "isMonotonic": true}}]}]}]}
+    },
+    {
+      "name": "a metric with a description",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "fedcba9876543210"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "queue_full"}}], "asInt": "2"}, {"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "4"}], "aggregationTemporality": 2, "isMonotonic": true}, "description": "secret"}]}]}]}
+    },
+    {
+      "name": "a unit that is not that of the metric",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "fedcba9876543210"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "secret", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "queue_full"}}], "asInt": "2"}, {"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "4"}], "aggregationTemporality": 2, "isMonotonic": true}}]}]}]}
+    },
+    {
+      "name": "a gauge",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "fedcba9876543210"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "gauge": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "queue_full"}}], "asInt": "2"}, {"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "4"}], "aggregationTemporality": 2, "isMonotonic": true}}]}]}]}
+    },
+    {
+      "name": "a sum that may fall",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "fedcba9876543210"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "queue_full"}}], "asInt": "2"}, {"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "4"}], "aggregationTemporality": 2, "isMonotonic": false}}]}]}]}
+    },
+    {
+      "name": "totals without the producer's name",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "1"}], "aggregationTemporality": 2, "isMonotonic": true}}]}]}]}
+    },
+    {
+      "name": "new losses under a producer's name",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "fedcba9876543210"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "queue_full"}}], "asInt": "2"}, {"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "4"}], "aggregationTemporality": 1, "isMonotonic": true}}]}]}]}
+    },
+    {
+      "name": "a producer's name in capitals",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "0123456789ABCDEF"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "1"}], "aggregationTemporality": 2, "isMonotonic": true}}]}]}]}
+    },
+    {
+      "name": "a short producer's name",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "0123456789abcde"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "1"}], "aggregationTemporality": 2, "isMonotonic": true}}]}]}]}
+    },
+    {
+      "name": "a reason that no producer may give",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "0123456789abcdef"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "storage_full"}}], "asInt": "1"}], "aggregationTemporality": 2, "isMonotonic": true}}]}]}]}
+    },
+    {
+      "name": "a reason of free text",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "0123456789abcdef"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "secret"}}], "asInt": "1"}], "aggregationTemporality": 2, "isMonotonic": true}}]}]}]}
+    },
+    {
+      "name": "a reason twice",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "fedcba9876543210"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "queue_full"}}], "asInt": "2"}, {"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "4"}, {"attributes": [{"key": "ragon.reason", "value": {"stringValue": "queue_full"}}], "asInt": "2"}], "aggregationTemporality": 2, "isMonotonic": true}}]}]}]}
+    },
+    {
+      "name": "a count below zero",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "0123456789abcdef"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "-1"}], "aggregationTemporality": 2, "isMonotonic": true}}]}]}]}
+    },
+    {
+      "name": "a count as a number",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "fedcba9876543210"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "queue_full"}}], "asInt": 2}, {"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "4"}], "aggregationTemporality": 2, "isMonotonic": true}}]}]}]}
+    },
+    {
+      "name": "a count with a fraction",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "fedcba9876543210"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "queue_full"}}], "asDouble": 1.5}, {"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "4"}], "aggregationTemporality": 2, "isMonotonic": true}}]}]}]}
+    },
+    {
+      "name": "a point with a time",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "fedcba9876543210"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "queue_full"}}], "asInt": "2", "timeUnixNano": "1"}, {"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "4"}], "aggregationTemporality": 2, "isMonotonic": true}}]}]}]}
+    },
+    {
+      "name": "a point with another attribute",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "fedcba9876543210"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "queue_full"}}, {"key": "host.name", "value": {"stringValue": "secret"}}], "asInt": "2"}, {"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "4"}], "aggregationTemporality": 2, "isMonotonic": true}}]}]}]}
+    },
+    {
+      "name": "two metrics",
+      "payload": {"resourceMetrics": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}, {"key": "ragon.producer", "value": {"stringValue": "fedcba9876543210"}}]}, "scopeMetrics": [{"scope": {"name": "ragon", "version": "1"}, "metrics": [{"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "queue_full"}}], "asInt": "2"}, {"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "4"}], "aggregationTemporality": 2, "isMonotonic": true}}, {"name": "ragon.telemetry.dropped", "unit": "{record}", "sum": {"dataPoints": [{"attributes": [{"key": "ragon.reason", "value": {"stringValue": "queue_full"}}], "asInt": "2"}, {"attributes": [{"key": "ragon.reason", "value": {"stringValue": "unavailable"}}], "asInt": "4"}], "aggregationTemporality": 2, "isMonotonic": true}}]}]}]}
+    }
+  ],
+  "lines": [
+    {
+      "name": "one span",
+      "records": [{"schema_version": 1, "ts": 1700000000000000000, "component": "web", "operation": "web.turn", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "ok", "duration_ns": 2500000}],
+      "line": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.web", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "web.turn", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "ok"}}], "status": {"code": 1}}]}]}]}
+    },
+    {
+      "name": "spans of three components",
+      "records": [{"schema_version": 1, "ts": 1700000000000000000, "component": "engine", "operation": "engine.request", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "ok", "duration_ns": 0}, {"schema_version": 1, "ts": 1700000000000000000, "component": "gate", "operation": "gate.route", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "timeout", "duration_ns": 2500000, "parent_span_id": "fedcba0987654321", "error_kind": "unavailable", "bytes": 18446744073709551615, "count": 18446744073709551615, "attempt": 4294967295, "exportable": true}, {"schema_version": 1, "ts": 1700000000000000000, "component": "gate", "operation": "gate.request", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "ok", "duration_ns": 2500000, "bytes": 7}, {"schema_version": 1, "ts": 1700000000000000000, "component": "web", "operation": "web.turn", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "ok", "duration_ns": 2500000}],
+      "line": {"resourceSpans": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeSpans": [{"scope": {"name": "ragon.engine", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "engine.request", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000000000000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "ok"}}], "status": {"code": 1}}]}, {"scope": {"name": "ragon.gate", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "parentSpanId": "fedcba0987654321", "name": "gate.route", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "timeout"}}, {"key": "ragon.error_kind", "value": {"stringValue": "unavailable"}}, {"key": "ragon.bytes", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.count", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.attempt", "value": {"intValue": "4294967295"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}], "status": {"code": 2}}, {"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "gate.request", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "ok"}}, {"key": "ragon.bytes", "value": {"intValue": "7"}}], "status": {"code": 1}}]}, {"scope": {"name": "ragon.web", "version": "1"}, "spans": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "name": "web.turn", "kind": 1, "startTimeUnixNano": "1700000000000000000", "endTimeUnixNano": "1700000000002500000", "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "ok"}}], "status": {"code": 1}}]}]}]}
+    },
+    {
+      "name": "events of two components",
+      "records": [{"schema_version": 1, "ts": 1700000000000000000, "component": "admin", "operation": "admin.command", "severity": "warn"}, {"schema_version": 1, "ts": 1700000000000000000, "component": "admin", "operation": "admin.command", "severity": "info"}, {"schema_version": 1, "ts": 1700000000000000000, "component": "app-server", "operation": "app-server.turn", "trace_id": "1234567890abcdef1234567890abcdef", "span_id": "1234567890abcdef", "outcome": "error", "error_kind": "internal", "duration_ns": 18446744073709551615, "bytes": 0, "count": 3, "attempt": 1, "severity": "error", "exportable": true}],
+      "line": {"resourceLogs": [{"resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}, "scopeLogs": [{"scope": {"name": "ragon.admin", "version": "1"}, "logRecords": [{"timeUnixNano": "1700000000000000000", "severityNumber": 13, "severityText": "WARN", "body": {"stringValue": "admin.command"}, "attributes": [{"key": "ragon.operation", "value": {"stringValue": "admin.command"}}]}, {"timeUnixNano": "1700000000000000000", "severityNumber": 9, "severityText": "INFO", "body": {"stringValue": "admin.command"}, "attributes": [{"key": "ragon.operation", "value": {"stringValue": "admin.command"}}]}]}, {"scope": {"name": "ragon.app-server", "version": "1"}, "logRecords": [{"traceId": "1234567890abcdef1234567890abcdef", "spanId": "1234567890abcdef", "timeUnixNano": "1700000000000000000", "severityNumber": 17, "severityText": "ERROR", "body": {"stringValue": "app-server.turn"}, "attributes": [{"key": "ragon.outcome", "value": {"stringValue": "error"}}, {"key": "ragon.error_kind", "value": {"stringValue": "internal"}}, {"key": "ragon.bytes", "value": {"intValue": "0"}}, {"key": "ragon.count", "value": {"intValue": "3"}}, {"key": "ragon.attempt", "value": {"intValue": "1"}}, {"key": "ragon.operation", "value": {"stringValue": "app-server.turn"}}, {"key": "ragon.duration_ns", "value": {"intValue": "18446744073709551615"}}, {"key": "ragon.exportable", "value": {"boolValue": true}}]}]}]}]}
+    }
+  ]
+}

@@ -17,6 +17,11 @@ and the desktop app's (`desktop/electron/src/telemetry.test.ts`) must each send 
 (`ragon-rs/log/src/telemetry/writer.rs`) counts them, and the `new` ones, which name no producer; each of `refused` is
 one invalid record.
 
+`telemetry-otlp-v1.json` holds the telemetry records as OTLP JSON. `records` and `dropped` are whole messages of a sender,
+beside the record in the form it had before and the numbers of the report; a sender writes exactly these, a receiver reads
+them in any order of keys, attributes and points and refuses each of `refused` (a payload that is text is sent as it
+stands). `lines` are lines of a stored file, a batch each. Reader: `ragon-rs/log/tests/telemetry_otlp.rs`.
+
 ## Open: cases the writers do not yet agree with
 
 An earlier draft of these cases pinned choices that the Python writer does not make, so they are left out until the

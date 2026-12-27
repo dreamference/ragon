@@ -12,6 +12,7 @@
 mod context;
 pub mod instrument;
 mod ipc;
+pub mod otlp;
 mod producer;
 mod record;
 mod storage;
@@ -21,7 +22,7 @@ mod writer;
 
 pub use context::TraceContext;
 pub use producer::Producer;
-pub use record::{ErrorKind, OPERATIONS, Operation, Outcome, Record, Severity};
+pub use record::{ErrorKind, OPERATIONS, Operation, Outcome, Record, Severity, components};
 pub use storage::{COUNTERS_FILE, Limits};
 pub use turns::{Channel, TurnTraces};
 pub use writer::Writer;
@@ -45,7 +46,8 @@ pub const PRODUCER_QUEUE_MAX_RECORDS: usize = 256;
 /// and the writer's own: `unavailable`, `invalid_record`, `not_authorized`.
 pub type Drops = BTreeMap<&'static str, u64>;
 
-pub(crate) mod reason {
+/// Why a record was dropped.
+pub mod reason {
     pub const TOO_LARGE: &str = "record_too_large";
     pub const QUEUE_FULL: &str = "queue_full";
     pub const UNAVAILABLE: &str = "unavailable";
