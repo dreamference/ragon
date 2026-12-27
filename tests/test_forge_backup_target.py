@@ -107,6 +107,18 @@ def test_a_chosen_node_that_became_an_advisor_machine_is_replaced(fleet, capsys)
     assert ForgeBackup.configured_destination() == ("node", "b-plain")
 
 
+def test_a_chosen_node_that_left_the_fleet_is_replaced(fleet):
+    fleet.nodes = nodes("a-first", "b-plain")
+    assert ForgeBackup.run() == 0
+    fleet.nodes = []
+    assert ForgeBackup.run() == 1
+    assert "no longer paired" in ForgeBackup.status()["error"]
+    fleet.nodes = nodes("b-plain")
+    assert ForgeBackup.run() == 0
+    assert ForgeBackup.status()["sent_to"] == ["b-plain"]
+    assert ForgeBackup.configured_destination() == ("node", "b-plain")
+
+
 def test_only_advisor_machines_leave_the_backup_here_and_nothing_is_chosen(fleet):
     fleet.nodes = nodes("a-advisor")
     fleet.advisors = {"a-advisor"}
