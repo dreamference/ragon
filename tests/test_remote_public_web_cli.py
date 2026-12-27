@@ -1,8 +1,9 @@
-"""`ragon-admin web public status|renew|deny|allow` from the command line, on a scratch home.
+"""`ragon-admin web public status|renew|deny|allow|unlock|log` from the command line, on a scratch home.
 
 `ragon-rs/web/tests/public_deny_cli.rs` runs the same commands against the node's sign-in.
 """
 
+import hashlib
 import json
 import sys
 import time
@@ -35,6 +36,44 @@ def test_deny_bars_and_allow_lifts_the_bar(capsys) -> None:
     assert run("allow", "ANN") == 0
     assert PublicWebStore().denied() == []
     assert "ann may sign in from the internet" in capsys.readouterr().out
+
+
+def test_unlock_leaves_the_request_the_sign_in_reads(capsys) -> None:
+    assert run("unlock", " Ann ") == 0
+    wanted = PublicWebStore().root / "unlock" / hashlib.sha256(b"ann").hexdigest()
+    assert wanted.is_file()
+    assert "ann is unlocked at its next sign-in" in capsys.readouterr().out
+
+
+def access_log(days_ago: int, *routes: str, segment: str = "", at: int = 0) -> Path:
+    """The web server's file of that UTC day (`public_log.rs`), a record a second from `at` on."""
+    folder = Path("~/.local/state/dreamference/web-public").expanduser()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    day = int(time.time()) // 86_400 - days_ago
+    path = folder / f"access-{day}{segment}.jsonl"
+    rows = [{"time": day * 86_400 + at + n, "route": route} for n, route in enumerate(routes)]
+    path.touch(mode=0o600)
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    return path
+
+
+def shown(capsys) -> list[str]:
+    return [json.loads(line)["route"] for line in capsys.readouterr().out.splitlines()]
+
+
+@NEEDS_PAGE
+def test_log_shows_the_newest_lines_of_the_access_log_in_order(capsys) -> None:
+    assert run("log") == 0
+    assert "No request from the internet has been logged." in capsys.readouterr().out
+    access_log(3, "day-one")
+    access_log(2, "two-early", segment=".older")
+    access_log(2, "two-late", "two-last", at=5)
+    assert run("log", "--lines", "3") == 0
+    assert shown(capsys) == ["two-early", "two-late", "two-last"]
+    assert run("log") == 0
+    assert shown(capsys) == ["day-one", "two-early", "two-late", "two-last"]
+    assert run("log", "--failures") == 0
+    assert "No refused request from the internet has been logged." in capsys.readouterr().out
 
 
 def test_status_and_renew_with_the_page_off(capsys) -> None:
