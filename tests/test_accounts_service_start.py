@@ -442,7 +442,9 @@ def test_a_pinned_node_with_a_stray_store_is_not_its_own_primary(monkeypatch):
     assert info["follows"] == "6f1d2c3b-4a59-4e68-9f70-8a1b2c3d4e5f"
 
 
-def test_a_secondary_whose_primary_is_not_advertised_waits_with_growing_pauses(monkeypatch) -> None:
+def test_a_secondary_whose_primary_is_not_advertised_waits_with_growing_pauses(
+    monkeypatch, capsys
+) -> None:
     """Tracker #1555: the service looks again itself; it never exits for systemd to restart."""
     answers: list[str | None] = [None] * 8 + ["https://192.0.2.1:8000"]
     pauses: list[float] = []
@@ -456,6 +458,9 @@ def test_a_secondary_whose_primary_is_not_advertised_waits_with_growing_pauses(m
 
     assert secondary.primary_url == "https://192.0.2.1:8000"
     assert pauses == [5, 10, 20, 40, 80, 160, 300, 300]
+    # Tracker #2177: one notice for the whole outage, not one for each new pause.
+    told = [line for line in capsys.readouterr().err.splitlines() if "not advertised" in line]
+    assert len(told) == 1 and "other-node" in told[0]
 
 
 def test_primary_listener_erases_on_the_hour_without_requests(tmp_path, monkeypatch):
