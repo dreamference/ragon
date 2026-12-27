@@ -1874,18 +1874,13 @@ fn record_version(install_dir: &Path, version: &str) {
     }
 }
 
-/// Whether the folder that holds this `VERSION` is install.sh's: its `bin` is the one `uninstall` takes for an
-/// install (a record, or install.sh's own place and a one-word `VERSION`). Windows installs write no `VERSION`.
+/// Whether this `VERSION`, a plain file, is at install.sh's own place and is what install.sh writes there: one
+/// word. `uninstall` asks the same of an install without a record. Here a file at the record's name that is a
+/// link or another package's changes nothing (tracker #2919). Windows installs write no `VERSION`.
 fn is_install_sh_folder(version: &Path) -> bool {
-    #[cfg(not(windows))]
-    {
-        version.parent().is_some_and(|root| crate::uninstall::not_an_install(&root.join("bin")).is_none())
-    }
-    #[cfg(windows)]
-    {
-        let _ = version;
-        false
-    }
+    cfg!(not(windows))
+        && version.parent().is_some_and(|root| root.ends_with("dreamference/ragon"))
+        && std::fs::read_to_string(version).is_ok_and(|text| text.split_whitespace().count() == 1)
 }
 
 /// Notes the new `VERSION` in the install record, as [`note_installed`] does for the programs, and puts it in
