@@ -6391,11 +6391,6 @@ class DreamferenceCLIController:
 
         elif args.command == _ARG_RUN:
             if args.compat is not None:
-                if not isinstance(runner, CodexRunner):
-                    print(
-                        f"❌ --compat is a mode of ragon; the {config.agent_runner} runner has none."
-                    )
-                    sys.exit(2)
                 sys.exit(
                     runner.run_session(prompt=args.prompt, debug=args.debug, compat=args.compat)
                 )
