@@ -3090,6 +3090,7 @@ mod tests {
         assert!(switchable.contains(&OsString::from("mcp_servers.ragon_browser.enabled=false")));
         assert!(switchable.contains(&OsString::from(grace.as_str())), "a chat switched on has its tools at once");
         assert_eq!(switchable_now(), Some(json!(true)));
+        assert!(record().is_some_and(|record| record["firstRun"]["key"].is_string()), "a switched-off chat has its card");
         assert_eq!(declare(&[], true, false).await, ["ragon"]);
         assert!(record().is_some(), "a terminal leaves the desktop state alone");
         assert_eq!(declare(&["--disable", "browser_use", "app-server"], false, true).await, ["ragon", "--disable", "browser_use", "app-server"]);

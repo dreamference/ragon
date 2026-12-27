@@ -308,7 +308,7 @@ impl Probe {
     /// The real machine: the environment's `PATH`, this system's applications folders.
     pub fn real(airgapped: bool) -> Probe {
         let home = ragon_node_locator::home_dir();
-        let node = home.as_ref().is_some_and(|home| home.join(".config/dreamference/node-id").exists());
+        let node = node_like(home.as_deref(), &|name| std::env::var_os(name));
         Probe {
             os: Os::current(),
             airgapped,
@@ -326,6 +326,20 @@ impl Probe {
         let found = find_browser(self.os, self.home.as_deref(), &self.path, &applications);
         message(self.os, situation(self.airgapped, self.node, found))
     }
+}
+
+/// A node, or a machine with no screen to open a window on: the browser there is Ragon's own, without
+/// a window. A node is one by the same rule as `server`'s, not by the mere presence of the file.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn node_like(home: Option<&Path>, var: &impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    let _ = var;
+    home.is_some_and(|home| home.join(".config/dreamference/node-id").exists())
+}
+
+/// No browser server is published on other systems.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn node_like(_home: Option<&Path>, _var: &impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    false
 }
 
 /// The marker of a message shown in the terminal.
@@ -562,6 +576,40 @@ mod tests {
 
     fn text(message: &FirstRun) -> String {
         message.lines.join("\n")
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_node_is_a_non_empty_node_id_or_a_machine_without_a_screen() {
+        let home = tempfile::tempdir().unwrap();
+        let screen = |name: &str| (name == "DISPLAY").then(|| std::ffi::OsString::from(":0"));
+        let no_screen = |_: &str| None;
+        let folder = home.path().join(".config/dreamference");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("node-id"), "\n").unwrap();
+        // `session_has_screen` needs no variable on macOS or Windows.
+        assert!(!node_like(Some(home.path()), &screen), "an empty node-id file is no node");
+        if cfg!(target_os = "linux") {
+            assert!(node_like(Some(home.path()), &no_screen), "no screen");
+            assert!(node_like(None, &no_screen));
+        }
+        std::fs::write(folder.join("node-id"), "abc\n").unwrap();
+        assert!(node_like(Some(home.path()), &screen));
+    }
+
+    #[test]
+    fn every_macos_message_says_the_browser_is_not_confined() {
+        let sentence = "On macOS the browser runs without the sandbox confinement other platforms add.";
+        for situation in [
+            Situation::Attachable(Browser::Chrome),
+            Situation::Confined(Browser::Chromium),
+            Situation::NoAttachable,
+            Situation::Node,
+            Situation::Airgapped,
+        ] {
+            assert!(text(&message(Os::MacOs, situation)).contains(sentence), "{situation:?}");
+            assert!(!text(&message(Os::Linux, situation)).contains(sentence), "{situation:?}");
+        }
     }
 
     #[test]
