@@ -200,8 +200,14 @@ fn systemd_hears_that_the_watchdog_runs_on_both_kinds_of_socket() {
     let name = format!("ragon-watchdog-test-{}", std::process::id());
     let abstract_name = SocketAddr::from_abstract_name(name.as_bytes()).unwrap();
     for (listener, socket) in [
-        (UnixDatagram::bind(&path).unwrap(), path.clone().into_os_string()),
-        (UnixDatagram::bind_addr(&abstract_name).unwrap(), format!("@{name}").into()),
+        (
+            UnixDatagram::bind(&path).unwrap(),
+            path.clone().into_os_string(),
+        ),
+        (
+            UnixDatagram::bind_addr(&abstract_name).unwrap(),
+            format!("@{name}").into(),
+        ),
     ] {
         listener.set_nonblocking(true).unwrap();
         notify(&socket);

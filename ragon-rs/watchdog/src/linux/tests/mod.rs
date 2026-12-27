@@ -167,7 +167,11 @@ fn a_boot_loads_no_model_only_when_no_container_starts_by_itself() {
     let two = Some((0, "aaa\nbbb\n"));
     assert!(quiet(Some((0, "")), None));
     assert!(quiet(two, Some((0, "no \n \n"))));
-    for started in ["no \nunless-stopped \n", "no \nalways \n", "no unless-stopped\nno \n"] {
+    for started in [
+        "no \nunless-stopped \n",
+        "no \nalways \n",
+        "no unless-stopped\nno \n",
+    ] {
         assert!(!quiet(two, Some((0, started))), "{started}");
     }
     // No answer, a failed one and a short one prove nothing.

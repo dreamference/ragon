@@ -189,7 +189,9 @@ fn skip_text(skip: Skip) -> String {
         Skip::HighPressure => "memory pressure is high".to_owned(),
         Skip::SofterStepUntried => "a softer repair was not tried".to_owned(),
         Skip::DiskNotFree => "the disk is full or cannot be read".to_owned(),
-        Skip::ModelAtBoot => "a model would start with the computer, or that cannot be told".to_owned(),
+        Skip::ModelAtBoot => {
+            "a model would start with the computer, or that cannot be told".to_owned()
+        }
         Skip::CheckRefused => "the safety check refused".to_owned(),
     }
 }

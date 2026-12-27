@@ -789,7 +789,10 @@ mod caches {
 /// The reboots that were asked of the computer.
 fn reboots(bench: &Bench) -> usize {
     let calls = bench.calls();
-    calls.iter().filter(|call| *call == "SoftwareReboot").count()
+    calls
+        .iter()
+        .filter(|call| *call == "SoftwareReboot")
+        .count()
 }
 
 #[test]
@@ -800,7 +803,11 @@ fn a_service_that_no_softer_step_brings_back_restarts_the_computer_once() {
     assert_eq!(bench.run(3600), Outcome::AlertOnly);
     assert_eq!(reboots(&bench), 1);
     let calls = bench.calls();
-    assert_eq!(calls.last().map(String::as_str), Some("SoftwareReboot"), "{calls:?}");
+    assert_eq!(
+        calls.last().map(String::as_str),
+        Some("SoftwareReboot"),
+        "{calls:?}"
+    );
     assert!(calls[0].starts_with("restart "), "{calls:?}");
 
     // The computer came back and the fault is still there: the allowance stays spent.
@@ -816,7 +823,10 @@ fn the_computer_is_never_restarted_where_a_model_would_start_with_it() {
     assert_eq!(bench.run(3600), Outcome::AlertOnly);
     assert_eq!(reboots(&bench), 0);
     let skipped = bench.report().skipped;
-    assert!(skipped.contains(&(Step::Reboot, Skip::ModelAtBoot)), "{skipped:?}");
+    assert!(
+        skipped.contains(&(Step::Reboot, Skip::ModelAtBoot)),
+        "{skipped:?}"
+    );
 }
 
 #[test]

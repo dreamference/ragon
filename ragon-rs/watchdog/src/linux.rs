@@ -305,14 +305,14 @@ impl Machine for Linux {
     }
 }
 
+/// How [`no_container_starts_itself`] runs a command.
+type Ask<'a> = dyn FnMut(&[String]) -> Option<(i32, String)> + 'a;
+
 /// Whether no container would start when the computer does. The model server and its sidecars are
 /// containers that Docker, or after an update Ragon's containers service, starts again at boot with
 /// none of the checks of a manual start. `found` says whether Docker's program and its socket are
 /// there. Any doubt is a "no".
-fn no_container_starts_itself(
-    found: [bool; 2],
-    run: &mut dyn FnMut(&[String]) -> Option<(i32, String)>,
-) -> bool {
+fn no_container_starts_itself(found: [bool; 2], run: &mut Ask<'_>) -> bool {
     let [program, socket] = found;
     if !program {
         // Without the program nothing can be asked about a daemon that is there.
