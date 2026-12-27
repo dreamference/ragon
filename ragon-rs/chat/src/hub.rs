@@ -4950,4 +4950,24 @@ mod tests {
         assert_eq!(capped_inline.chars().count(), AUTO_REPORT_CHARS);
         assert!(capped_inline.ends_with("…\nragon://automations/run-9"), "{capped_inline}");
     }
+
+    #[test]
+    fn command_card_does_not_cut_short_when_an_ordinary_cyrillic_letter_follows_lookalikes() {
+        // 1,000 characters (`COMMAND_SHOWN`): the Cyrillic word ends in `\u{431}` (not a Latin
+        // look-alike), so `literal(&prefix)` takes the earlier escapes away and fits whole.
+        let prefix = format!("cat a/{}\u{431}/{}", "\u{430}".repeat(500), "x".repeat(492));
+        assert_eq!(prefix.chars().count(), COMMAND_SHOWN);
+        assert_eq!(literal(&prefix), prefix);
+        assert!(command_card("telegram", Some(&prefix), "\nFolder: /w").is_some());
+
+        // With 108 more characters, 1,000 of them still fit, leaving 108 unshown. A shorter cut,
+        // before `\u{431}`, writes every look-alike out and does not fit.
+        let command = format!("{prefix}{}", "y".repeat(108));
+        let card = command_card("telegram", Some(&command), "\nFolder: /w").unwrap();
+        assert!(fits("telegram", &card));
+        assert!(
+            card.contains("⚠️ The last 108 characters of the command are not shown.\n") && card.contains(&format!("```\n{prefix}…\n```")),
+            "preview was cut wrongly:\n{card}"
+        );
+    }
 }
