@@ -4748,3 +4748,77 @@ def test_a_secondary_says_its_web_ui_is_the_primarys(machine):
             "This node is not the primary: Ragon's web UI is on the primary node, node-7c1e0c7a; "
             "this node only sends browsers there."
         )
+
+
+@pytest.mark.parametrize("failure", ["add", "status", "out"])
+def test_failed_result_save_keeps_the_job_files(job_node, monkeypatch, failure):
+    from dreamference.node import NodeJob
+
+    script = "echo result > result.txt"
+    if failure == "add":
+        script += "; git init -q nested"
+    if failure == "status":
+        git = NodeJob._git
+
+        def fail_status(args):
+            if "status" in args:
+                return subprocess.CompletedProcess(args, 1, "", "status unavailable")
+            return git(args)
+
+        monkeypatch.setattr(NodeJob, "_git", staticmethod(fail_status))
+    if failure == "out":
+        def fail_out(*args):
+            raise OSError("output storage unavailable")
+
+        monkeypatch.setattr(NodeJob, "_keep_out", staticmethod(fail_out))
+    job = NodeJob.submit(
+        job_request(commit=job_node["commit"], command=["sh", "-c", script], out="artifacts"), "/x"
+    )
+    job_id = job["id"]
+    code = NodeJob.execute(job_id)
+    record = NodeJob.read(job_id)
+    tree = NodeJob.job_dir(job_id) / "tree"
+    assert code != 0 and record["status"] == "failed"
+    assert str(tree) in record["note"]
+    assert (tree / "result.txt").read_text().strip() == "result"
+
+
+@pytest.mark.parametrize("failure", ["branch", "short", "truncated", "none"])
+def test_fetch_acknowledges_only_complete_results(tmp_path, monkeypatch, capsys, failure):
+    import io
+    import tarfile
+
+    from dreamference.node import NodeJobSender, NodePairing
+
+    job_id = "20151002-1200-abc"
+    record = paired_record()
+    NodeJobSender._remember(job_id, record, str(tmp_path), "repo")
+    monkeypatch.setattr(NodePairing, "find", staticmethod(lambda *a, **kw: record))
+    calls = []
+    row = dict(id=job_id, status="done", branch=f"job/{job_id}", out_files=2)
+
+    def answer(node, request):
+        calls.append(request)
+        return subprocess.CompletedProcess([], 0, json.dumps(row) if request == "job-list" else "", "")
+
+    monkeypatch.setattr(NodePairing, "run", staticmethod(answer))
+    monkeypatch.setattr(NodeJobSender, "_fetch_branch", staticmethod(lambda *a, **kw: failure != "branch"))
+    stream = tmp_path / "out.tar"
+    with tarfile.open(stream, "w") as archive:
+        for i in range(1 if failure == "short" else 2):
+            info = tarfile.TarInfo(f"file-{i}")
+            info.size = 1
+            archive.addfile(info, io.BytesIO(b"x"))
+    if failure == "truncated":
+        stream.write_bytes(stream.read_bytes()[:1536])
+    monkeypatch.setattr(
+        NodePairing, "ssh_command", staticmethod(lambda *args: [
+            sys.executable, "-c", "import pathlib,sys;sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())",
+            str(stream),
+        ])
+    )
+    code = NodeJobSender.fetch(job_id)
+    assert calls.count(f"job-fetched {job_id}") == int(failure == "none")
+    assert (code == 0) == (failure == "none")
+    if failure != "none":
+        assert f"node fetch {job_id}" in capsys.readouterr().out
