@@ -303,8 +303,13 @@ class NightShiftReport:
         reports.mkdir(parents=True, exist_ok=True)
         path = reports / f"{started:%Y-%m-%d}.md"
         counter = 2
-        while path.exists():
-            path = reports / f"{started:%Y-%m-%d}-{counter}.md"
-            counter += 1
-        path.write_text(text, encoding="utf-8", newline="\n")
-        return path
+        while True:
+            try:
+                report = path.open("x", encoding="utf-8", newline="\n")
+            except FileExistsError:
+                path = reports / f"{started:%Y-%m-%d}-{counter}.md"
+                counter += 1
+                continue
+            with report:
+                report.write(text)
+            return path
