@@ -348,6 +348,27 @@ ef01 *two.zip
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Tracker #3731: the tree keeps the archive's list, so that a sidecar that is gone later is missed. A staging
+    /// that fails leaves none, and one that is there already is not another archive's to replace.
+    #[test]
+    fn the_tree_keeps_the_archives_own_list() {
+        let dir = tmp();
+        let (zip, tree, models) = (dir.join("a.zip"), dir.join("staging"), dir.join("models"));
+        write_zip(&zip, &voice_files(), None);
+        let staged = stage(&zip, &tree, &models).unwrap();
+        let list = tree.join(MANIFEST);
+        let kept = std::fs::read_to_string(&list).expect("the list is in the tree");
+        assert_eq!(Manifest::parse(&kept).unwrap(), staged.manifest);
+
+        let mut files = voice_files();
+        files[4].1 = b"model v3";
+        write_zip(&zip, &files, Some(staged.manifest.to_json()));
+        let other = dir.join("other");
+        stage(&zip, &other, &models).unwrap_err();
+        assert!(!other.join(MANIFEST).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_changed_byte_is_refused_and_what_was_written_is_removed() {
         let dir = tmp();

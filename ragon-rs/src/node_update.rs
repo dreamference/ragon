@@ -2231,6 +2231,51 @@ mod tests {
         assert!(!lacks_release_sidecars(&legacy, "v0.9.11", true), "it has them");
     }
 
+    /// Tracker #3731: a sidecar that is gone with its descriptor leaves a tree that describes only the others. The
+    /// archive's own list, which staging leaves in the tree, says what belongs there.
+    #[test]
+    fn a_node_that_lost_a_whole_sidecar_or_a_part_of_one_is_due_for_the_archive_again() {
+        let install = node_left_by_the_old_updater("lost-sidecar");
+        let input = install.current().with_file_name("sidecars-in");
+        for (file, text) in [
+            ("bin/sidecars/policy.json", "{}"),
+            ("bin/sidecars/voice.json", r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#),
+            ("bin/voice/ragon-voice.exe", "voice"),
+            ("bin/voice/ggml.dll", "library"),
+            ("bin/sidecars/index.json", r#"{"schema":1,"id":"index","program":"index/ragon-index.exe"}"#),
+            ("bin/index/ragon-index.exe", "index"),
+            ("notices/voice.txt", "MIT"),
+        ] {
+            let path = input.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let (bin, notices, zip) = (input.join("bin"), input.join("notices"), input.join("sidecars.zip"));
+        let mut inputs = ragon_node_package::pack::Inputs::new("0.9.11", "windows-x86_64", &bin);
+        inputs.notices = Some(&notices);
+        ragon_node_package::pack::pack(&inputs, &zip).unwrap();
+        ragon_node_package::archive::stage(&zip, &install.current(), &install.models()).unwrap();
+        let due = || lacks_release_sidecars(&install, "v0.9.11", true);
+        assert!(!due(), "the whole archive is there");
+
+        let at = |file: &str| install.current().join(file);
+        for lost in [
+            &["bin/sidecars/index.json", "bin/index/ragon-index.exe"][..],
+            &["bin/voice/ggml.dll"],
+            &["bin/sidecars/policy.json"],
+            &["notices/voice.txt"],
+        ] {
+            let kept: Vec<_> = lost.iter().map(|file| std::fs::read(at(file)).unwrap()).collect();
+            lost.iter().for_each(|file| std::fs::remove_file(at(file)).unwrap());
+            assert!(due(), "without {lost:?}");
+            lost.iter().zip(&kept).for_each(|(file, bytes)| std::fs::write(at(file), bytes).unwrap());
+            assert!(!due(), "{lost:?} is back");
+        }
+        // One that was cut short.
+        std::fs::write(at("bin/voice/ggml.dll"), "lib").unwrap();
+        assert!(due(), "a library that is not whole");
+    }
+
     #[test]
     fn updating_that_node_to_its_own_tag_takes_the_signed_sidecar_archive() {
         // The engine zip and the sidecar archive are both fetched (the engine's bytes are checked
