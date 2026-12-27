@@ -444,6 +444,8 @@ class TestRequiredCIJobs(unittest.TestCase):
         for part in ("Forge", "Voice", "Programs", "Archive"):
             self.assertIn(f"build / windows / Sidecar archive / {part}", expected)
         self.assertIn("build / mac-engine / Mac engine (Apple silicon)", expected)
+        self.assertIn("build / mac-engine / Mac engine (signing)", expected)
+        self.assertIn("build / mac-engine / Mac engine (shipped file)", expected)
         self.assertIn("build / mac-engine / Image-search daemon (packed runtime)", expected)
         self.assertIn("build / desktop-mac / Mac preview - arm64", expected)
         self.assertIn("build / ide-extension / vsix", expected)
@@ -465,6 +467,8 @@ class TestRequiredCIJobs(unittest.TestCase):
         )
         self.assertIn("build / mac-engine / Mac engine (staged or built)", staged)
         self.assertNotIn("build / mac-engine / Mac engine (Apple silicon)", staged)
+        self.assertNotIn("build / mac-engine / Mac engine (signing)", staged)
+        self.assertNotIn("build / mac-engine / Mac engine (shipped file)", staged)
         self.assertNotIn("build / mac-engine / Image-search daemon (packed runtime)", staged)
         self.assertFalse(any(name.startswith("build / desktop-mac /") for name in staged))
         self.assertEqual(
