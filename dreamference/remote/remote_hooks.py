@@ -614,11 +614,15 @@ class RemoteHooks:
         """
         fault = cls._record_fault(record)
         if fault is None and record and record.get(RECORD_KEY):
-            fault = cls._switch_fault()
-            if fault:
-                fault += "; `ragon-admin remote hooks off` closes the name"
+            fault = cls._files_fault()
         if fault:
             raise RemoteRecordError(fault)
+
+    @classmethod
+    def _files_fault(cls) -> str | None:
+        """Why this machine's files of a hooks name cannot be used, with the way out; None if they can."""
+        fault = cls._switch_fault()
+        return f"{fault}; `ragon-admin remote hooks off` closes the name" if fault else None
 
     @staticmethod
     def _switch_fault() -> str | None:
@@ -863,7 +867,7 @@ class RemoteHooks:
         if record is None:
             _say("Remote access is not set up (ragon-admin remote setup).")
             return 1
-        fault = cls._record_fault(record)
+        fault = cls._record_fault(record) or cls._files_fault()
         if fault:
             raise RemoteRecordError(fault)
         dns_name = record["dns_name"]
@@ -1161,6 +1165,7 @@ class RemoteHooks:
         """
         with cls.lock():
             found, fault = cls._read()
+            fault = fault or cls._files_fault()
             if fault:
                 _say(f"❌ {fault}.")
                 return False
