@@ -9,6 +9,7 @@ import path from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { editPatch, hunkNewText, hunkPatch, parseDiff } from "../../ui/src/diff";
 import { findEditors, execProgram, openCommand, openOrReveal, systemDataDirs, terminalCommand, whyNotOpened } from "./editors";
 import * as git from "./git";
 import { programOnPath } from "./platform";
@@ -171,6 +172,54 @@ describe("window-side git", () => {
       .toBe("https://gitlab.example.com/team/app/-/merge_requests/new?merge_request%5Bsource_branch%5D=fix&merge_request%5Btarget_branch%5D=main");
     expect(git.pullRequestPage("https://forge.example.org/team/app.git", "fix", "main")).toBe("https://forge.example.org/team/app");
     expect(git.pullRequestPage("/srv/git/app.git", "fix", "main")).toBeNull();
+  });
+});
+
+describe("a hunk of text that is not UTF-8 (#4770)", () => {
+  const bytes = (text: string) => Buffer.from(text, "latin1");
+  const index = (root: string, file: string) => execFileSync("git", ["show", `:${file}`], { cwd: root, env: git.gitEnv() });
+  /** The scope's diff of a file as the page has it: large messages cross as JSON. */
+  const shown = async (root: string, scope: git.Scope, file: string) =>
+    parseDiff(JSON.parse(JSON.stringify((await git.diff(root, scope)).diff))).find((entry) => entry.path === file)!;
+  const old = (): { root: string; file: string; before: Buffer; after: Buffer } => {
+    const root = repo();
+    const file = path.join(root, "old.txt");
+    // Latin-1, Shift-JIS whose second byte is a backslash, and real UTF-8 with a U+FFFD of its own.
+    const before = bytes("caf\xe9\n\x95\x5c\n\xc3\xa9 \xef\xbf\xbd\n");
+    const after = Buffer.concat([bytes("na\xefve\n"), before.subarray(5), bytes("M\xfcller\n")]);
+    fs.writeFileSync(file, before);
+    run(root, "add", "old.txt");
+    run(root, "commit", "-q", "-m", "old text");
+    fs.writeFileSync(file, after);
+    return { root, file, before, after };
+  };
+
+  it("is staged, unstaged and reverted byte for byte", async () => {
+    const { root, file, before, after } = old();
+    const patch = hunkPatch(await shown(root, "unstaged", "old.txt"), 0);
+    await git.apply(root, patch, { cached: true });
+    expect(index(root, "old.txt").toString("hex")).toBe(after.toString("hex"));
+    await git.apply(root, hunkPatch(await shown(root, "staged", "old.txt"), 0), { cached: true, reverse: true });
+    expect(index(root, "old.txt").toString("hex")).toBe(before.toString("hex"));
+    await git.apply(root, patch, { reverse: true });
+    expect(fs.readFileSync(file).toString("hex")).toBe(before.toString("hex"));
+  });
+
+  it("is staged from an untracked file, and edited in place, byte for byte", async () => {
+    const { root, file, after } = old();
+    fs.writeFileSync(path.join(root, "added.txt"), bytes("gr\xfc\xdfe\n"));
+    await git.apply(root, hunkPatch(await shown(root, "unstaged", "added.txt"), 0), { cached: true });
+    expect(index(root, "added.txt").toString("hex")).toBe(bytes("gr\xfc\xdfe\n").toString("hex"));
+    const diff = await shown(root, "unstaged", "old.txt");
+    await git.apply(root, editPatch(diff, 0, hunkNewText(diff.hunks[0]).replace("ller", "ller é"))!, { zeroContext: true });
+    expect(fs.readFileSync(file).toString("hex")).toBe(Buffer.concat([after.subarray(0, -1), Buffer.from(" é\n")]).toString("hex"));
+  });
+
+  it("is refused, and nothing is written, where a character of the patch has no bytes", async () => {
+    const { root, before } = old();
+    const patch = hunkPatch(await shown(root, "unstaged", "old.txt"), 0).replace("+na", "+\ud800na");
+    await expect(git.apply(root, patch, { cached: true })).rejects.toThrow(git.GitError);
+    expect(index(root, "old.txt").toString("hex")).toBe(before.toString("hex"));
   });
 });
 

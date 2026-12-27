@@ -36,6 +36,19 @@ afterAll(() => {
 
 const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: gitEnv() }).trim();
 
+/** Text no UTF-8 reader keeps: Latin-1 without an end of line, Shift-JIS (its second byte is a backslash), and UTF-8 that already holds U+FFFD. */
+const OLD_TEXTS: Record<string, Buffer> = {
+  "latin1.txt": Buffer.from("caf\xe9 M\xfcller\r\nna\xefve", "latin1"),
+  "sjis.txt": Buffer.from([0x95, 0x5c, 0x8e, 0xa6, 0x0a]),
+  "utf8.txt": Buffer.from("\ufeffé \ufffd 😀\n"),
+};
+const writeOldTexts = (checkout: string) => {
+  for (const [name, bytes] of Object.entries(OLD_TEXTS)) fs.writeFileSync(path.join(checkout, "src", name), bytes);
+  fs.writeFileSync(path.join(checkout, "src", "main.py"), Buffer.from("print('hell\xf6')\n", "latin1"));
+};
+/** The bytes of those files in a checkout, as hex. */
+const oldTexts = (checkout: string) => Object.fromEntries([...Object.keys(OLD_TEXTS), "main.py"].map((name) => [name, fs.readFileSync(path.join(checkout, "src", name)).toString("hex")]));
+
 /** A repository `app` with a committed file, an ignored .env, a .worktreeinclude naming it, and a subfolder. */
 function repo(): { source: string; root: string } {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-wt-")));
@@ -234,6 +247,32 @@ describe("managed worktrees", () => {
     expect(worktree.defaultRoot(scratchHome)).toContain("worktrees");
     expect(() => worktree.checkWorktreeRoot("relative")).toThrow("must be an absolute path");
     await expect(worktree.restore(source, root, "not-a-sha")).rejects.toThrow("not a snapshot");
+  }, 60_000);
+});
+
+describe("text that is not UTF-8 (#4770)", () => {
+  it("is handed to the local checkout and back byte for byte", async () => {
+    const { source, root } = repo();
+    const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    writeOldTexts(created.root);
+    const sent = oldTexts(created.root);
+    await worktree.handOff("toLocal", created.root, source, root, "t1");
+    expect(oldTexts(source)).toEqual(sent);
+    expect(run(created.root, "status", "--porcelain")).toBe("");
+    await worktree.handOff("toWorktree", created.root, source, root, "t1");
+    expect(oldTexts(created.root)).toEqual(sent);
+    expect(run(source, "status", "--porcelain")).toBe("");
+  }, 60_000);
+
+  it("comes along into a new worktree, and back with Restore, byte for byte", async () => {
+    const { source, root } = repo();
+    writeOldTexts(source);
+    const sent = oldTexts(source);
+    const created = await worktree.create({ sourceCwd: source, base: null, withChanges: true, worktreeRoot: root });
+    expect(oldTexts(created.root)).toEqual(sent);
+    const kept = await worktree.remove(source, created.root, root, "thread-1");
+    const restored = await worktree.restore(source, kept!, root);
+    expect(oldTexts(restored.root)).toEqual(sent);
   }, 60_000);
 });
 

@@ -24,6 +24,21 @@ describe("a generated commit message", () => {
     expect(server.methods()).toEqual(["thread/start", "turn/start", "thread/unsubscribe"]);
   });
 
+  it("asks with U+FFFD for each byte that is not UTF-8, whose own escape the server cannot read (#4770)", async () => {
+    let asked = "";
+    const server = new ScriptedServer({
+      "thread/start": () => ({ thread: { id: "e3" } }),
+      "turn/start": (params, self) => {
+        asked = (params.input as { text: string }[])[0].text;
+        self.notify("turn/completed", { threadId: "e3", turn: { id: "z", status: "completed", items: [], error: null } });
+        return { turn: { id: "z" } };
+      },
+      "thread/unsubscribe": () => ({}),
+    });
+    await commitMessage(server.client, server.listen, "/r", null, "+caf\udce9 é 😀");
+    expect(asked).toMatch(/\+caf\ufffd é 😀$/);
+  });
+
   it("fails with the turn's error, and cleans fences and quotes from an answer", async () => {
     const server = new ScriptedServer({
       "thread/start": () => ({ thread: { id: "e2" } }),

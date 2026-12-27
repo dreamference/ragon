@@ -82,6 +82,8 @@ index 1111111..2222222 100644
       { path: "a.txt", line: 2, side: "old", quote: "line 2", text: "Keep this one." },
     ])).toBe("Please address these review comments:\n- a.txt:2 `line 2 changed`: Say why it changed.\n- a.txt:2 (removed line) `line 2`: Keep this one.");
     expect(commentsMessage([])).toBe("");
+    // A byte that is not UTF-8 stands in a diff as half a character, which no message may hold (#4770).
+    expect(commentsMessage([{ path: "a.txt", line: 1, side: "new", quote: "caf\udce9 😀", text: "Which one?" }])).toContain("`caf\ufffd 😀`: Which one?");
   });
 });
 
