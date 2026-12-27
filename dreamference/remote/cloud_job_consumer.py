@@ -81,6 +81,7 @@ from dreamference.vllm_server.model_gate_cloud import (
     ENDED,
     JOB_KEYS,
     JOB_LIMIT_S,
+    KEEP_DAYS,
     LOCAL_NODE,
     LOCAL_REPORTS_DIR,
     MODEL_TOKEN,
@@ -115,7 +116,6 @@ TASK_GONE: Final[frozenset[int]] = frozenset({404, 409})
 # 400, but only after it has checked that the task still runs.
 TASK_OPEN: Final[frozenset[int]] = frozenset({HTTP_OK, HTTP_BAD})
 REPORTS_MAX: Final[int] = 64
-KEEP_DAYS: Final[int] = 7
 REPORT_KEEP_S: Final[float] = KEEP_DAYS * 86400.0
 JOB_DOC_LIMIT: Final[int] = 256 * 1024
 NANOSECONDS: Final[float] = 1e9

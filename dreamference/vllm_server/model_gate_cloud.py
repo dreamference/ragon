@@ -68,13 +68,15 @@ STARTING_DIFF_OFF: Final[str] = (
 STORE_DIR: Final[str] = "cloud-store"
 DIFFS_DIR: Final[str] = "cloud-diffs"
 DIFF_SUFFIX: Final[str] = ".diff"
+KEEP_DAYS: Final[int] = 7  # how long the runner's pass leaves such a file (`cloud_job_consumer.py`)
 STATE_FILE: Final[str] = "cloud-state.json"
 # Windows locks this empty file in the store folder, for it cannot open a folder; it stays there.
 LOCK_FILE: Final[str] = ".cloud-store.lock"
 # A Windows host and a gate in a Linux container lock different things, and no lock of one system
 # reaches the other. Where LOCK_FILE shows that a Windows host uses the store, the holder of its own
-# side's lock also creates this file (tracker #2581).
+# side's lock also creates this file (tracker #2581). It names the side and, after a space, one turn.
 CLAIM_FILE: Final[str] = ".cloud-store.claim"
+CLAIM_LIMIT: Final[int] = 256
 CLAIM_STALE_S: Final[float] = 120.0  # a claim of the other side this old was left by a dead process
 NOTICES_FILE: Final[str] = "cloud-notices.json"
 NOTICES_MAX: Final[int] = 200
@@ -373,12 +375,19 @@ class CloudTasks:
     def _write(self, state: dict[str, Any]) -> None:
         path = self.store_dir() / STATE_FILE
         temp = path.with_name(f"{STATE_FILE}.{secrets.token_hex(4)}")
+        claim, mine = path.with_name(CLAIM_FILE), getattr(self._turn, "claim", None)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         descriptor = os.open(temp, flags, 0o600)
         try:
             with os.fdopen(descriptor, "wb") as handle:
                 self.write_document(handle, state)
-            temp.replace(path)
+            if mine is None:
+                temp.replace(path)
+                return
+            with self._sole_right(claim, mine) as still_mine:
+                if not still_mine:  # the other side found the claim too old and went on without us
+                    raise BlockingIOError("the cloud store was taken over by its other user")
+                temp.replace(path)
         finally:
             temp.unlink(missing_ok=True)
 
@@ -952,6 +961,14 @@ class CloudTasks:
             )
         if task["error"]:
             assistant["error"] = {"code": "node_job_failed", "message": task["error"]}
+            # The pinned client shows no `error` beside a text or a diff, but it shows every text.
+            assistant["output_items"].append(
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"content_type": "text", "text": f"Error: {task['error']}"}],
+                }
+            )
         if include_diff and task["diff"]:
             assistant["output_items"].append({"type": "pr", "output_diff": {"diff": task["diff"]}})
         return assistant
@@ -1200,17 +1217,35 @@ class CloudTasks:
                     held = self._claim_shared(stack, end)
             self._turn.held = held
             stack.callback(setattr, self._turn, "held", False)
+            stack.callback(setattr, self._turn, "claim", None)
             yield held
 
     def _open_lock(self) -> int:
         """Open what `_lock` locks: the store folder itself, or on Windows a file in it.
+
+        A link in that file's place is refused: two processes could follow it to two files, or to a
+        missing folder, which must not look like a missing store.
 
         Raises:
             OSError: It cannot be opened now; `FileNotFoundError` when there is no such folder.
         """
         folder = self.store_dir()
         if fcntl is None:
-            return os.open(folder / LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
+            folder.stat()
+            path = folder / LOCK_FILE
+            try:
+                lock = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+            except FileNotFoundError as error:
+                raise OSError(errno.ELOOP, "the cloud store's lock leads nowhere") from error
+            try:
+                # Windows follows a link in `open`; what the name itself is shows it.
+                there = path.lstat()
+                if stat.S_ISREG(there.st_mode) and os.path.samestat(there, os.fstat(lock)):
+                    return lock
+                raise OSError(errno.ELOOP, "the cloud store's lock is no file of its own")
+            except OSError:
+                os.close(lock)
+                raise
         return os.open(folder, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
 
     @classmethod
@@ -1262,56 +1297,130 @@ class CloudTasks:
     def _claim_shared(self, stack: contextlib.ExitStack, end: float) -> bool:
         """Claim a store that a Windows host shares; True at once for any other store."""
         folder = self.store_dir()
-        if not (folder / LOCK_FILE).exists():
+        if not os.path.lexists(folder / LOCK_FILE):
             return True
-        if not self._claim(folder / CLAIM_FILE, end):
+        mine = self._claim(folder / CLAIM_FILE, end)
+        if mine is None:
             return False
-        stack.callback(self._drop_claim, folder / CLAIM_FILE)
+        self._turn.claim = mine
+        stack.callback(self._drop_claim, folder / CLAIM_FILE, mine)
         return True
 
+    @staticmethod
+    def _side() -> bytes:
+        """The system whose lock this process takes."""
+        return b"windows" if fcntl is None else b"linux"
+
     @classmethod
-    def _claim(cls, claim: Path, end: float) -> bool:
-        """Create the claim file that the other system sees; False when it cannot be had by `end`.
+    def _new_claim(cls, claim: Path) -> bytes | None:
+        """Create a claim that no other one equals; None when there is one already."""
+        mine = cls._side() + b" " + secrets.token_hex(16).encode()
+        try:
+            descriptor = os.open(claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except (FileExistsError, PermissionError):  # Windows: a file being removed
+            return None
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(mine)
+        return mine
+
+    @classmethod
+    def _claim(cls, claim: Path, end: float) -> bytes | None:
+        """Create the claim file that the other system sees; None when it cannot be had by `end`.
 
         Called with this side's lock held, so a claim of this side was left by a dead process.
 
         Raises:
             OSError: The store cannot be written.
         """
-        side = b"windows" if fcntl is None else b"linux"
-        while True:
+        while (mine := cls._new_claim(claim)) is None:
+            if cls._remove_dead_claim(claim):
+                continue
+            if time.monotonic() >= end:
+                return None
+            time.sleep(STORE_RETRY_S)
+        return mine
+
+    @classmethod
+    def _read_claim(cls, claim: Path) -> tuple[bytes, float] | None:
+        """What a claim says and when it was written; None when it cannot be read now."""
+        try:
+            return cls.read_file(claim, CLAIM_LIMIT), claim.stat().st_mtime
+        except (OSError, ValueError):
+            return None
+
+    @classmethod
+    def _remove_dead_claim(cls, claim: Path) -> bool:
+        """Remove a claim of this side, or an old one of the other; True when it is gone.
+
+        Both sides may find the same claim dead at once, and one of them may be slow: only the one
+        with the right to that very claim removes it, so nobody removes the claim that follows it.
+        """
+        found = cls._read_claim(claim)
+        if found is None:
+            return False
+        said, written = found
+        # Of this side: our lock proves its process dead. An empty one is not written yet.
+        ours = said.split(b" ")[0] == cls._side()
+        if not ours and cls._store_time(claim) - written <= CLAIM_STALE_S:
+            return False
+        with cls._sole_right(claim, said) as granted:
+            # Read again with its time: two claims that are not written yet say the same, nothing.
+            return granted and cls._read_claim(claim) == found and cls._unlink_claim(claim)
+
+    @staticmethod
+    def _store_time(claim: Path) -> float:
+        """The time by the clock that dates the store's files: the two sides' own may differ."""
+        probe = claim.with_name(f"{claim.name}.{secrets.token_hex(8)}.now")
+        try:
+            descriptor = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
-                descriptor = os.open(claim, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            except (FileExistsError, PermissionError):  # Windows: a file being removed
-                if cls._remove_dead_claim(claim, side):
-                    continue
-                if time.monotonic() >= end:
-                    return False
-                time.sleep(STORE_RETRY_S)
-            else:
-                with os.fdopen(descriptor, "wb") as handle:
-                    handle.write(side)
-                return True
+                return os.fstat(descriptor).st_mtime
+            finally:
+                os.close(descriptor)
+                probe.unlink(missing_ok=True)
+        except OSError:
+            return time.time()
+
+    @classmethod
+    @contextlib.contextmanager
+    def _sole_right(cls, claim: Path, said: bytes) -> Iterator[bool]:
+        """Whether `claim` says `said` still, and nobody else may remove it inside this block.
+
+        The right is a file named after the claim's text, itself a claim: one that a dead process
+        left is removed under the right to that one. A turn's text never comes again, so a process
+        that comes late finds another text and leaves the claim alone.
+        """
+        right = claim.with_name(f"{CLAIM_FILE}.{hashlib.sha256(said).hexdigest()[:16]}")
+        mine = cls._new_claim(right)
+        if mine is None and cls._remove_dead_claim(right):
+            mine = cls._new_claim(right)
+        if mine is None:
+            yield False
+            return
+        try:
+            found = cls._read_claim(claim)
+            yield found is not None and found[0] == said
+        finally:
+            cls._unlink_claim(right)
+
+    @classmethod
+    def _drop_claim(cls, claim: Path, mine: bytes) -> None:
+        """Remove this turn's claim; one that the other side took over is no longer ours."""
+        with cls._sole_right(claim, mine) as granted:
+            if granted:
+                cls._unlink_claim(claim)
 
     @staticmethod
-    def _remove_dead_claim(claim: Path, side: bytes) -> bool:
-        """Remove a claim of this side, or an old one of the other; True when it is gone."""
-        with contextlib.suppress(OSError):
-            old = time.time() - claim.stat().st_mtime > CLAIM_STALE_S
-            if old or claim.read_bytes() == side:
-                claim.unlink()
-                return True
-        return False
-
-    @staticmethod
-    def _drop_claim(claim: Path) -> None:
-        """Remove the claim; Windows refuses while the other side reads it, so try a few times."""
+    def _unlink_claim(claim: Path) -> bool:
+        """Remove a file; Windows refuses while the other side reads it, so try a few times."""
         for _ in range(50):
             try:
                 claim.unlink(missing_ok=True)
-                return
             except PermissionError:
                 time.sleep(STORE_RETRY_S)
+            else:
+                return True
+        return False
 
     def _has_turn(self) -> bool:
         """Whether this thread holds the lock of `_starts`."""
@@ -1723,13 +1832,16 @@ class CloudTasks:
         """Keep the original outcome and put an out-of-quota diff in the primary's writable store."""
         folder = self.store_dir() / DIFFS_DIR
         name = task["id"] + DIFF_SUFFIX
-        error = "The result is larger than your cloud task storage limit."
+        note = "The result is larger than your cloud task storage limit."
         if diff:
             kept = (folder / name).relative_to(self.state_dir)
-            error += f" The primary kept the diff in its gate state folder as {kept}."
-        task.update(turns=[], diff="", error=error if diff else task["error"] or error)
+            note += f" The primary keeps the diff for {KEEP_DAYS} days in its gate state folder, as {kept}."
+        # What the worker said went wrong stays first; its words stay too where they fit.
+        task.update(diff="", error=" ".join(part for part in (task["error"], note) if part))
         if not self.fit(task["user"], state, task["id"]):
-            raise ValueError(error)
+            task["turns"] = []
+            if not self.fit(task["user"], state, task["id"]):
+                raise ValueError(note)
         if diff:
             self._keep_report_diff(folder, name, diff)
 
