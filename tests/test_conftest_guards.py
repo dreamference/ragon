@@ -5,6 +5,7 @@ import os
 import pathlib
 import socket
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 from conftest import (
@@ -770,3 +771,29 @@ def test_a_built_example_runs_from_a_copy_outside_the_install(built_example, tmp
         subprocess.run([str(built)], check=True)
     ran = subprocess.run([built_example(str(built))], check=True, capture_output=True, text=True)
     assert ran.stdout == "started\n"
+
+
+@pytest.mark.parametrize(
+    "made,fails",
+    [
+        ("Application Data/Mozilla", False),
+        ("Local Settings/Mozilla", False),
+        ("Application Data/dreamference", True),
+        (".mozilla", True),
+    ],
+)
+def test_the_profile_guard_passes_over_only_the_mozilla_folders(
+    tmp_path, monkeypatch, made, fails
+):
+    # Bug #4172: a hosted Windows runner gains these two during a run that opens no browser.
+    import conftest
+
+    monkeypatch.setattr(conftest, "REAL_HOME", str(tmp_path))
+    monkeypatch.setattr(conftest, "_PROFILE_AT_START", conftest._profile_listing())
+    for part in made.split("/")[:-1]:
+        (tmp_path / part).mkdir()
+        monkeypatch.setattr(conftest, "_PROFILE_AT_START", conftest._profile_listing())
+    (tmp_path / made).mkdir()
+    session = SimpleNamespace(config=SimpleNamespace(), exitstatus=0)
+    conftest.pytest_sessionfinish(session, 0)
+    assert bool(session.exitstatus) is fails
