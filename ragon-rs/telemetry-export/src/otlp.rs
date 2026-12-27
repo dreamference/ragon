@@ -1,10 +1,12 @@
-//! The records as OTLP/HTTP JSON: spans are traces, events are logs, and the three instruments that
-//! come from spans and events are metrics (specs/DREAMFERENCE_OBSERVABILITY.md §2.1 and §2.3).
+//! The bodies of OTLP/HTTP JSON: spans are traces and events are logs, as [`ragon_log::telemetry::otlp`]
+//! writes them everywhere, and the three instruments that come from spans and events are metrics
+//! (specs/DREAMFERENCE_OBSERVABILITY.md §2.1 and §2.3).
 
 use std::collections::BTreeMap;
 
 use ragon_log::telemetry::Record;
 use ragon_log::telemetry::instrument::{self, Instrument};
+use ragon_log::telemetry::otlp::encode_batch;
 use serde_json::{Map, Value, json};
 
 /// The operations whose `duration_ns` event is a client's first word (`ragon telemetry` uses the same).
@@ -23,6 +25,7 @@ const BOUNDS: [f64; 14] = [
 
 /// A record of the schema and nothing else, with its fields as they were written.
 pub struct Item {
+    record: Record,
     fields: Map<String, Value>,
     pub ts: u64,
     /// Its turn may leave the machine. Nothing sends an item without it ([`crate::export`]).
@@ -40,6 +43,7 @@ impl Item {
         let ts = fields.get("ts")?.as_u64()?;
         let exportable = record.is_exportable();
         Some(Item {
+            record,
             fields,
             ts,
             exportable,
@@ -57,94 +61,6 @@ impl Item {
     fn is_span(&self) -> bool {
         !self.fields.contains_key("severity")
     }
-
-    fn attributes(&self, keys: &[&str]) -> Vec<Value> {
-        keys.iter()
-            .filter_map(|key| {
-                let value = match self.fields.get(*key)? {
-                    Value::String(word) => json!({"stringValue": word}),
-                    // OTLP writes 64-bit integers as text.
-                    number => json!({"intValue": number.to_string()}),
-                };
-                Some(json!({"key": format!("ragon.{key}"), "value": value}))
-            })
-            .collect()
-    }
-}
-
-const ATTRIBUTES: [&str; 6] = [
-    "outcome",
-    "error_kind",
-    "bytes",
-    "count",
-    "attempt",
-    "operation",
-];
-
-fn span(item: &Item) -> Value {
-    let duration = item.number("duration_ns").unwrap_or(0);
-    let mut out = json!({
-        "traceId": item.word("trace_id"),
-        "spanId": item.word("span_id"),
-        "name": item.word("operation"),
-        "kind": 1,
-        "startTimeUnixNano": item.ts.to_string(),
-        "endTimeUnixNano": item.ts.saturating_add(duration).to_string(),
-        "attributes": item.attributes(&ATTRIBUTES[..5]),
-        "status": {"code": if item.word("outcome") == Some("ok") { 1 } else { 2 }},
-    });
-    if let Some(parent) = item.word("parent_span_id") {
-        out["parentSpanId"] = parent.into();
-    }
-    // A cancelled turn is no error.
-    if item.word("outcome") == Some("cancelled") {
-        out["status"] = json!({});
-    }
-    out
-}
-
-fn log(item: &Item) -> Value {
-    let severity = item.word("severity").unwrap_or_default();
-    let number = match severity {
-        "trace" => 1,
-        "debug" => 5,
-        "info" => 9,
-        "warn" => 13,
-        _ => 17,
-    };
-    let mut attributes = item.attributes(&ATTRIBUTES);
-    attributes.extend(item.attributes(&["duration_ns"]));
-    let mut out = json!({
-        "timeUnixNano": item.ts.to_string(),
-        "severityNumber": number,
-        "severityText": severity.to_uppercase(),
-        "body": {"stringValue": item.word("operation")},
-        "attributes": attributes,
-    });
-    if let (Some(trace), Some(span)) = (item.word("trace_id"), item.word("span_id")) {
-        out["traceId"] = trace.into();
-        out["spanId"] = span.into();
-    }
-    out
-}
-
-/// `{resource..: [{resource, scope..: [{scope, <inner>: [..]}]}]}`, one scope for each component.
-fn envelope(kind: &str, inner: &str, by_scope: BTreeMap<String, Vec<Value>>) -> Vec<u8> {
-    let scopes: Vec<Value> = by_scope
-        .into_iter()
-        .map(|(scope, values)| {
-            let mut out = json!({"scope": {"name": scope}});
-            out[inner] = values.into();
-            out
-        })
-        .collect();
-    let mut resource = json!({"resource": {"attributes": [
-        {"key": "service.name", "value": {"stringValue": "ragon"}},
-    ]}});
-    resource[format!("scope{kind}")] = scopes.into();
-    let mut out = json!({});
-    out[format!("resource{kind}")] = json!([resource]);
-    out.to_string().into_bytes()
 }
 
 /// What was measured since the generation began, by the values of the instrument's dimensions.
@@ -257,42 +173,30 @@ impl Metrics {
             metric[kind] = data;
             metrics.push(metric);
         }
-        (!metrics.is_empty()).then(|| {
-            envelope(
-                "Metrics",
-                "metrics",
-                BTreeMap::from([("ragon".into(), metrics)]),
-            )
-        })
+        let body = json!({"resourceMetrics": [{
+            "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]},
+            "scopeMetrics": [{"scope": {"name": "ragon"}, "metrics": metrics}],
+        }]});
+        (!metrics.is_empty()).then(|| body.to_string().into_bytes())
     }
 }
 
 /// The bodies of one batch by signal; a signal without a value has none.
 pub fn bodies(items: &[Item], metrics: &mut Metrics, now: u64) -> Vec<(&'static str, Vec<u8>)> {
-    let mut spans: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    let mut logs: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let measured = metrics.series.values().map(|s| s.count).sum::<u64>();
     for item in items {
         metrics.take(item);
-        let scope = format!("ragon.{}", item.word("component").unwrap_or_default());
-        if item.is_span() {
-            spans.entry(scope).or_default().push(span(item));
-        } else {
-            logs.entry(scope).or_default().push(log(item));
-        }
     }
+    let records: Vec<Record> = items.iter().map(|item| item.record.clone()).collect();
+    let (traces, logs) = encode_batch(&records);
     let mut out = Vec::new();
-    if !spans.is_empty() {
-        out.push(("traces", envelope("Spans", "spans", spans)));
-    }
+    out.extend(traces.map(|body| ("traces", body.into_bytes())));
     if metrics.series.values().map(|s| s.count).sum::<u64>() != measured
         && let Some(body) = metrics.body(now)
     {
         out.push(("metrics", body));
     }
-    if !logs.is_empty() {
-        out.push(("logs", envelope("Logs", "logRecords", logs)));
-    }
+    out.extend(logs.map(|body| ("logs", body.into_bytes())));
     out
 }
 
