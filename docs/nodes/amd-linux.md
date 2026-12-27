@@ -142,6 +142,9 @@ is too large, the message gives instead the RAM left to Linux and the 16 GB it n
 Follow the [graphics memory setting](#graphics-memory-setting) section, reboot, and run the installer again.
 With `--role node` it stops; without a role it installs the client instead and tells you to run again.
 
+If the fit check at the start says **client only**, no firmware setting helps. With `--role node` the
+installer stops before it installs anything; without a role it installs the client.
+
 ### Permission denied on `/dev/kfd`
 
 Your user is missing the `video` or `render` group, or the session predates the change. Check with `id`,
