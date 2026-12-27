@@ -12,6 +12,7 @@ SPLIT = 24
 LAYERS = 45
 EXHAUSTED = "max_new"
 STOP = "stop"
+STAGE_CUTS = "stage_cuts"
 
 
 def answers(path: Path, binary: Path, prompts: dict) -> tuple[dict, dict]:
@@ -76,9 +77,12 @@ def compare(
         raise ValueError(
             "baseline needs all target layers, original BF16 matrices and a 512-token chunk"
         )
+    if STAGE_CUTS in control:
+        # That launcher names the checkpoint by another hash, so its answers cannot be tied to the candidate's.
+        raise ValueError("repeat the baseline with [features] advisor_windows_pair off")
     if not control["ckpt"] or {"force", "draft", "reuse_mb"}.intersection(control):
         raise ValueError("baseline must identify a plain target-only checkpoint run")
-    topology = {"cut", "build", "stage_cuts"}
+    topology = {"cut", "build"}
     if {k: v for k, v in control.items() if k not in topology} != {
         k: v for k, v in trial.items() if k not in topology
     }:

@@ -2,18 +2,54 @@
 
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 KIT = Path(__file__).resolve().parents[1] / "scripts/studies/advisor_packing"
 
 
+@pytest.mark.skipif(shutil.which("c++") is None, reason="needs a C++ compiler")
 def test_resident_tiles_match_golden_bytes_and_tensor_core_words(tmp_path: Path) -> None:
     """Compare every packed word and scale at both precisions and the native control."""
     check = tmp_path / "tile-check"
     subprocess.run(["c++", "-std=c++17", str(KIT / "tile_check.cpp"), "-o", str(check)], check=True)
     subprocess.run([str(check)], check=True, cwd=tmp_path)
+
+
+def test_a_wrong_packed_kernel_stops_the_study_before_any_quality_run(tmp_path: Path) -> None:
+    """Stand-in programs: equal bytes pass, one changed width and inputs that cannot differ have exit 6."""
+
+    def programs(root: Path, wrong: str = "", output: str = "$1") -> None:
+        for name in ("baseline", "2", "3", "4"):
+            (root / name).mkdir(parents=True)
+            check = root / name / "advisor-kernel-check"
+            fault = "x" if name == wrong else ""
+            check.write_text(f'#!/bin/sh\nprintf %s "{output}{fault}" > "$2"\n')
+            check.chmod(0o755)
+
+    for case, options, code, message in (
+        ("good", {}, 0, "equals the stock kernel"),
+        ("wrong", {"wrong": "2"}, 6, "WRONG KERNEL: 2 bits"),
+        ("blind", {"output": "same"}, 6, "BLIND CHECK"),
+    ):
+        programs(tmp_path / case, **options)
+        done = subprocess.run(
+            [
+                "bash",
+                str(KIT / "study.sh"),
+                "kernels",
+                str(tmp_path / case),
+                str(tmp_path / f"{case}-out"),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert done.returncode == code
+        assert message in done.stdout + done.stderr
 
 
 def test_paired_answers_count_changed_tokens_and_exclude_prefill(tmp_path: Path) -> None:
@@ -68,6 +104,14 @@ def test_paired_answers_count_changed_tokens_and_exclude_prefill(tmp_path: Path)
         refused = subprocess.run(argv, capture_output=True, text=True)
         assert refused.returncode != 0
         assert message in refused.stderr
+    output.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    baseline = tmp_path / "answers-24"
+    shared = [json.loads(line) for line in baseline.read_text().splitlines()]
+    for row in shared:
+        row["run"]["stage_cuts"] = [24]
+    baseline.write_text("".join(json.dumps(row) + "\n" for row in shared))
+    refused = subprocess.run(argv, capture_output=True, text=True)
+    assert "advisor_windows_pair off" in refused.stderr
 
 
 def test_size_table_counts_scales_context_and_only_target_routed_values(tmp_path: Path) -> None:
@@ -89,6 +133,12 @@ def test_size_table_counts_scales_context_and_only_target_routed_values(tmp_path
                         "layers": [0, 1],
                         "bytes": 32,
                         "dtype": "F8_E4M3",
+                    },
+                    {
+                        "pattern": "m.mlp.up_proj.weight",
+                        "layers": [0],
+                        "bytes": 64,
+                        "dtype": "U8",
                     },
                     {"pattern": "embed.weight", "layers": [-1], "bytes": 80, "dtype": "BF16"},
                     {"pattern": "visual.weight", "layers": [-1], "bytes": 120, "dtype": "BF16"},
@@ -112,7 +162,7 @@ def test_size_table_counts_scales_context_and_only_target_routed_values(tmp_path
             }
         )
     )
-    budget = (10 << 30) + 2_360_500
+    budget = (10 << 30) + 2_360_564
     report = subprocess.run(
         [sys.executable, str(KIT / "sizes.py"), str(manifest), str(config), str(budget)],
         capture_output=True,
@@ -120,6 +170,6 @@ def test_size_table_counts_scales_context_and_only_target_routed_values(tmp_path
         check=True,
     ).stdout
     # 544 bytes of recurrent state and 2,359,440 bytes of DSA state.
-    assert "4 | 368 | 2359984 | 148" in report
-    assert "3 | 304 | 2359984 | 212" in report
-    assert "2 | 240 | 2359984 | 276" in report
+    assert "4 | 432 | 2359984 | 148" in report
+    assert "3 | 368 | 2359984 | 212" in report
+    assert "2 | 304 | 2359984 | 276" in report
