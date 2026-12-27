@@ -37,6 +37,7 @@ from dreamference.remote.remote_hooks import RemoteHooks
 from dreamference.remote.remote_join_script import RemoteJoinScript
 from dreamference.remote.remote_node_peer import RemoteNodePeer
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
+from dreamference.remote.remote_record_error import RemoteRecordError
 from dreamference.remote.remote_relay_certificate import (
     DNS_LABEL,
     RECORD_KEYS,
@@ -1678,9 +1679,13 @@ class RemoteAccess:
 
         Returns:
             Dict[str, Any]: For `ragon-admin status` and the audit: whether it is set up, the box,
-            the overlay name and the tunnel's state.
+            the overlay name and the tunnel's state; `unusable`, the reason, when `remote.json` is
+            there and does not say.
         """
-        record = RemoteSettings.read()
+        try:
+            record = RemoteSettings.read()
+        except RemoteRecordError as error:
+            return {"set_up": True, "unusable": str(error)}
         if record is None:
             return {"set_up": False}
         return {
