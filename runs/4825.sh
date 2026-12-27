@@ -1,20 +1,25 @@
 #!/usr/bin/env bash
 # est_minutes=1
-# Shared code: one platform is enough (Linux or macOS). needs=none.
+# needs=none
+# platform=linux
+# scope=shared
+# kit=none
 # Runs the real `ragon-admin run check --agent continue` in a disposable home against a stub model
 # server and a stub `code`. The system stops every file at 256 KiB, so writing the 1 MiB settings
 # fails midway. The settings must survive that, and the same command must succeed without the limit.
 set -u
 cd "$(dirname "$0")/.." || exit 1
-head=$(git rev-parse HEAD) || exit 1
+head=${RUN_HEAD:-$(git rev-parse HEAD)} || exit 1
+platform=${RUN_PLATFORM:-$(uname -s)}
 python=${PYTHON:-python3}
+[ -n "${PYTHON:-}" ] || [ ! -x .venv/bin/python ] || python=$PWD/.venv/bin/python
 work=$(mktemp -d) || exit 1
 server=
 result=FAIL
 finish() {
     [ -z "$server" ] || kill "$server" 2>/dev/null
     rm -rf "$work"
-    printf 'RUN-RESULT issue=4825 result=%s platform=%s head=%s needs=none\n' "$result" "$(uname -s)" "$head"
+    printf 'RUN-RESULT issue=4825 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
     [ "$result" = PASS ] && exit 0
     exit 1
 }
