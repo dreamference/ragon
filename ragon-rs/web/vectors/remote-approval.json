@@ -177,6 +177,120 @@
    "whole": true,
    "shown": true,
    "allowed": false
+  },
+  {
+   "name": "a request that lists accept beside a number",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": [
+     "accept",
+     7
+    ]
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "a request that lists accept beside an answer not known here",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": [
+     "accept",
+     {
+      "newAnswer": {}
+     }
+    ]
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "a request that lists accept beside a word not known here",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": [
+     "accept",
+     "acceptAlways"
+    ]
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "a request that lists accept beside a rule that holds more",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": [
+     "accept",
+     {
+      "acceptWithExecpolicyAmendment": {
+       "execpolicy_amendment": [
+        "make"
+       ],
+       "more": 1
+      }
+     }
+    ]
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": false
+  },
+  {
+   "name": "a request that lists accept beside the rules a command can be given",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": [
+     "accept",
+     {
+      "acceptWithExecpolicyAmendment": {
+       "execpolicy_amendment": [
+        "make"
+       ]
+      }
+     },
+     {
+      "applyNetworkPolicyAmendment": {
+       "network_policy_amendment": {
+        "host": "example.com",
+        "action": "deny"
+       }
+      }
+     },
+     "cancel"
+    ]
+   },
+   "decision": "accept",
+   "whole": true,
+   "shown": true,
+   "allowed": true
+  },
+  {
+   "name": "a decline to a request whose list cannot be read",
+   "params": {
+    "threadId": "01501d9e-35a4-7942-99ae-c3151dc137cc",
+    "command": "make",
+    "availableDecisions": [
+     "accept",
+     7
+    ]
+   },
+   "decision": "decline",
+   "whole": true,
+   "shown": true,
+   "allowed": true
   }
  ],
  "recorded": {
