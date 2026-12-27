@@ -200,19 +200,17 @@ pub fn remove_tree(repo: &Path, tree: &Path) {
 }
 
 /// Commits what the job changed on `job/<id>`, git pointed at the administrative folder and never
-/// at the worktree's `.git` (which the job could have replaced). None when nothing changed or a
-/// step failed (the note says which).
-pub fn commit(record: &mut Value, tree: &Path, admin: &Path) -> Option<String> {
+/// at the worktree's `.git` (which the job could have replaced). A clean tree has no result branch.
+fn commit(record: &Value, tree: &Path, admin: &Path) -> Result<Option<String>, String> {
     let (a, t) = (path_str(admin), path_str(tree));
     let location = ["--git-dir", a.as_str(), "--work-tree", t.as_str()];
     let run = |rest: &[&str]| git(&[&location[..], rest].concat());
     let status = run(&["status", "--porcelain"]);
     if status.code != 0 {
-        record.set("note", Value::str(format!("git status failed: {}", tail(&status.stderr, 200))));
-        return None;
+        return Err(format!("git status failed: {}", tail(&status.stderr, 200)));
     }
     if status.stdout.trim().is_empty() {
-        return None;
+        return Ok(None);
     }
     let id = jobs::id_of(record).to_string();
     let branch = format!("job/{id}");
@@ -235,11 +233,10 @@ pub fn commit(record: &mut Value, tree: &Path, admin: &Path) -> Option<String> {
     for (step, args) in steps {
         let out = run(&args);
         if out.code != 0 {
-            record.set("note", Value::str(format!("git {step} failed: {}", tail(&out.stderr, 200))));
-            return None;
+            return Err(format!("git {step} failed: {}", tail(&out.stderr, 200)));
         }
     }
-    Some(branch)
+    Ok(Some(branch))
 }
 
 /// What ended a command.
@@ -536,7 +533,9 @@ pub fn execute(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) 
     };
     let cut = record.get("airgapped").and_then(Value::as_str) == Some("on");
     let code = steps(&mut record, &repo, &tree, &log, &stop_file, sandbox, (!cut).then_some(permit));
-    remove_tree(&repo, &tree);
+    if !jobs::result_unsaved(&record) {
+        remove_tree(&repo, &tree);
+    }
     finish(store, id, &mut record, code, started);
     code
 }
@@ -641,9 +640,17 @@ fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &P
             Err(note) => return stopped(record, note),
         }
     }
-    let branch = commit(record, tree, &admin);
-    record.set("branch", Value::opt_str(branch));
-    code
+    match commit(record, tree, &admin) {
+        Ok(branch) => {
+            record.set("branch", Value::opt_str(branch));
+            code
+        }
+        Err(why) => {
+            record.set("result_unsaved", Value::Bool(true));
+            record.set("note", Value::str(format!("{why}; the job's files are kept on the node in {}", path_str(tree))));
+            if code == 0 { 1 } else { code }
+        }
+    }
 }
 
 fn stopped(record: &mut Value, note: String) -> i32 {
