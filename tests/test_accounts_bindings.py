@@ -1281,7 +1281,7 @@ out_json.write_text(json.dumps(seeded))
 
 # The state of a role lost in the very second in which its chat was bound.
 SAME_SECOND_SEED = """
-import json, math, sys, time
+import json, sys, time
 from pathlib import Path
 from dreamference.accounts import AccountsBindings, AccountsError, AccountsStore
 
@@ -1327,45 +1327,36 @@ second_key = raw_mint(second["username"], "setup")
 kind = "telegram"
 ordinary_keys = {}
 for target in ("role-unbind", "role-rebind"):
-    for attempt in range(5):
-        chat = target if attempt == 0 else f"{target}-{attempt}"
-        name = AccountsBindings.key_name(kind, chat)
-        store.set_role(first["username"], "admin")
-        _, sid = store.open_session(first["username"], "app_EMoamEEZ73f0CkXaXp7hrann", "box")
-        scoped = store.mint_admin_key(first["user_id"], sid, name, 60)
-        while True:
-            frac = time.time() % 1.0
-            if 0.02 <= frac <= 0.55:
-                break
-            time.sleep(0.01)
-        try:
-            collide_bind(first, kind, chat)
-        except AccountsError:
-            pass
-        else:
-            raise AssertionError("expected live scoped collision")
-        store.set_role(first["username"], "user")
-        b_created = store.db.execute(
-            "SELECT created FROM bindings WHERE chat_kind = ? AND chat_identity = ?", (kind, chat)
-        ).fetchone()["created"]
-        revoked = store.db.execute(
-            "SELECT revoked FROM keys WHERE key_hash = ?", (store._hash(scoped),)
-        ).fetchone()["revoked"]
-        if revoked == math.floor(b_created) and revoked < b_created:
-            store.set_role(first["username"], "admin")
-            minted_key = raw_mint(first["username"], name)
-            if target == "role-rebind":
-                # Also exercise whole-second revocation ambiguity when a skewed clock stamps
-                # k.created between floor(b_created) and fractional b_created.
-                store.db.execute(
-                    "UPDATE keys SET created = ? WHERE key_hash = ?",
-                    ((revoked + b_created) / 2.0, store._hash(minted_key)),
-                )
-                store.db.commit()
-            ordinary_keys[target] = (chat, minted_key)
-            break
+    name = AccountsBindings.key_name(kind, target)
+    store.set_role(first["username"], "admin")
+    _, sid = store.open_session(first["username"], "app_EMoamEEZ73f0CkXaXp7hrann", "box")
+    scoped = store.mint_admin_key(first["user_id"], sid, name, 60)
+    try:
+        collide_bind(first, kind, target)
+    except AccountsError:
+        pass
     else:
-        raise RuntimeError(f"could not hit same-second window for {target}")
+        raise AssertionError("expected live scoped collision")
+    store.set_role(first["username"], "user")
+    revoked = store.db.execute(
+        "SELECT revoked FROM keys WHERE key_hash = ?", (store._hash(scoped),)
+    ).fetchone()["revoked"]
+    # The chat was bound in the second in which the role went, however long this machine took.
+    b_created = revoked + 0.5
+    store.db.execute(
+        "UPDATE bindings SET created = ? WHERE chat_kind = ? AND chat_identity = ?",
+        (b_created, kind, target),
+    )
+    store.set_role(first["username"], "admin")
+    minted_key = raw_mint(first["username"], name)
+    # For role-rebind also a skewed clock: the key's own time lies between the whole second and
+    # the binding's fraction of it.
+    store.db.execute(
+        "UPDATE keys SET created = ? WHERE key_hash = ?",
+        (revoked + (0.25 if target == "role-rebind" else 0.75), store._hash(minted_key)),
+    )
+    store.db.commit()
+    ordinary_keys[target] = (target, minted_key)
 
 tables = {r[0] for r in store.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()}
 assert "binding_credentials" not in tables and "non_binding_keys" not in tables
