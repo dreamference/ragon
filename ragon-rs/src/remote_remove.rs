@@ -406,7 +406,19 @@ fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
             }
         }
         // The folders go only once nothing runs from them and the CA has left the trust store.
-        if stopped.is_ok() && !left_overlay {
+        let mut clear = stopped.is_ok() && !left_overlay;
+        // A closed switch without its record would stop the next setup, and the profile's own lies
+        // outside the folders cleared below. It goes first: while the record is here a rerun can
+        // still take it. Records that are unusable or say anything of a hooks name keep theirs.
+        if clear && found.unusable.is_none() && found.hooks.is_none() {
+            for path in switches.iter().filter(|path| record_fault::closed_switch(path)) {
+                if let Err(e) = std::fs::remove_file(path) {
+                    left.push(format!("{} (the closed listener switch: {e})", path.display()));
+                    clear = false;
+                }
+            }
+        }
+        if clear {
             // The record of a hooks name stays: nothing else says what its DNS records were.
             let record = found.names_hooks().then(|| dirs.record());
             if let Some(path) = &record {

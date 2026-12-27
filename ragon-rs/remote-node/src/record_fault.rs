@@ -94,6 +94,12 @@ pub fn switches(dirs: &RemoteDirs, windows: bool, var: impl Fn(&str) -> Option<O
     found
 }
 
+/// Whether `path` is a switch that reads as closed: sound beside its record, and what
+/// [`Records::read`] refuses without one.
+pub fn closed_switch(path: &Path) -> bool {
+    path.symlink_metadata().is_ok() && switch_fault(path, true).is_none()
+}
+
 /// A regular file's JSON: None when there is no such file, Err when it is a link, oversized or
 /// cannot be read or parsed.
 fn read(path: &Path) -> Result<Option<Value>, String> {
