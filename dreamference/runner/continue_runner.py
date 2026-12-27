@@ -9,6 +9,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -87,8 +88,15 @@ class ContinueRunner:
                 # rather than lose it to ours.
                 shutil.copy2(config_path, config_path.with_name("config.json.bak"))
 
-        with Path(config_path).open("w", encoding="utf-8") as f:
-            json.dump(config_data, f, indent=2)
+        # Follow a linked config just as opening it directly would.
+        target = config_path.resolve()
+        with tempfile.TemporaryDirectory(dir=target.parent) as staging:
+            staged = Path(staging) / "config.json"
+            with staged.open("w", encoding="utf-8") as f:
+                json.dump(config_data, f, indent=2)
+            if target.exists():
+                shutil.copymode(target, staged)
+            staged.replace(target)
 
         return config_path
 
