@@ -1,5 +1,6 @@
 // Create pull request's description (DESKTOP §16 B32) against a scripted stand-in: the instruction from
 // Settings › Git (or Ragon's own), the title and the branch's diff go to an ephemeral, read-only thread.
+import { commitMessage } from "./turns";
 import { describe, expect, it } from "vitest";
 
 import { PR_PROMPT, pullRequestDescription } from "./prtext";
@@ -33,5 +34,17 @@ describe("a pull request's description", () => {
     expect(seen[0].startsWith(`${PR_PROMPT}\n\nxxx`)).toBe(true);
     expect(seen[0]).toContain("(the rest of the diff is left out)");
     expect(seen[0].length).toBeLessThan(41_000);
+  });
+
+  it("sends no unpaired surrogate to the model (#4770)", async () => {
+    const seen: string[] = [];
+    const server = answering("Fine.", seen);
+    await pullRequestDescription(server.client, server.listen, "/r", null, "+caf\udce9\n", "");
+    await commitMessage(server.client, server.listen, "/r", null, "+caf\udce9\n");
+    expect(seen).toHaveLength(2);
+    for (const prompt of seen) {
+      expect(prompt).toContain("+caf\ufffd");
+      expect(prompt).not.toContain("\udce9");
+    }
   });
 });

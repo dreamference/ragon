@@ -2,7 +2,7 @@
 // patch; the split view's rows; the comments sent to the composer.
 import { describe, expect, it } from "vitest";
 
-import { changeDiff, commentsMessage, editPatch, editable, zeroContext, filePatch, fingerprint, hunkNewText, hunkPatch, parseDiff, revertQuestion, splitRows, underDirectory } from "./diff";
+import { changeDiff, commentsMessage, editPatch, editable, zeroContext, filePatch, fingerprint, hunkNewText, hunkPatch, parseDiff, revertQuestion, splitRows, underDirectory, wellFormed } from "./diff";
 
 const GIT = `diff --git a/a.txt b/a.txt
 index 1111111..2222222 100644
@@ -221,5 +221,29 @@ describe("changeDiff", () => {
     const edit = "@@ -1 +1 @@\n-a\n+b\n";
     expect(changeDiff({ kind: { type: "update" }, diff: edit })).toBe(edit);
     expect(changeDiff({ kind: { type: "add" }, diff: "" })).toBe("");
+  });
+});
+
+describe("legacy bytes and CRLF files (#4770)", () => {
+  const crlf = parseDiff("--- a/c.txt\n+++ b/c.txt\n@@ -1,3 +1,3 @@\n one\r\n-two\r\n+deux\r\n three\r\n")[0];
+
+  it("keeps CRLF line endings when a hunk is edited", () => {
+    expect(editable(crlf, 0)).toBe(true);
+    const shown = hunkNewText(crlf.hunks[0]);
+    expect(shown).toBe("one\ndeux\nthree");
+    expect(editPatch(crlf, 0, shown)).toBeNull();
+    expect(editPatch(crlf, 0, "one\nzwei\nthree")).toContain("\n one\r\n-deux\r\n+zwei\r\n three\r\n");
+  });
+
+  it("does not edit a hunk that mixes line endings", () => {
+    const mixed = parseDiff("--- a/m.txt\n+++ b/m.txt\n@@ -1 +1,2 @@\n one\r\n+two\n")[0];
+    expect(editable(mixed, 0)).toBe(false);
+  });
+
+  it("sends no unpaired surrogate to the model", () => {
+    const message = commentsMessage([{ path: "a.txt", line: 1, side: "new", quote: "caf\udce9", text: "fix" }]);
+    expect(message).toContain("caf\ufffd");
+    expect(message).not.toContain("\udce9");
+    expect(wellFormed("\ud83d\ude00 \udce9")).toBe("\ud83d\ude00 \ufffd");
   });
 });
