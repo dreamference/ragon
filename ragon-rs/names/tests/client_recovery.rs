@@ -369,3 +369,41 @@ fn restore_zone_retires_expired_records_first_and_fails_when_it_cannot() {
     s3.restore_zone(NOW + 10).unwrap();
     assert_eq!(fresh_zone.names().len(), 2);
 }
+
+// Only a new claim is judged by the reserved list: a name taken before it grew stays usable.
+#[test]
+fn a_held_name_that_is_now_reserved_still_updates_and_releases() {
+    let (w, z) = Wire::new();
+    let dir = tmp("held-reserved");
+    let n = node(&dir, &w);
+    n.claim_with("alpha", A1, NOW, |_| Ok(())).unwrap();
+    {
+        let mut service = w.svc.borrow_mut();
+        let mut record = service.store.remove("alpha").unwrap().unwrap();
+        record.name = "myragon".into();
+        service.store.put(record).unwrap();
+    }
+    let held = std::fs::read_to_string(dir.join("name.json")).unwrap();
+    std::fs::write(dir.join("name.json"), held.replace("alpha", "myragon")).unwrap();
+
+    assert!(n.update(A2, NOW + 1).unwrap().starts_with("Updated myragon"));
+    assert_eq!(w.svc.borrow().store.get("myragon").unwrap().address, A2);
+    assert!(n.release(NOW + 2).unwrap().starts_with("Released myragon"));
+    assert!(w.svc.borrow().store.is_empty());
+    assert_eq!(z.names(), ["alpha"], "the stand-in zone still has only what the claim wrote");
+}
+
+#[test]
+fn a_pending_claim_for_a_name_that_is_now_reserved_can_still_be_given_up() {
+    let (w, _z) = Wire::new();
+    let dir = tmp("pending-reserved");
+    let n = node(&dir, &w);
+    w.set(Mode::Undelivered);
+    assert!(n.claim_with("alpha", A1, NOW, |_| Ok(())).is_err());
+    let path = dir.join("name.pending.json");
+    let pending = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, pending.replace("alpha", "myragon")).unwrap();
+    w.set(Mode::Pass);
+    assert!(n.release(NOW + 1).unwrap().contains("Gave up the pending claim for myragon"));
+    assert!(!path.exists());
+}

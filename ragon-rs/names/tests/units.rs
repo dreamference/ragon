@@ -168,3 +168,24 @@ fn the_zone_file_lists_records_sorted_and_rolls_back_a_failed_write() {
         "; written by the name service; do not edit\nalpha 30 IN A 198.51.100.7\ndelta 60 IN A 198.51.100.10\n"
     );
 }
+
+#[test]
+fn a_project_name_inside_a_word_is_refused() {
+    for name in [
+        "myragon", "getragon", "myragon2", "myra-gon", "getr-agon", "d-ragon", "my-ragondragon",
+        "mydreamference", "my-dreamference", "getdreamference", "my-dream-ference",
+    ] {
+        assert_eq!(check_name(name), Err(NameError::Reserved), "{name}");
+    }
+}
+
+#[test]
+fn ordinary_words_containing_the_project_name_stay_free() {
+    for name in [
+        "dragon", "dragons", "dragon2", "dragon-box", "my-dragon", "paragon", "paragons", "tarragon",
+        "tarragons", "snapdragon", "snapdragons", "dragonfly", "dragonflies", "dragonfruit",
+        "dragonfruits",
+    ] {
+        assert_eq!(check_name(name), Ok(()), "{name}");
+    }
+}
