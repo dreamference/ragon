@@ -46,6 +46,7 @@ use std::io::Write;
 use std::net::IpAddr;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use std::time::Instant;
 
@@ -2917,6 +2918,22 @@ fn list_lines_at(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::Se
 
 // -- the browse -------------------------------------------------------------------------------------
 
+/// How often this process set out to search the network.
+static SEARCHES: AtomicUsize = AtomicUsize::new(0);
+
+/// The searches of the network that this process has begun, also those that could not start. For the tests of
+/// commands that must make none: the time a command takes says nothing where mDNS cannot start (tracker #1202).
+#[doc(hidden)]
+pub fn searches() -> usize {
+    SEARCHES.load(Ordering::Relaxed)
+}
+
+/// The mDNS client of one search. Every search of this module begins here.
+fn search_daemon() -> Option<mdns_sd::ServiceDaemon> {
+    SEARCHES.fetch_add(1, Ordering::Relaxed);
+    mdns_sd::ServiceDaemon::new().ok()
+}
+
 /// Browses with the pure-Rust `mdns-sd` crate: one code path on Linux, macOS and Windows.
 pub struct MdnsBrowser;
 
@@ -2934,7 +2951,7 @@ impl MdnsBrowser {
     }
 
     fn browse_inner(&self, wanted: Option<&Node>, primary_id: Option<&str>) -> Vec<Advert> {
-        let Ok(daemon) = mdns_sd::ServiceDaemon::new() else {
+        let Some(daemon) = search_daemon() else {
             return Vec::new();
         };
         let Ok(events) = daemon.browse(locator::SERVICE_TYPE) else {
@@ -3011,7 +3028,7 @@ pub fn browse_name_by_id(node_id: &str, timeout: Duration) -> Option<String> {
     if node_id.trim().is_empty() {
         return None;
     }
-    let daemon = mdns_sd::ServiceDaemon::new().ok()?;
+    let daemon = search_daemon()?;
     let events = match daemon.browse(locator::SERVICE_TYPE) {
         Ok(events) => events,
         Err(_) => {

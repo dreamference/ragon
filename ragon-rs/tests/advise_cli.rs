@@ -43,7 +43,6 @@ mod bound_record {
     use ragon_launcher::advise::{Discovery, PairedAdvisor, bind_record, export_setup_env_for, register, status};
     use ragon_launcher::node::{Advert, Node};
     use std::path::{Path, PathBuf};
-    use std::time::{Duration, Instant};
 
     fn advert(name: &str, address: &str) -> Advert {
         Advert {
@@ -179,22 +178,46 @@ mod bound_record {
         assert!(!removed.contains("advise --hook"), "the hooks of an earlier session go: {removed}");
     }
 
-    /// Every search of the network listens for at least 1.5 s; what ends sooner made none.
-    const SEARCH: Duration = Duration::from_millis(1400);
+    /// Names the file in which a process started by [`searches_of`] reports how often it searched the network.
+    const REPORT: &str = "RAGON_TEST_ADVISE_REPORT";
 
-    /// The quickest of three runs, so that a busy machine is not taken for a search.
-    fn quickest(mut run: impl FnMut()) -> Duration {
-        let timed = |()| {
-            let started = Instant::now();
-            run();
-            started.elapsed()
-        };
-        [(); 3].map(timed).into_iter().min().unwrap()
+    /// Runs `test` of this executable again, in a process of its own with `input` on its stdin, and returns how
+    /// many searches of the network that process began. One that reports no number fails the test.
+    fn searches_of(test: &str, dir: &Path, input: &str) -> usize {
+        use std::io::Write as _;
+        let report = dir.join("searches");
+        let _ = std::fs::remove_file(&report);
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("bound_record::{test}"), "--nocapture"])
+            .env(REPORT, &report)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        std::fs::read_to_string(&report).unwrap().parse().unwrap()
+    }
+
+    /// True in a process that [`searches_of`] started, once `run` has run and its searches are reported.
+    fn ran_as_the_child(run: impl FnOnce()) -> bool {
+        let Some(report) = std::env::var_os(REPORT) else { return false };
+        run();
+        std::fs::write(report, ragon_launcher::node::searches().to_string()).unwrap();
+        true
     }
 
     /// Tracker #1202: a start took up to 2 s for a search, with an advisor or without one.
     #[test]
     fn a_session_start_waits_for_no_search_of_the_network() {
+        if ran_as_the_child(|| {
+            export_setup_env_for(Some("exec"));
+            register(&ragon_airgapped::codex_home().unwrap(), false);
+        }) {
+            return;
+        }
+        let test = "a_session_start_waits_for_no_search_of_the_network";
         let (state, codex) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         // SAFETY: this test runs in its own process and has no worker threads.
         unsafe {
@@ -204,26 +227,24 @@ mod bound_record {
         let config = codex.path().join("config.toml");
         let users = "[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"formatter --hook Stop\"\n";
         std::fs::write(&config, users).unwrap();
-        let start = || {
-            export_setup_env_for(Some("exec"));
-            register(codex.path(), false);
-        };
         let hooks = || readable(&std::fs::read_to_string(&config).unwrap()).matches("advise --hook").count();
 
-        let without = quickest(start);
-        assert!(without < SEARCH && hooks() == 0, "{without:?} without an advisor");
+        // The first start and a later one, each a process of its own and each counted.
+        for start in [1, 2] {
+            assert_eq!(searches_of(test, codex.path(), ""), 0, "start {start} without an advisor");
+            assert_eq!(hooks(), 0);
+        }
         install_remote(state.path(), codex.path());
-        let with = quickest(start);
-        assert!(with < SEARCH && hooks() == 2, "{with:?} with the advisor of another machine");
+        for start in [1, 2] {
+            assert_eq!(searches_of(test, codex.path(), ""), 0, "start {start} with the advisor of another machine");
+            assert_eq!(hooks(), 2);
+        }
         assert!(std::fs::read_to_string(&config).unwrap().starts_with(users.trim_end()), "the user's own hook stays");
     }
 
-    const HOOK: &str = "RAGON_TEST_ADVISE_HOOK";
-
     /// `ragon advise --hook PostToolUse` as Codex runs it, in a process of its own that reads the event of the
-    /// last of `failures` failures of one command: this test executable again, in the same test.
-    fn hook_after(failures: usize, test: &str, dir: &Path) -> String {
-        use std::io::Write as _;
+    /// last of `failures` failures of one command. Returns how often it searched the network.
+    fn hook_after(failures: usize, test: &str, dir: &Path) -> usize {
         let mut lines = Vec::new();
         for run in 1..=failures {
             let id = format!("c{run}");
@@ -235,26 +256,12 @@ mod bound_record {
         let rollout = dir.join("rollout.jsonl");
         std::fs::write(&rollout, lines.join("\n")).unwrap();
         let event = serde_json::json!({"session_id": "s1", "transcript_path": rollout, "cwd": dir, "tool_use_id": format!("c{failures}")});
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &format!("bound_record::{test}"), "--nocapture"])
-            .env(HOOK, "1")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert!(output.status.success(), "{output:?}");
-        String::from_utf8(output.stdout).unwrap()
+        searches_of(test, dir, &event.to_string())
     }
 
     /// True in the process that [`hook_after`] started, once the hook has run.
     fn ran_as_the_hook() -> bool {
-        let child = std::env::var_os(HOOK).is_some();
-        if child {
-            assert_eq!(super::run_cli(&super::args(&["--hook", "PostToolUse"])), 0);
-        }
-        child
+        ran_as_the_child(|| assert_eq!(super::run_cli(&super::args(&["--hook", "PostToolUse"])), 0))
     }
 
     /// Tracker #1202: with an advisor registered, each tool call took 1.5 to 2 s longer.
@@ -265,27 +272,19 @@ mod bound_record {
         }
         let test = "a_tool_call_waits_for_a_search_only_when_a_consult_is_due";
         let (state, codex) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let settings = codex.path().join("dreamference.toml");
-        // With the time limit on, a consult that finds no node is recorded.
-        std::fs::write(&settings, "[features]\nadvisor_time_limit = true\n").unwrap();
         // SAFETY: this test runs in its own process and has no worker threads.
         unsafe {
             std::env::set_var("RAGON_ADVISOR_STATE_DIR", state.path());
             std::env::set_var("CODEX_HOME", codex.path());
             std::env::set_var("RAGON_ADVISOR_HOME", codex.path().join("advisor"));
-            std::env::set_var("DREAMFERENCE_CONFIG_PATH", &settings);
         }
         install_remote(state.path(), codex.path());
         export_setup_env_for(Some("exec"));
-        let consults = || std::fs::read_to_string(codex.path().join("advisor/calls.jsonl")).unwrap_or_default().lines().count();
 
-        for failures in [1, 2] {
-            let took = quickest(|| drop(hook_after(failures, test, codex.path())));
-            assert!(took < SEARCH, "{took:?} after failure {failures}");
+        // The third failure asks, and the one search it makes shows that the counter counts.
+        for (failures, searches) in [(1, 0), (2, 0), (3, 1)] {
+            assert_eq!(hook_after(failures, test, codex.path()), searches, "failure {failures}");
         }
-        assert_eq!(consults(), 0);
-        hook_after(3, test, codex.path());
-        assert_eq!(consults(), 1, "the third failure asks, so the calls before it were the advisor's too");
     }
 
     /// Tracker #1202: `[advisor] level = "off"` in the user's file did nothing.
