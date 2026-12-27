@@ -274,8 +274,12 @@ def _set_up_forge(args: argparse.Namespace) -> bool:
         bool: False when the forge refused, to keep its role and data. One that waits for the
         record, is off or did not start is reported and leaves the node enabled: it works without.
     """
+    from dreamference.forge.forge_backup_question import ForgeBackupQuestion
     from dreamference.forge.forge_service import REFUSED, ForgeService
+    from dreamference.forge.forge_settings import ForgeSettings
 
+    if ForgeSettings.enabled():
+        ForgeBackupQuestion.ask(yes=args.yes)
     ForgeService.last_outcome = ""
     if args.forge_record is not None:
         ForgeService.setup(record=(args.forge_record, args.forge_record_name))
