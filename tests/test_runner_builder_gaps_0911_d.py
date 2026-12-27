@@ -1,4 +1,4 @@
-"""0.9.11 changes in the branded builder and the OpenHands runner that had no test.
+"""0.9.11 changes in the branded builder that had no test.
 
 The Windows and macOS spellings of the host target, the long-path prefix, archive members Windows
 cannot link, the V8 manifest lookup, the extra binaries per platform and the console script name.
@@ -17,7 +17,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from dreamference.runner import codex_branded_builder as cbb
-from dreamference.runner import openhands_runner as ohr
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as Builder
 
 
@@ -188,43 +187,6 @@ def test_console_script_path_uses_the_exe_suffix(monkeypatch, tmp_path):
     assert Builder.console_script_path("ragon-admin") == str(script)
     monkeypatch.setattr(cbb, "EXE_SUFFIX", "")
     assert Builder.console_script_path("ragon-admin") is None
-
-
-@pytest.fixture
-def runner(monkeypatch):
-    for name in ("VLLMServerManager", "VLLMReadinessWaiter", "OpenHandsInstaller"):
-        monkeypatch.setattr(ohr, name, MagicMock())
-    sub = MagicMock()
-    sub.call.return_value = 0
-    monkeypatch.setattr(ohr, "subprocess", sub)
-    ohr.VLLMServerManager.return_value.check_health.return_value = True
-    ohr.OpenHandsInstaller.is_docker_available.return_value = True
-    ohr.VLLMReadinessWaiter.served_model.return_value = "m"
-    config = SimpleNamespace(vllm_host="http://node-a.example.invalid:8000", model="m")
-    return ohr.OpenHandsRunner(config), sub
-
-
-def test_windows_drive_colon_is_not_a_docker_separator(monkeypatch, runner, capsys):
-    session, sub = runner
-    monkeypatch.setattr(ohr.Path, "cwd", classmethod(lambda cls: PureWindowsPath("C:\\work\\a")))
-    assert session.run_session() == 0
-    sub.call.assert_called_once()
-    assert "cannot mount" not in capsys.readouterr().out
-
-
-def test_colon_after_a_windows_drive_is_still_refused(monkeypatch, runner, capsys):
-    session, sub = runner
-    monkeypatch.setattr(ohr.Path, "cwd", classmethod(lambda cls: PureWindowsPath("C:\\work\\a:b")))
-    assert session.run_session() == 1
-    assert "cannot mount" in capsys.readouterr().out
-    sub.call.assert_not_called()
-
-
-def test_posix_cwd_has_no_drive_so_any_colon_is_refused(monkeypatch, runner):
-    session, sub = runner
-    monkeypatch.setattr(ohr.Path, "cwd", classmethod(lambda cls: Path("/a:b")))
-    assert session.run_session() == 1
-    sub.call.assert_not_called()
 
 
 def test_extra_binaries_rescue(monkeypatch):

@@ -33,34 +33,17 @@ def option(path, flag):
 
 def test_the_global_options_come_before_the_subcommand():
     parser = DreamferenceCLIController.build_parser()
-    assert option([], "--agent").choices == ["codex", "cline", "continue", "openhands"]
+    assert option([], "--agent").choices == ["codex"]
     assert not any("--debug" in a.option_strings for a in subparser([])._actions)
     # `init` and `run` repeat --agent and --hf-token; left off there, they keep the global value.
-    # `run`'s --agent defaulted to None and replaced it, so `--agent cline run` ran Codex.
+    # `run`'s --agent defaulted to None and replaced it, so the global value was lost.
     for command in (["run", "hi"], ["init"]):
         args = parser.parse_args(
-            ["--config", "x.toml", "--agent", "cline", "--hf-token", "t", *command]
+            ["--config", "x.toml", "--agent", "codex", "--hf-token", "t", *command]
         )
-        assert (args.config, args.agent, args.hf_token) == ("x.toml", "cline", "t"), command
-        args = parser.parse_args([*command, "--agent", "openhands"])
-        assert args.agent == "openhands", command
-
-
-def test_a_global_agent_picks_the_runner_for_run(clean_env, monkeypatch):
-    from dreamference.runner import CodexRunner, ContinueRunner
-
-    sessions = []
-    for runner in (CodexRunner, ContinueRunner):
-        monkeypatch.setattr(
-            runner,
-            "run_session",
-            lambda self, prompt, debug=False, **k: (
-                sessions.append((type(self).__name__, prompt)) or 0
-            ),
-        )
-    with pytest.raises(SystemExit):
-        DreamferenceCLIController.run_cli(["--agent", "continue", "run", "hello"])
-    assert sessions == [("ContinueRunner", "hello")]
+        assert (args.config, args.agent, args.hf_token) == ("x.toml", "codex", "t"), command
+        args = parser.parse_args([*command, "--agent", "codex"])
+        assert args.agent == "codex", command
 
 
 @pytest.mark.parametrize(
@@ -180,10 +163,10 @@ def test_the_environment_tables_defaults(clean_env):
 
 def test_either_agent_variable_picks_the_runner_and_dreamference_agent_wins(clean_env, monkeypatch):
     path = str(clean_env / "none.toml")
-    monkeypatch.setenv("DREAMFERENCE_RUNNER", "Continue")
-    assert DreamferenceConfig(config_file=path).agent_runner == "continue"
-    monkeypatch.setenv("DREAMFERENCE_AGENT", "cline")
-    assert DreamferenceConfig(config_file=path).agent_runner == "cline"
+    monkeypatch.setenv("DREAMFERENCE_RUNNER", "Second-Runner")
+    assert DreamferenceConfig(config_file=path).agent_runner == "second-runner"
+    monkeypatch.setenv("DREAMFERENCE_AGENT", "first-runner")
+    assert DreamferenceConfig(config_file=path).agent_runner == "first-runner"
 
 
 TUNING_KEYS = (

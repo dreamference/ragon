@@ -111,9 +111,6 @@ def _status(monkeypatch, capsys, vllm, summary, installed):
     engine.get_summary.return_value = summary
     monkeypatch.setattr(ce, "ContextEngine", lambda: engine)
     for name, method in (
-        ("ClineInstaller", "is_cline_extension_installed"),
-        ("ContinueInstaller", "is_continue_extension_installed"),
-        ("OpenHandsInstaller", "is_image_downloaded"),
         ("CodexInstaller", "is_installed"),
     ):
         monkeypatch.setattr(getattr(ctl, name), method, classmethod(lambda cls: installed))

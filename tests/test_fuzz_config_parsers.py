@@ -260,11 +260,11 @@ def test_each_setting_resolves_argument_then_environment_then_file_then_default(
         )
         if rng.chance(1, 2):
             env["DREAMFERENCE_AGENT" if rng.chance(1, 2) else "DREAMFERENCE_RUNNER"] = rng.pick(
-                ("Cline", "continue", "OPENHANDS")
+                ("Alpha", "beta", "GAMMA", "Codex")
             )
-        if (value := maybe(rng, ("Cline", "Codex"))) is not None:
+        if (value := maybe(rng, ("Alpha", "Codex"))) is not None:
             arg["agent_runner"] = value
-        if (value := maybe(rng, ("continue", "Cline"))) is not None:
+        if (value := maybe(rng, ("beta", "Alpha"))) is not None:
             file["agent_runner"] = value
         if rng.chance(1, 2):
             env["DREAMFERENCE_SPECULATIVE_TOKENS"] = str(rng.below(50))

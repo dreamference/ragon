@@ -538,13 +538,12 @@ def test_init_keeps_every_option_it_was_given(run_init, tmp_path):
     config = tmp_path / "named.toml"
 
     run_init(
-        *("--config", str(config), "--agent", "cline", "--hf-token", "hf_example", "init"),
+        *("--config", str(config), "--agent", "codex", "--hf-token", "hf_example", "init"),
         *("--vllm-host", INIT_HOST, "--model", "org/model", "--draft-model", "org/draft"),
     )
 
     saved = ConfigFileStorageManager.parse_config_file(config)
     assert saved == {
-        "agent_runner": "cline",
         "hf_token": "hf_example",
         "vllm_host": INIT_HOST,
         "model": "org/model",

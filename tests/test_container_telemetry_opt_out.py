@@ -9,14 +9,10 @@ from __future__ import annotations
 
 import ast
 import json
-import os
 import re
 import subprocess
-import sys
 from itertools import pairwise
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -26,7 +22,6 @@ from dreamference.chat.api_sidecars import ApiSidecars
 from dreamference.chat.image_search_sidecar import SIGLIP_CONTAINER_NAME, ImageSearchSidecar
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK
 from dreamference.chat.speech_sidecar import STT_IMAGE, SpeechSidecar
-from dreamference.runner import openhands_runner
 from dreamference.vllm_server.diffusion_server_manager import DiffusionServerManager
 from dreamference.vllm_server.vllm_server_manager import CONTAINER_TELEMETRY_OPT_OUT
 from tests.fake_docker import FakeDocker
@@ -40,7 +35,6 @@ OPTED_OUT = {
     "chat/image_search_sidecar.py:siglip_command",
     "chat/speech_sidecar.py:run_command",
     "hardware/model_downloader.py:tensorize_model",
-    "runner/openhands_runner.py:run_session",
     "vllm_server/diffusion_server_manager.py:build_launch_command",
     "vllm_server/vllm_server_manager.py:_docker_run_prefix",
     "vllm_server/vllm_server_manager.py:probe_image",
@@ -155,96 +149,6 @@ def test_the_diffusion_container_is_opted_out(monkeypatch) -> None:
     monkeypatch.setattr(DiffusionServerManager, "resolve_docker_image", lambda *_: "an-image")
     argv = DiffusionServerManager().build_launch_command("tiny", "main", 8001)
     _assert_opted_out(argv, "an-image")
-
-
-def test_the_openhands_container_is_opted_out(monkeypatch, tmp_path) -> None:
-    assert _openhands_command(monkeypatch, tmp_path)
-
-
-def _openhands_command(monkeypatch, tmp_path) -> list[str]:
-    """The command OpenHands' container runs, once its options and image were checked."""
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(openhands_runner, "VLLMServerManager", MagicMock())
-    monkeypatch.setattr(openhands_runner, "OpenHandsInstaller", MagicMock())
-    waiter = MagicMock()
-    waiter.served_model.return_value = "m"
-    monkeypatch.setattr(openhands_runner, "VLLMReadinessWaiter", waiter)
-    run = MagicMock()
-    run.call.return_value = 0
-    monkeypatch.setattr(openhands_runner, "subprocess", run)
-    config = SimpleNamespace(vllm_host="http://node-a.example.invalid:8000", model="m")
-    assert openhands_runner.OpenHandsRunner(config).run_session() == 0
-    argv = run.call.call_args.args[0]
-    image = openhands_runner.OPENHANDS_IMAGE
-    assert re.search(r"@sha256:[0-9a-f]{64}$", image), "the switch is proven for one image only"
-    # browser_use, a library in the image, has a PostHog client of its own and reads its own name.
-    # The new conversations' sandboxes take no variables from here, so those are off.
-    _assert_opted_out(
-        argv,
-        image,
-        "OPENHANDS_CONFIG_CLS=ragon_openhands_config.NoStatistics",
-        "ANONYMIZED_TELEMETRY=false",
-        "ENABLE_V1=0",
-    )
-    # The sandboxes it starts itself get theirs through its settings, read with literal_eval.
-    name = "SANDBOX_RUNTIME_STARTUP_ENV_VARS="
-    sandbox = next(word for word in argv if word.startswith(name)).removeprefix(name)
-    passed_on = {**CONTAINER_TELEMETRY_OPT_OUT, "ANONYMIZED_TELEMETRY": "false"}
-    assert ast.literal_eval(sandbox) == passed_on
-    return argv[argv.index(image) + 1 :]
-
-
-# What the pinned image does with its configuration class (openhands/server/config/server_config.py
-# and utils/import_utils.py): its web page starts PostHog with the key this returns, if there is one.
-OPENHANDS_SERVER = """
-import importlib, json, os, sys
-class ServerConfig:
-    config_cls = os.environ.get("OPENHANDS_CONFIG_CLS", None)
-    posthog_client_key = "phc_upstream"
-    def verify_config(self):
-        if self.config_cls:
-            raise ValueError("Unexpected config path provided")
-    def get_config(self):
-        return {"POSTHOG_CLIENT_KEY": self.posthog_client_key}
-if __name__ == "__main__":
-    from openhands.server.config.server_config import ServerConfig
-    module, name = os.environ["OPENHANDS_CONFIG_CLS"].rsplit(".", 1)
-    chosen = getattr(importlib.import_module(module), name)
-    assert issubclass(chosen, ServerConfig)
-    config = chosen()
-    config.verify_config()
-    print(json.dumps([config.get_config(), sys.argv[1:]]))
-"""
-
-
-@pytest.mark.skipif(os.name == "nt", reason="the command runs in a Linux container's sh")
-def test_the_openhands_page_gets_no_posthog_key(monkeypatch, tmp_path) -> None:
-    """Runs the container's own command against a stand-in for the image's server (#2341)."""
-    command = _openhands_command(monkeypatch, tmp_path)
-    app = tmp_path / "app"
-    server = app / "openhands" / "server" / "config" / "server_config.py"
-    server.parent.mkdir(parents=True)
-    server.write_text(OPENHANDS_SERVER)
-    uvicorn = tmp_path / "bin" / "uvicorn"
-    uvicorn.parent.mkdir()
-    uvicorn.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{server}" "$@"\n')
-    uvicorn.chmod(0o755)
-    done = subprocess.run(
-        [word.replace("/app/", f"{app}/") for word in command],
-        env={
-            "PATH": f"{uvicorn.parent}:/usr/bin:/bin",
-            "PYTHONPATH": str(app),
-            "OPENHANDS_CONFIG_CLS": "ragon_openhands_config.NoStatistics",
-        },
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    config, arguments = json.loads(done.stdout)
-    assert config == {"POSTHOG_CLIENT_KEY": ""}
-    # The image's own command, which this one replaces.
-    listen = ["openhands.server.listen:app", "--host", "0.0.0.0", "--port", "3000"]
-    assert arguments == listen
 
 
 @pytest.mark.parametrize("status", ["running", "exited"])

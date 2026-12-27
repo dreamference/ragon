@@ -188,9 +188,6 @@ def _status_stubs(monkeypatch, tmp_path, *, healthy: bool, models: list[str]):
 
     from dreamference.context_engine import ContextEngine
     from dreamference.runner import (
-        ClineInstaller,
-        ContinueInstaller,
-        OpenHandsInstaller,
     )
     from dreamference.vllm_server import SandboxPrerequisite, VLLMServerManager
 
@@ -219,9 +216,6 @@ def _status_stubs(monkeypatch, tmp_path, *, healthy: bool, models: list[str]):
     monkeypatch.setattr(ctl.VLLMServerManager, "get_server_status", lambda self: status)
     monkeypatch.setattr(ContextEngine, "load_index", lambda self: False)
     for installer, probe in (
-        (ClineInstaller, "is_cline_extension_installed"),
-        (ContinueInstaller, "is_continue_extension_installed"),
-        (OpenHandsInstaller, "is_image_downloaded"),
         (CodexInstaller, "is_installed"),
     ):
         monkeypatch.setattr(installer, probe, classmethod(lambda cls: True))

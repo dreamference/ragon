@@ -153,10 +153,7 @@ def test_status_shows_the_target_the_machine_and_its_os(monkeypatch, capsys):
 
     from dreamference.cli import dreamference_cli_controller as controller
     from dreamference.context_engine import ContextEngine
-    from dreamference.runner.cline_installer import ClineInstaller
     from dreamference.runner.codex_installer import CodexInstaller
-    from dreamference.runner.continue_installer import ContinueInstaller
-    from dreamference.runner.openhands_installer import OpenHandsInstaller
 
     hardware = {
         "is_gb10": True,
@@ -174,9 +171,6 @@ def test_status_shows_the_target_the_machine_and_its_os(monkeypatch, capsys):
     monkeypatch.setattr(controller.VLLMServerManager, "get_server_status", lambda self: offline)
     monkeypatch.setattr(ContextEngine, "load_index", lambda self: False)
     for installer, probe in (
-        (ClineInstaller, "is_cline_extension_installed"),
-        (ContinueInstaller, "is_continue_extension_installed"),
-        (OpenHandsInstaller, "is_image_downloaded"),
         (CodexInstaller, "is_installed"),
     ):
         monkeypatch.setattr(installer, probe, classmethod(lambda cls: False))

@@ -71,12 +71,12 @@ def test_the_model_table_matches_the_matrix():
     assert matrix["tiny-a2d-coder-0.5b-diffusion"].is_diffusion
 
 
-def test_goose_and_aider_are_gone_and_four_agents_remain():
-    # §3.4: four runner/installer pairs; Goose and Aider were removed.
+def test_goose_and_aider_are_gone_and_only_codex_remains():
+    # §3.4: one runner/installer pair; the others were removed.
     runner = REPO / "dreamference" / "runner"
     runners = {path.name.removesuffix("_runner.py") for path in runner.glob("*_runner.py")}
     installers = {path.name.removesuffix("_installer.py") for path in runner.glob("*_installer.py")}
-    assert runners & installers == {"codex", "cline", "continue", "openhands"}
+    assert runners & installers == {"codex"}
     parser = DreamferenceCLIController.build_parser()
     for agent in ("goose", "aider"):
         with pytest.raises(SystemExit):

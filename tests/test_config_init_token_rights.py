@@ -89,12 +89,12 @@ def test_the_copy_of_a_file_that_holds_the_token_is_its_owners_alone(tmp_path, o
 def test_a_file_without_a_token_keeps_its_rights(tmp_path, open_umask):
     path = tmp_path / "named.json"
     _wide(path, {"agent_runner": "codex"})
-    generate_default_init_config(path, {"agent_runner": "cline"})
+    generate_default_init_config(path, {"agent_runner": "other-runner"})
     assert _mode(path) == 0o644
 
 
 @posix_modes
-@pytest.mark.parametrize("given", [{"hf_token": "another"}, {"agent_runner": "cline"}])
+@pytest.mark.parametrize("given", [{"hf_token": "another"}, {"agent_runner": "other-runner"}])
 def test_a_token_file_of_another_account_is_refused(tmp_path, monkeypatch, given):
     path = tmp_path / "named.json"
     _wide(path, {"hf_token": VALUE})
@@ -138,8 +138,8 @@ def test_a_token_another_init_adds_before_the_write_is_never_open(
         return real(*args, **kwargs)
 
     monkeypatch.setattr(ConfigFileStorageManager, "save_config_dict", save)
-    generate_default_init_config(path, {"agent_runner": "cline"})
-    assert json.loads(path.read_text()) == {"agent_runner": "cline", "hf_token": VALUE}
+    generate_default_init_config(path, {"agent_runner": "other-runner"})
+    assert json.loads(path.read_text()) == {"agent_runner": "other-runner", "hf_token": VALUE}
     staged = [mode for name, mode in rights_at_creation.items() if name.endswith(".tmp")]
     assert staged == [0o600]
     assert rights_at_write == [0o600]
@@ -159,7 +159,7 @@ def test_the_copy_of_a_token_another_init_adds_is_its_owners_alone(
         return real(*args, **kwargs)
 
     monkeypatch.setattr(generator_module, "_copy_beside", copy)
-    generate_default_init_config(path, {"agent_runner": "cline"})
+    generate_default_init_config(path, {"agent_runner": "other-runner"})
     copied = tmp_path / "named.json.bak"
     assert VALUE in copied.read_text()
     assert rights_at_creation["named.json.bak"] == 0o600
@@ -175,7 +175,7 @@ def test_any_save_of_the_token_is_its_owners_alone(
     path = tmp_path / "named.json"
     if existing:
         _wide(path, {"hf_token": VALUE})
-    data = {"agent_runner": "cline"} if existing else {"hf_token": VALUE}
+    data = {"agent_runner": "other-runner"} if existing else {"hf_token": VALUE}
     ConfigFileStorageManager.save_config_dict(path, data)
     assert list(rights_at_creation.values()) == [0o600]
     assert rights_at_write == [0o600]
@@ -190,7 +190,7 @@ def test_a_save_does_not_take_a_token_file_from_its_owner(tmp_path, monkeypatch,
     owner = path.stat()
     monkeypatch.setattr(os, "geteuid", lambda: owner.st_uid + 1)
     with pytest.raises(ValueError, match="belongs to another account"):
-        ConfigFileStorageManager.save_config_dict(path, {"agent_runner": "cline"})
+        ConfigFileStorageManager.save_config_dict(path, {"agent_runner": "other-runner"})
     assert path.read_bytes() == before
     assert [p.name for p in tmp_path.iterdir()] == ["named.json"]
 
@@ -199,6 +199,6 @@ def test_a_save_does_not_take_a_token_file_from_its_owner(tmp_path, monkeypatch,
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     monkeypatch.setattr(os, "getuid", lambda: 0)
     monkeypatch.setattr(os, "fchown", lambda _fd, uid, gid: given.append((uid, gid)))
-    ConfigFileStorageManager.save_config_dict(path, {"agent_runner": "cline"})
+    ConfigFileStorageManager.save_config_dict(path, {"agent_runner": "other-runner"})
     assert given == [(owner.st_uid, owner.st_gid)]
     assert _mode(path) == 0o600

@@ -73,9 +73,6 @@
   "dreamference/node/node_pairing.py": {
    "T201": 19
   },
-  "dreamference/runner/openhands_installer.py": {
-   "BLE001": 3
-  },
   "dreamference/swe_bench/swe_bench_command.py": {
    "ANN401": 1
   },

@@ -89,7 +89,7 @@ def test_model_from_config_file_is_preserved_on_resave(tmp_path):
     cfg_file.write_text("model: starcoder2-15b\n", encoding="utf-8")
 
     config = DreamferenceConfig(config_file=str(cfg_file))
-    config.agent_runner = "cline"
+    config.agent_runner = "other-runner"
     config.save_config()
     assert "starcoder2-15b" in cfg_file.read_text(encoding="utf-8")
 
@@ -169,10 +169,10 @@ def test_saving_keeps_tables_other_readers_own(tmp_path):
         'agent_runner = "codex"\n\n[night]\nwindow = "02:00-05:00"\n\n[swe_bench]\nmax_parallel = 2\n',
         encoding="utf-8",
     )
-    ConfigFileStorageManager.save_config_dict(path, {"agent_runner": "cline"})
+    ConfigFileStorageManager.save_config_dict(path, {"agent_runner": "other-runner"})
     saved = ConfigFileStorageManager.load_config_dict(path)
     assert saved == {
-        "agent_runner": "cline",
+        "agent_runner": "other-runner",
         "night": {"window": "02:00-05:00"},
         "swe_bench": {"max_parallel": 2},
     }
@@ -195,11 +195,11 @@ def test_a_default_host_and_agent_are_not_fossilised_into_the_config(tmp_path):
     cfg_file = tmp_path / "chosen.toml"
     config = DreamferenceConfig(config_file=str(cfg_file))
     config.vllm_host = "http://spark-2.local:8000"
-    config.agent_runner = "cline"
+    config.agent_runner = "other-runner"
     config.save_config()
     assert ConfigFileStorageManager.load_config_dict(cfg_file) == {
         "vllm_host": "http://spark-2.local:8000",
-        "agent_runner": "cline",
+        "agent_runner": "other-runner",
     }
 
 

@@ -1,66 +1,12 @@
-"""0.9.11 gaps: OpenHands drive-letter colon, and the log sink's Windows open and rotate paths."""
+"""0.9.11 gaps: the log sink's Windows open and rotate paths."""
 
 import os
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
 from dreamference.config import log_file_sink as sink_mod
 from dreamference.config.log_file_sink import LogFileSink
-from dreamference.runner import openhands_runner as mod
-from dreamference.runner.openhands_runner import OpenHandsRunner
-
-CONFIG = SimpleNamespace(vllm_host="http://node-a.example.invalid:8000", model="m")
-
-
-class _Cwd:
-    def __init__(self, text, drive):
-        self.text, self.drive = text, drive
-
-    def __str__(self):
-        return self.text
-
-
-@pytest.fixture
-def runner_env(monkeypatch):
-    sub = MagicMock()
-    sub.call.return_value = 0
-    manager = MagicMock()
-    manager.return_value.check_health.return_value = True
-    installer = MagicMock()
-    installer.is_docker_available.return_value = True
-    monkeypatch.setattr(mod, "VLLMServerManager", manager)
-    monkeypatch.setattr(mod, "VLLMReadinessWaiter", MagicMock())
-    monkeypatch.setattr(mod, "OpenHandsInstaller", installer)
-    monkeypatch.setattr(mod, "subprocess", sub)
-    return sub
-
-
-def _cwd(monkeypatch, text, drive):
-    monkeypatch.setattr(mod.Path, "cwd", classmethod(lambda cls: _Cwd(text, drive)))
-
-
-def test_a_drive_letter_colon_alone_is_not_refused(runner_env, monkeypatch, capsys):
-    _cwd(monkeypatch, "C:\\work\\repo", "C:")
-    OpenHandsRunner(CONFIG).run_session()
-    assert "cannot mount" not in capsys.readouterr().out
-    assert runner_env.run.called or runner_env.call.called
-
-
-def test_a_second_colon_after_the_drive_is_refused(runner_env, monkeypatch, capsys):
-    _cwd(monkeypatch, "C:\\work\\a:b", "C:")
-    assert OpenHandsRunner(CONFIG).run_session() == 1
-    assert "cannot mount C:\\work\\a:b" in capsys.readouterr().out
-    runner_env.call.assert_not_called()
-    runner_env.run.assert_not_called()
-
-
-def test_a_posix_colon_is_refused_with_an_empty_drive(runner_env, monkeypatch, capsys):
-    _cwd(monkeypatch, "/srv/a:b", "")
-    assert OpenHandsRunner(CONFIG).run_session() == 1
-    assert "':'" in capsys.readouterr().out
-
 
 @pytest.fixture
 def as_windows(monkeypatch):

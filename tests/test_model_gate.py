@@ -621,29 +621,6 @@ def test_the_client_is_told_to_close_whatever_the_engine_says(tmp_path):
     assert b"x-codex-credits-unlimited: true" in head and text == b"ok"
 
 
-def test_a_tool_waiting_for_the_server_is_told_why_instead_of_waiting_out_the_run(
-    monkeypatch, capsys
-):
-    from dreamference.config import DreamferenceConfig
-    from dreamference.runner.vllm_readiness_waiter import VLLMReadinessWaiter
-
-    waiter = VLLMReadinessWaiter(config=DreamferenceConfig())
-    monkeypatch.setattr(waiter.vllm_manager, "check_health", lambda timeout=0.5: False)
-    monkeypatch.setattr(
-        ModelGate,
-        "probe",
-        classmethod(
-            lambda cls, host, timeout=2.0: {
-                "gate": "ragon",
-                "state": "closed",
-                "message": "The model is running a benchmark (run-a).",
-            }
-        ),
-    )
-    assert waiter.wait_for_vllm(poll_interval=0.01, max_wait=5) is False
-    assert "⛔ The model is running a benchmark (run-a)." in capsys.readouterr().out
-
-
 def test_a_gate_whose_engine_is_down_says_so(live):
     live["upstream"].shutdown()
     live["upstream"].server_close()
