@@ -1792,6 +1792,77 @@ def test_a_refused_remote_login_change_leaves_the_finished_install_a_success(
     assert "no Remote Login (SSH) change to undo" in result.stdout
 
 
+# Stands in for the placed launcher of a release that sets the Mac up (tracker #4442): it knows the
+# command, and says what it was asked and whether a person was at both ends of it.
+SETUP_LAUNCHER = b"""#!/bin/bash
+if [ "$1 $2" = "server --help" ]; then echo "usage: server setup [--plan | --yes]"; exit 0; fi
+[ "$1 $2" = "server setup" ] || exit 0
+[ -t 0 ] && [ -t 1 ] && at=terminal || at=nobody
+echo "$* ($at)" >> "$HOME/setup-calls"
+echo "What this node needs of its computer:"
+[ "$at" = nobody ] || {
+  printf 'Type yes to change this now: '; read -r answer; echo "answered $answer" >> "$HOME/setup-calls"
+}
+exit "${FAKE_SETUP_EXIT:-0}"
+"""
+
+
+def setup_calls(home):
+    calls = home / "setup-calls"
+    return calls.read_text().splitlines() if calls.exists() else []
+
+
+@pytest.mark.parametrize(
+    ("flags", "answer", "called"),
+    [
+        pytest.param([], None, ["server setup --plan (nobody)"], id="nobody-there"),
+        pytest.param([], "yes\n", ["server setup (terminal)", "answered yes"], id="asked"),
+        pytest.param(["--host-setup"], None, ["server setup --yes (nobody)"], id="flag"),
+        pytest.param(["--no-host-setup"], "yes\n", [], id="left-out"),
+    ],
+)
+def test_the_mac_install_changes_settings_only_with_a_yes(
+    tmp_path, release_server, flags, answer, called
+):
+    set_up_before(tmp_path)
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        *flags,
+        release=mac_release(launcher=SETUP_LAUNCHER),
+        terminal_input=answer,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert setup_calls(tmp_path) == called
+    assert ("What this node needs of its computer:" in result.stdout) == bool(called)
+    # Root does what changes the Mac; the look alone needs no rights.
+    as_root = "server setup" in logged(tmp_path, "sudo.log")
+    assert as_root == (bool(called) and "--plan" not in called[0])
+
+
+@pytest.mark.parametrize(
+    ("code", "line", "exit_code"),
+    [
+        ("0", "✅ this Mac's settings are as the node needs them", 0),
+        ("3", "👉 this Mac's settings: nothing was changed.", 0),
+        ("4", "👉 this Mac's settings: something is missing that Ragon cannot set", 0),
+        ("1", "❌ this Mac's settings were not all set", 1),
+    ],
+)
+def test_the_summary_says_how_the_mac_set_up_ended(tmp_path, release_server, code, line, exit_code):
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        "--host-setup",
+        release=mac_release(launcher=SETUP_LAUNCHER),
+        FAKE_SETUP_EXIT=code,
+    )
+    assert result.returncode == exit_code, result.stdout + result.stderr
+    assert line in result.stdout
+
+
 # Stands in for the launcher: what the installer asked it, and what it was answered on the terminal.
 PAIRING_LAUNCHER = b"""#!/bin/bash
 echo "$*" >> "$HOME/launcher-calls"

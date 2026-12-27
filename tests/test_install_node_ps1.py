@@ -613,18 +613,18 @@ try { $Said = Invoke-As A Limited "x"; $Said.Code } catch { "error: $($_.Excepti
         assert said == read, said + done.stderr
 
 
-def test_the_memory_question_is_the_last_step_of_a_node_install() -> None:
-    """Tracker #4440: a yes restarts the PC, so nothing may come after it, and it asks at a console."""
-    step = INSTALL.index("$MemoryExit = Invoke-NodeMemory $NodeTools")
+def test_the_host_setup_is_the_last_step_of_a_node_install() -> None:
+    """Trackers #4440 and #4442: a yes to the memory restarts the PC, so nothing may come after it."""
+    step = INSTALL.index("$SetupExit = Invoke-NodeSetup $NodeTools")
     assert step > INSTALL.index('Say "Done. Ragon $Tag is in $InstallDir."')
     assert "Install-" not in INSTALL[step:] and "Say " not in INSTALL[step:]
     # Only the switch stands for the yes, and it belongs to a node install.
-    assert INSTALL.count("[switch]$SetMemory") == 1
-    assert '$SetMemory -and ($Role -ne "node" -or $Uninstall -or $UndoSsh)' in INSTALL
+    assert INSTALL.count("[switch]$HostSetup") == 1
+    assert '$HostSetup -and ($Role -ne "node" -or $Uninstall -or $UndoSsh)' in INSTALL
 
 
 @pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
-def test_the_node_install_hands_the_memory_to_the_placed_ragon(tmp_path: Path) -> None:
+def test_the_node_install_hands_the_host_setup_to_the_placed_ragon(tmp_path: Path) -> None:
     """The installer's own functions, run against a ragon that records what it was asked."""
     pwsh = _find_pwsh()
     assert pwsh is not None
@@ -639,16 +639,16 @@ def test_the_node_install_hands_the_memory_to_the_placed_ragon(tmp_path: Path) -
     script.write_text(
         f"""
 $Tree = [Management.Automation.Language.Parser]::ParseFile("{ROOT / "install.ps1"}", [ref]$null, [ref]$null)
-$Names = "Invoke-NodeNative", "Get-NodeServerUsage", "Invoke-NodeLook", "Invoke-NodeMemory"
+$Names = "Invoke-NodeNative", "Get-NodeServerUsage", "Invoke-NodeLook", "Invoke-NodeSetup"
 $Tree.EndBlock.Statements | Where-Object {{
     $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $Names -contains $_.Name
 }} | ForEach-Object {{ Invoke-Expression $_.Extent.Text }}
 $Tools = @{{ Ragon = "{ragon}" }}
-"old:$(Invoke-NodeMemory $Tools $true $true)"
-$env:KNOWS = " server memory [--plan]"
-"console:$(Invoke-NodeMemory $Tools $false $true)"
-"nobody:$(Invoke-NodeMemory $Tools $false $false)"
-"switch:$(Invoke-NodeMemory $Tools $true $false)"
+"old:$(Invoke-NodeSetup $Tools $true $true)"
+$env:KNOWS = " server memory [--plan] server setup [--plan | --yes]"
+"console:$(Invoke-NodeSetup $Tools $false $true)"
+"nobody:$(Invoke-NodeSetup $Tools $false $false)"
+"switch:$(Invoke-NodeSetup $Tools $true $false)"
 """
     )
     done = subprocess.run(
@@ -660,7 +660,7 @@ $env:KNOWS = " server memory [--plan]"
     )
     assert done.stdout.split() == ["old:", "console:4", "nobody:4", "switch:4"], done.stderr
     assert (tmp_path / "calls").read_text().splitlines() == [
-        "server memory",
-        "server memory --plan",
-        "server memory --set-and-restart",
+        "server setup",
+        "server setup --plan",
+        "server setup --yes",
     ]

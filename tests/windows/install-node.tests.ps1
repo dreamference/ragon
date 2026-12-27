@@ -863,7 +863,7 @@ try {
     $env:RAGON_FAKE_LOG = $Log
     function New-Fake([string]$Name, [string]$ExitVar) {
         $Path = Join-Path $Temp "$Name.cmd"
-        Set-Content -Path $Path -Encoding ASCII -Value @("@echo off", "echo $Name %* >> `"%RAGON_FAKE_LOG%`"", "if defined FAKE_STDERR echo noise 1>&2", "if `"%2`"==`"--help`" if not defined FAKE_NO_ADVERTISE echo usage server --advertise NODE_ID", "if `"%2`"==`"--help`" if not defined FAKE_NO_JOBS echo usage server [--jobs-dir D]", "if `"%2`"==`"--help`" if defined FAKE_MEMORY echo server memory [--plan]", "if `"%~3`"==`"--install-timer`" mkdir `"%~5\..\night\scheduled-task`"", "if `"%~3`"==`"--remove-timer`" rmdir `"%~5\..\night\scheduled-task`"", "if `"%2`"==`"uninstall`" if defined FAKE_UNINSTALL_SAYS echo %FAKE_UNINSTALL_SAYS%", "if defined $ExitVar exit /b %$ExitVar%", "exit /b 0")
+        Set-Content -Path $Path -Encoding ASCII -Value @("@echo off", "echo $Name %* >> `"%RAGON_FAKE_LOG%`"", "if defined FAKE_STDERR echo noise 1>&2", "if `"%2`"==`"--help`" if not defined FAKE_NO_ADVERTISE echo usage server --advertise NODE_ID", "if `"%2`"==`"--help`" if not defined FAKE_NO_JOBS echo usage server [--jobs-dir D]", "if `"%2`"==`"--help`" if defined FAKE_SETUP echo server setup [--plan]", "if `"%~3`"==`"--install-timer`" mkdir `"%~5\..\night\scheduled-task`"", "if `"%~3`"==`"--remove-timer`" rmdir `"%~5\..\night\scheduled-task`"", "if `"%2`"==`"uninstall`" if defined FAKE_UNINSTALL_SAYS echo %FAKE_UNINSTALL_SAYS%", "if defined $ExitVar exit /b %$ExitVar%", "exit /b 0")
         return $Path
     }
     $Tools = @{ Sc = (New-Fake "sc" "FAKE_SC_EXIT"); Icacls = (New-Fake "icacls" "FAKE_ICACLS_EXIT"); Ragon = (New-Fake "ragon" "FAKE_RAGON_EXIT"); Sshd = (New-Fake "sshd" "FAKE_SSHD_EXIT") }
@@ -1249,17 +1249,17 @@ try {
     Uninstall-RagonNode $P $Tools $Hooks $Sshd $true | Out-Null
     Check "-RemoveData removes the state folder" (Test-Path $P.State) $false
 
-    # --- the graphics memory and the page file for the Advisor (#4440): the placed ragon asks ---
-    Check "a ragon.exe without the command is not asked" ($null -eq (Invoke-NodeMemory $Tools $false $true)) $true
-    $env:FAKE_MEMORY = "1"
+    # --- what the node needs of this PC (#4440, #4442): the placed ragon asks ---
+    Check "a ragon.exe without the command is not asked" ($null -eq (Invoke-NodeSetup $Tools $false $true)) $true
+    $env:FAKE_SETUP = "1"
     $env:FAKE_RAGON_EXIT = "4"
     Clear-Content $Log
-    Check "its exit code is what it says" (Invoke-NodeMemory $Tools $false $true) 4
+    Check "its exit code is what it says" (Invoke-NodeSetup $Tools $false $true) 4
     Remove-Item Env:\FAKE_RAGON_EXIT
-    Invoke-NodeMemory $Tools $false $false | Out-Null
-    Invoke-NodeMemory $Tools $true $false | Out-Null
-    Remove-Item Env:\FAKE_MEMORY
-    Check "it asks at a console, else only says what is missing, and restarts unasked only with the switch" (((Read-Log | Where-Object { $_ -like "ragon server memory*" }) | ForEach-Object { $_.Trim() }) -join "|") "ragon server memory|ragon server memory --plan|ragon server memory --set-and-restart"
+    Invoke-NodeSetup $Tools $false $false | Out-Null
+    Invoke-NodeSetup $Tools $true $false | Out-Null
+    Remove-Item Env:\FAKE_SETUP
+    Check "it asks at a console, else only says what is missing, and changes anything unasked only with the switch" (((Read-Log | Where-Object { $_ -like "ragon server setup*" }) | ForEach-Object { $_.Trim() }) -join "|") "ragon server setup|ragon server setup --plan|ragon server setup --yes"
 
     # --- a supervisor without --advertise is installed without it ---
     $env:FAKE_NO_ADVERTISE = "1"
