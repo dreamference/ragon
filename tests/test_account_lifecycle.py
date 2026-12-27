@@ -385,9 +385,12 @@ def test_purge_removes_only_the_kept_accounts_phone_files(tmp_path, monkeypatch)
         (home / "web/served-account.json").write_text(json.dumps({"user_id": user["user_id"]}))
         (home / "ask").mkdir()
         (home / "ask/voice").write_bytes(b"fixture")
+        (home / "night").mkdir()
+        (home / "night/task").write_bytes(b"keep")
     life = AccountLifecycle(store)
     life.remove("person", "admin")
     assert (roots / person["user_id"] / "ask/voice").is_file()
     life.purge("person", "admin", "adminpw")
     assert not (roots / person["user_id"] / "ask/voice").exists()
     assert (roots / admin["user_id"] / "ask/voice").read_bytes() == b"fixture"
+    assert (roots / person["user_id"] / "night/task").read_bytes() == b"keep"
