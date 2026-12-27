@@ -248,7 +248,9 @@ def test_a_stop_disarms_the_watchdog_once_the_container_is_gone(monkeypatch, run
     mgr = VLLMServerManager()
     mgr.watchdog = FakeWatchdog(events)
     monkeypatch.setattr(
-        vllm_server_manager.subprocess, "run", lambda argv, **k: events.append(argv)
+        vllm_server_manager.subprocess,
+        "run",
+        lambda argv, **k: events.append(argv) or SimpleNamespace(returncode=0, stderr=""),
     )
     monkeypatch.setattr(
         PsiGuardUnit, "guard_what_runs", lambda: events.append("guard what runs") or runs
