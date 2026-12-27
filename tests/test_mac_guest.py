@@ -27,7 +27,7 @@ case $cmd in
   run) [ -z "${FAKE_RUN_FAILS:-}" ] || exit 1
        touch "$FAKE/vz/$name"; trap 'rm -f "$FAKE/vz/$name"; exit 0' TERM
        while [ -e "$FAKE/vz/$name" ]; do sleep 0.05; done ;;
-  get) echo '[ { "name" : "'"$name"'", "ipAddress" : "192.168.64.7" } ]' ;;
+  get) echo '[ { "name" : "'"$name"'", "ipAddress" : "192.0.2.7" } ]' ;;
   stop) rm -f "$FAKE/vz/$name" ;;
   delete) rm -rf "${store:?}/$name" ;;
   setup) n=$(cat "$FAKE/setups" 2>/dev/null || echo 0); echo $((n + 1)) > "$FAKE/setups"

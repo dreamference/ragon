@@ -50,7 +50,7 @@ rc=$?
 [ $rc -eq 0 ] || { cat "$out/start.err" >&2; [ $rc -eq 75 ] && { trap - EXIT; rm -rf "$out"; exit 75; }; exit 1; }
 echo "step start rc=0 seconds=$(($(date +%s) - t0))"
 step clean in_guest 'sw_vers; test ! -e ~/.local/bin/ragon && test ! -e ~/.ragon && test ! -e /Applications/Ragon.app'
-step copy "$guest" put "$name" "$kit/installer" "$kit/release" /Users/lume/
+step copy "$guest" put "$name" "$kit/installer" "$kit/release" .
 step install in_guest 'bash ~/installer/install.sh --role client --from ~/release'
 step version in_guest "test \"\$(ragon --version)\" = 'ragon $want' && ragon --version"
 step node in_guest "curl -fsS -m 20 $node/v1/models | cut -c1-300"
