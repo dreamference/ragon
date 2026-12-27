@@ -23,6 +23,16 @@ impl Queue {
         todo!("the queue")
     }
 
+    /// Like [`Queue::new`], with the batch limits given instead of 60 KiB and 64 records.
+    pub fn with_batch_limits(
+        _max_bytes: usize,
+        _max_records: usize,
+        _batch_max_bytes: usize,
+        _batch_max_records: usize,
+    ) -> Queue {
+        todo!("the queue")
+    }
+
     /// Takes the record, or refuses it at once. Nothing waits here and nothing older is thrown out. A
     /// closed queue is full.
     pub fn offer(&self, _record: Record) -> Result<(), Full> {
