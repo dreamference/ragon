@@ -36,13 +36,13 @@ const ADMINISTRATORS: &str = "S-1-5-32-544";
 const EVERYONE: &str = "S-1-1-0";
 
 fn powershell(script: &str) -> String {
-    let done = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command"]).arg(format!("$ErrorActionPreference = 'Stop'; {script}")).output().unwrap();
+    let done = Command::new(ragon_safegit::programs::powershell()).args(["-NoProfile", "-NonInteractive", "-Command"]).arg(format!("$ErrorActionPreference = 'Stop'; {script}")).output().unwrap();
     assert!(done.status.success(), "a step of the test's own preparation failed: {}", String::from_utf8_lossy(&done.stderr));
     String::from_utf8_lossy(&done.stdout).trim().to_string()
 }
 
 fn icacls(path: &Path, words: &[&str]) {
-    let done = Command::new("icacls.exe").arg(path).args(words).output().unwrap();
+    let done = Command::new(ragon_safegit::programs::system("icacls.exe")).arg(path).args(words).output().unwrap();
     assert!(done.status.success(), "icacls {words:?}: {}", String::from_utf8_lossy(&done.stdout));
 }
 
@@ -98,7 +98,7 @@ impl Drop for Account {
     fn drop(&mut self) {
         let script = format!(r"Remove-Item '{PROFILES}\{}' -ErrorAction SilentlyContinue; Remove-LocalUser -Name '{}'", self.sid, self.name);
         // Not `powershell`: a panic here would hide the test's own.
-        let _ = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).output();
+        let _ = Command::new(ragon_safegit::programs::powershell()).args(["-NoProfile", "-NonInteractive", "-Command", &script]).output();
     }
 }
 
