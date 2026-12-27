@@ -5463,8 +5463,14 @@ def test_a_killed_push_leaves_a_host_key_that_node_remove_reaches(
         assert not NodeAdminHop.primary_key_path().exists()
 
 
-def test_a_killed_push_whose_retry_revokes_the_key_leaves_no_host_pin(push_recording, tmp_path):
+@pytest.mark.parametrize("preexisting", [False, True])
+def test_retry_of_interrupted_push_preserves_only_preexisting_pin(push_recording, tmp_path, preexisting):
     """#1843: a retry that revokes a killed push's key also drops its provisional host pin."""
+    pins = NodePairing.known_hosts()
+    pinned = f"{NodePairing.host_alias(NODE)} ssh-ed25519 AAAAhost\n"
+    if preexisting:
+        pins.parent.mkdir(parents=True, exist_ok=True)
+        pins.write_text(pinned)
     repo = Path(__file__).resolve().parents[1]
     env = {
         **os.environ,
@@ -5487,7 +5493,7 @@ def test_a_killed_push_whose_retry_revokes_the_key_leaves_no_host_pin(push_recor
     push_recording.failure = "interrupt"
     assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert NodePairing.stored(NODE) is None
-    assert not NodePairing.known_hosts().exists()
+    assert (pins.read_text() if pins.exists() else None) == (pinned if preexisting else None)
     assert not push_recording.authorized.read_text()
 
 
