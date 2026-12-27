@@ -37,6 +37,10 @@ fn main() {
         std::process::exit(ask(Path::new(&state), what));
     }
     match what.as_str() {
+        "sidecar-start" => {
+            let [id] = rest else { panic!("sidecar-start <descriptor id>") };
+            std::process::exit(sidecar_start(home, id));
+        }
         "watch" => {
             let address = rest[0].parse().expect("watch address");
             if let Err(message) = ragon_remote_node::watch::serve(address, || panic!("observer started before binding")) {
@@ -51,7 +55,12 @@ fn main() {
             let code = ragon_supervisor::advisor_stage::run(home, &words, (1, front), &|_| None, &stop);
             std::process::exit(code);
         }
-        "doors" => doors(home, id, rest),
+        "doors" => doors(home, id, rest, None),
+        "doors-once" => {
+            let (companion, args) = rest.split_last().expect("companion port");
+            doors(home, id, args, Some(companion.parse().expect("companion port")));
+        }
+
         "port" => port(&NodePort::new(&directory(home))),
         "authorize" => {
             let mut key = String::new();
@@ -96,7 +105,29 @@ fn ask(state: &Path, what: &str) -> i32 {
     }
 }
 
-fn doors(home: &Path, node_id: Option<String>, rest: &[String]) {
+/// Drive the same fleet admission and status writer as the platform supervisor.
+fn sidecar_start(home: &Path, id: &str) -> i32 {
+    use ragon_supervisor::{fleet::Answer, sidecar_run};
+    let state = home.join("state");
+    let mut fleet = sidecar_run::build(&state, Some(&home.join("descriptors")), Vec::new(), None, &|line| eprintln!("{line}"));
+    assert!(fleet.member(id).is_some(), "descriptor was not loaded");
+    let now = std::time::Instant::now();
+    fleet.request_start(id);
+    fleet.tick(now);
+    // Cross multiple port rechecks without waiting on the test clock.
+    let later = now + Duration::from_secs(300);
+    fleet.tick(later);
+    sidecar_run::write_status(&state, &fleet, later, &mut String::new());
+    match fleet.request_start(id) {
+        Answer::Done => 0,
+        Answer::Refused(why) => {
+            eprintln!("{why}");
+            1
+        }
+    }
+}
+
+fn doors(home: &Path, node_id: Option<String>, rest: &[String], companion: Option<u16>) {
     let [model, link, engine, version, build] = rest else { panic!("doors <model> <link> <engine> <version> <build>") };
     let number = |text: &String| text.parse().expect("a port");
     let ports = Ports {
@@ -108,6 +139,16 @@ fn doors(home: &Path, node_id: Option<String>, rest: &[String]) {
     };
     let identity = Identity { node_id, version: version.clone(), build: Some(build.clone()) };
     let mut doors = NodeDoors::new(home, ports, identity, Box::new(|line| println!("{line}")));
+    if let Some(port) = companion {
+        // Check before dropping NodeDoors: process exit would otherwise release every socket.
+        doors.follow(true);
+        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+            Ok(_) => println!("companion released"),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => println!("companion retained"),
+            Err(e) => panic!("checking companion: {e}"),
+        }
+        return;
+    }
     loop {
         doors.follow(true);
         std::thread::sleep(Duration::from_millis(200));
