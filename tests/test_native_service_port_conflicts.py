@@ -35,15 +35,6 @@ from tests.test_service_port_conflicts import (
     pair,
 )
 
-NO_PORT_ADVICE = pytest.mark.xfail(
-    strict=True, raises=MissingAdviceError, reason="bug #4867: bind error lacks recovery guidance"
-)
-PARTIAL_START = pytest.mark.xfail(
-    strict=True,
-    raises=StillServingError,
-    reason="bug #4866: service remains active after a bind conflict",
-)
-
 
 def executable(variable, built_example):
     path = os.environ.get(variable)
@@ -113,7 +104,9 @@ def advice(output, port):
         raise MissingAdviceError(output)
 
 
-@NO_PORT_ADVICE
+@pytest.mark.xfail(
+    strict=True, raises=MissingAdviceError, reason="bug #4867: bind error lacks recovery guidance"
+)
 @pytest.mark.parametrize("service", ["names", "search", "watch", "native-advisor"])
 def test_native_listener_conflict(tmp_path, built_example, service):
     with socket.socket() as holder:
@@ -168,7 +161,11 @@ def test_native_listener_conflict(tmp_path, built_example, service):
         advice(output, port)
 
 
-@PARTIAL_START
+@pytest.mark.xfail(
+    strict=True,
+    raises=StillServingError,
+    reason="bug #4866: service remains active after a bind conflict",
+)
 @pytest.mark.parametrize("held", ["model", "link"])
 def test_native_doors_unwind_together(held, request, built_example, tmp_path):
     binary = executable("RAGON_CLUSTER_NODE", built_example)
@@ -224,7 +221,9 @@ def chat_command(service, binary, port, home):
     return [binary, "chat", "serve"]
 
 
-@NO_PORT_ADVICE
+@pytest.mark.xfail(
+    strict=True, raises=MissingAdviceError, reason="bug #4867: bind error lacks recovery guidance"
+)
 @pytest.mark.parametrize(
     "service",
     [
@@ -269,7 +268,9 @@ def test_native_sidecar_conflict(service, tmp_path, built_example):
         advice(result(command, port, tmp_path), port)
 
 
-@NO_PORT_ADVICE
+@pytest.mark.xfail(
+    strict=True, raises=MissingAdviceError, reason="bug #4867: bind error lacks recovery guidance"
+)
 @pytest.mark.parametrize("held", ["public", "tunnel"])
 def test_relay_unwinds_on_port_conflict(held, tmp_path, built_example):
     binary = executable("RAGON_KAKAO_RELAY_BINARY", built_example)
@@ -289,7 +290,9 @@ def test_relay_unwinds_on_port_conflict(held, tmp_path, built_example):
         advice(result([binary, str(settings)], occupied, tmp_path, free), occupied)
 
 
-@NO_PORT_ADVICE
+@pytest.mark.xfail(
+    strict=True, raises=MissingAdviceError, reason="bug #4867: bind error lacks recovery guidance"
+)
 @pytest.mark.own_lan_address
 def test_matrix_sidecar_health_conflict(tmp_path, built_example, request):
     from dreamference.vllm_server.model_gate_tls import ModelGateTls
@@ -409,7 +412,9 @@ def configure_public_web(home, name):
     serving.chmod(0o600)
 
 
-@NO_PORT_ADVICE
+@pytest.mark.xfail(
+    strict=True, raises=MissingAdviceError, reason="bug #4867: bind error lacks recovery guidance"
+)
 @pytest.mark.parametrize("held", ["tls", "http"])
 def test_public_web_port_conflict(held, tmp_path, built_example):
     binary = executable("RAGON_WEB_SIDECAR_EXAMPLE", built_example)
@@ -423,7 +428,9 @@ def test_public_web_port_conflict(held, tmp_path, built_example):
         advice(result(cmd, occupied, tmp_path, free), occupied)
 
 
-@NO_PORT_ADVICE
+@pytest.mark.xfail(
+    strict=True, raises=MissingAdviceError, reason="bug #4867: bind error lacks recovery guidance"
+)
 def test_native_accounts_forwarder_port_conflict(tmp_path, built_example):
     binary = executable("RAGON_WEB_SIDECAR_EXAMPLE", built_example)
     certificate(tmp_path)
@@ -449,7 +456,11 @@ def test_native_accounts_forwarder_port_conflict(tmp_path, built_example):
         advice(result([binary, "accounts-forward", f"{LOCAL}:{port}"], port, tmp_path), port)
 
 
-@PARTIAL_START
+@pytest.mark.xfail(
+    strict=True,
+    raises=StillServingError,
+    reason="bug #4866: service remains active after a bind conflict",
+)
 def test_web_startup_with_occupied_public_http(tmp_path, built_example):
     """The CLI owns both the main listener and the optional public page."""
     binary = executable("RAGON_TEST_BIN", built_example)
@@ -464,7 +475,11 @@ def test_web_startup_with_occupied_public_http(tmp_path, built_example):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="uses systemd's private state directory")
-@PARTIAL_START
+@pytest.mark.xfail(
+    strict=True,
+    raises=StillServingError,
+    reason="bug #4866: service remains active after a bind conflict",
+)
 def test_watchdog_with_occupied_status_port(tmp_path, built_example):
     """Releasing the held port distinguishes an actual retry from an unrelated startup delay."""
     binary = executable("RAGON_PRIMARY_WATCHDOG_BINARY", built_example)
@@ -535,7 +550,9 @@ def netbird_config(tmp_path, ports):
     return path
 
 
-@NO_PORT_ADVICE
+@pytest.mark.xfail(
+    strict=True, raises=MissingAdviceError, reason="bug #4867: bind error lacks recovery guidance"
+)
 @pytest.mark.parametrize("held", ["control", "health", "metrics"])
 def test_netbird_control_plane_conflict(held, tmp_path, built_example, monkeypatch):
     binary = executable("RAGON_NETBIRD_SERVER_BINARY", built_example)

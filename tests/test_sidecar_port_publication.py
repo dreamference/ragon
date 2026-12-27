@@ -113,28 +113,31 @@ def start(service, port, tmp_path, monkeypatch):
     return ok, image_search_sidecar.ImageSearchSidecar.problem
 
 
-RETAINS_CONTAINER = pytest.mark.xfail(
-    strict=True,
-    raises=ContainerLeftError,
-    reason="bug #4866: created container remains after bind failure",
-)
-LACKS_ADVICE = pytest.mark.xfail(
-    strict=True,
-    raises=MissingAdviceError,
-    reason="bug #4867: published port error lacks a recovery step",
-)
-
-
 @pytest.mark.parametrize(
     "service",
     [
-        pytest.param("searxng", marks=RETAINS_CONTAINER),
-        pytest.param("google", marks=RETAINS_CONTAINER),
-        pytest.param("speech", marks=RETAINS_CONTAINER),
-        pytest.param("images", marks=RETAINS_CONTAINER),
-        pytest.param("siglip", marks=RETAINS_CONTAINER),
-        pytest.param("embeddings", marks=LACKS_ADVICE),
-        pytest.param("tts", marks=LACKS_ADVICE),
+        *(
+            pytest.param(
+                service,
+                marks=pytest.mark.xfail(
+                    strict=True,
+                    raises=ContainerLeftError,
+                    reason="bug #4866: created container remains after bind failure",
+                ),
+            )
+            for service in ("searxng", "google", "speech", "images", "siglip")
+        ),
+        *(
+            pytest.param(
+                service,
+                marks=pytest.mark.xfail(
+                    strict=True,
+                    raises=MissingAdviceError,
+                    reason="bug #4867: published port error lacks a recovery step",
+                ),
+            )
+            for service in ("embeddings", "tts")
+        ),
     ],
 )
 def test_failed_port_publication(service, tmp_path, monkeypatch, capsys, request, image_dirs):  # noqa: F811 - fixture
