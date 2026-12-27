@@ -5464,7 +5464,9 @@ def test_a_killed_push_leaves_a_host_key_that_node_remove_reaches(
 
 
 @pytest.mark.parametrize("preexisting", [False, True])
-def test_retry_of_interrupted_push_preserves_only_preexisting_pin(push_recording, tmp_path, preexisting):
+def test_retry_of_interrupted_push_preserves_only_preexisting_pin(
+    push_recording, tmp_path, preexisting
+):
     """#1843: a retry that revokes a killed push's key also drops its provisional host pin."""
     pins = NodePairing.known_hosts()
     pinned = f"{NodePairing.host_alias(NODE)} ssh-ed25519 AAAAhost\n"
