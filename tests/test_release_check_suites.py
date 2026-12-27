@@ -1199,3 +1199,24 @@ def test_the_forge_suite_runs_the_backup_round_trip() -> None:
     suite = next(s for s in rcs.SUITES if s.name == "forge-private")
     assert "tests/test_forge_backup.py" in suite.targets
     assert suite.sets == {"RAGON_FORGE_CONTAINER_TESTS": "1"}
+
+
+@linux_only
+def test_the_release_check_says_the_amd64_admin_cases_do_not_run(tmp_path: Path) -> None:
+    # Bug #3826: the check's machine is arm64 only, so the amd64 app's Admin entry is not proved.
+    wf = yaml.safe_load((ROOT / ".github/workflows/release-check-suites.yml").read_text())
+    admin = _step("Check packaged Admin entry on the disposable primaries")
+    cases = re.search(r"for entry in (.+); do", admin).group(1).split()
+    job = wf["jobs"]["required-suites"]
+    assert job["if"] == "${{ always() }}"
+    step = job["steps"][0]  # before the step that fails the job
+    summary = tmp_path / "summary.md"
+    env = {**os.environ, "GITHUB_STEP_SUMMARY": str(summary)}
+    proc = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", step["run"]], env=env, capture_output=True, text=True
+    )
+    assert proc.returncode == 0, proc.stderr
+    for case in cases:
+        line = f"ADMIN_CASE {case} (x86_64): NOT RUN"
+        assert f"::warning::{line}" in proc.stdout
+        assert line in summary.read_text()
