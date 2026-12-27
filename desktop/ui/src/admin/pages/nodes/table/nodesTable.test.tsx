@@ -72,6 +72,7 @@ describe("the table", () => {
       expect(shown.textContent).toContain(each.version ?? text.unknown);
       if (each.detail) expect(shown.textContent).toContain(each.detail);
       if (each.lastError) expect(shown.textContent).toContain(each.lastError.text);
+      else expect(shown.textContent).toContain(text.noError);
       const health = shown.querySelector("[data-node-health]");
       expect(health?.getAttribute("data-node-health")).toBe(each.health?.state);
       if (each.health) {
@@ -79,7 +80,6 @@ describe("the table", () => {
         expect(health?.textContent).toContain(each.health.reason);
         expect(health?.textContent).toContain(each.health.next);
       }
-      else expect(shown.textContent).toContain(text.noError);
     }
     expect(row("alpha").textContent).toContain(text.primary);
     expect(row("beta").textContent).toContain("8 / 8");
