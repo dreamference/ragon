@@ -50,6 +50,8 @@ mod stores;
 mod typed;
 #[cfg(target_os = "linux")]
 pub mod units;
+#[cfg(unix)]
+mod version_file;
 
 pub use adopt::{Adopt, set_up};
 pub use engine::{Engine, NOT_SET_UP, OFF, Outcome, Plan, Stage, Update, WATCHDOG_WINDOW_S};

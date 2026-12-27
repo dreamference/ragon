@@ -463,6 +463,8 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 .try_for_each(|folder| files::remove_tree(folder))?;
             self.host.guard_starts(false)?;
             self.host.fence(self.layout, false)?;
+            #[cfg(unix)]
+            crate::version_file::give_back(self.layout)?;
             files::remove_tree(&self.layout.state.join("saved"))?;
             files::forget(&self.layout.reserve())?;
             files::forget(&self.layout.open_report())?;

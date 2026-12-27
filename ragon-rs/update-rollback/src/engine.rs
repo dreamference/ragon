@@ -490,6 +490,8 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             State::Stable => {
                 self.host.open();
                 self.clean_up(&mut record);
+                // The change before this start may have been cut off right after its record.
+                self.name_version(&record);
                 // Last: no service depends on the old paths any more, so an open one is only reported.
                 self.report_open_paths()?;
                 Ok(Outcome::Nothing)
@@ -633,6 +635,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         record.result = if unhealthy.is_some() { UNHEALTHY } else { DONE }.into();
         settle(&mut record);
         self.write(&record)?;
+        self.name_version(&record);
         self.host.open();
         if let Some(why) = &unhealthy {
             self.host.alert(&format!(
@@ -642,6 +645,14 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         }
         self.clean_up(&mut record);
         Ok(unhealthy.map_or(Outcome::Done, Outcome::Unhealthy))
+    }
+
+    /// The `VERSION` file beside the client names the installed version. Only install.sh writes one.
+    fn name_version(&self, record: &Record) {
+        #[cfg(unix)]
+        crate::version_file::name(self.layout, &record.installed.version);
+        #[cfg(not(unix))]
+        let _ = record;
     }
 
     /// Start the version that was installed before, with its files outside the generations.
