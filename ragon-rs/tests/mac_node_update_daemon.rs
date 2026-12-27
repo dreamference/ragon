@@ -45,6 +45,10 @@ mod unix {
             ("a healthy update leaves the new daemon running", healthy_update),
             ("a new daemon that is not healthy is replaced by the old one", unhealthy_update),
             ("a new daemon that does not stay up is replaced by the old one", crashing_update),
+            (
+                "a failed same-version swap before the engine moves restarts the live daemon",
+                failed_same_version_swap,
+            ),
         ];
         super::own_main::run(tests);
     }
@@ -237,5 +241,19 @@ mod unix {
         test.assert_runs(OLD, test.old_ragon);
         assert!(!test.node.engine_dir(NEW).exists());
         assert!(!test.node.previous_ragon().exists());
+    }
+
+    fn failed_same_version_swap() {
+        let test = installed(None);
+        std::fs::remove_dir_all(test.node.staged_engine(NEW)).unwrap();
+        engine(&test.node.staged_engine(OLD), OLD);
+        std::fs::create_dir(test.node.previous_ragon()).unwrap();
+        let error = format!(
+            "{:#}",
+            swap(&test.node, &CommandHost { node: &test.node, wait_s: 5 }, OLD).unwrap_err()
+        );
+        assert!(error.contains("could not move the current ragon aside"), "{error}");
+        assert!(error.contains("the old version was started again"), "{error}");
+        test.assert_runs(OLD, test.old_ragon);
     }
 }

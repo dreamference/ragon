@@ -827,6 +827,53 @@ mod tests {
         assert!(!node.aside_engine("0.9.10").exists());
     }
 
+    /// A failed swap before the staged engine takes the engine folder's place must not delete the
+    /// folder that was already there (dreamference/ragon-tracker#4757).
+    #[test]
+    fn a_failed_same_version_swap_before_the_engine_moves_keeps_the_live_engine() {
+        for (fault, expected) in [
+            ("ragon", "could not move the current ragon aside"),
+            ("exporter", "could not move the current telemetry exporter aside"),
+            ("aside", "could not move the current engine folder aside"),
+        ] {
+            let (_dir, node) = node("mac-same-early");
+            std::fs::remove_dir_all(node.staged_engine("0.9.11")).unwrap();
+            stage(&node, "0.9.10");
+            match fault {
+                "ragon" => std::fs::create_dir(node.previous_ragon()).unwrap(),
+                "exporter" => {
+                    std::fs::write(node.exporter(), "old exporter").unwrap();
+                    std::fs::write(node.staged_exporter(), "new exporter").unwrap();
+                    std::fs::create_dir(node.previous_exporter()).unwrap();
+                }
+                "aside" => std::fs::write(node.aside_engine("0.9.10"), "blocker").unwrap(),
+                _ => unreachable!(),
+            }
+            let host = Fake::new(&node);
+            let error = format!("{:#}", swap(&node, &host, "0.9.10").unwrap_err());
+            assert!(error.contains(expected), "{fault}: {error}");
+            assert!(error.contains("the old version was started again"), "{fault}: {error}");
+            assert_eq!(std::fs::read_link(node.engine_link()).unwrap(), Path::new("engine-0.9.10"), "{fault}");
+            assert_eq!(std::fs::read_to_string(node.engine_link().join("bin/ragon-serve")).unwrap(), "old", "{fault}");
+            assert_eq!(std::fs::read_to_string(node.ragon()).unwrap(), "old", "{fault}");
+            if fault == "exporter" {
+                assert_eq!(std::fs::read_to_string(node.exporter()).unwrap(), "old exporter");
+            }
+            assert_eq!(calls(&host), ["jobs", "stop", "start old engine-0.9.10 old"], "{fault}");
+        }
+
+        let (_dir, node) = node("mac-existing-target");
+        std::fs::create_dir_all(node.engine_dir("0.9.11").join("bin")).unwrap();
+        std::fs::write(node.engine_dir("0.9.11").join("bin/ragon-serve"), "existing").unwrap();
+        let host = Fake::new(&node);
+        let error = format!("{:#}", swap(&node, &host, "0.9.11").unwrap_err());
+        assert!(error.contains("could not put the new engine folder in place"), "{error}");
+        assert!(error.contains("the old version was started again"), "{error}");
+        assert_eq!(std::fs::read_to_string(node.engine_dir("0.9.11").join("bin/ragon-serve")).unwrap(), "existing");
+        assert_eq!(std::fs::read_to_string(node.engine_link().join("bin/ragon-serve")).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(node.ragon()).unwrap(), "old");
+    }
+
     #[test]
     fn engines_older_than_the_rollback_are_pruned_after_a_healthy_update() {
         let (_dir, node) = node("mac-prune");
