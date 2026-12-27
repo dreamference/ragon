@@ -17,6 +17,9 @@
 #   another tool counts too, because the process does not say what it runs.
 # - A guest is reached from its own Mac only: NAT network, no bridge, no VNC server, no shared folder. Sign-in
 #   is by a key made here for the guests alone; the golden guest is thrown away when it takes a password.
+#   One exception, in `create` alone: Lume boots the new guest a few times, each under a minute, with a VNC
+#   server on the Mac's network behind a random password. It has no switch for that, will not go on without the
+#   server, and a sandbox profile that spares localhost lets the network in too (tried on macOS 27.0).
 # - Nothing of the host goes in but that public key and what `put` copies. Never copy a secret in.
 #
 # The tool is Lume (MIT licence, https://github.com/trycua/cua), over Apple's Virtualization framework, pinned
@@ -67,7 +70,7 @@ known() { [ -d "$D/guests/$1" ] || die "no guest $1 made by this tool (mac-guest
 count_guests() {
   local all
   all=$(ps -axo command=) && [ -n "$all" ] || return 1
-  printf '%s\n' "$all" | grep -c 'com\.apple\.Virtualization\.VirtualMachine\.xpc/' || true
+  printf '%s\n' "$all" | grep -cE '^/[^ ]*/com\.apple\.Virtualization\.VirtualMachine\.xpc/Contents/MacOS/' || true
 }
 
 # The lume process of a guest: ours by the pid and start time written when we started it.
@@ -171,18 +174,27 @@ fetch_image() {
   echo "$file"
 }
 
+# with_password IP OPTIONS... COMMAND: sign in to the golden guest with the preset's password, not our key.
+with_password() {
+  local ip=$1
+  shift
+  SSH_ASKPASS_REQUIRE=force SSH_ASKPASS="$D/ssh/askpass" ssh "${SSH_OPTS[@]}" -o PubkeyAuthentication=no \
+    -o PreferredAuthentications=password,keyboard-interactive -o NumberOfPasswordPrompts=1 "${@:1:$#-1}" \
+    "lume@$ip" "${!#}" 2>>"$D/guests/golden/create.log"
+}
+
 # In the golden guest, once: our key, no password sign-in over ssh, no updates that would change it under a run.
 prepare_golden() {
-  local ip
-  local end=$(($(date +%s) + WAIT))
-  while :; do
-    ip=$(address golden)
-    [ -n "$ip" ] && lume ssh --storage "$VMS" golden "mkdir -p -m 700 .ssh && echo '$(cat "$KEY.pub")' > .ssh/authorized_keys && chmod 600 .ssh/authorized_keys" >/dev/null 2>&1 </dev/null && break
+  local ip end
+  end=$(($(date +%s) + WAIT))
+  # The preset's password works until the lines below; `lume ssh` is not used, it quotes a command as one word.
+  until ip=$(address golden) && [ -n "$ip" ] &&
+    with_password "$ip" -o StrictHostKeyChecking=accept-new "mkdir -p -m 700 .ssh && cat > .ssh/authorized_keys && chmod 600 .ssh/authorized_keys" \
+      <"$KEY.pub"; do
     [ "$(date +%s)" -lt "$end" ] || { say "the golden guest did not take a sign-in"; return 1; }
     sleep 2
   done
-  rm -f "$D/ssh/known_hosts"
-  ssh "${SSH_OPTS[@]}" -o StrictHostKeyChecking=accept-new -o BatchMode=yes "lume@$ip" /bin/bash -s <<'GUEST' ||
+  ssh "${SSH_OPTS[@]}" -o StrictHostKeyChecking=yes -o BatchMode=yes "lume@$ip" /bin/bash -s <<'GUEST' ||
 set -e
 root() { echo lume | sudo -S -p '' "$@"; }
 printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > /tmp/000-mac-guest.conf
@@ -196,9 +208,7 @@ sync
 GUEST
     { say "cannot set up the golden guest"; return 1; }
   # Refused is what we want: a sign-in without our key must fail.
-  if SSH_ASKPASS_REQUIRE=force SSH_ASKPASS="$D/ssh/askpass" ssh "${SSH_OPTS[@]}" -o StrictHostKeyChecking=yes \
-    -o PubkeyAuthentication=no -o PreferredAuthentications=password,keyboard-interactive \
-    -o NumberOfPasswordPrompts=1 "lume@$ip" true </dev/null 2>/dev/null; then
+  if with_password "$ip" -o StrictHostKeyChecking=yes true </dev/null; then
     say "the golden guest still takes a password"
     return 1
   fi
@@ -217,10 +227,18 @@ create_locked() {
   printf '#!/bin/sh\necho lume\n' >"$D/ssh/askpass" && chmod 700 "$D/ssh/askpass"
   [ -n "$image" ] || image=$(fetch_image) || exit 1
   mkdir -p "$D/guests/golden"
-  lume create golden --os macOS --ipsw "$image" --unattended tahoe --storage "$VMS" --network nat \
-    --cpu "${MAC_GUEST_CPU:-4}" --memory "${MAC_GUEST_MEMORY:-8GB}" --disk-size "${MAC_GUEST_DISK:-60GB}" \
-    >"$D/guests/golden/create.log" 2>&1 </dev/null ||
-    { tail -5 "$D/guests/golden/create.log" >&2; die "Lume could not make the golden guest"; }
+  rm -f "$D/ssh/known_hosts"
+  local log=$D/guests/golden/create.log try
+  lume create golden --os macOS --ipsw "$image" --storage "$VMS" --network nat --cpu "${MAC_GUEST_CPU:-4}" \
+    --memory "${MAC_GUEST_MEMORY:-8GB}" --disk-size "${MAC_GUEST_DISK:-60GB}" >"$log" 2>&1 </dev/null ||
+    { tail -5 "$log" >&2; die "Lume could not install macOS"; }
+  # Lume's own check of the finished guest fails now and then (a password prompt in the text it compares), and
+  # `create --unattended` then deletes the guest. The set-up alone keeps it and may run again.
+  for try in 1 2 3; do
+    lume setup golden --unattended tahoe --storage "$VMS" >>"$log" 2>&1 </dev/null && break
+    say "set-up try $try failed: $(tail -1 "$log")"
+    [ "$try" -lt 3 ] || die "Lume could not set up the golden guest ($log)"
+  done
   boot golden 0 || die "the golden guest did not start"
   prepare_golden || exit 1
   halt golden || die "the golden guest did not stop"

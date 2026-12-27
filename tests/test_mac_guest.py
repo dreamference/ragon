@@ -30,7 +30,8 @@ case $cmd in
   get) echo '[ { "name" : "'"$name"'", "ipAddress" : "192.168.64.7" } ]' ;;
   stop) rm -f "$FAKE/vz/$name" ;;
   delete) rm -rf "${store:?}/$name" ;;
-  ssh) cat > /dev/null ;;
+  setup) n=$(cat "$FAKE/setups" 2>/dev/null || echo 0); echo $((n + 1)) > "$FAKE/setups"
+         [ "$n" -ge "${FAKE_SETUP_FAILS:-0}" ] ;;
 esac
 """
 PS = """#!/bin/bash
@@ -39,16 +40,22 @@ for f in "$FAKE"/vz/*; do
   [ -e "$f" ] && echo "/System/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/x"
 done
 echo /sbin/launchd
+# A shell that only names the process is no guest.
+echo "zsh -c ps -ax | grep com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/"
 """
 HOLD = """#!/bin/bash
 echo "$*" >> "$FAKE/hold.log"
 [ "$1" = hold ] && [ -e "$FAKE/timing" ] && exit 75
 exit 0
 """
-# Password sign-in works only when the test says the guest was not closed.
+# The preset's password works until the golden guest is closed (the script sent over stdin), unless the test says
+# that closing it does not help. The script inside is not run.
 SSH = """#!/bin/bash
 echo "$*" >> "$FAKE/ssh.log"
-case "$*" in *PreferredAuthentications=password*) [ -e "$FAKE/password-open" ]; exit ;; esac
+case "$*" in
+  *PreferredAuthentications=password*) [ -e "$FAKE/password-open" ] || [ ! -e "$FAKE/closed" ]; exit ;;
+  *"/bin/bash -s") grep -q "PasswordAuthentication no" && touch "$FAKE/closed" ;;
+esac
 exit 0
 """
 LOCKF = """#!/bin/sh
@@ -215,6 +222,19 @@ def test_a_failed_create_leaves_no_golden_guest(mac):
     done = mac("create", "--ipsw", str(mac.root / "fake.ipsw"), FAKE_CREATE_FAILS="1")
     assert done.returncode == 1
     assert mac("start", "one").returncode == 1
+
+
+def test_a_set_up_that_fails_twice_is_tried_again(mac):
+    done = mac("create", "--ipsw", str(mac.root / "fake.ipsw"), FAKE_SETUP_FAILS="2")
+    assert done.returncode == 0, done.stderr
+    assert (mac.fake / "setups").read_text() == "3\n"
+
+
+def test_a_set_up_that_keeps_failing_leaves_no_golden_guest(mac):
+    assert (
+        mac("create", "--ipsw", str(mac.root / "fake.ipsw"), FAKE_SETUP_FAILS="9").returncode == 1
+    )
+    assert not (mac.state / "vms" / "golden").exists()
 
 
 def test_create_refuses_beside_a_running_guest(mac):

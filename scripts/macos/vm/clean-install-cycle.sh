@@ -37,21 +37,23 @@ step() { # step LABEL COMMAND...: run, time and show; the first failure ends the
   "$@" >"$out/log" 2>&1
   rc=$?
   echo "step $label rc=$rc seconds=$(($(date +%s) - t0))"
-  sed 's/^/    /' "$out/log" | tail -"${LINES_SHOWN:-12}"
+  awk '{ print "    " $0 }' "$out/log" | tail -12
   [ $rc -eq 0 ] || exit 1
 }
-in_guest() { "$guest" ssh "$name" "export PATH=\"\$HOME/.local/bin:\$PATH\" DREAMFERENCE_VLLM_HOST=$node; $1"; }
+# Every command in the guest ends within STEP_LIMIT seconds (exit 142): `ragon` waits long for a node that is gone.
+in_guest() { perl -e 'alarm shift; exec @ARGV or die' "${STEP_LIMIT:-300}" "$guest" ssh "$name" "set -o pipefail; export PATH=\"\$HOME/.local/bin:\$PATH\" DREAMFERENCE_VLLM_HOST=$node; $1"; }
 
+t0=$(date +%s)
 "$guest" start "$name" >"$out/start" 2>"$out/start.err"
 rc=$?
 [ -d "${MAC_GUEST_DIR:-$HOME/.mac-guest}/guests/$name" ] && made=1
 [ $rc -eq 0 ] || { cat "$out/start.err" >&2; [ $rc -eq 75 ] && { trap - EXIT; rm -rf "$out"; exit 75; }; exit 1; }
-echo "guest $name started"
+echo "step start rc=0 seconds=$(($(date +%s) - t0))"
 step clean in_guest 'sw_vers; test ! -e ~/.local/bin/ragon && test ! -e ~/.ragon && test ! -e /Applications/Ragon.app'
 step copy "$guest" put "$name" "$kit/installer" "$kit/release" /Users/lume/
 step install in_guest 'bash ~/installer/install.sh --role client --from ~/release'
 step version in_guest "test \"\$(ragon --version)\" = 'ragon $want' && ragon --version"
-step node in_guest "curl -fsS -m 20 $node/v1/models | head -c 300"
+step node in_guest "curl -fsS -m 20 $node/v1/models | cut -c1-300"
 # The answer is computed, so an echo of the question is no answer.
 step question in_guest 'cd "$(mktemp -d)" && ragon exec --skip-git-repo-check "What is 17 times 23? Reply with the number only." </dev/null 2>err | tee answer; tail -3 err >&2; grep -qw 391 answer'
 step uninstall in_guest 'ragon uninstall --yes && test ! -e ~/.local/bin/ragon && test ! -e ~/.local/share/dreamference/ragon/bin/ragon'
