@@ -23,4 +23,4 @@ pub mod stub;
 pub mod terminal;
 
 pub use lan::is_local_gate;
-pub use hook::{Env, Event, Level, ask, git_output, press_skip, run_hook, run_hook_finding, skip_file};
+pub use hook::{Env, Event, Level, ask, git_output, press_skip, run_hook, run_hook_finding, session_skip_file, skip_file};

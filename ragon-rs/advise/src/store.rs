@@ -161,7 +161,7 @@ pub struct Store {
     root: PathBuf,
 }
 
-fn safe(session: &str) -> String {
+pub(crate) fn safe(session: &str) -> String {
     let cleaned: String = session.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(80).collect();
     if cleaned.is_empty() { "session".into() } else { cleaned }
 }
@@ -343,7 +343,7 @@ impl Store {
                 if expired_or_missing(&path, age) {
                     let _ = self.prune_preview(&path.with_extension("preview"), age);
                 }
-            } else if (name.ends_with(".state.json") || name.ends_with(LOCK) || name.ends_with(".log") || name.ends_with(TRANSCRIPT_LIMIT_MARKER)) && expired_or_missing(&path, age) {
+            } else if (name.ends_with(".state.json") || name.ends_with(LOCK) || name.ends_with(".log") || name.ends_with(TRANSCRIPT_LIMIT_MARKER) || name.starts_with("skip-")) && expired_or_missing(&path, age) {
                 let _ = fs::remove_file(path);
             }
         }

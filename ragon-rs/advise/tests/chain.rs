@@ -2,7 +2,7 @@
 //! says so in one sentence, whether a machine was lost before the question or during the answer.
 use ragon_advise::setup::{self, Setup};
 use ragon_advise::stub::{Mode, Stub};
-use ragon_advise::{Env, Event, run_hook};
+use ragon_advise::{Env, Event, run_hook, session_skip_file};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -129,7 +129,7 @@ fn a_question_the_user_skips_is_not_called_lost() {
     let (dir, setup) = recorded("skipped", &stub.url(), three());
     let mut env = session(&dir, &setup);
     env.wait = Duration::from_secs(20);
-    let skip = env.skip_file.clone();
+    let skip = session_skip_file(&env.skip_file, "s1");
     let asked = stub.url();
     let press = std::thread::spawn(move || {
         while stub.completions() == 0 {

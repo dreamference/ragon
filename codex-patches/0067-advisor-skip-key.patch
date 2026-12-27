@@ -4,7 +4,7 @@ diff --git a/codex-rs/tui/src/chatwidget/interaction.rs b/codex-rs/tui/src/chatw
 @@ -115,4 +115,7 @@ impl ChatWidget {
          }
  
-+        if let KeyEvent { code: KeyCode::Char(c), modifiers: KeyModifiers::ALT, kind: KeyEventKind::Press, .. } = key_event && let Some(m) = self.active_hook_cell.as_ref().and_then(HookCell::running_status_summary) && ragon_launcher::advise::skip_key(c, &m) {
++        if let KeyEvent { code: KeyCode::Char(c), modifiers: KeyModifiers::ALT, kind: KeyEventKind::Press, .. } = key_event && let Some(m) = self.active_hook_cell.as_ref().and_then(HookCell::running_status_summary) && ragon_launcher::advise::skip_key(c, &m, self.thread_id) {
 +            return KeyEventAction::None;
 +        }
          if self.handle_reasoning_shortcut(key_event) || self.handle_permission_shortcut(key_event) {

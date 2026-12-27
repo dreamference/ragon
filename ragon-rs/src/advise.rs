@@ -41,7 +41,7 @@ fn has_remote(words: &[String]) -> bool {
     words.iter().any(|word| word == "--remote" || word.starts_with("--remote="))
 }
 
-/// Makes this thread's skip key write `file`: for tests of the key inside Codex's own test suite
+/// Makes this thread's skip key write beside `file`, the name of the shared skip file: for tests of the key inside Codex's own test suite
 /// (codex-tests/patches), which run on one thread each.
 pub fn skip_file_on_this_thread(file: PathBuf) {
     SKIP_FILE.with(|slot| *slot.borrow_mut() = Some(file));
@@ -57,13 +57,21 @@ fn waiting_line(message: &str, remote: bool) -> String {
     if remote || !resolve::is_consult(message) { message.to_string() } else { format!("Alt+S to skip: {message}") }
 }
 
-/// Alt and `key` pressed while the terminal app shows `shown` for its running hooks (patch 0067).
-/// True when it was the skip key and the skip is written. Beside another hook the advisor's own
+/// Alt and `key` pressed while the terminal app shows `shown` for the running hooks of `thread` (patch
+/// 0067). True when it was the skip key and the skip is written. Beside another hook the advisor's own
 /// line is not shown; a skip that nobody waits for is ignored by the next consult.
-pub fn skip_key(key: char, shown: &str) -> bool {
-    let file = SKIP_FILE.with(|slot| slot.borrow().clone());
-    let file = file.unwrap_or_else(|| ragon_advise::skip_file(&|name| std::env::var(name).ok()));
+pub fn skip_key<T: std::fmt::Display>(key: char, shown: &str, thread: Option<T>) -> bool {
+    let Some(thread) = thread else { return false };
+    let here = SKIP_FILE.with(|slot| slot.borrow().clone());
+    let file = skip_file_of(&thread.to_string(), here, &|name| std::env::var(name).ok());
     skip_key_to(key, shown, REMOTE.load(Ordering::Relaxed), &file)
+}
+
+/// The file that the hook of `thread` waits for: the one the environment names, or else the thread's own.
+fn skip_file_of(thread: &str, here: Option<PathBuf>, lookup: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    let named = here.is_none() && lookup("RAGON_ADVISOR_SKIP_FILE").is_some_and(|file| !file.is_empty());
+    let file = here.unwrap_or_else(|| ragon_advise::skip_file(lookup));
+    if named { file } else { ragon_advise::session_skip_file(&file, thread) }
 }
 
 fn skip_key_to(key: char, shown: &str, remote: bool, file: &Path) -> bool {
@@ -1197,6 +1205,11 @@ mod tests {
             assert!(skip_key_to(key, shown, false, &file), "{key} {shown}");
             std::fs::remove_file(&file).expect("the skip file is there");
         }
+        // Bug #4751: each thread has its own file, unless the environment names one.
+        let codex = |name: &str| (name == "CODEX_HOME").then(|| "/c".to_string());
+        assert_eq!(skip_file_of("one", None, &codex), Path::new("/c/advisor/skip-one"));
+        assert_eq!(skip_file_of("two", None, &codex), Path::new("/c/advisor/skip-two"));
+        assert_eq!(skip_file_of("one", None, &|name| (name == "RAGON_ADVISOR_SKIP_FILE").then(|| "/s".to_string())), Path::new("/s"));
     }
 }
 

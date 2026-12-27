@@ -80,6 +80,8 @@ pub struct Env {
     /// Created or written again when the user presses the skip key. Only a write after the hook
     /// started is a skip of this consult.
     pub skip_file: PathBuf,
+    /// `skip_file` is the folder's shared one: a hook waits for its own session's beside it.
+    skip_by_session: bool,
     /// The skip file's time as the hook started (`Some(None)`: there was none); `None`: not looked yet.
     skip_before: Option<Option<SystemTime>>,
     pub cap_chars: usize,
@@ -118,6 +120,7 @@ impl Env {
             queue_wait: Duration::from_secs(60),
             probe_timeout: Duration::from_secs(2),
             skip_file: home.join("skip"),
+            skip_by_session: false,
             skip_before: None,
             cap_chars: packet::DEFAULT_CAP_CHARS,
             short_context: false,
@@ -176,6 +179,7 @@ impl Env {
         env.wait = millis("RAGON_ADVISOR_WAIT_MS").unwrap_or(env.wait);
         env.queue_wait = millis("RAGON_ADVISOR_QUEUE_WAIT_MS").unwrap_or(env.queue_wait);
         env.skip_file = skip_file(lookup);
+        env.skip_by_session = var("RAGON_ADVISOR_SKIP_FILE").is_none();
         env.note_old_skip();
         env
     }
@@ -228,11 +232,21 @@ impl Env {
     }
 }
 
-/// The skip file of a session with this environment: the hook that waits and the key that ends the
-/// wait both take it from here.
+/// The skip file of a question asked by hand in this environment, and the name that the sessions' own
+/// skip files begin with ([`session_skip_file`]).
 pub fn skip_file(lookup: &dyn Fn(&str) -> Option<String>) -> PathBuf {
     let var = |name: &str| lookup(name).filter(|v| !v.is_empty());
     var("RAGON_ADVISOR_SKIP_FILE").map(PathBuf::from).unwrap_or_else(|| advisor_home(&var).join("skip"))
+}
+
+/// The skip file of one session, or of one agent it started: sessions share the advisor's folder, and a
+/// skip ends only the wait of the one whose user pressed the key (#4751). The hook that waits and the key
+/// both take it from here.
+pub fn session_skip_file(shared: &Path, session: &str) -> PathBuf {
+    let mut name = shared.file_name().unwrap_or_default().to_os_string();
+    name.push("-");
+    name.push(crate::store::safe(session));
+    shared.with_file_name(name)
 }
 
 /// The user's skip: creates the skip file, or writes it again when it is there. It is never empty,
@@ -644,9 +658,14 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     }
     let started = Instant::now();
     let mut found = env.clone();
-    found.note_old_skip();
     let data: Value = serde_json::from_str(input).ok()?;
     let session = data["session_id"].as_str().unwrap_or("session").to_string();
+    if env.skip_by_session {
+        // An agent that the session started has a thread of its own, which is the one on the screen.
+        found.skip_file = session_skip_file(&env.skip_file, data["agent_id"].as_str().unwrap_or(&session));
+        found.skip_before = None;
+    }
+    found.note_old_skip();
     let cwd = PathBuf::from(data["cwd"].as_str().unwrap_or("."));
     let store = Store::new(&env.home);
     if env.level == Level::Verdict && event == Event::PostToolUse {

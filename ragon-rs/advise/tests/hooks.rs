@@ -1190,10 +1190,11 @@ fn ad1_f4_the_records_are_private_hold_no_command_text_and_are_pruned() {
         }
     }
     assert_eq!(home.metadata().unwrap().permissions().mode() & 0o777, 0o700);
-    let old = home.join("gone.log");
+    let (old, skip) = (home.join("gone.log"), home.join("skip-gone"));
     std::fs::write(&old, "x").unwrap();
+    std::fs::write(&skip, "skip\n").unwrap();
     ragon_advise::store::Store::new(&home).prune(Duration::ZERO);
-    assert!(!old.exists() && home.join("calls.jsonl").exists(), "old session files go, the call record stays");
+    assert!(!old.exists() && !skip.exists() && home.join("calls.jsonl").exists(), "old session files go, the call record stays");
 }
 
 const NO_ANSWER_NOTICE: &str = "The advisor did not answer. Continuing without advice.";
