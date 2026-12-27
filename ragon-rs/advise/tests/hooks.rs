@@ -1789,3 +1789,75 @@ fn a_program_that_git_started_ends_with_git_at_the_limit() {
     let _ = std::process::Command::new("kill").arg(pid.trim()).status();
     assert!(!left, "the program outlived git");
 }
+
+/// How often the advisor was asked something.
+fn asked(stub: &Stub) -> usize {
+    stub.requests().iter().filter(|request| request.path == "/v1/chat/completions").count()
+}
+
+/// What Codex records as the result of the patch that `patch` calls.
+fn patch_result(text: &str) -> String {
+    json!({"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "p", "output": text}}).to_string()
+}
+
+/// Bug #4753: a patch that Codex refused changed no file, so the end of its turn is not reviewed. The same
+/// turn with the patch applied is, and so is one whose patch has no recorded result.
+#[test]
+fn a_refused_patch_is_no_change_to_review() {
+    let results = [
+        (Some("apply_patch verification failed: Failed to find expected lines in src/parser.py:\nExit code: 0"), 0),
+        (Some("patch rejected by user"), 0),
+        (Some("Exit code: 1\nWall time: 0 seconds\nOutput:\nNo such file"), 0),
+        (Some("Exit code: 0\nWall time: 0.1 seconds\nOutput:\nSuccess. Updated the following files:\nM src/parser.py\n"), 1),
+        (None, 1),
+    ];
+    for (result, reviews) in results {
+        let stub = Stub::start(Mode::Normal, vec![]);
+        let b = session_box(&stub);
+        let mut lines = vec![user("make the parser handle empty input"), patch("src/parser.py")];
+        lines.extend(result.map(patch_result));
+        lines.push(assistant("Done."));
+        hook(&b, Event::Stop, &lines, false);
+        assert_eq!(asked(&stub), reviews, "{result:?}");
+    }
+}
+
+/// Bug #4753: an edit that was in the checkout before the session began is not the turn's work. The same
+/// edit made while the session runs is reviewed, also when a command made it and not a patch.
+#[test]
+fn an_edit_from_before_the_session_is_no_change_to_review() {
+    for (session_began, reviews) in [("2999-01-01T00:00:00.000Z", 0), ("2001-01-01T00:00:00.000Z", 1)] {
+        let stub = Stub::start(Mode::Normal, vec![]);
+        let b = session_box(&stub);
+        git(&b.dir, &["init", "--quiet"]);
+        std::fs::write(b.dir.join("tracked.txt"), "original\n").unwrap();
+        git(&b.dir, &["add", "--", "tracked.txt"]);
+        git(&b.dir, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "x"]);
+        std::fs::write(b.dir.join("tracked.txt"), "edited\n").unwrap();
+        let began = json!({"timestamp": session_began, "type": "session_meta", "payload": {"id": "s1"}}).to_string();
+        let lines = [began, user("do the tests pass?"), call("t", "pytest"), output("t", 0, "1 passed"), assistant("Done, they pass.")];
+        hook(&b, Event::Stop, &lines, false);
+        assert_eq!(asked(&stub), reviews, "the session began {session_began}");
+    }
+}
+
+/// Bug #4753: spaces inside quotes are part of what a command does. Three commands that differ only there
+/// are three commands; three that differ in the spaces between their words are one.
+#[test]
+fn commands_that_differ_inside_quotes_are_not_one_failing_command() {
+    let runs = [
+        (["grep 'a b' notes", "grep 'a  b' notes", "grep 'a   b' notes"], 0),
+        (["grep \"it's a\" notes", "grep \"it's  a\" notes", "grep \"it's   a\" notes"], 0),
+        (["grep 'a  b' notes", "grep   'a  b' notes", "grep 'a  b'\tnotes "], 1),
+    ];
+    for (commands, consults) in runs {
+        let stub = Stub::start(Mode::Normal, vec![]);
+        let b = session_box(&stub);
+        let mut lines = vec![user("find the note")];
+        for (n, command) in commands.iter().enumerate() {
+            lines.extend([call(&format!("g{n}"), command), output(&format!("g{n}"), 1, ""), patch("notes")]);
+        }
+        hook(&b, Event::PostToolUse, &lines, false);
+        assert_eq!(asked(&stub), consults, "{commands:?}");
+    }
+}
