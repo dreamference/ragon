@@ -3,6 +3,7 @@
 import contextlib
 import http.client
 import json
+import os
 import runpy
 import select
 import shlex
@@ -39,7 +40,7 @@ def _executable(path: Path, text: str) -> None:
     path.chmod(0o700)
 
 
-def _prepare(home: Path, member: str, primary: str) -> None:
+def _prepare(home: Path, member: str, primary: str, *, start_source: bool = False) -> None:
     config = home / ".config" / "dreamference"
     config.mkdir(parents=True)
     (config / "node-id").write_text(member, encoding="utf-8")
@@ -53,6 +54,13 @@ def _prepare(home: Path, member: str, primary: str) -> None:
     backup.accounts_path.parent.mkdir(parents=True)
     AccountsStore(backup.accounts_path, primary_name="fixture").create_user("fixture", PASSWORD)
     backup.set_destination(OWN_NAME, PASSPHRASE)
+    if start_source:
+        subprocess.run(
+            [sys.executable, "-I", str(Path(__file__)), "before-promotion", str(home)],
+            env={"HOME": str(primary_home), "PATH": os.defpath},
+            check=True,
+            timeout=45,
+        )
     backup.run()
     (name,) = backup.backups()
     member_backups = AdminBackups(home).check_destination(OWN_NAME)
@@ -208,6 +216,8 @@ def _after_promotion(home: Path) -> None:
 def _main() -> None:
     home = Path.home()
     match sys.argv.pop(1):
+        case "prepare-return":
+            _prepare(home, *sys.argv[1:], start_source=True)
         case "prepare":
             _prepare(home, *sys.argv[1:])
         case "serve-accounts":

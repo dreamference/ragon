@@ -564,11 +564,9 @@ def test_returning_primary_keeps_accounts_closed_after_emergency_promotion(tmp_p
         )
 
     credentials = run(
-        tmp_path, "prepare", "22222222-2222-4222-8222-222222222222",
+        tmp_path, "prepare-return", "22222222-2222-4222-8222-222222222222",
         "11111111-1111-4111-8111-111111111111",
     )
-    # Explicitly choose the source, then exercise the original service before the outage.
-    run(source, "before-promotion", str(tmp_path))
     result = subprocess.check_output(
         [str(tmp_path / "ragon-admin-fixture"), "node", "emergency", "promote", "--json"],
         input=credentials,
