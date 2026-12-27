@@ -566,3 +566,34 @@ def test_hooks_on_and_a_renewal_stop_over_an_unusable_switch(world, capsys, text
         assert str(path) in said and "remote hooks off" in said
         assert _files() == before and world.events == []
     assert RemoteHooks.off() == 0 and RemoteHooks.on() == 0, "the way out, and back"
+
+
+@pytest.mark.parametrize("case", ["empty", "cut-off", "not-text", "no-right"])
+def test_a_path_secret_that_cannot_be_used_is_never_made_anew(setup_world, capsys, case):  # noqa: F811
+    assert RemoteHooks.on() == 0
+    path = RemoteSettings.path("hooks_secret")
+    whole = path.read_bytes()
+    if case == "no-right":
+        path.chmod(0o000)
+        if os.access(path, os.R_OK):
+            pytest.skip("this account reads every file (root)")
+    else:
+        path.write_bytes({"empty": b"", "cut-off": whole[:20], "not-text": b"\xff" * 43}[case])
+    uploads = len(setup_world.uploads)
+    commands = {
+        "on": RemoteHooks.on,
+        "renew": RemoteAccess.certificate_renew,
+        "setup": lambda: RemoteAccess.setup(BOX, yes=True),
+        "status": RemoteHooks.status,
+    }
+    held = path.stat()
+    for name, command in commands.items():
+        capsys.readouterr()
+        assert command() == 1, name
+        said = capsys.readouterr().out
+        assert str(path) in said and "remote hooks off" in said, name
+        now = path.stat()
+        assert (now.st_ino, now.st_mtime_ns) == (held.st_ino, held.st_mtime_ns), name
+    assert len(setup_world.uploads) == uploads
+    assert RemoteHooks.off() == 0 and RemoteHooks.on() == 0, "the way out, and back"
+    assert path.read_bytes() not in (b"", whole)
