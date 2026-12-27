@@ -50,7 +50,9 @@ os.execv({python!r}, [{python!r}, {box!r}, "serve", sys.argv[-1], {tag!r}])
 # seconds later, as the program does that frees its memory; with `silent` it does not end by itself and gives its
 # reason only when it is stopped. `says` is a line it writes before its load; with `ends` it then ends.
 # The one of a pair refuses an option it does not have, as the program does, and adds its command to `argv.jsonl`. With
-# `no_draft` it is a build before `--draft`; with `short` a start with drafts finds too little memory.
+# `no_draft` it is a build before `--draft`; with `short` a start with drafts finds too little memory, with
+# `short_plain` any start. One that has
+# enough says what it plans to hold before it loads anything, as the program does.
 STAGE = """#!{python}
 import hashlib, json, os, signal, socket, sys, time
 sys.path[:0] = {path!r}
@@ -75,9 +77,10 @@ if a[0].endswith("ragon-glm53-pair"):
             sys.exit(64)
     with open(os.path.expanduser("~/argv.jsonl"), "a") as commands:
         commands.write(json.dumps(a) + "\\n")
-    if box.get("short") and "--draft" in a:
+    if box.get("short") and "--draft" in a or box.get("short_plain"):
         print({short!r}, file=sys.stderr)
         sys.exit(75)
+    print("stage", value("--stage") + ": plans 97.79 GiB (4 conversations, bf16 weights)", file=sys.stderr, flush=True)
 if "says" in box:
     print(box["says"], file=sys.stderr, flush=True)
 if box.get("ends"):

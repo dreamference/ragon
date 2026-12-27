@@ -80,10 +80,10 @@ def certificates_of(monkeypatch, node):
 class Front:
     """The front of half 0: its loopback server, and its port for the primary."""
 
-    def __init__(self, root, ready=True, model=PAIR.model):
+    def __init__(self, root, ready=True, model=PAIR.model, **more):
         (root / "state.json").write_text(json.dumps({"half": 0, "peer_node": NODE}))
         self.generator = Generator()
-        self.loopback = AdvisorHttpServer(self.generator, lambda: ready, 0, model)
+        self.loopback = AdvisorHttpServer(self.generator, lambda: ready, 0, model, **more)
         self.link = AdvisorLinkServer(self.loopback.httpd, root, 0)
         self.port = self.link.server_address[1]
         self.servers = [self.loopback.httpd, self.link]
@@ -137,6 +137,21 @@ def test_the_primary_reads_the_model_of_a_chain_of_macs(certified, tmp_path, mon
         assert MAC_CHAIN.model != PAIR.model
         assert [row["id"] for row in call(made)[1]["data"]] == [MAC_CHAIN.model]
         assert call(made, "POST", CHAT, QUESTION)[1]["model"] == MAC_CHAIN.model
+    finally:
+        made.close()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_the_primary_too_is_told_why_the_halves_refuse_a_question(
+    certified, tmp_path, monkeypatch, stream
+):
+    certificates_of(monkeypatch, certified[OTHER])
+    made = Front(tmp_path, refusal=lambda: "the halves differ")
+    try:
+        for _ in range(2):  # the first refusal gives the one place free again
+            answer = call(made, "POST", CHAT, {**QUESTION, "stream": stream})
+            assert answer == (503, {"error": "the halves differ"})
+        assert made.generator.asked == []
     finally:
         made.close()
 

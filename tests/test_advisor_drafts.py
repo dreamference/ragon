@@ -2,6 +2,9 @@
 
 import json
 import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -53,6 +56,34 @@ def ask(pair: list[AdvisorBox]) -> tuple[int, dict]:
     return _chat(f"http://127.0.0.1:{pair[0].ports['front']}")
 
 
+def post(pair: list[AdvisorBox], stream: bool) -> tuple[int, str, str]:
+    """A direct question: the status, the content type and the raw answer."""
+    body = {"messages": [{"role": "user", "content": "hi"}], "stream": stream}
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{pair[0].ports['front']}/v1/chat/completions",
+        json.dumps(body).encode(),
+        {"Content-Type": "application/json"},
+    )
+    try:
+        response = urllib.request.urlopen(request, timeout=30)
+    except urllib.error.HTTPError as error:
+        response = error
+    with response:
+        return response.status, response.headers["Content-Type"], response.read().decode()
+
+
+def refused_as_in_status(pair: list[AdvisorBox]) -> None:
+    """Both kinds of question get the text of `status` in place of an answer; no stage is started."""
+    before = started(pair[0])
+    for stream in (False, True):
+        status, kind, body = post(pair, stream)
+        assert (status, kind) == (503, "application/json"), body
+        error = json.loads(body)["error"]
+        assert "so the pair does not answer" in error and SWITCH in error
+        assert error in pair[0].run("status").stdout.splitlines()
+    assert started(pair[0]) == before
+
+
 def stage_command(box: AdvisorBox) -> list[str]:
     """The stage command of a half as it was before the switch existed."""
     link, half0 = str(box.ports["link"]), box.half == 0
@@ -79,8 +110,10 @@ def test_without_the_switch_both_halves_run_the_command_of_before(boxes, setting
         box.setup()
     assert running(boxes[1]) == [str(boxes[1].program), *stage_command(boxes[1])[1:]]
     assert running(boxes[0]) == front_command(boxes[0], stage_command(boxes[0]))
+    assert not started(boxes[0])  # setup of half 0 asks nothing and starts no stage
     assert _verdicts(boxes) == (0, "ready", 0)
     assert "drafts: off\n" in boxes[0].run("status").stdout
+    assert ask(boxes)[0] == 200
 
 
 def test_with_the_switch_both_halves_draft_three_tokens(boxes) -> None:  # noqa: F811
@@ -111,9 +144,25 @@ def test_a_pair_with_drafts_on_one_half_only_does_not_answer_and_says_why(boxes,
         here, there = ("on", "off") if box.half == on else ("off", "on")
         assert f"has drafts {here} and {NODES[1 - box.half]} has them {there}, so" in said
         assert SWITCH in said and "setup again on both" in said
+    refused_as_in_status(boxes)
     switch(boxes[1 - on], True)
     assert set_up(boxes[1 - on])[0] == 0
     assert _verdicts(boxes) == (0, "ready", 0)
+    assert ask(boxes)[0] == 200
+
+
+@pytest.mark.parametrize("half", [0, 1])
+def test_halves_that_differ_only_after_the_ready_check_refuse_the_question(
+    boxes,  # noqa: F811
+    half: int,
+) -> None:
+    drafting(boxes)
+    for box in (boxes[1], boxes[0]):
+        box.setup()
+    assert _verdicts(boxes) == (0, "ready", 0)
+    switch(boxes[half], False)
+    assert set_up(boxes[half])[0] == 0
+    refused_as_in_status(boxes)
 
 
 def test_a_running_pair_keeps_its_drafts_until_setup_runs_again(boxes) -> None:  # noqa: F811
@@ -155,16 +204,91 @@ def test_a_failed_setup_brings_the_earlier_half_back_with_its_own_drafts(boxes) 
     assert AdvisorState.read(box.root).draft == 0
 
 
-def test_half_0_refuses_a_question_when_drafts_do_not_fit_and_says_what_to_do(boxes) -> None:  # noqa: F811
+@pytest.mark.parametrize("other_half", [True, False])
+def test_setup_of_half_0_fails_when_drafts_do_not_fit_and_brings_the_earlier_one_back(
+    boxes,  # noqa: F811
+    other_half: bool,
+) -> None:
     drafting(boxes)
+    for box in (boxes[1], boxes[0]):
+        switch(box, False)
+        box.setup()
+    assert ask(boxes)[0] == 200
+    earlier = running(boxes[0])
     boxes[0].traits["short"] = True
     boxes[0].write()
+    for box in boxes:
+        switch(box, True)
+    if other_half:
+        assert set_up(boxes[1])[0] == 0
+    else:
+        boxes[1].run("remove")
+    code, said = set_up(boxes[0])
+    assert code == 1, said
+    assert "not enough free memory" in said.lower() and "100143 MiB" in said
+    assert f"{SWITCH} = false" in said and "both" in said
+    assert "are as they were before" in said
+    assert running(boxes[0]) == earlier
+    assert AdvisorState.read(boxes[0].root).draft == 0
+    for box in (boxes[1], boxes[0]):  # what the message says to do
+        switch(box, False)
+        box.setup()
+    assert _verdicts(boxes) == (0, "ready", 0)
+    assert ask(boxes)[0] == 200
+
+
+def test_a_first_setup_of_half_0_without_room_for_drafts_leaves_nothing_set_up(boxes) -> None:  # noqa: F811
+    drafting(boxes, short=True)
+    code, said = set_up(boxes[0])
+    assert code == 1 and "100143 MiB" in said
+    assert not (boxes[0].root / "engine.pid").exists()
+    assert not AdvisorState.read(boxes[0].root).installed
+
+
+def test_an_earlier_half_0_with_drafts_comes_back_though_memory_is_short_now(boxes) -> None:  # noqa: F811
+    drafting(boxes)
     for box in (boxes[1], boxes[0]):
         box.setup()
-    code, answer = ask(boxes)
-    assert code == 503
-    assert f"{SWITCH} = false" in answer["error"]
-    assert all("--draft" in command for command in started(boxes[0]))  # not tried without
+    earlier = running(boxes[0])
+    boxes[0].traits["short"] = True
+    boxes[0].write()
+    code, said = set_up(boxes[0])
+    assert code == 1 and "are as they were before" in said
+    assert running(boxes[0]) == earlier
+    assert AdvisorState.read(boxes[0].root).draft == 3
+
+
+def test_setup_of_half_0_learns_whether_drafts_fit_without_a_load(boxes) -> None:  # noqa: F811
+    drafting(boxes)
+    boxes[0].traits["load_s"] = 90
+    boxes[0].write()
+    began = time.monotonic()
+    code, said = set_up(boxes[0])  # half 1 is not there, and is not asked
+    assert code == 0, said
+    assert time.monotonic() - began < 60
+    (command,) = started(boxes[0])
+    assert command[1 : len(stage_command(boxes[0])) - 4] == stage_command(boxes[0])[1:-4]
+    assert command[command.index("--draft") + 1] == "3"
+
+
+@pytest.mark.parametrize("drafts", [True, False])
+def test_a_question_without_memory_says_so_whole_and_streamed(boxes, drafts: bool) -> None:  # noqa: F811
+    drafting(boxes)
+    for box in (boxes[1], boxes[0]):
+        switch(box, drafts)
+        box.setup()
+    boxes[0].traits["short" if drafts else "short_plain"] = True  # only after the setup
+    boxes[0].write()
+    whole, streamed = post(boxes, False), post(boxes, True)
+    assert whole[0] == 503
+    error = json.loads(whole[2])["error"]
+    assert "exited 75" in error
+    assert (f"{SWITCH} = false" in error) is drafts
+    assert streamed[:2] == (200, "text/event-stream")
+    (event,) = streamed[2].strip().split("\n\n")  # and no [DONE]
+    assert json.loads(event.removeprefix("data: ")) == {"error": error, "reason": "low_memory"}
+    if drafts:  # not tried without
+        assert all("--draft" in command for command in started(boxes[0]))
 
 
 @pytest.mark.parametrize("half", [0, 1])
