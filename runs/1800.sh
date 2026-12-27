@@ -14,7 +14,7 @@ finish() {
 }
 trap finish EXIT
 [[ $(uname -s) == Linux ]]
-for crate in log vectors monitor node-monitor safegit; do
+for crate in log vectors monitor node-locator node-monitor safegit; do
     cp -R "$root/ragon-rs/$crate" "$tmp/$crate"
 done
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$tmp/target"}
