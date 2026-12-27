@@ -841,3 +841,76 @@ async fn turning_the_page_off_keeps_the_limits_that_were_set() {
     let set: toml::Table = toml::from_str("ws_per_account = 3\nconns_per_addr = 7\n").unwrap();
     assert_eq!(kept["limits"], toml::Value::Table(set), "{off}");
 }
+
+/// The primary of [`OneAccount`], noting which refresh tokens it was asked to revoke.
+struct Revoked(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl ragon_web_server::public_signin::Accounts for Revoked {
+    fn standing(&self, account: &str) -> Option<ragon_web_server::public_signin::Standing> {
+        ragon_web_server::public_signin::Accounts::standing(&OneAccount, account)
+    }
+    fn grant<'a>(&'a self, addr: std::net::IpAddr, account: &'a str, password: &'a str) -> futures::future::BoxFuture<'a, ragon_web_server::public_signin::Grant> {
+        Box::pin(async move { ragon_web_server::public_signin::Accounts::grant(&OneAccount, addr, account, password).await })
+    }
+    fn dummy_grant<'a>(&'a self, _: &'a str) -> futures::future::BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+    fn change_password<'a>(&'a self, _: std::net::IpAddr, _: &'a str, _: &'a str, _: &'a str) -> futures::future::BoxFuture<'a, ragon_web_server::public_signin::PasswordChange> {
+        Box::pin(async { ragon_web_server::public_signin::PasswordChange { changed: false, leftover: None } })
+    }
+    fn revoke<'a>(&'a self, tokens: ragon_web_server::public_session::Tokens) -> futures::future::BoxFuture<'a, bool> {
+        self.0.lock().unwrap().push(tokens.refresh);
+        Box::pin(async { true })
+    }
+    fn check<'a>(&'a self, _: &'a ragon_web_server::public_session::Tokens) -> futures::future::BoxFuture<'a, ragon_web_server::public_signin::Upstream> {
+        Box::pin(async { ragon_web_server::public_signin::Upstream::Alive })
+    }
+}
+
+async fn until_revoked(seen: &std::sync::Mutex<Vec<String>>, token: &str) {
+    for _ in 0..200 {
+        if seen.lock().unwrap().iter().any(|revoked| revoked == token) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("{token} was not revoked: {:?}", seen.lock().unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_whose_page_is_off_revokes_what_the_server_before_it_left() {
+    let home = Home::new();
+    let store = home.0.join(".config/dreamference/web-public");
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(store.join("revocations.json"), r#"{"refresh":["left-behind"]}"#).unwrap();
+    let seen = Arc::default();
+    let service = ragon_web_server::public_front::service(Arc::new(Revoked(Arc::clone(&seen))), Default::default()).unwrap();
+    service.keep_in(&store, home.0.join("log")).unwrap();
+    let running = public_wiring::start_on(&home.0, Front::signin(service, axum::Router::new()), loopback(), loopback(), Arc::new(|| false), Duration::from_millis(50), Duration::from_millis(25))
+        .await
+        .unwrap();
+    assert!(running.is_none(), "the page is off");
+    until_revoked(&seen, "left-behind").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_the_air_gap_on_revokes_the_token_of_every_internet_session() {
+    let home = Home::new();
+    home.settings(&enabled(true));
+    home.certificate(true);
+    let seen = Arc::default();
+    let service = ragon_web_server::public_front::service(Arc::new(Revoked(Arc::clone(&seen))), Default::default()).unwrap();
+    service.keep_in(&home.0.join(".config/dreamference/web-public"), home.0.join("log")).unwrap();
+    let level = Arc::new(AtomicBool::new(false));
+    let gate = level.clone();
+    let running = public_wiring::start_on(&home.0, Front::signin(service, axum::Router::new()), loopback(), loopback(), Arc::new(move || gate.load(Ordering::SeqCst)), Duration::from_millis(50), Duration::from_millis(25))
+        .await
+        .unwrap()
+        .expect("started");
+    let signed = tls_raw(running.tls_addr().unwrap(), post_with("/auth/login", None, "", &format!(r#"{{"username":"ann","password":"{GOOD}"}}"#))).await;
+    assert!(signed.starts_with("HTTP/1.1 200"), "{signed}");
+    assert!(seen.lock().unwrap().is_empty());
+    level.store(true, Ordering::SeqCst);
+    until_revoked(&seen, "refresh-token-1").await;
+    running.stop().await.unwrap();
+}

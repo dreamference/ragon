@@ -243,6 +243,7 @@ pub fn front(server: Arc<Server>, home: &Path) -> Result<crate::public_wiring::F
     }
     let limits = crate::public_wiring::read_settings(&home.join(crate::public_wiring::SETTINGS)).ok().flatten().map(|set| set.limits).unwrap_or_default();
     let service = service(Arc::new(LiveAccounts::new(server.clone(), denied_path(home))), limits)?;
+    service.keep_in(&home.join(crate::public_wiring::STORE), home.join(crate::public_log::FOLDER))?;
     let app = crate::public::public_inner(server.clone(), Arc::new(SessionAuth::new(service.clone())));
     Ok(crate::public_wiring::Front::signin(service, app).while_primary(server))
 }
