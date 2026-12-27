@@ -15815,10 +15815,7 @@
      "dest": "agent",
      "help": "Primary AI agent runner",
      "choices": [
-      "codex",
-      "cline",
-      "continue",
-      "openhands"
+      "codex"
      ]
     },
     {
@@ -15853,10 +15850,7 @@
      "dest": "agent",
      "help": "Primary AI agent runner",
      "choices": [
-      "codex",
-      "cline",
-      "continue",
-      "openhands"
+      "codex"
      ]
     },
     {

@@ -1,7 +1,7 @@
 """The host as a container on Docker's default bridge sees it.
 
 The model server runs with `--network host`, so on the host it answers on localhost:8000. A
-container on the default bridge (OpenHands) has a `localhost` of its own, where the model server is
+container on the default bridge (image search) has a `localhost` of its own, where the model server is
 not; the bridge gateway is the host from inside such a container.
 """
 
