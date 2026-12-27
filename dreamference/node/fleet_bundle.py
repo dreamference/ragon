@@ -29,7 +29,7 @@ BUNDLE_ROOT: Final[str] = str(Path("~/.cache/dreamference/fleet").expanduser())
 # The binaries a node needs, as the release names them; the first two are required. The optional
 # ones are `install.sh`'s list on Linux: the local file index, the Signal bridge's daemon,
 # delegation and the automations runner and CLI; a bundle without them would leave a node missing
-# siblings.
+# siblings. The last is the advisor's program, which install.sh takes on a DGX Spark node only.
 REQUIRED_BINARIES: Final[tuple[str, ...]] = ("ragon", "codex-code-mode-host")
 OPTIONAL_BINARIES: Final[tuple[str, ...]] = (
     "ragon-search",
@@ -44,6 +44,7 @@ OPTIONAL_BINARIES: Final[tuple[str, ...]] = (
     "ragon-rescue",
     "ragon-primary-watchdog",
     "ragon-name",
+    "ragon-glm53-pair",
 )
 
 # The default `--from`: this machine's own build (or, on a release install, its release).
