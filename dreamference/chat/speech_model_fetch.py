@@ -39,7 +39,10 @@ def whole(folder):
 aside.mkdir(parents=True, exist_ok=True)
 lock = open(aside / "lock", "w")
 fcntl.flock(lock, fcntl.LOCK_EX)
-if any(whole(snapshot) for snapshot in place.glob("snapshots/*")):
+# The server opens refs/main. A previous, complete revision cannot repair a partial update.
+ref = place / "refs" / "main"
+revision = ref.read_text(encoding="ascii", errors="replace").strip() if ref.is_file() else ""
+if revision.isalnum() and whole(place / "snapshots" / revision):
     sys.exit(0)
 from huggingface_hub import snapshot_download
 
