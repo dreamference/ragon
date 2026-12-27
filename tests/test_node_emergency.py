@@ -569,7 +569,11 @@ def returning_pair(tmp_path):
         env=env,
         timeout=45,
     )
-    return fixture, source, credentials
+
+    def promote():
+        promote_pair(tmp_path, credentials)
+
+    return fixture, source, promote
 
 
 def promote_pair(home, credentials):
@@ -614,8 +618,8 @@ def role_door(fixture, home):
 def test_returning_primary_keeps_accounts_closed_after_emergency_promotion(
     tmp_path, returning_pair
 ):
-    fixture, source, credentials = returning_pair
-    promote_pair(tmp_path, credentials)
+    fixture, source, promote = returning_pair
+    promote()
     helpers = runpy.run_path(str(fixture))
     bin_dir = tmp_path / "root" / "bin"
     with helpers["_accounts"](tmp_path, bin_dir) as port, role_door(fixture, tmp_path):
@@ -642,8 +646,8 @@ def test_nightly_backup_allows_an_unattended_primary_restart(tmp_path, returning
 
 @pytest.mark.skipif(sys.platform != "linux", reason="emergency promotion uses the Linux helper")
 def test_reachable_later_promotion_closes_the_running_writer(tmp_path, returning_pair):
-    fixture, source, credentials = returning_pair
-    promote_pair(tmp_path, credentials)
+    fixture, source, promote = returning_pair
+    promote()
     helpers = runpy.run_path(str(fixture))
     bin_dir = tmp_path / "root" / "bin"
     with scratch_process(fixture, source, "serve-accounts", bin_dir) as former:
@@ -656,8 +660,8 @@ def test_reachable_later_promotion_closes_the_running_writer(tmp_path, returning
 
 @pytest.mark.skipif(sys.platform != "linux", reason="emergency promotion uses the Linux helper")
 def test_unverified_promotion_keeps_the_writer_open(tmp_path, returning_pair):
-    fixture, source, credentials = returning_pair
-    promote_pair(tmp_path, credentials)
+    fixture, source, promote = returning_pair
+    promote()
     binding = tmp_path / ".config/dreamference/accounts-role-binding.json"
     data = json.loads(binding.read_text())
     data["signatures"] = []
