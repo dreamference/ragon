@@ -914,7 +914,7 @@ def test_a_speech_server_that_booted_online_restarts_behind_the_air_gap(
 OLD_IMAGE = "sha256:the-containers-own"
 
 
-def _searxng_docker(monkeypatch, named, container):
+def _searxng_docker(monkeypatch, named, container, own_image=True):
     """A Docker that has the SearXNG image under its name, and a container of it, or does not."""
     calls = []
 
@@ -922,7 +922,7 @@ def _searxng_docker(monkeypatch, named, container):
         calls.append(list(argv))
         code, out = 0, ""
         if argv[1:3] == ["image", "inspect"]:
-            code = 0 if named else 1
+            code = 0 if (named if argv[3] == searxng_sidecar.SEARXNG_IMAGE else own_image) else 1
         elif argv[1] == "inspect":
             code = 0 if container else 1
             out = OLD_IMAGE if argv[-1] == "{{.Image}}" else "127.0.0.1"
@@ -938,14 +938,14 @@ def _runs(calls):
 
 
 @pytest.mark.parametrize(
-    "named, container",
-    [(True, True), (False, True), (False, False)],
-    ids=["named", "name-lost", "nothing-here"],
+    "named, container, own_image",
+    [(True, True, True), (False, True, True), (False, True, False), (False, False, False)],
+    ids=["named", "name-lost", "image-gone", "nothing-here"],
 )
 def test_searxng_is_never_removed_for_an_image_that_is_not_here(
-    level, named, container, monkeypatch, capsys
+    level, named, container, own_image, monkeypatch, capsys
 ):
-    calls = _searxng_docker(monkeypatch, named, container)
+    calls = _searxng_docker(monkeypatch, named, container, own_image)
     mode = "sidecars" if container else ""
     network = searxng_sidecar.SidecarNetwork
     monkeypatch.setattr(network, "network_mode", lambda name: mode)
@@ -957,8 +957,9 @@ def test_searxng_is_never_removed_for_an_image_that_is_not_here(
 
     started = SearxngSidecar.start()
 
-    if level == "on" and not named and not container:
+    if level == "on" and not named and not own_image:
         assert started is False and _runs(calls) == []
+        assert not [argv for argv in calls if argv[1] == "rm"]
         assert "does not download what is missing, the SearXNG image" in capsys.readouterr().out
         return
     assert started is True
@@ -969,18 +970,18 @@ def test_searxng_is_never_removed_for_an_image_that_is_not_here(
 
 
 @pytest.mark.parametrize(
-    "named, container",
-    [(True, True), (False, True), (False, False)],
-    ids=["named", "name-lost", "nothing-here"],
+    "named, container, own_image",
+    [(True, True, True), (False, True, True), (False, True, False), (False, False, False)],
+    ids=["named", "name-lost", "image-gone", "nothing-here"],
 )
 def test_searxng_settings_are_written_without_a_pull_when_airgapped(
-    level, named, container, monkeypatch
+    level, named, container, own_image, monkeypatch
 ):
-    calls = _searxng_docker(monkeypatch, named, container)
+    calls = _searxng_docker(monkeypatch, named, container, own_image)
 
     written = SearxngSidecar.write_settings_as_owner("/config", "text")
 
-    if level == "on" and not named and not container:
+    if level == "on" and not named and not own_image:
         assert written is False and _runs(calls) == []
         return
     assert written is True
