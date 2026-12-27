@@ -830,3 +830,49 @@ async fn a_record_over_the_batch_bytes_is_a_batch_of_its_own() {
         assert_eq!(batch.records, std::slice::from_ref(record));
     }
 }
+
+/// Scope 3c, the late writer: a batch ends with its second also when nobody took it in time. What was
+/// offered at the deadline or after it belongs to the next batch, which has its own second.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_batch_taken_late_has_only_the_records_of_its_second() {
+    let queue = Queue::new(MAX_QUEUE_BYTES, MAX_QUEUE_RECORDS);
+    let records: Vec<Record> = (0..3).map(small_record).collect();
+    assert_eq!(queue.offer(records[0].clone()), Ok(()));
+    advance(BATCH_WINDOW - Duration::from_millis(1)).await;
+    assert_eq!(queue.offer(records[1].clone()), Ok(()));
+    advance(Duration::from_millis(1)).await;
+    let deadline = Instant::now();
+    assert_eq!(queue.offer(records[2].clone()), Ok(()));
+
+    let late = timeout(IMMEDIATE_LIMIT, queue.next_batch())
+        .await
+        .expect("a batch whose second is over comes at once")
+        .expect("batch expected");
+    assert_eq!(late.records, records[..2]);
+    let next = timeout(STEP_LIMIT, queue.next_batch())
+        .await
+        .expect("the record after the deadline comes with the next batch")
+        .expect("batch expected");
+    assert_eq!(next.records, records[2..]);
+    assert_eq!(Instant::now(), deadline + BATCH_WINDOW);
+}
+
+/// A batch limit of zero would give out batches with nothing in them, which is how a closed queue ends:
+/// such a queue cannot be made.
+#[test]
+fn a_batch_limit_of_zero_is_refused() {
+    for (batch_max_bytes, batch_max_records) in [(0, BATCH_MAX_RECORDS), (BATCH_MAX_BYTES, 0)] {
+        let made = std::panic::catch_unwind(|| {
+            Queue::with_batch_limits(
+                MAX_QUEUE_BYTES,
+                MAX_QUEUE_RECORDS,
+                batch_max_bytes,
+                batch_max_records,
+            )
+        });
+        assert!(
+            made.is_err(),
+            "limits of {batch_max_bytes} bytes and {batch_max_records} records"
+        );
+    }
+}
