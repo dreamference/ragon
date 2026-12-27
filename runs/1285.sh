@@ -6,6 +6,7 @@ set -euo pipefail
 source "$RUN_REPO/runs/common.bash" || exit 1
 start_run 1285 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 require_linux || exit 1
+printf '%s\n' 'Not shown: a real homeserver with separate accounts, and an invitation during a private answer there (#5014).'
 export CARGO_TARGET_DIR="$fixture/target" CARGO_BUILD_JOBS=4
 copy_source ragon-rs
 # The chat crate builds outside the Codex workspace.

@@ -16,8 +16,20 @@ sw_vers > "$RUN_EVIDENCE/macos"
 (cd "$contents" && shasum -a 256 MacOS/Ragon Resources/ragon Resources/app.asar) > "$RUN_EVIDENCE/package.sha256"
 
 copy_source desktop/electron dreamference
-python3 -m venv "$fixture/accounts"
-"$fixture/accounts/bin/python" -m pip --disable-pip-version-check install argon2-cffi cryptography pyyaml toml requests rich     > "$RUN_EVIDENCE/accounts-deps.log" 2>&1
+# The accounts service needs Python 3.11 or later; the one macOS ships is older.
+python_asset=cpython-3.12.12%2B20251120-aarch64-apple-darwin-install_only_stripped.tar.gz
+python_sha=9955ac87eff0d561e64920dc46fd8625912d2c2be4a53c66ad80125d6d9fbdb7
+python_archive="$fixture/python.tar.gz"
+curl --fail --silent --show-error --location --max-time 120 \
+    "https://github.com/astral-sh/python-build-standalone/releases/download/20251120/$python_asset" \
+    -o "$python_archive" || exit 1
+printf '%s  %s\n' "$python_sha" "$python_archive" | shasum -a 256 -c > "$RUN_EVIDENCE/python.sha256" || exit 1
+tar -xzf "$python_archive" -C "$fixture" || exit 1
+python="$fixture/python/bin/python3"
+"$python" -I -c 'import sys, tomllib; print(sys.version)' > "$RUN_EVIDENCE/python.log" 2>&1 || exit 1
+"$python" -m venv "$fixture/accounts" || exit 1
+"$fixture/accounts/bin/python" -m pip --disable-pip-version-check install argon2-cffi cryptography pyyaml toml requests rich \
+    > "$RUN_EVIDENCE/accounts-deps.log" 2>&1
 export PYTHONPATH="$fixture/source"
 export RAGON_E2E_ACCOUNTS_PYTHON="$fixture/accounts/bin/python"
 export RAGON_GATE_APP RAGON_REAL_E2E=1
