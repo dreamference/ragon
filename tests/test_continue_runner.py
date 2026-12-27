@@ -5,6 +5,8 @@ Everything is mocked: no server, no VS Code and no home folder is touched.
 
 import json
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -143,4 +145,32 @@ def test_jsonc_migration_preserves_existing_backup(runner, tmp_path):
 
     assert backup.read_bytes() == b"previous settings"
     assert original in [path.read_bytes() for path in settings.parent.glob("config.json.bak*")]
+    assert json.loads(settings.read_bytes())["models"][0]["model"] == "example.invalid/node-a-27b"
+
+
+def test_concurrent_jsonc_migrations_keep_both_backups(runner, tmp_path, monkeypatch):
+    settings = tmp_path / ".continue" / "config.json"
+    settings.parent.mkdir()
+    original = b'{ // shared config\n"models": []}'
+    settings.write_bytes(original)
+    previous = settings.with_suffix(".json.bak")
+    previous.write_bytes(b"previous settings")
+    both_read = Barrier(2, timeout=10)
+    save = runner._backup_config
+
+    def save_together(path, content):
+        both_read.wait()
+        save(path, content)
+
+    monkeypatch.setattr(runner, "_backup_config", save_together)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        launches = [pool.submit(runner.ensure_continue_config) for _ in range(2)]
+        for launch in launches:
+            assert launch.result() == settings
+
+    assert previous.read_bytes() == b"previous settings"
+    assert [path.read_bytes() for path in settings.parent.glob("config.json.bak.*")] == [
+        original,
+        original,
+    ]
     assert json.loads(settings.read_bytes())["models"][0]["model"] == "example.invalid/node-a-27b"
