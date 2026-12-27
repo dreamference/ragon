@@ -1100,6 +1100,47 @@ def test_the_front_refuses_bad_requests_and_reports_stage_failures(tmp_path: Pat
         server.httpd.server_close()
 
 
+def _efforts_of(tmp_path: Path, request: dict) -> list[str]:
+    """The efforts that the stage program is started with for one request to the front."""
+    import urllib.error
+    import urllib.request
+
+    from dreamference.advisor.advisor_http_server import AdvisorHttpServer
+    from dreamference.advisor.stage_generator import StageGenerator
+
+    started: list[list[str]] = []
+
+    def run(argv, **kwargs):
+        started.append(argv)
+        return subprocess.CompletedProcess(argv, 5, b"", b"")
+
+    server = AdvisorHttpServer(StageGenerator(["stage"], tmp_path, run=run), lambda: True, 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        body = json.dumps({"messages": [{"role": "user", "content": "hi"}], **request}).encode()
+        url = f"http://127.0.0.1:{server.port}/v1/chat/completions"
+        with pytest.raises(urllib.error.HTTPError, match="503"):
+            urllib.request.urlopen(urllib.request.Request(url, body), timeout=30)
+    finally:
+        server.httpd.shutdown()
+        server.httpd.server_close()
+    return [argv[argv.index("--efforts") + 1] for argv in started]
+
+
+@pytest.mark.parametrize("request_effort", [{}, {"reasoning_effort": "low"}])
+def test_a_question_that_asks_for_no_more_is_thought_through_at_low_effort(
+    tmp_path: Path, request_effort: dict
+) -> None:
+    assert _efforts_of(tmp_path, request_effort) == ["low"]
+
+
+# The launcher sends "high" with every ordinary question (ragon-rs/advise/src/gate.rs, reasoning_effort), so
+# the repair changes the time and the answers of all of them. That is measured first (the rule of 0.9.14).
+@pytest.mark.xfail(strict=True, reason="bug #355: the front drops the effort that a request names")
+def test_advisor_effort_reaches_stage(tmp_path: Path) -> None:
+    assert _efforts_of(tmp_path, {"reasoning_effort": "high"}) == ["high"]
+
+
 # ---- setup and remove around the real front ---------------------------------------------------
 
 ANSWERING = """
