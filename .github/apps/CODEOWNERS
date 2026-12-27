@@ -67,6 +67,7 @@
 
 # Quality
 /tests/                                         @dreamference/quality
+/tests/site_browser.py                          @dreamference/quality
 /tests/test_site_browser.py                     @dreamference/quality
 /tests/desk/                                    @dreamference/quality
 /tests/fixtures/fit/amd-gfx1151-linux-64/       @dreamference/quality
