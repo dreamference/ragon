@@ -669,6 +669,14 @@ it("shows the serving certificate warning across admin pages and drops an oversi
   }
 });
 
+it("shows public sign-in failures and lockouts for the primary", async () => {
+  const transport = await connectAdmin(async ({ type }) => type === "admin/nodes"
+    ? { status: 200, body: { primary: "primary", nodes: [{ id: "primary", name: "Primary" }], publicSignInCounts: [7, 2] } }
+    : { status: 200, body: { actions: {} } }, false);
+  const html = render(h(AdminLayout, { session: admin, modes: null, transport, phone: false, initialArea: "nodes" }));
+  expect(html).toContain("Last 24 hours: 7 failed sign-ins, 2 lockouts.");
+});
+
 it("says on every admin page that the node's page is on the internet, only while it is (PW-54)", async () => {
   for (const [publicPage, shown] of [["chat.example.org", true], [undefined, false], ["", false], ["Not a name", false], [`${"a".repeat(300)}.org`, false], [7, false]] as const) {
     const transport = await connectAdmin(async ({ type }) => type === "admin/nodes"
