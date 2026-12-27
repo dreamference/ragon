@@ -64,12 +64,7 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         """
         generator = self.server.generator  # type: ignore[attr-defined]
         with closing(generator.stream(messages, max_tokens, self.connection)) as chunks:
-            first = []
-            if self.server.refusal:  # type: ignore[attr-defined]
-                try:
-                    first = [next(chunks, "")]
-                except (ValueError, OverflowError) as error:  # a record that is none
-                    raise GenerationError(str(error)) from error
+            first = [next(chunks, "")] if self.server.refusal else []  # type: ignore[attr-defined]
             self._send_events(chain(first, chunks))
 
     def _send_events(self, chunks: Iterable[str]) -> None:
@@ -94,6 +89,15 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         except (OSError, subprocess.SubprocessError, ValueError, OverflowError):
             # EOF without [DONE] signals failure; the HTTP headers were already sent.
             return
+
+    def _whole(self, messages: list[dict], max_tokens: int) -> str:
+        """The whole answer; with drafts, a record without token ids is an error like one that is cut off."""
+        try:
+            return self.server.generator.complete(messages, max_tokens)  # type: ignore[attr-defined]
+        except (KeyError, TypeError) as error:
+            if not self.server.refusal:  # type: ignore[attr-defined]
+                raise
+            raise ValueError("the stage program wrote no token ids") from error
 
     def _refusal(self) -> str:
         """Why a pair with drafts takes no question now, or ""."""
@@ -123,6 +127,9 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         if not busy.acquire(blocking=False):
             self._send(HTTPStatus.TOO_MANY_REQUESTS, {"error": "busy"})
             return
+        told: tuple = (GenerationError, OSError, subprocess.SubprocessError)
+        if self.server.refusal:  # type: ignore[attr-defined]
+            told += (ValueError, OverflowError)  # with drafts also a record that is none
         try:
             if why := self._refusal():
                 raise GenerationError(why)  # before any stage starts and any header is sent
@@ -130,8 +137,8 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
             if streaming:
                 self._stream(messages, max_tokens)
                 return
-            text = self.server.generator.complete(messages, max_tokens)  # type: ignore[attr-defined]
-        except (GenerationError, OSError, subprocess.SubprocessError) as error:
+            text = self._whole(messages, max_tokens)
+        except told as error:
             with suppress(OSError):  # the client may have left, and so ended it
                 self._send(HTTPStatus.SERVICE_UNAVAILABLE, self._why(error))
             return
