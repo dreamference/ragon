@@ -1,8 +1,9 @@
-"""`ragon-admin web public status|renew|deny|allow` from the command line, on a scratch home.
+"""`ragon-admin web public status|renew|deny|allow|unlock|log` from the command line, on a scratch home.
 
 `ragon-rs/web/tests/public_deny_cli.rs` runs the same commands against the node's sign-in.
 """
 
+import hashlib
 import sys
 from pathlib import Path
 
@@ -33,6 +34,27 @@ def test_deny_bars_and_allow_lifts_the_bar(capsys) -> None:
     assert run("allow", "ANN") == 0
     assert PublicWebStore().denied() == []
     assert "ann may sign in from the internet" in capsys.readouterr().out
+
+
+def test_unlock_leaves_the_request_the_sign_in_reads(capsys) -> None:
+    assert run("unlock", " Ann ") == 0
+    wanted = PublicWebStore().root / "unlock" / hashlib.sha256(b"ann").hexdigest()
+    assert wanted.is_file()
+    assert "ann is unlocked at its next sign-in" in capsys.readouterr().out
+
+
+def test_log_shows_the_newest_lines_of_the_access_log_in_order(capsys) -> None:
+    assert run("log") == 0
+    assert "No request from the internet has been logged." in capsys.readouterr().out
+    folder = Path("~/.local/state/dreamference/web-public").expanduser()
+    folder.mkdir(parents=True)
+    (folder / "access-2026-01-01.log").write_text("day-one\n", encoding="utf-8")
+    (folder / "access-2026-01-02.log.1").write_text("two-early\n", encoding="utf-8")
+    (folder / "access-2026-01-02.log").write_text("two-late\ntwo-last\n", encoding="utf-8")
+    assert run("log", "--lines", "3") == 0
+    assert capsys.readouterr().out == "two-early\ntwo-late\ntwo-last\n"
+    assert run("log") == 0
+    assert capsys.readouterr().out == "day-one\ntwo-early\ntwo-late\ntwo-last\n"
 
 
 def test_status_and_renew_with_the_page_off(capsys) -> None:

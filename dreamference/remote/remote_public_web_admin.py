@@ -1,5 +1,6 @@
 """Read certificate status and run scheduled renewal and expiry notices (PW3)."""
 
+from pathlib import Path
 from typing import Final
 
 from dreamference.remote.remote_public_route_error import PublicRouteError
@@ -13,6 +14,8 @@ from dreamference.remote.remote_public_web_timer import PublicWebTimer
 
 EXIT_OK: Final[int] = 0
 EXIT_FAILED: Final[int] = 1
+# The web server's access log of the internet page (`public_log::FOLDER`).
+ACCESS_LOG: Final[str] = "~/.local/state/dreamference/web-public"
 OUTCOME_FAILED: Final[str] = "failed"
 
 
@@ -79,6 +82,38 @@ class PublicWebAdmin:
     def allow(self, user: str, store: PublicWebStore | None = None) -> int:
         """`ragon-admin web public allow <user>`: lifts the internet bar; ended sessions stay ended."""
         return self._bar(user, False, store or PublicWebStore())
+
+    def unlock(self, user: str, store: PublicWebStore | None = None) -> int:
+        """`ragon-admin web public unlock <user>`: lifts the sign-in lockout (PW-43, PW-53)."""
+        try:
+            key = (store or PublicWebStore()).request_unlock(user)
+        except (OSError, PublicRouteError) as error:
+            print(f"Not unlocked: {error}")
+            return EXIT_FAILED
+        print(f"{key} is unlocked at its next sign-in from the internet")
+        return EXIT_OK
+
+    def log(self, lines: int, folder: Path | None = None) -> int:
+        """`ragon-admin web public log`: the newest lines of the node's access log (PW-47)."""
+        kept = (folder or Path(ACCESS_LOG)).expanduser()
+        newest: list[str] = []
+        # A day's newest lines are in `x.log`, its older ones in `x.log.1`, `.2`, ...
+        files = sorted(
+            kept.glob("access-*.log*"),
+            key=lambda path: (path.name[:17], -int(path.suffix[1:]) if path.suffix[1:].isdigit() else 0),
+            reverse=True,
+        )
+        for path in files:
+            if len(newest) >= lines:
+                break
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError as error:
+                print(f"{path} could not be read: {error}")
+                return EXIT_FAILED
+            newest = text.splitlines()[-(lines - len(newest)) :] + newest
+        print("\n".join(newest) if newest else "No request from the internet has been logged.")
+        return EXIT_OK
 
     @staticmethod
     def _bar(user: str, barred: bool, store: PublicWebStore) -> int:
