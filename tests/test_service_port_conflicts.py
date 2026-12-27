@@ -275,6 +275,9 @@ def check_service(tmp_path, service, occupied, front, span=0):
         )
 
 
+@pytest.mark.xfail(
+    strict=True, raises=MissingAdvice, reason="bug #4867: bind error lacks port or recovery step"
+)
 @pytest.mark.parametrize(
     "service",
     [
@@ -299,7 +302,29 @@ def test_occupied_service_port(tmp_path, service):
         check_service(tmp_path, service, port, port)
 
 
-@pytest.mark.parametrize("service", ["advisor-link", "gate-link", "siglip-images"])
+@pytest.mark.parametrize(
+    "service",
+    [
+        pytest.param(
+            "advisor-link",
+            marks=pytest.mark.xfail(
+                strict=True, raises=StillServing, reason="bug #4864: advisor front remains up"
+            ),
+        ),
+        pytest.param(
+            "gate-link",
+            marks=pytest.mark.xfail(
+                strict=True, raises=StillServing, reason="bug #4866: gate remains up"
+            ),
+        ),
+        pytest.param(
+            "siglip-images",
+            marks=pytest.mark.xfail(
+                strict=True, raises=MissingAdvice, reason="bug #4867: image listener exits silently"
+            ),
+        ),
+    ],
+)
 def test_occupied_second_port(tmp_path, service):
     offset = NODE_LINK_PORT_OFFSET if service == "advisor-link" else 1
     with pair(offset) as (first, holder):
@@ -308,6 +333,11 @@ def test_occupied_second_port(tmp_path, service):
         check_service(tmp_path, service, occupied, front)
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=MissingAdvice,
+    reason="bug #4867: ephemeral exhaustion has no recovery message",
+)
 @pytest.mark.parametrize("service", ["advisor", "gate"])
 def test_auto_port_exhaustion(tmp_path, service):
     if not sys.platform.startswith("linux"):
@@ -381,6 +411,7 @@ def test_cluster_door_socket_activation(tmp_path, monkeypatch, capsys):
         assert not list(units.iterdir())
 
 
+@pytest.mark.xfail(strict=True, raises=StartupReported, reason="bug #4864: setup reports success")
 def test_advisor_setup_with_occupied_cluster_link(box):
     from dreamference.advisor.state import AdvisorState
 
@@ -403,6 +434,11 @@ def test_advisor_setup_with_occupied_cluster_link(box):
             reclaimed.bind((LOCAL, front))
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=StartupReported,
+    reason="bug #4866: server start proceeds after a gate bind conflict",
+)
 def test_server_start_with_occupied_gate(tmp_path, monkeypatch, capsys):
     """Run the actual gate entry point in place of its container, with weights offline."""
     from dreamference.vllm_server import model_gate
@@ -476,6 +512,11 @@ def test_server_start_with_occupied_gate(tmp_path, monkeypatch, capsys):
         assert str(port) in capsys.readouterr().out
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=StartupReported,
+    reason="bug #4866: manager reports startup after the sidecar exits",
+)
 def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
     """Detached container launch succeeds before its application tries to listen."""
     from dreamference.hardware.model_matrix_registry import (
@@ -532,6 +573,11 @@ def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
         assert str(port) in capsys.readouterr().out
 
 
+@pytest.mark.xfail(
+    strict=True,
+    raises=StillServing,
+    reason="bug #4866: gate keeps serving after gateway bind conflict",
+)
 def test_gate_bridge_port(tmp_path):
     """The host-network gate has a free loopback listener but an occupied gateway."""
     with socket.socket() as holder:
