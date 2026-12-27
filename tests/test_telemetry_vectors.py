@@ -39,3 +39,13 @@ def test_content_vector(case):
         0.0, "gate", 2, "request done", LogField.size_of(bytes=case["input"]), LogRedactor()
     )
     assert line.split(" ", 1)[1] == f"gate INFO request done bytes={case['expected_bytes']}"
+
+
+def otlp_vectors() -> dict:
+    """Load a fresh copy so a sender's projection cannot change another test's vector."""
+    return json.loads(_VECTORS.with_name("telemetry-otlp-v1.json").read_text(encoding="utf-8"))
+
+
+def content_vectors() -> list[dict]:
+    """Give sender tests the same text sentinels as the log projection tests."""
+    return _CASES["content"]
