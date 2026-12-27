@@ -19,7 +19,9 @@ add() { # FILE NAME...: tests of tests/test_FILE.py
 }
 # #3899
 add advisor_stage_answers what_would_waste_the_night_is_refused_first \
-    a_stop_set_without_the_end_of_a_turn_is_refused_first one_stop_token_that_ends_a_turn_is_enough
+    a_stop_set_without_the_end_of_a_turn_is_refused_first one_stop_token_that_ends_a_turn_is_enough \
+    a_top_level_stop_token_hides_the_one_of_text_config \
+    earlier_answers_without_the_end_of_a_turn_start_no_stage
 add advisor_answer_gate answers_that_could_not_end_at_the_end_of_a_turn_are_refused \
     a_stage_0_without_its_stop_tokens_is_asked_nothing three_stages_give_the_120_recorded_answers
 # #3980, #3990, #4182: a later reference
