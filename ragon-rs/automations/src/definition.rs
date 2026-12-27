@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Reads the opt-in for same-machine chat heartbeat dispatch from the owner's config.
 pub fn chat_heartbeats_enabled(codex_home: &Path) -> bool {
@@ -140,6 +140,11 @@ pub struct AutomationCreate {
     pub extra: BTreeMap<String, toml::Value>,
 }
 
+/// A key that was sent, `null` included: `Some(None)` clears it, and only one that was not sent is `None`.
+fn sent<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(value).map(Some)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AutomationPatch {
     pub kind: Option<AutomationKind>,
@@ -148,9 +153,13 @@ pub struct AutomationPatch {
     pub status: Option<AutomationStatus>,
     pub rrule: Option<String>,
     pub cwds: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "sent", skip_serializing_if = "Option::is_none")]
     pub model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "sent", skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<Option<String>>,
+    #[serde(default, deserialize_with = "sent", skip_serializing_if = "Option::is_none")]
     pub target_thread_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "sent", skip_serializing_if = "Option::is_none")]
     pub destination: Option<Option<String>>,
     #[serde(default)]
     pub extra: BTreeMap<String, toml::Value>,
