@@ -152,7 +152,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/tests"
           mkdir "$RUNNER_TEMP/tests"
           cp -r ragon-rs/tests/support "$RUNNER_TEMP/tests/support"
-          for crate in airgapped node-locator sandbox-network skills model-transfer; do
+          for crate in airgapped deny-read node-locator sandbox-network skills model-transfer; do
             rm -rf "$RUNNER_TEMP/$crate"
             cp -r "ragon-rs/$crate" "$RUNNER_TEMP/$crate"
             (cd "$RUNNER_TEMP/$crate" && cargo test --release)
@@ -944,6 +944,9 @@ jobs:
           if ($control.Exit -ne 0 -or $control.Out -notmatch $secret) { throw "the sandbox could not read the folder before it was denied, so a refusal proves nothing" }
           $escapes = @(Get-Escapes "workspace-write" $workspaceWrite $guarded)
           if ($escapes) { throw "the sandbox allowed: $($escapes -join ', ')" }
+          # The denial comes off with the profile that asked for it (tracker #1256).
+          $lifted = Invoke-Sandboxed "profile without the denial again, read" $open "type protected\secret.txt"
+          if ($lifted.Exit -ne 0 -or $lifted.Out -notmatch $secret) { throw "the folder stayed denied after the profile no longer denied it" }
           $escapes = @(Get-Escapes "danger-full-access" $off $off)
           if ($escapes.Count -ne 2) { throw "with the sandbox off only this took effect: $($escapes -join ', '); the refusals above prove nothing" }
           Set-Location $env:RUNNER_TEMP
