@@ -295,6 +295,7 @@ SIGNING_INPUTS = (
 )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs Ubuntu jetbrains-plugin.yml bash steps")
 @pytest.mark.parametrize("name", SIGNING_INPUTS)
 @pytest.mark.parametrize("missing", [None, "", "  "])
 def test_protected_signing_requires_each_nonblank_input(tmp_path, name, missing):
@@ -443,6 +444,7 @@ def run_release(
     return run_plugin_workflow(called, secrets, tmp)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs Ubuntu jetbrains-plugin.yml bash steps")
 @pytest.mark.parametrize("version", ["0.9.12", "0.9.12.1"])
 def test_a_stable_release_uploads_the_plugin_when_the_token_is_set(tmp_path, version):
     results, log = run_release(tmp_path, CONFIGURED, version=version)
@@ -451,6 +453,7 @@ def test_a_stable_release_uploads_the_plugin_when_the_token_is_set(tmp_path, ver
     assert SKIP_NOTICE not in log
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs Ubuntu jetbrains-plugin.yml bash steps")
 @pytest.mark.parametrize("token", [None, "", " \n\t"])
 def test_a_release_without_the_token_says_so_and_skips_the_upload(tmp_path, token):
     environment = {**CONFIGURED, "JETBRAINS_MARKETPLACE_TOKEN": token or ""}
@@ -488,6 +491,7 @@ def test_a_dry_run_by_hand_builds_smokes_and_prints_without_the_token_check(tmp_
     assert ran == {"build", "smoke", "publish-dry-run"}
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs Ubuntu jetbrains-plugin.yml bash steps")
 @pytest.mark.parametrize("fail", ["build", "smoke"])
 @pytest.mark.parametrize("upload", [True, False])
 def test_a_failed_build_or_smoke_test_publishes_nothing(tmp_path, fail, upload):
@@ -520,6 +524,7 @@ def bash(script: str, version: str, cwd: Path) -> subprocess.CompletedProcess:
     )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs Ubuntu release.yml bash steps")
 @pytest.mark.parametrize(
     ("version", "accepted"),
     [
@@ -544,6 +549,7 @@ def test_the_release_and_the_plugin_accept_the_same_versions(tmp_path, version, 
     assert (release.returncode == 0, plugin.returncode == 0, packaging) == (accepted,) * 3
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs Ubuntu jetbrains-plugin.yml bash steps")
 @pytest.mark.parametrize("version", ["0.9.12", "0.9.12.1"])
 def test_the_workflow_steps_carry_the_release_version_to_the_marketplace(tmp_path, version):
     built = tmp_path / "ide/jetbrains/plugin/build/distributions"
