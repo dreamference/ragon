@@ -152,3 +152,17 @@ it("says that the full queue turned a node away, and no longer after an approval
   expect(host.textContent).not.toContain("turned away");
   unmount();
 });
+
+it("reads new requests while open and shows when the comparison code expires", async () => {
+  vi.useFakeTimers();
+  const { host, reply, unmount } = await mounted({ status: 200, body: { items: [] } });
+  try {
+    reply.body = { items: [pending] };
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(host.textContent).toContain(code);
+    expect(host.querySelector("time")?.dateTime).toBe(new Date(pending.expires * 1000).toISOString());
+  } finally {
+    unmount();
+    vi.useRealTimers();
+  }
+});
