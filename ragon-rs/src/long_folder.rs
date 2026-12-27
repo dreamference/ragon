@@ -28,15 +28,67 @@ fn with_long_names(
     here: Option<&Path>,
     long: &dyn Fn(&Path) -> Option<PathBuf>,
 ) -> (Vec<OsString>, Option<PathBuf>) {
-    let _ = (here, long);
-    (args, None)
+    // Every short name has a `~`; without one there is nothing to ask.
+    let renamed = |path: &Path| {
+        if !path.as_os_str().to_string_lossy().contains('~') {
+            return None;
+        }
+        long(path).filter(|name| name != path)
+    };
+    let mut given = args.into_iter();
+    let mut changed: Vec<OsString> = given.next().into_iter().collect();
+    let mut value_follows = false;
+    for arg in given.by_ref() {
+        // What follows `--` is the command's own.
+        if arg == "--" && !value_follows {
+            changed.push(arg);
+            break;
+        }
+        let text = arg.to_str().unwrap_or_default();
+        let (option, value) = if value_follows {
+            ("", text)
+        } else if let Some(value) = text.strip_prefix("--cd=") {
+            ("--cd=", value)
+        } else if let Some(value) = text.strip_prefix("-C") {
+            ("-C", value)
+        } else {
+            ("", "")
+        };
+        value_follows = !value_follows && (text == "-C" || text == "--cd");
+        match renamed(Path::new(value)) {
+            Some(name) => {
+                let mut whole = OsString::from(option);
+                whole.push(name);
+                changed.push(whole);
+            }
+            None => changed.push(arg),
+        }
+    }
+    changed.extend(given);
+    (changed, here.and_then(renamed))
 }
 
 /// What Windows calls `path` with every short name in it replaced; it must exist.
 #[cfg(windows)]
 fn long_name(path: &Path) -> Option<PathBuf> {
-    let _ = path;
-    None
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut name = vec![0u16; 1024];
+    loop {
+        // SAFETY: a NUL-terminated path, and the buffer goes with its own length.
+        let length = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetLongPathNameW(
+                wide.as_ptr(),
+                name.as_mut_ptr(),
+                name.len() as u32,
+            )
+        } as usize;
+        match length {
+            0 => return None,
+            fits if fits < name.len() => return Some(PathBuf::from(OsString::from_wide(&name[..fits]))),
+            needed => name.resize(needed + 1, 0),
+        }
+    }
 }
 
 #[cfg(not(windows))]

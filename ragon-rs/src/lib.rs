@@ -568,6 +568,8 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if no_new_privs::starts_agents(&args) {
         no_new_privs::set().map_err(anyhow::Error::msg)?;
     }
+    // Before anything reads the folder: PowerShell cannot start in a short name's (#4117).
+    let args = long_folder::use_long_names(args);
     // What `ragon server run` starts to keep the node's telemetry. On a thread of its own: it has its own
     // runtime, which cannot be entered from this one.
     if args.get(1).is_some_and(|word| word == ragon_telemetry_store::COMMAND) {
