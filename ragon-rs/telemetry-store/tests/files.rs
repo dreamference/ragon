@@ -339,9 +339,10 @@ fn a_mixed_batch_writes_one_object_line_per_signal_in_private_files() {
         assert!(obj.get("resourceLogs").is_none(), "traces file must not hold LogsData");
         assert!(obj.get("resourceMetrics").is_none(), "traces file must not hold MetricsData");
     }
+    // The encoder groups a line by component, in the order of their names; within one the order is the batch's.
     assert_eq!(
         decode_line(trace_lines[0].as_bytes()),
-        Some(vec![span1.clone(), span2.clone()])
+        Some(vec![span2.clone(), span1.clone()])
     );
     assert_eq!(decode_line(trace_lines[1].as_bytes()), Some(vec![extra_span]));
 
@@ -358,7 +359,7 @@ fn a_mixed_batch_writes_one_object_line_per_signal_in_private_files() {
     }
     assert_eq!(
         decode_line(log_lines[0].as_bytes()),
-        Some(vec![ev1, ev2])
+        Some(vec![ev2, ev1])
     );
     assert_eq!(decode_line(log_lines[1].as_bytes()), Some(vec![extra_event]));
     assert!(stored.contains(&trace_lines[0].to_owned()));
