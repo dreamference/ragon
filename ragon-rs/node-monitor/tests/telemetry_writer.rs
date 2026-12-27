@@ -4,6 +4,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::fd::FromRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::{UnixDatagram, UnixStream};
@@ -306,4 +307,95 @@ fn a_switch_that_goes_on_and_off_quickly_leaves_one_writer_and_off_leaves_no_thr
     switch(home.path(), OFF);
     wait_for("a thread stays", || threads(&monitor).is_empty());
     assert!(!socket.exists());
+}
+
+/// Notes every name that appears in a folder from now on, also one that is gone again at once.
+struct Appearing(File);
+
+impl Appearing {
+    fn watch(folder: &Path) -> Appearing {
+        let name = std::ffi::CString::new(folder.as_os_str().as_bytes()).unwrap();
+        // SAFETY: no pointers; the descriptor is checked and then owned here alone.
+        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(fd >= 0);
+        // SAFETY: as above.
+        let events = unsafe { File::from_raw_fd(fd) };
+        // SAFETY: an open descriptor and a NUL-terminated path.
+        let added = unsafe {
+            libc::inotify_add_watch(fd, name.as_ptr(), libc::IN_CREATE | libc::IN_MOVED_TO)
+        };
+        assert!(added >= 0);
+        Appearing(events)
+    }
+
+    fn names(mut self) -> Vec<String> {
+        const HEAD: usize = size_of::<libc::inotify_event>();
+        let (mut names, mut buffer) = (Vec::new(), [0; 4096]);
+        loop {
+            let mut events = match self.0.read(&mut buffer) {
+                Ok(n) => &buffer[..n],
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return names,
+                Err(e) => panic!("{e}"),
+            };
+            while !events.is_empty() {
+                // The head's last field is the length of the name, which zeros fill up.
+                let length = u32::from_ne_bytes(events[HEAD - 4..HEAD].try_into().unwrap());
+                let (event, rest) = events.split_at(HEAD + length as usize);
+                let name = String::from_utf8_lossy(&event[HEAD..]);
+                names.push(name.trim_end_matches('\0').to_owned());
+                events = rest;
+            }
+        }
+    }
+}
+
+/// `retry`: the start that the store holds is not the first one, which another writer's lock refused.
+fn a_start_that_the_switch_overtakes_makes_no_endpoint(retry: bool) {
+    const ON: &str = "[features]\ntelemetry = true\n";
+    const OFF: &str = "[features]\ntelemetry = false\n";
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let telemetry = home.path().join(".local/state/dreamference/logs/telemetry");
+    std::fs::create_dir_all(&telemetry).unwrap();
+    let counters = telemetry.join("counters.json");
+    let notify = home.path().join("notify");
+    let manager = ServiceManager::listen(&notify);
+    let other = File::create(telemetry.join("writer.lock")).unwrap();
+    if retry {
+        other.lock().unwrap();
+    }
+    hang(&counters);
+    switch(home.path(), ON);
+    let monitor = start(home.path(), Some(&notify));
+    if retry {
+        manager.hears_three_rounds("another writer runs");
+        assert_eq!(threads(&monitor), ["telemetry"]);
+        other.unlock().unwrap();
+    }
+
+    let held = writer_waits_at(&counters);
+    switch(home.path(), OFF);
+    manager.hears_three_rounds("switched off while the writer starts");
+    assert_eq!(threads(&monitor), ["telemetry"]);
+    let appearing = Appearing::watch(&telemetry);
+    std::fs::remove_file(&counters).unwrap();
+    drop(held);
+    wait_for("a thread stays", || threads(&monitor).is_empty());
+    manager.hears_three_rounds("off");
+    assert!(threads(&monitor).is_empty());
+    assert_eq!(appearing.names(), [""; 0], "made with telemetry off");
+
+    switch(home.path(), ON);
+    wait_for("the writer did not start when switched on again", || {
+        UnixStream::connect(telemetry.join("engine.sock")).is_ok()
+    });
+}
+
+#[test]
+fn a_store_that_lets_go_of_the_first_start_after_the_switch_off_gets_no_endpoint() {
+    a_start_that_the_switch_overtakes_makes_no_endpoint(false);
+}
+
+#[test]
+fn a_store_that_lets_go_of_a_later_start_after_the_switch_off_gets_no_endpoint() {
+    a_start_that_the_switch_overtakes_makes_no_endpoint(true);
 }
