@@ -37,6 +37,7 @@ from dreamference.config.config_path_resolver import ConfigPathResolver
 _WINDOWS: Final = "win32"
 _STOP: Final = "stop"
 _REMOVE: Final = "remove"
+_STATUS: Final = "status"
 USAGE: Final[str] = (
     "usage: ragon-admin advisor {setup --half {0,1} --peer NAME [--keep-desktop],"
     "status,remove [--purge],text-only {on,off}}"
@@ -219,7 +220,7 @@ class AdvisorCommand:
             else:
                 print(WINDOWS_USAGE if env.windows else CHAIN_USAGE if env.chain else USAGE)
             return USAGE_EXIT
-        fresh = args.sub == "status" and AdvisorState.read(env.root).half is None
+        fresh = args.sub == _STATUS and AdvisorState.read(env.root).half is None
         service = AdvisorService(env.chain if (machines or fresh) and env.chain else env)
         handlers: dict[str, Callable[[], int]] = {
             "setup": lambda: (
