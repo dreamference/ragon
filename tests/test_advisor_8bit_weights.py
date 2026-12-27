@@ -1,14 +1,16 @@
 """`[features] advisor_8bit_weights`: both halves of the pair hold them at 8 bits, or neither, drafts or not."""
 
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from advisor_box import NODES, AdvisorBox
 from test_advisor_drafts import (
     ask,
-    finds_nobody,
+    asks_for_records,
     front_command,
     post,
     running,
@@ -22,6 +24,7 @@ from test_advisor_real import needs_proc
 from test_advisor_two_boxes import _verdicts, boxes  # noqa: F401  (a fixture)
 
 from dreamference.advisor import env as advisor_env
+from dreamference.advisor.pair_readiness import PairReadiness
 from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.state import AdvisorState
 from dreamference.cli.advisor_command import AdvisorCommand
@@ -130,7 +133,10 @@ def test_each_of_the_four_combinations_answers(boxes, drafts: bool, eight_bit: b
         assert f"drafts: {'on (3 tokens a step)' if drafts else 'off'}\n" in said
         assert "keeps its" not in said
         held = json.loads((box.root / "state.json").read_text())
-        assert (held["draft"], held["weights"]) == (3 * drafts, "w8" if eight_bit else "")
+        assert held["draft"] == 3 * drafts
+        assert {name: held[name] for name in held if name == "weights"} == (
+            {"weights": "w8"} if eight_bit else {}  # without them the file is the one of before
+        )
     form = b"w8 weights" if eight_bit else b"bf16 weights"
     assert form in (boxes[1].root / "engine.log").read_bytes()
 
@@ -140,6 +146,7 @@ def test_setup_says_that_the_other_half_needs_the_switch_too(boxes) -> None:  # 
     code, said = set_up(boxes[1])
     assert code == 0
     assert f"The weights are 8-bit. The other half needs {SWITCH} too." in said
+    assert "The first reading of a long prompt is slower with them." in said
 
 
 @pytest.mark.parametrize("drafts", [False, True])
@@ -160,10 +167,7 @@ def test_a_pair_with_8bit_weights_on_one_half_only_does_not_answer_and_says_why(
         other = NODES[1 - box.half]
         assert f"This half has {here} weights and {other} has {there} weights, so" in said
         assert SWITCH in said and "setup again on both" in said and "has drafts" not in said
-    if on == 0 or drafts:
-        refused_as_in_status(boxes, SWITCH)
-    else:
-        finds_nobody(boxes)
+    refused_as_in_status(boxes, SWITCH)
     choose(boxes[1 - on], drafts, True)
     assert set_up(boxes[1 - on])[0] == 0
     assert _verdicts(boxes) == (0, "ready", 0)
@@ -245,16 +249,73 @@ def test_a_running_pair_keeps_its_weights_until_setup_runs_again(boxes) -> None:
     assert _verdicts(boxes) == (0, "ready", 0)
 
 
+@pytest.mark.parametrize("on", [0, 1])
+def test_a_front_knows_of_a_difference_before_anybody_asks_for_the_state(boxes, on: int) -> None:  # noqa: F811
+    """No `status` and no look at `/v1/models` since the setups: the front looked when it started."""
+    for box in (boxes[1], boxes[0]):
+        choose(box, False, box.half == on)
+        assert set_up(box)[0] == 0
+    status, kind, body = post(boxes, True)
+    assert (status, kind) == (503, "application/json"), body
+    assert SWITCH in json.loads(body)["error"] and not started(boxes[0])
+
+
+def test_a_healthy_pair_with_neither_is_not_asked_before_a_question(boxes) -> None:  # noqa: F811
+    both_set_up(boxes, False, False)
+    asked = asks_for_records(boxes[0])
+    without_records(boxes[0])
+    for stream in (False, True):
+        assert post(boxes, stream)[0] == 200
+    assert not asked.exists()
+
+
+@pytest.mark.parametrize("known", [False, True])
+def test_a_front_with_neither_looks_at_the_other_half_only_after_it_was_seen_to_differ(
+    tmp_path: Path, known: bool
+) -> None:
+    """Counts what a question costs: nothing for a healthy pair, not even one on the stage link."""
+    AdvisorState(installed=True, half=0, peer=NODES[1]).write(tmp_path)
+    asked: list[str] = []
+    replies = [not known]
+
+    class Hello:
+        def answered(self, timeout: float) -> bool:
+            asked.append("link")
+            return replies[0]
+
+    def others(timeout: float) -> list[StageRecord]:
+        asked.append("record")
+        return [StageRecord(1, "b", "m", "s", weights="w8")]
+
+    own = SimpleNamespace(root=tmp_path, record=lambda: StageRecord(0, "b", "m", "s"))
+    front = PairReadiness(own, Hello(), others)
+    front.look()
+    asked.clear()
+    if not known:
+        assert front.known_difference() == "" and not asked
+        return
+    assert SWITCH in front.known_difference() and asked == ["link", "record"]
+    replies[0] = True  # the other half was set up again, with the same settings
+    assert front.known_difference() == ""
+    asked.clear()
+    assert front.known_difference() == "" and not asked
+
+
+@pytest.mark.parametrize("empty", [False, True])
 @pytest.mark.parametrize("drafts", [False, True])
-def test_a_pair_set_up_before_there_was_a_choice_keeps_its_16_bits(boxes, drafts: bool) -> None:  # noqa: F811
+def test_a_pair_set_up_before_there_was_a_choice_keeps_its_16_bits(
+    boxes,  # noqa: F811
+    drafts: bool,
+    empty: bool,
+) -> None:
     """An update: the state file does not name the weights, the pair runs on, and the switch is on now."""
     both_set_up(boxes, drafts, False)
     before = [running(box) for box in boxes]
     for box in boxes:
         path = box.root / "state.json"
         held = json.loads(path.read_text())
-        assert held.pop("weights") == ""
-        path.write_text(json.dumps(held))
+        assert "weights" not in held
+        path.write_text(json.dumps(held | ({"weights": ""} if empty else {})))  # both are 16-bit
         choose(box, drafts, True)
     assert _verdicts(boxes) == (0, "ready", 0)
     assert ask(boxes)[0] == 200
@@ -282,7 +343,7 @@ def test_a_setup_that_is_undone_brings_the_earlier_weights_back(
     assert "are as they were before" in said
     assert running(box) == command
     now = json.loads((box.root / "state.json").read_text())
-    assert (now["draft"], now["weights"]) == (held["draft"], held["weights"])
+    assert (now["draft"], now.get("weights")) == (held["draft"], held.get("weights"))
     assert _verdicts(boxes) == (0, "ready", 0)
     assert ask(boxes)[0] == 200
 
@@ -382,6 +443,29 @@ def test_recorded_weights_that_are_no_form_are_a_damaged_record(
 ) -> None:
     (tmp_path / "state.json").write_text(json.dumps({"peer": "box", "weights": weights}))
     assert AdvisorState.damaged(tmp_path)
+
+
+@pytest.mark.parametrize("chain", [False, True])
+def test_a_mac_never_has_8bit_weights_also_before_its_first_setup(
+    tmp_path: Path, monkeypatch, chain: bool
+) -> None:
+    from dreamference.advisor.service import AdvisorService
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    settings = tmp_path / "ragon.toml"
+    on = "advisor_drafts = true\nadvisor_8bit_weights = true\n"
+    settings.write_text(f"[features]\nadvisor_mac_chain = {str(chain).lower()}\n{on}")
+    env = AdvisorCommand.default_env(str(settings))
+    for each in filter(None, (env, env.chain)):
+        assert (each.draft, each.weights) == (0, "")
+        said: list[str] = []
+        AdvisorService(each, said.append)._say_needed(AdvisorState(half=1))
+        assert [line.split(" is on")[0] for line in said] == [DRAFTS, SWITCH]
+    monkeypatch.setattr(advisor_env, "FAST_PAIR", True)
+    settings.write_text("")
+    env = AdvisorCommand.default_env(str(settings))
+    assert (env.draft, env.weights) == (0, "")
 
 
 def test_windows_has_no_8bit_switch_and_says_so(tmp_path: Path, monkeypatch) -> None:
