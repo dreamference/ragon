@@ -1,4 +1,4 @@
-# Advisor (preview)
+# Advisor
 
 SKELETON. Structure and limits only. Every number on this page is a `TODO(report)` marker that names the
 report that will supply it; nothing here is measured yet, and the page makes no comparison with any public figure.
@@ -267,7 +267,8 @@ To pin another pack, run `python -m dreamference.cli.advisor_windows_weights pac
 - If the link drops, the answer fails cleanly, Ragon is never blocked, and the pair reconnects by itself.
 - Speed: TODO(P-speed report): tokens per second as measured on our own pair. No figure is claimed before that
   report, and none is compared with a public result unless we ran the same test ourselves (D-claims).
-- Preview: if the speed bar is not met by the release, the Advisor ships as Preview. It is ON by default: once `ragon-admin advisor setup` has run (it fetches the model; nothing is fetched before), every session uses it with no further switch, and `ragon-admin advisor setup` and `status` say "Preview". It may be slow; remove it any time with `ragon-admin advisor remove`. The release does not wait for it. The app's Advisor line carries the same label.
+- Sessions use the advisor by default after setup. To remove it, run `ragon-admin advisor remove`.
+- The Spark pair carries the Preview label until the speed, quality, streaming and 90-second gates pass. Set `[features] advisor_out_of_preview = true` in the release configuration to remove the label. The product site reads the same TOML setting at build time from `DREAMFERENCE_CONFIG_PATH` or the checkout’s `dreamference.toml`. The setting defaults to false.
 
 ## 0.9.11 security review
 
