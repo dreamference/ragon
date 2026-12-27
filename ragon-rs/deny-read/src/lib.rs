@@ -12,7 +12,10 @@
 //!   denial that somebody else made complete is used and not recorded. One of another home's Ragon is
 //!   not relied on: that home may take it off.
 //! - What a command relies on is in its lease ([`Lease`]), which ends with its last process.
-//! - Nothing is taken off unless the sandbox is kept from writing these records.
+//! - Nothing is taken off unless the sandbox is kept from writing these records: not in their folder,
+//!   and in no lease either. The leases' own folder and every file in it are asked, not a path to them.
+//! - Leases that were lost, or that anybody could write until now, say nothing about the denials that are
+//!   already there. Those stay until a restart.
 //!
 //! The ledger is in `.sandbox-secrets`: the sandbox's group can write to `.sandbox`.
 
@@ -35,6 +38,7 @@ mod windows;
 
 pub use lease::Crew;
 pub use lease::Lease;
+use lease::Records;
 #[cfg(windows)]
 pub use windows::sync;
 
@@ -76,28 +80,16 @@ pub trait Os {
     fn remove(&self, object: &Self::Object) -> io::Result<()>;
     /// Opens a record itself: a link is an error, and so is one that is not directly in `inside`. While
     /// a folder is open it cannot be moved or replaced.
-    fn open_record(&self, path: &Path, kind: Kind, inside: Option<&Self::Object>) -> io::Result<Self::Object> {
-        let _ = (path, kind, inside);
-        Err(io::ErrorKind::Unsupported.into())
-    }
+    fn open_record(&self, path: &Path, kind: Kind, inside: Option<&Self::Object>) -> io::Result<Self::Object>;
     /// The names in an open folder, whatever its path leads to now.
-    fn names(&self, folder: &Self::Object) -> io::Result<Vec<OsString>> {
-        let _ = folder;
-        Err(io::ErrorKind::Unsupported.into())
-    }
+    fn names(&self, folder: &Self::Object) -> io::Result<Vec<OsString>>;
     /// Whether the principal is kept from writing in this folder, by whatever entry.
     fn guarded(&self, folder: &Self::Object) -> io::Result<bool>;
     /// Whether nobody of the principal can change this record, take it away or give out rights to it. A
     /// folder needs an entry of its own for that, which holds for what is in it too.
-    fn protected(&self, record: &Self::Object) -> io::Result<bool> {
-        let _ = record;
-        Err(io::ErrorKind::Unsupported.into())
-    }
+    fn protected(&self, record: &Self::Object) -> io::Result<bool>;
     /// Gives a folder that entry, unless it has it.
-    fn protect(&self, folder: &Self::Object) -> io::Result<()> {
-        let _ = folder;
-        Err(io::ErrorKind::Unsupported.into())
-    }
+    fn protect(&self, folder: &Self::Object) -> io::Result<()>;
     /// How long the machine has been running, in milliseconds.
     fn uptime(&self) -> u64;
 }
@@ -135,7 +127,12 @@ pub fn sync_with<O: Os>(
     let _lock = lock(&folder.join("deny-read.lock"))?;
     let ledger_path = folder.join(LEDGER);
     let mut ledger = load(&ledger_path, note)?;
-    take_over_old_list(codex_home, sid, &mut ledger, &ledger_path, os.uptime(), note)?;
+    // Open until the leases are read, so that every look at them is at the same folder. Without them
+    // nothing is taken off, and the old list waits: its doubt could not be written down.
+    let records = Records::prepare(os, &folder, !ledger.added.is_empty(), os.uptime());
+    if let Ok(records) = &records {
+        take_over_old_list(codex_home, sid, &mut ledger, &ledger_path, records, os.uptime(), note)?;
+    }
 
     let mut objects: Vec<Wanted<O::Object>> = Vec::new();
     for path in paths {
@@ -196,7 +193,7 @@ pub fn sync_with<O: Os>(
         store(&ledger_path, &ledger)?;
     }
 
-    lift(os, codex_home, sid, &objects, &mut ledger, &ledger_path, note)?;
+    lift(os, records, sid, &objects, &mut ledger, &ledger_path, note)?;
     name_old_denials(os, sid, &objects, &mut ledger, &ledger_path, note)?;
     for wanted in &objects {
         let path = &wanted.names[0];
@@ -221,7 +218,7 @@ struct Wanted<T> {
 /// Takes off every denial of the ledger that is not wanted and that nothing can rely on.
 fn lift<O: Os>(
     os: &O,
-    codex_home: &Path,
+    records: io::Result<Records<O::Object>>,
     sid: &str,
     wanted: &[Wanted<O::Object>],
     ledger: &mut Ledger,
@@ -232,13 +229,7 @@ fn lift<O: Os>(
     if !ledger.added.iter().any(idle) {
         return Ok(());
     }
-    let folder = codex_home.join(".sandbox-secrets");
-    let needs = match os.open(&folder).and_then(|folder| os.guarded(&folder)) {
-        Ok(true) => lease::needs(codex_home, os.uptime()),
-        Ok(false) => Err(io::Error::other(format!("the sandbox may write in {}", folder.display()))),
-        Err(error) => Err(error),
-    };
-    let needs = match needs {
+    let needs = match records.and_then(|records| records.needs(os, os.uptime())) {
         Ok(needs) => needs,
         Err(error) => {
             note(&format!("read denials that no profile asks for stay: who relies on them cannot be told: {error}"));
@@ -352,11 +343,12 @@ fn look_at(note: &dyn Fn(&str), path: &Path, sid: &str, why: &str) {
 /// That version's commands have no lease, so every denial stays until a restart. The paths are taken
 /// over, to be named once, and the principal goes from the list: when it is there again, so was that
 /// version.
-fn take_over_old_list(
+fn take_over_old_list<T>(
     codex_home: &Path,
     sid: &str,
     ledger: &mut Ledger,
     ledger_path: &Path,
+    records: &Records<T>,
     uptime: u64,
     note: &dyn Fn(&str),
 ) -> io::Result<()> {
@@ -372,12 +364,12 @@ fn take_over_old_list(
     };
     let Ok(mut old) = serde_json::from_slice::<Old>(&bytes) else {
         note(&format!("{} cannot be read; every read denial stays until this PC is restarted", path.display()));
-        lease::doubt_everything(codex_home, uptime)?;
+        records.doubt_everything(uptime)?;
         return std::fs::rename(&path, path.with_extension("unreadable.json"))
             .map_err(|error| at("set aside", &path, error));
     };
     let Some(paths) = old.principals.remove(sid) else { return Ok(()) };
-    lease::doubt_everything(codex_home, uptime)?;
+    records.doubt_everything(uptime)?;
     for old in paths {
         if !ledger.old.contains(&old) {
             ledger.old.push(old);

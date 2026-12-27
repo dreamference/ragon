@@ -7,7 +7,8 @@
 //! without anybody holding it. Its command may live on then, so the paths stay denied until the
 //! machine has certainly been restarted.
 //!
-//! The files are in `.sandbox-secrets`, which the sandbox cannot write.
+//! The files are in a folder of their own in `.sandbox-secrets` ([`Records`]). The sandbox can write
+//! neither, and that is looked at each time before a lease is believed.
 
 use std::fs::File;
 #[cfg(not(windows))]
@@ -25,6 +26,9 @@ use std::time::Instant;
 
 use serde::Deserialize;
 use serde::Serialize;
+
+use crate::Kind;
+use crate::Os;
 
 const FOLDER: &str = "deny-read-leases";
 /// A command's last processes end a moment after its result.
@@ -130,13 +134,6 @@ fn create(folder: &Path, paths: &[PathBuf], uptime: u64) -> io::Result<(PathBuf,
     }
 }
 
-/// A lease of commands that nobody can tell anything about: every denial stays until a restart.
-pub(crate) fn doubt_everything(codex_home: &Path, uptime: u64) -> io::Result<()> {
-    let folder = folder(codex_home);
-    std::fs::create_dir_all(&folder)?;
-    renew(&folder.join("earlier-version"), Vec::new(), uptime)
-}
-
 /// Writes a lease that nobody holds, whole or not at all.
 fn renew(path: &Path, paths: Vec<PathBuf>, uptime: u64) -> io::Result<()> {
     let new = path.with_extension("new");
@@ -153,49 +150,105 @@ pub(crate) struct Needs {
     pub anything: bool,
 }
 
-/// Reads the leases, and takes away those no command can rely on. The caller holds the ledger's lock.
-pub(crate) fn needs(codex_home: &Path, uptime: u64) -> io::Result<Needs> {
-    let mut needs = Needs::default();
-    let files = match std::fs::read_dir(folder(codex_home)) {
-        Ok(files) => files,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(needs),
-        Err(error) => return Err(error),
-    };
-    for file in files {
-        let path = file?.path();
-        if path.extension().is_some() {
-            // Half of a renewal, below; the lease itself is still there.
-            std::fs::remove_file(&path)?;
-            continue;
+/// The folder of the leases and the one it is in, both open: neither can be moved or replaced meanwhile,
+/// so the paths below lead to what was looked at.
+pub(crate) struct Records<T> {
+    parent: T,
+    parent_path: PathBuf,
+    folder: T,
+    path: PathBuf,
+}
+
+impl<T> Records<T> {
+    /// Opens the folder, makes it if it is missing, and gives it an entry against the sandbox if it has
+    /// none. A folder without one says nothing about commands that ran before, and neither does a new one
+    /// in the place of one that was lost: if there is a denial that somebody may rely on (`relied`),
+    /// everything is in doubt.
+    pub(crate) fn prepare<O: Os<Object = T>>(os: &O, parent: &Path, relied: bool, uptime: u64) -> io::Result<Self> {
+        let path = parent.join(FOLDER);
+        let parent_path = parent.to_owned();
+        let parent = os.open_record(parent, Kind::Folder, None)?;
+        match std::fs::create_dir(&path) {
+            Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+            _ => {}
         }
-        // Asked first: once nobody holds it, nobody writes it either.
-        let Some(held) = held(&path)? else { continue };
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        let text = bytes.get(1..).and_then(|text| serde_json::from_slice::<Text>(text).ok());
-        if !held {
-            // Nobody holds it, and nothing of its command ever ran, or the machine has restarted.
-            if bytes.first().is_none_or(|state| *state == NOT_YET)
-                || text.as_ref().is_some_and(|text| uptime < text.uptime)
-            {
+        let folder = os.open_record(&path, Kind::Folder, Some(&parent))?;
+        let records = Self { parent, parent_path, folder, path };
+        if !os.protected(&records.folder)? {
+            // Written first: once the folder has its entry, nothing else tells of the doubt.
+            if relied {
+                records.doubt_everything(uptime)?;
+            }
+            os.protect(&records.folder)?;
+        }
+        Ok(records)
+    }
+
+    /// A lease of commands that nobody can tell anything about: every denial stays until a restart.
+    pub(crate) fn doubt_everything(&self, uptime: u64) -> io::Result<()> {
+        renew(&self.path.join("earlier-version"), Vec::new(), uptime)
+    }
+
+    /// Reads the leases, and takes away those no command can rely on. The caller holds the ledger's lock.
+    /// Nothing is read or taken away unless the sandbox can write none of it.
+    pub(crate) fn needs<O: Os<Object = T>>(&self, os: &O, uptime: u64) -> io::Result<Needs> {
+        let may_write = |path: &Path| Err(io::Error::other(format!("the sandbox may write in {}", path.display())));
+        if !os.guarded(&self.parent)? {
+            return may_write(&self.parent_path);
+        }
+        if !os.protected(&self.folder)? {
+            return may_write(&self.path);
+        }
+        let mut leases = Vec::new();
+        for name in os.names(&self.folder)? {
+            let path = self.path.join(name);
+            let lease = match os.open_record(&path, Kind::File, Some(&self.folder)) {
+                Ok(lease) => lease,
+                // Its owner has just ended it.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(crate::at("open", &path, error)),
+            };
+            if !os.protected(&lease)? {
+                return may_write(&path);
+            }
+            leases.push(path);
+        }
+        let mut needs = Needs::default();
+        for path in leases {
+            if path.extension().is_some() {
+                // Half of a renewal, below; the lease itself is still there.
                 std::fs::remove_file(&path)?;
                 continue;
             }
-            // The longer a machine is known to have run, the sooner its next restart is noticed.
-            if let Some(text) = &text {
-                renew(&path, text.paths.clone(), uptime)?;
+            // Asked first: once nobody holds it, nobody writes it either.
+            let Some(held) = held(&path)? else { continue };
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            let text = bytes.get(1..).and_then(|text| serde_json::from_slice::<Text>(text).ok());
+            if !held {
+                // Nobody holds it, and nothing of its command ever ran, or the machine has restarted.
+                if bytes.first().is_none_or(|state| *state == NOT_YET)
+                    || text.as_ref().is_some_and(|text| uptime < text.uptime)
+                {
+                    std::fs::remove_file(&path)?;
+                    continue;
+                }
+                // The longer a machine is known to have run, the sooner its next restart is noticed.
+                if let Some(text) = &text {
+                    renew(&path, text.paths.clone(), uptime)?;
+                }
+            }
+            match text {
+                Some(text) if !text.paths.is_empty() => needs.paths.extend(text.paths),
+                // Not written to the end yet, not readable, or not known: it may rely on anything.
+                _ => needs.anything = true,
             }
         }
-        match text {
-            Some(text) if !text.paths.is_empty() => needs.paths.extend(text.paths),
-            // Not written to the end yet, not readable, or not known: it may rely on anything.
-            _ => needs.anything = true,
-        }
+        Ok(needs)
     }
-    Ok(needs)
 }
 
 #[cfg(windows)]

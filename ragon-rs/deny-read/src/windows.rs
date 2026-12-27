@@ -1,11 +1,14 @@
 //! The Windows calls behind the decisions in lib.rs. Every change goes through one open handle, so it
 //! reaches the object whose identity was checked even if its path is replaced meanwhile.
 
+use std::ffi::OsString;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;
 use std::mem::size_of;
 use std::mem::zeroed;
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::io::FromRawHandle;
@@ -15,6 +18,7 @@ use std::path::PathBuf;
 use std::ptr::null;
 use std::ptr::null_mut;
 
+use windows_sys::Win32::Foundation::ERROR_NO_MORE_FILES;
 use windows_sys::Win32::Foundation::GENERIC_ALL;
 use windows_sys::Win32::Foundation::GENERIC_READ;
 use windows_sys::Win32::Foundation::HANDLE;
@@ -40,25 +44,45 @@ use windows_sys::Win32::Security::EqualSid;
 use windows_sys::Win32::Security::GetAce;
 use windows_sys::Win32::Security::GetAclInformation;
 use windows_sys::Win32::Security::GetLengthSid;
+use windows_sys::Win32::Security::GetTokenInformation;
 use windows_sys::Win32::Security::INHERIT_ONLY_ACE;
 use windows_sys::Win32::Security::INHERITED_ACE;
 use windows_sys::Win32::Security::InitializeAcl;
+use windows_sys::Win32::Security::IsWellKnownSid;
 use windows_sys::Win32::Security::NO_PROPAGATE_INHERIT_ACE;
 use windows_sys::Win32::Security::OBJECT_INHERIT_ACE;
+use windows_sys::Win32::Security::OWNER_SECURITY_INFORMATION;
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::Security::TOKEN_QUERY;
+use windows_sys::Win32::Security::TOKEN_USER;
+use windows_sys::Win32::Security::TokenUser;
+use windows_sys::Win32::Security::WinBuiltinAdministratorsSid;
+use windows_sys::Win32::Security::WinLocalSystemSid;
 use windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION;
+use windows_sys::Win32::Storage::FileSystem::DELETE;
+use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+use windows_sys::Win32::Storage::FileSystem::FILE_DELETE_CHILD;
 use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+use windows_sys::Win32::Storage::FileSystem::FILE_FULL_DIR_INFO;
 use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_READ;
 use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_WRITE;
 use windows_sys::Win32::Storage::FileSystem::FILE_ID_INFO;
+use windows_sys::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY;
 use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::FILE_READ_DATA;
+use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_WRITE;
+use windows_sys::Win32::Storage::FileSystem::FileFullDirectoryInfo;
+use windows_sys::Win32::Storage::FileSystem::FileFullDirectoryRestartInfo;
 use windows_sys::Win32::Storage::FileSystem::FileIdInfo;
 use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandle;
 use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandleEx;
 use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
 use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
 use windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_NONE;
+use windows_sys::Win32::Storage::FileSystem::VOLUME_NAME_NT;
 use windows_sys::Win32::Storage::FileSystem::WRITE_DAC;
 use windows_sys::Win32::Storage::FileSystem::WRITE_OWNER;
 use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
@@ -68,12 +92,15 @@ use windows_sys::Win32::System::JobObjects::JobObjectBasicAccountingInformation;
 use windows_sys::Win32::System::JobObjects::QueryInformationJobObject;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::CreateMutexExW;
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
+use windows_sys::Win32::System::Threading::OpenProcessToken;
 use windows_sys::Win32::System::Threading::ReleaseMutex;
 use windows_sys::Win32::System::Threading::ResumeThread;
 use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
 use crate::Crew;
 use crate::Denial;
+use crate::Kind;
 use crate::Lease;
 use crate::Os;
 
@@ -85,6 +112,8 @@ const ACCESS_DENIED_CALLBACK_OBJECT_ACE_TYPE: u8 = 12;
 /// What Ragon denies: reads, and taking ownership. `icacls`, Explorer and Codex deny reads without
 /// the second, so an entry with exactly these rights is Ragon's.
 const OURS: u32 = FILE_GENERIC_READ | WRITE_OWNER;
+/// What keeps the sandbox from changing a record: writes, taking it away and giving out rights to it.
+const GUARD: u32 = FILE_GENERIC_WRITE | DELETE | FILE_DELETE_CHILD | WRITE_DAC | WRITE_OWNER;
 /// Held for each change of an access list, by every home and user of this PC: two of them that read
 /// and write one list at the same time would lose an entry.
 const CHANGING: &str = r"Global\RagonDenyRead";
@@ -288,6 +317,71 @@ impl Object {
     }
 }
 
+/// The path an open object has now, with its volume.
+fn final_path(file: &File) -> io::Result<Vec<u16>> {
+    let mut buffer = vec![0_u16; 512];
+    loop {
+        // SAFETY: the handle is open and the buffer has the length given.
+        let length = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle() as HANDLE,
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                VOLUME_NAME_NT,
+            )
+        } as usize;
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // Without the zero at the end when it fits, with it when it does not.
+        let fits = length < buffer.len();
+        buffer.resize(length, 0);
+        if fits {
+            return Ok(buffer);
+        }
+    }
+}
+
+/// Whether a record belongs to this user, to the administrators or to Windows.
+fn owner_is_trusted(record: &Object) -> io::Result<bool> {
+    let (mut owner, mut descriptor) = (null_mut(), null_mut());
+    // SAFETY: the handles are open; the owner is looked at before its descriptor is freed. The buffer is
+    // aligned for the structure and has room for it and the longest SID, to which it points.
+    unsafe {
+        let mut token = 0;
+        check(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token))?;
+        let token = OwnedHandle::from_raw_handle(token as _);
+        let mut user = [0_u64; 16];
+        let mut length = 0;
+        check(GetTokenInformation(
+            token.as_raw_handle() as HANDLE,
+            TokenUser,
+            user.as_mut_ptr().cast(),
+            size_of_val(&user) as u32,
+            &mut length,
+        ))?;
+        let code = GetSecurityInfo(
+            record.file.as_raw_handle() as HANDLE,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut descriptor,
+        );
+        if code != 0 {
+            return Err(io::Error::from_raw_os_error(code as i32));
+        }
+        let trusted = !owner.is_null()
+            && (EqualSid(owner, (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid) != 0
+                || IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+                || IsWellKnownSid(owner, WinLocalSystemSid) != 0);
+        LocalFree(descriptor as _);
+        Ok(trusted)
+    }
+}
+
 /// The one place at a time where an access list is changed. Freed with its thread at the latest.
 struct Changing(OwnedHandle);
 
@@ -336,6 +430,47 @@ impl Windows {
             WAIT_TIMEOUT => Err(io::ErrorKind::TimedOut.into()),
             _ => Err(io::Error::last_os_error()),
         }
+    }
+
+    /// Adds an entry with these rights before all others. The caller holds [`Changing`].
+    fn deny_first(&self, object: &Object, mask: u32) -> io::Result<()> {
+        let mut old = List::read(object)?;
+        let before = old.clone();
+        // SAFETY: the new list has room for the old entries and one more, whose SID is valid.
+        unsafe {
+            let mut size: ACL_SIZE_INFORMATION = zeroed();
+            let info = size_of::<ACL_SIZE_INFORMATION>() as u32;
+            check(GetAclInformation(old.acl(), (&raw mut size).cast(), info, AclSizeInformation))?;
+            let entry = size_of::<ACCESS_DENIED_ACE>() - size_of::<u32>() + GetLengthSid(self.psid) as usize;
+            let mut new = List::new(size.AclBytesInUse as usize + entry);
+            let bytes = (new.0.len() * 4) as u32;
+            let revision = u32::from((*old.acl()).AclRevision);
+            check(InitializeAcl(new.acl(), bytes, revision))?;
+            // First, where Windows wants denials, and not merged into another entry: SetEntriesInAclW
+            // may do that, and then the entry could not be taken off on its own.
+            check(AddAccessDeniedAceEx(new.acl(), revision, object.flags(), mask, self.psid))?;
+            let entries = size.AclBytesInUse - size_of::<ACL>() as u32;
+            if entries > 0 {
+                let first = old.acl().add(1).cast::<c_void>();
+                check(AddAce(new.acl(), revision, u32::MAX, first, entries))?;
+            }
+            new.replace(&before, object)
+        }
+    }
+
+    /// Whether the first entries of a record keep the sandbox from all of [`GUARD`]. A folder has to have
+    /// the entry itself, and hand it down to all that is in it.
+    fn kept_out(&self, record: &Object) -> io::Result<bool> {
+        for entry in List::read(record)?.entries(self.psid)? {
+            if !entry.denies {
+                return Ok(false);
+            }
+            let own = !record.folder || entry.flags & (INHERITED_ACE | NO_PROPAGATE_INHERIT_ACE) == 0;
+            if own && entry.for_us && entry.flags & record.flags() == record.flags() && entry.mask & GUARD == GUARD {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether this is an entry as [`Os::add`] makes it.
@@ -407,28 +542,7 @@ impl Os for Windows {
 
     fn add(&self, object: &Object) -> io::Result<()> {
         let _changing = self.changing()?;
-        let mut old = List::read(object)?;
-        let before = old.clone();
-        // SAFETY: the new list has room for the old entries and one more, whose SID is valid.
-        unsafe {
-            let mut size: ACL_SIZE_INFORMATION = zeroed();
-            let info = size_of::<ACL_SIZE_INFORMATION>() as u32;
-            check(GetAclInformation(old.acl(), (&raw mut size).cast(), info, AclSizeInformation))?;
-            let entry = size_of::<ACCESS_DENIED_ACE>() - size_of::<u32>() + GetLengthSid(self.psid) as usize;
-            let mut new = List::new(size.AclBytesInUse as usize + entry);
-            let bytes = (new.0.len() * 4) as u32;
-            let revision = u32::from((*old.acl()).AclRevision);
-            check(InitializeAcl(new.acl(), bytes, revision))?;
-            // First, where Windows wants denials, and not merged into another entry: SetEntriesInAclW
-            // may do that, and then the entry could not be taken off on its own.
-            check(AddAccessDeniedAceEx(new.acl(), revision, object.flags(), OURS, self.psid))?;
-            let entries = size.AclBytesInUse - size_of::<ACL>() as u32;
-            if entries > 0 {
-                let first = old.acl().add(1).cast::<c_void>();
-                check(AddAce(new.acl(), revision, u32::MAX, first, entries))?;
-            }
-            new.replace(&before, object)
-        }
+        self.deny_first(object, OURS)
     }
 
     fn remove(&self, object: &Object) -> io::Result<()> {
@@ -443,6 +557,80 @@ impl Os for Windows {
         list.replace(&before, object)
     }
 
+    fn open_record(&self, path: &Path, kind: Kind, inside: Option<&Object>) -> io::Result<Object> {
+        let open = |access, share| {
+            File::options()
+                .access_mode(access | READ_CONTROL | FILE_READ_ATTRIBUTES)
+                .share_mode(share)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)
+        };
+        let file = match kind {
+            // Not shared for deletion: that keeps the folder, and those it is in, where they are.
+            Kind::Folder => {
+                let share = FILE_SHARE_READ | FILE_SHARE_WRITE;
+                open(FILE_LIST_DIRECTORY | WRITE_DAC, share).or_else(|_| open(FILE_LIST_DIRECTORY, share))?
+            }
+            Kind::File => open(0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)?,
+        };
+        let there = file.metadata()?;
+        let folder = there.is_dir();
+        if there.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || folder != (kind == Kind::Folder) {
+            return Err(io::Error::other(format!("{} is a link or not a {kind:?}", path.display())));
+        }
+        if let Some(inside) = inside {
+            let place = final_path(&file)?;
+            let end = place.iter().rposition(|unit| *unit == u16::from(b'\\'));
+            if end.map(|end| &place[..end]) != Some(final_path(&inside.file)?.as_slice()) {
+                return Err(io::Error::other(format!("{} is in another folder", path.display())));
+            }
+        }
+        Ok(Object { file, folder })
+    }
+
+    fn names(&self, folder: &Object) -> io::Result<Vec<OsString>> {
+        const NAME: usize = std::mem::offset_of!(FILE_FULL_DIR_INFO, FileName);
+        let mut names = Vec::new();
+        // Aligned as the entries want it, and longer than any one of them.
+        let mut buffer = vec![0_u64; 8 * 1024];
+        let bytes = buffer.len() * size_of::<u64>();
+        let mut class = FileFullDirectoryRestartInfo;
+        loop {
+            // SAFETY: the handle is open and the buffer has the length given.
+            let more = unsafe {
+                GetFileInformationByHandleEx(
+                    folder.file.as_raw_handle() as HANDLE,
+                    class,
+                    buffer.as_mut_ptr().cast(),
+                    bytes as u32,
+                )
+            };
+            if more == 0 {
+                let error = io::Error::last_os_error();
+                return if error.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) { Ok(names) } else { Err(error) };
+            }
+            class = FileFullDirectoryInfo;
+            let mut at = 0;
+            loop {
+                // SAFETY: Windows put a whole entry here, its name after it, and says where the next one is.
+                let (next, name) = unsafe {
+                    let entry = buffer.as_ptr().cast::<u8>().add(at);
+                    let info = entry.cast::<FILE_FULL_DIR_INFO>();
+                    let length = (*info).FileNameLength as usize / size_of::<u16>();
+                    let name = std::slice::from_raw_parts(entry.add(NAME).cast::<u16>(), length);
+                    ((*info).NextEntryOffset as usize, OsString::from_wide(name))
+                };
+                if name != "." && name != ".." {
+                    names.push(name);
+                }
+                if next == 0 {
+                    break;
+                }
+                at += next;
+            }
+        }
+    }
+
     fn guarded(&self, folder: &Object) -> io::Result<bool> {
         let mut allowed = false;
         for entry in List::read(folder)?.entries(self.psid)? {
@@ -452,6 +640,16 @@ impl Os for Windows {
             }
         }
         Ok(false)
+    }
+
+    fn protected(&self, record: &Object) -> io::Result<bool> {
+        // An owner may always change the rights, whatever the entries say.
+        Ok(self.kept_out(record)? && owner_is_trusted(record)?)
+    }
+
+    fn protect(&self, folder: &Object) -> io::Result<()> {
+        let _changing = self.changing()?;
+        if self.kept_out(folder)? { Ok(()) } else { self.deny_first(folder, GUARD) }
     }
 
     fn uptime(&self) -> u64 {
