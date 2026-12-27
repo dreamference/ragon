@@ -1,7 +1,4 @@
-// Top bar dropdowns. Each menu is a <details> whose summary is the button. A click or Enter on the
-// button opens or closes it; on a fine pointer when the horizontal bar is expanded, hovering a menu
-// opens it and leaving closes it again, unless a click opened it. Escape closes the open menu and
-// returns focus to its button. aria-expanded on each button follows the open state.
+// Top bar dropdowns (<details>): click, Enter or hover opens; leaving or Escape closes.
 (function () {
   "use strict";
   var finePointer = window.matchMedia && window.matchMedia("(hover: hover)");
@@ -146,10 +143,8 @@
   });
 })();
 
-// Compact menu: when the bar cannot fit its items on one horizontal line (via CSS @container or
-// live content-width measurement for arbitrarily long translations), a menu button folds the header
-// open. The button's label is the nav's own translated aria-label. Escape closes it and returns
-// focus to the button; growing wide enough to fit closes it.
+// Compact menu: when the bar cannot fit on one line, a menu button folds the header. Escape closes it;
+// so does growing wide enough.
 (function () {
   "use strict";
   var header = document.querySelector(".top");

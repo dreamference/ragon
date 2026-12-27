@@ -118,7 +118,7 @@
  "cta.a04": "Son sürüm",
  "cta.a05": "Belgeler",
  "footer.p01": "<b>Dreamference'ın Ragon'i.</b> Dreamference, kendi donanımında çalışan gizli yapay zekâ geliştirir.",
- "footer.p02": "GNU AGPL v3 altında açık kaynak. NVIDIA, DGX ve DGX Spark, NVIDIA Corporation'ın ticari markalarıdır; diğer adlar sahiplerinin ticari markalarıdır. Ragon ve Dreamference bunlarla bağlantılı değildir.",
+ "footer.p02": "GNU AGPL-3.0-or-later altında açık kaynak. NVIDIA, DGX ve DGX Spark, NVIDIA Corporation'ın ticari markalarıdır; diğer adlar sahiplerinin ticari markalarıdır. Ragon ve Dreamference bunlarla bağlantılı değildir.",
  "footer.p03": "Bu site üçüncü taraflara istek yapmaz: izleyici yok, analiz yok, harici yazı tipi yok.",
  "footer.p04": "<a href=\"https://github.com/dreamference/ragon\">GitHub</a> · <a href=\"https://github.com/dreamference/ragon/issues\">Issues</a> · <a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">Lisans</a>",
  "hero.surf_mcp": "🧩 JetBrains ve VS Code (MCP)",

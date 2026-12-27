@@ -118,7 +118,7 @@
  "cta.a04": "Rilis terbaru",
  "cta.a05": "Dokumentasi",
  "footer.p01": "<b>Ragon oleh Dreamference.</b> Dreamference membangun AI rahasia yang berjalan di perangkat keras Anda sendiri.",
- "footer.p02": "Sumber terbuka di bawah GNU AGPL v3. NVIDIA, DGX, dan DGX Spark adalah merek dagang NVIDIA Corporation; nama lain adalah merek dagang pemiliknya. Ragon dan Dreamference tidak berafiliasi dengan mereka.",
+ "footer.p02": "Sumber terbuka di bawah GNU AGPL-3.0-or-later. NVIDIA, DGX, dan DGX Spark adalah merek dagang NVIDIA Corporation; nama lain adalah merek dagang pemiliknya. Ragon dan Dreamference tidak berafiliasi dengan mereka.",
  "footer.p03": "Situs ini tidak membuat permintaan pihak ketiga: tanpa pelacak, tanpa analitik, tanpa font eksternal.",
  "footer.p04": "<a href=\"https://github.com/dreamference/ragon\">GitHub</a> · <a href=\"https://github.com/dreamference/ragon/issues\">Issues</a> · <a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">Lisensi</a>",
  "hero.surf_mcp": "🧩 JetBrains &amp; VS Code (MCP)",

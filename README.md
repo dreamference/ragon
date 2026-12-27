@@ -348,7 +348,7 @@ Compare where each tool runs, how its software is licensed and what its project 
 
 |  | Ragon | Ollama | LM Studio | llama.cpp |
 |---|---|---|---|---|
-| Licence | AGPL-3.0 | MIT | not stated (app licence not established) | MIT |
+| Licence | AGPL-3.0-or-later | MIT | not stated (app licence not established) | MIT |
 | Where it runs | on your machine | locally or in the cloud | natively local | locally and in the cloud |
 | Phone-home connections | 0, verified by audit egress | not stated | not stated | not stated |
 
@@ -389,7 +389,7 @@ Ragon by Dreamference: private AI that runs on your own hardware.
 
 [Ragon sends no analytics or crash reports, and no telemetry by default](https://ragon.dreamference.ai/en/privacy/)
 
-Open source under the GNU AGPL v3. NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation; other names are trademarks of their owners. Ragon and Dreamference are not connected with them. Maker logo sources and trademark notices: [NOTICE](website/assets/brands/NOTICE.md).
+Open source under the GNU AGPL-3.0-or-later. NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation; other names are trademarks of their owners. Ragon and Dreamference are not connected with them. Maker logo sources and trademark notices: [NOTICE](website/assets/brands/NOTICE.md).
 
 ## Build from source
 

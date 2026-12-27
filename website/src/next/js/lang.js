@@ -1,7 +1,5 @@
-// Language switch in the top bar. The switcher is a <details> of plain links, one per language, each in
-// its own script, so it works without this script. This script adds two things: on the root page
-// (/next/) it goes to the first browser language the site has (when none matches, the page stays on the
-// English root), and the arrow keys, Home and End move between the links of the open list.
+// Language menu: plain links that work without this script. It adds the root page's redirect to the
+// browser's language, and arrow keys, Home and End in the open list.
 (function () {
   "use strict";
   var menu = document.querySelector(".top-langmenu");

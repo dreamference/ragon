@@ -53,10 +53,8 @@
     });
   });
 })();
-// Language switch in the top bar. The switcher is a <details> of plain links, one per language, each in
-// its own script, so it works without this script. This script adds two things: on the root page
-// (/) it goes to the first browser language the site has (when none matches, the page stays on the
-// English root), and the arrow keys, Home and End move between the links of the open list.
+// Language menu: plain links that work without this script. It adds the root page's redirect to the
+// browser's language, and arrow keys, Home and End in the open list.
 (function () {
   "use strict";
   var menu = document.querySelector(".top-langmenu");
@@ -300,10 +298,7 @@
     sync();
   });
 })();
-// Top bar dropdowns. Each menu is a <details> whose summary is the button. A click or Enter on the
-// button opens or closes it; on a fine pointer when the horizontal bar is expanded, hovering a menu
-// opens it and leaving closes it again, unless a click opened it. Escape closes the open menu and
-// returns focus to its button. aria-expanded on each button follows the open state.
+// Top bar dropdowns (<details>): click, Enter or hover opens; leaving or Escape closes.
 (function () {
   "use strict";
   var finePointer = window.matchMedia && window.matchMedia("(hover: hover)");
@@ -448,10 +443,8 @@
   });
 })();
 
-// Compact menu: when the bar cannot fit its items on one horizontal line (via CSS @container or
-// live content-width measurement for arbitrarily long translations), a menu button folds the header
-// open. The button's label is the nav's own translated aria-label. Escape closes it and returns
-// focus to the button; growing wide enough to fit closes it.
+// Compact menu: when the bar cannot fit on one line, a menu button folds the header. Escape closes it;
+// so does growing wide enough.
 (function () {
   "use strict";
   var header = document.querySelector(".top");

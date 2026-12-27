@@ -118,7 +118,7 @@
  "cta.a04": "Toleo la hivi karibuni",
  "cta.a05": "Nyaraka",
  "footer.p01": "<b>Ragon na Dreamference.</b> Dreamference inajenga AI ya siri inayoendeshwa kwenye maunzi yako mwenyewe.",
- "footer.p02": "Chanzo huria chini ya GNU AGPL v3. NVIDIA, DGX na DGX Spark ni alama za biashara za NVIDIA Corporation; majina mengine ni alama za biashara za wamiliki wake. Ragon na Dreamference hazihusiani nao.",
+ "footer.p02": "Chanzo huria chini ya GNU AGPL-3.0-or-later. NVIDIA, DGX na DGX Spark ni alama za biashara za NVIDIA Corporation; majina mengine ni alama za biashara za wamiliki wake. Ragon na Dreamference hazihusiani nao.",
  "footer.p03": "Tovuti hii haitoi maombi yoyote ya mtu wa tatu: bila vifuatiliaji, bila uchanganuzi, bila fonti za nje.",
  "footer.p04": "<a href=\"https://github.com/dreamference/ragon\">GitHub</a> · <a href=\"https://github.com/dreamference/ragon/issues\">Issues</a> · <a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">Leseni</a>",
  "hero.surf_mcp": "🧩 JetBrains na VS Code (MCP)",

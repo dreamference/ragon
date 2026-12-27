@@ -118,7 +118,7 @@
  "cta.a04": "Última versão",
  "cta.a05": "Documentação",
  "footer.p01": "<b>Ragon, da Dreamference.</b> A Dreamference cria IA confidencial que roda no seu próprio hardware.",
- "footer.p02": "Código aberto sob a GNU AGPL v3. NVIDIA, DGX e DGX Spark são marcas registradas da NVIDIA Corporation; os demais nomes são marcas de seus proprietários. Ragon e Dreamference não são afiliadas a elas.",
+ "footer.p02": "Código aberto sob a GNU AGPL-3.0-or-later. NVIDIA, DGX e DGX Spark são marcas registradas da NVIDIA Corporation; os demais nomes são marcas de seus proprietários. Ragon e Dreamference não são afiliadas a elas.",
  "footer.p03": "Este site não faz requisições a terceiros: sem rastreadores, sem analytics, sem fontes externas.",
  "footer.p04": "<a href=\"https://github.com/dreamference/ragon\">GitHub</a> · <a href=\"https://github.com/dreamference/ragon/issues\">Issues</a> · <a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">Licença</a>",
  "hero.surf_mcp": "🧩 JetBrains e VS Code (MCP)",

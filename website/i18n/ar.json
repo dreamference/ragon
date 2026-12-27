@@ -118,7 +118,7 @@
  "cta.a04": "أحدث إصدار",
  "cta.a05": "التوثيق",
  "footer.p01": "<b>Ragon من Dreamference.</b> تبني Dreamference ذكاءً اصطناعيًا سريًّا يعمل على عتادك الخاص.",
- "footer.p02": "مفتوح المصدر برخصة GNU AGPL v3. NVIDIA وDGX وDGX Spark علامات تجارية لشركة NVIDIA Corporation؛ والأسماء الأخرى علامات تجارية لأصحابها. لا ترتبط Ragon ولا Dreamference بها.",
+ "footer.p02": "مفتوح المصدر برخصة GNU AGPL-3.0-or-later. NVIDIA وDGX وDGX Spark علامات تجارية لشركة NVIDIA Corporation؛ والأسماء الأخرى علامات تجارية لأصحابها. لا ترتبط Ragon ولا Dreamference بها.",
  "footer.p03": "لا يجري هذا الموقع أي طلبات إلى جهات خارجية: بلا متتبّعات ولا تحليلات ولا خطوط خارجية.",
  "footer.p04": "<a href=\"https://github.com/dreamference/ragon\">GitHub</a> · <a href=\"https://github.com/dreamference/ragon/issues\">Issues</a> · <a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">الرخصة</a>",
  "hero.surf_mcp": "🧩 JetBrains وVS Code (MCP)",

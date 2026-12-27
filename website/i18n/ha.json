@@ -118,7 +118,7 @@
  "cta.a04": "Sabuwar fitowa",
  "cta.a05": "Takardu",
  "footer.p01": "<b>Ragon daga Dreamference.</b> Dreamference tana gina AI na sirri da ke aiki a kan kayan aikinka.",
- "footer.p02": "Buɗaɗɗen tushe a ƙarƙashin GNU AGPL v3. NVIDIA, DGX da DGX Spark alamun kasuwanci ne na NVIDIA Corporation; sauran sunaye alamun kasuwanci ne na masu su. Ragon da Dreamference ba su da alaƙa da su.",
+ "footer.p02": "Buɗaɗɗen tushe a ƙarƙashin GNU AGPL-3.0-or-later. NVIDIA, DGX da DGX Spark alamun kasuwanci ne na NVIDIA Corporation; sauran sunaye alamun kasuwanci ne na masu su. Ragon da Dreamference ba su da alaƙa da su.",
  "footer.p03": "Wannan shafin ba ya yin buƙatu ga wani ɓangare na uku: babu masu bin diddigi, babu nazari, babu fonts na waje.",
  "footer.p04": "<a href=\"https://github.com/dreamference/ragon\">GitHub</a> · <a href=\"https://github.com/dreamference/ragon/issues\">Issues</a> · <a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">Lasisi</a>",
  "hero.surf_mcp": "🧩 JetBrains da VS Code (MCP)",

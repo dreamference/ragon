@@ -118,7 +118,7 @@
  "cta.a04": "Bản phát hành mới nhất",
  "cta.a05": "Tài liệu",
  "footer.p01": "<b>Ragon của Dreamference.</b> Dreamference xây dựng AI bảo mật chạy trên chính phần cứng của bạn.",
- "footer.p02": "Mã nguồn mở theo GNU AGPL v3. NVIDIA, DGX và DGX Spark là nhãn hiệu của NVIDIA Corporation; các tên khác là nhãn hiệu của chủ sở hữu tương ứng. Ragon và Dreamference không liên kết với họ.",
+ "footer.p02": "Mã nguồn mở theo GNU AGPL-3.0-or-later. NVIDIA, DGX và DGX Spark là nhãn hiệu của NVIDIA Corporation; các tên khác là nhãn hiệu của chủ sở hữu tương ứng. Ragon và Dreamference không liên kết với họ.",
  "footer.p03": "Trang này không gửi yêu cầu nào tới bên thứ ba: không trình theo dõi, không phân tích, không phông chữ bên ngoài.",
  "footer.p04": "<a href=\"https://github.com/dreamference/ragon\">GitHub</a> · <a href=\"https://github.com/dreamference/ragon/issues\">Issues</a> · <a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">Giấy phép</a>",
  "hero.surf_mcp": "🧩 JetBrains &amp; VS Code (MCP)",

@@ -118,7 +118,7 @@
  "cta.a04": "最新版本",
  "cta.a05": "文档",
  "footer.p01": "<b>Ragon，来自 Dreamference。</b>Dreamference 打造运行在你自己硬件上的保密 AI。",
- "footer.p02": "以 GNU AGPL v3 开源。NVIDIA、DGX 和 DGX Spark 是 NVIDIA Corporation 的商标；其他名称是其各自所有者的商标。Ragon 和 Dreamference 与它们没有关联。",
+ "footer.p02": "以 GNU AGPL-3.0-or-later 开源。NVIDIA、DGX 和 DGX Spark 是 NVIDIA Corporation 的商标；其他名称是其各自所有者的商标。Ragon 和 Dreamference 与它们没有关联。",
  "footer.p03": "本站不发起任何第三方请求：没有跟踪器，没有统计分析，没有外部字体。",
  "footer.p04": "<a href=\"https://github.com/dreamference/ragon\">GitHub</a> · <a href=\"https://github.com/dreamference/ragon/issues\">问题反馈</a> · <a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">许可证</a>",
  "hero.surf_mcp": "🧩 JetBrains 与 VS Code (MCP)",

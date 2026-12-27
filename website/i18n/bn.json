@@ -118,7 +118,7 @@
  "cta.a04": "সর্বশেষ রিলিজ",
  "cta.a05": "ডক্স",
  "footer.p01": "<b>Dreamference-এর Ragon।</b> Dreamference এমন গোপনীয় AI বানায় যা আপনার নিজের হার্ডওয়্যারে চলে।",
- "footer.p02": "GNU AGPL v3-এর অধীনে ওপেন সোর্স। NVIDIA, DGX ও DGX Spark হলো NVIDIA Corporation-এর ট্রেডমার্ক; অন্য নামগুলো তাদের মালিকদের ট্রেডমার্ক। Ragon ও Dreamference-এর সঙ্গে তাদের কোনো সম্পর্ক নেই।",
+ "footer.p02": "GNU AGPL-3.0-or-later-এর অধীনে ওপেন সোর্স। NVIDIA, DGX ও DGX Spark হলো NVIDIA Corporation-এর ট্রেডমার্ক; অন্য নামগুলো তাদের মালিকদের ট্রেডমার্ক। Ragon ও Dreamference-এর সঙ্গে তাদের কোনো সম্পর্ক নেই।",
  "footer.p03": "এই সাইট কোনো তৃতীয়-পক্ষের অনুরোধ করে না: ট্র্যাকার নেই, অ্যানালিটিক্স নেই, বাইরের ফন্ট নেই।",
  "footer.p04": "<a href=\"https://github.com/dreamference/ragon\">GitHub</a> · <a href=\"https://github.com/dreamference/ragon/issues\">Issues</a> · <a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">লাইসেন্স</a>",
  "hero.surf_mcp": "🧩 JetBrains ও VS Code (MCP)",

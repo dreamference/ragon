@@ -18,7 +18,7 @@
   "footer.legal_privacy": "Confidentialité",
   "footer.legal_cookies": "Paramètres des cookies",
   "footer.legal_security": "Sécurité",
-  "footer.trademark": "Open source sous GNU AGPL v3. NVIDIA, DGX et DGX Spark sont des marques de NVIDIA Corporation ; les autres noms sont des marques de leurs titulaires. Ragon et Dreamference ne sont pas liés à elles.",
+  "footer.trademark": "Open source sous GNU AGPL-3.0-or-later. NVIDIA, DGX et DGX Spark sont des marques de NVIDIA Corporation ; les autres noms sont des marques de leurs titulaires. Ragon et Dreamference ne sont pas liés à elles.",
   "footer.trust": "Ragon n'envoie ni analyses ni rapports de plantage, et par défaut aucune télémétrie",
   "footer.guides": "Tutoriels",
   "footer.models": "Modèles",

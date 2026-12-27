@@ -118,7 +118,7 @@
  "cta.a04": "最新リリース",
  "cta.a05": "ドキュメント",
  "footer.p01": "<b>Dreamference の Ragon。</b>Dreamference は、あなた自身のハードウェアで動く機密性の高い AI を作っています。",
- "footer.p02": "GNU AGPL v3 のオープンソース。NVIDIA、DGX、DGX Spark は NVIDIA Corporation の商標です。その他の名称は各所有者の商標です。Ragon と Dreamference はこれらの企業とは提携していません。",
+ "footer.p02": "GNU AGPL-3.0-or-later のオープンソース。NVIDIA、DGX、DGX Spark は NVIDIA Corporation の商標です。その他の名称は各所有者の商標です。Ragon と Dreamference はこれらの企業とは提携していません。",
  "footer.p03": "このサイトはサードパーティへのリクエストを一切行いません。トラッカーも、アナリティクスも、外部フォントもありません。",
  "footer.p04": "<a href=\"https://github.com/dreamference/ragon\">GitHub</a> · <a href=\"https://github.com/dreamference/ragon/issues\">Issues</a> · <a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">ライセンス</a>",
  "hero.surf_mcp": "🧩 JetBrains &amp; VS Code (MCP)",

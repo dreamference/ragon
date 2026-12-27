@@ -118,7 +118,7 @@
  "cta.a04": "Последний релиз",
  "cta.a05": "Документация",
  "footer.p01": "<b>Ragon от Dreamference.</b> Dreamference создаёт конфиденциальный ИИ, который работает на вашем собственном оборудовании.",
- "footer.p02": "Открытый исходный код под GNU AGPL v3. NVIDIA, DGX и DGX Spark — товарные знаки NVIDIA Corporation; прочие названия — товарные знаки их владельцев. Ragon и Dreamference не связаны с ними.",
+ "footer.p02": "Открытый исходный код под GNU AGPL-3.0-or-later. NVIDIA, DGX и DGX Spark — товарные знаки NVIDIA Corporation; прочие названия — товарные знаки их владельцев. Ragon и Dreamference не связаны с ними.",
  "footer.p03": "Этот сайт не делает запросов к третьим сторонам: ни трекеров, ни аналитики, ни внешних шрифтов.",
  "footer.p04": "<a href=\"https://github.com/dreamference/ragon\">GitHub</a> · <a href=\"https://github.com/dreamference/ragon/issues\">Issues</a> · <a href=\"https://github.com/dreamference/ragon/blob/main/LICENSE\">Лицензия</a>",
  "hero.surf_mcp": "🧩 JetBrains и VS Code (MCP)",
