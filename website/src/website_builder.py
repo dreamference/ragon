@@ -511,6 +511,22 @@ class WebsiteBuilder:
         """
         return re.sub(r"\n{2,}", "\n", re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)).lstrip("\n")
 
+    @staticmethod
+    def strip_js_comments(js: str) -> str:
+        """Leave the comment lines out of a shipped script: they count against the page's size budget.
+
+        Only a line that holds nothing but a ``//`` comment goes, so ``//`` inside a string (a URL) stays.
+
+        Args:
+            js: The script's text; no string or template literal in it has a line that starts with ``//``.
+
+        Returns:
+            The text without those lines and without empty lines.
+        """
+        return "".join(
+            line for line in js.splitlines(keepends=True) if line.strip() and not line.lstrip().startswith("//")
+        )
+
     @classmethod
     def render_next(cls, language: dict[str, Any], languages: list[dict[str, Any]]) -> str:
         """Render one page of the new front page from ``website/src/next/page.html``.
@@ -676,7 +692,7 @@ class WebsiteBuilder:
         next_dir = out_dir / NEXT_DIR
         css_text = cls.strip_css_comments(cls.concat_files(NEXT_SRC_DIR / "css", ".css"))
         skip = frozenset() if cls.cookies_enabled() else frozenset({COOKIE_SCRIPT})
-        js_text = cls.front_links(cls.concat_files(NEXT_SRC_DIR / "js", ".js", skip))
+        js_text = cls.front_links(cls.strip_js_comments(cls.concat_files(NEXT_SRC_DIR / "js", ".js", skip)))
         fresh: list[tuple[Path, str]] = []
         old: list[tuple[Path, str]] = []
         for language in languages:
@@ -1175,7 +1191,7 @@ class WebsiteBuilder:
         next_dir.mkdir(parents=True, exist_ok=True)
         css_text = cls.strip_css_comments(cls.concat_files(NEXT_SRC_DIR / "css", ".css"))
         skip = frozenset() if cls.cookies_enabled() else frozenset({COOKIE_SCRIPT})
-        js_text = cls.concat_files(NEXT_SRC_DIR / "js", ".js", skip)
+        js_text = cls.strip_js_comments(cls.concat_files(NEXT_SRC_DIR / "js", ".js", skip))
         css = next_dir / "next.css"
         js = next_dir / "next.js"
         written = [css, js]
