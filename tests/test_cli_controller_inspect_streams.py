@@ -110,9 +110,7 @@ def _status(monkeypatch, capsys, vllm, summary, installed):
     engine.load_index.return_value = summary is not None
     engine.get_summary.return_value = summary
     monkeypatch.setattr(ce, "ContextEngine", lambda: engine)
-    for name, method in (
-        ("CodexInstaller", "is_installed"),
-    ):
+    for name, method in (("CodexInstaller", "is_installed"),):
         monkeypatch.setattr(getattr(ctl, name), method, classmethod(lambda cls: installed))
     C.handle_status()
     return capsys.readouterr().out

@@ -170,9 +170,7 @@ def test_status_shows_the_target_the_machine_and_its_os(monkeypatch, capsys):
     offline = {"healthy": False, "models": []}
     monkeypatch.setattr(controller.VLLMServerManager, "get_server_status", lambda self: offline)
     monkeypatch.setattr(ContextEngine, "load_index", lambda self: False)
-    for installer, probe in (
-        (CodexInstaller, "is_installed"),
-    ):
+    for installer, probe in ((CodexInstaller, "is_installed"),):
         monkeypatch.setattr(installer, probe, classmethod(lambda cls: False))
     monkeypatch.setattr(controller, "rich_console", lambda: Console(width=200))
     DreamferenceCLIController.handle_status()

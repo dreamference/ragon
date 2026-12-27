@@ -1,4 +1,3 @@
-
 import pytest
 
 from dreamference.config import DreamferenceConfig

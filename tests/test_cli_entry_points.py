@@ -544,6 +544,7 @@ def test_init_keeps_every_option_it_was_given(run_init, tmp_path):
 
     saved = ConfigFileStorageManager.parse_config_file(config)
     assert saved == {
+        "agent_runner": "codex",
         "hf_token": "hf_example",
         "vllm_host": INIT_HOST,
         "model": "org/model",

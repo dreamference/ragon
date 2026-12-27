@@ -8,6 +8,7 @@ import pytest
 from dreamference.config import log_file_sink as sink_mod
 from dreamference.config.log_file_sink import LogFileSink
 
+
 @pytest.fixture
 def as_windows(monkeypatch):
     """Takes the sink's Windows branches while the open itself stays a POSIX open."""

@@ -10,7 +10,7 @@ import platform
 import stat
 import sys
 import tarfile
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 

@@ -187,8 +187,6 @@ def _status_stubs(monkeypatch, tmp_path, *, healthy: bool, models: list[str]):
     from rich.console import Console
 
     from dreamference.context_engine import ContextEngine
-    from dreamference.runner import (
-    )
     from dreamference.vllm_server import SandboxPrerequisite, VLLMServerManager
 
     monkeypatch.setattr(ctl, "rich_console", lambda: Console(width=200))
@@ -215,9 +213,7 @@ def _status_stubs(monkeypatch, tmp_path, *, healthy: bool, models: list[str]):
     monkeypatch.setattr(VLLMServerManager, "get_server_status", lambda self: status, raising=False)
     monkeypatch.setattr(ctl.VLLMServerManager, "get_server_status", lambda self: status)
     monkeypatch.setattr(ContextEngine, "load_index", lambda self: False)
-    for installer, probe in (
-        (CodexInstaller, "is_installed"),
-    ):
+    for installer, probe in ((CodexInstaller, "is_installed"),):
         monkeypatch.setattr(installer, probe, classmethod(lambda cls: True))
     monkeypatch.setattr(SandboxPrerequisite, "gate", classmethod(lambda cls, *a: True))
     (tmp_path / "d.toml").write_text('vllm_host = "http://localhost:8000"\n', encoding="utf-8")
