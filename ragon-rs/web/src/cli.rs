@@ -3095,6 +3095,20 @@ for line in sys.stdin:
         let _ = std::fs::remove_dir_all(&ca_dir);
     }
 
+    #[tokio::test]
+    async fn an_advertised_node_never_binds_without_lan_tls() {
+        let home = tempfile::tempdir().unwrap();
+        let tls_dir = home.path().join(crate::tls::TLS_DIR);
+        let names = crate::node_tls::names("fixture", None);
+        let (_, tls) = open_listeners(0, true, false, &tls_dir, "fixture", &names).await.unwrap();
+        assert!(tls.is_some(), "an existing LAN configuration must provision TLS");
+
+        std::fs::remove_file(tls_dir.join("server.pem")).unwrap();
+        assert!(open_listeners(0, true, false, &tls_dir, "fixture", &names).await.is_err());
+        let (_, tls) = open_listeners(0, false, false, &tls_dir, "fixture", &names).await.unwrap();
+        assert!(tls.is_none(), "direct loopback remains usable without the LAN certificate");
+    }
+
     /// rel11-rv3-x-webui finding 3: a renewal that fails leaves an old leaf that still loads; a
     /// Windows node serving the LAN then listens on nothing, so the supervisor's TCP check fails.
     #[tokio::test]
