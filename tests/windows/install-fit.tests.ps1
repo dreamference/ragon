@@ -1,5 +1,7 @@
 # Exercise the installer entry point with real fit fixtures and signed files. The release API,
 # downloads and the Windows host operations are replaced with stand-ins.
+# -UninstallOnly leaves the fit check out: the uninstall downloads nothing.
+param([switch]$UninstallOnly)
 $ErrorActionPreference = "Stop"
 $Root = Join-Path $PSScriptRoot "../.."
 $Fixtures = Join-Path $Root "tests/fixtures/fit-win"
@@ -41,12 +43,12 @@ function Set-TestManifest([switch]$WithoutFit) {
 
 function Invoke-TestInstall([string]$ExpectedError, [string[]]$ExpectedCalls,
                             [switch]$Uninstall, [switch]$FromFile, [switch]$Unelevated,
-                            [switch]$NoModel, [string]$Role = "node") {
+                            [switch]$NoModel, [switch]$HostSetup, [string]$Role = "node") {
     $Calls.Clear()
     $Failure = ""
     $Messages = & {
         try {
-            if ($FromFile) { & $Entry -Role node -NoSshd -Uninstall:$Uninstall }
+            if ($FromFile) { & $Entry -Role node -NoSshd -Uninstall:$Uninstall -HostSetup:$HostSetup }
             else { & ([scriptblock]::Create($Installer)) -Role $Role -NoSshd -NoModel:$NoModel }
         } catch { $Failure = $_.Exception.Message }
         $Failure
@@ -83,6 +85,9 @@ try {
         "Find-SshKeygen" = '{ return $Keygen }'
         "Test-NodeHost" = '{ $Calls.Add("host"); throw "host preparation reached" }'
         "Uninstall-RagonNode" = '{ $Calls.Add("uninstall"); return "fixture node" }'
+        # The kept ragon.exe: it knows the way back, and has put everything back unless the case says no.
+        "Get-NodeServerUsage" = '{ return "server setup --restore [--plan | --yes]" }'
+        "Invoke-NodeLook" = '{ $Calls.Add($Words); if ($BackExit -eq 0) { Remove-Item -LiteralPath $Memory }; return $BackExit }'
     }
     if ($IsLinux) {
         # Use the same verifier with stdin redirected by the shell on Linux.
@@ -113,62 +118,81 @@ try {
     $Verify = @("metadata", "SHA256SUMS.sig", "SHA256SUMS")
     $Check = $Verify + @("fit.ps1")
 
-    $Companion = Join-Path $Release "fit.ps1"
-    $FitWithDiskRule = (Get-Content -LiteralPath $Fit -Raw) -replace '("disk_needed_gb": )\d+', '${1}120'
-    [IO.File]::WriteAllText($Companion, $FitWithDiskRule)
-    Set-TestManifest
-    $Messages = Invoke-TestInstall "does not run on this chip" $Check
-    Assert-Equal ($Messages[0] -like "*fit: client only*") $true
+    if (-not $UninstallOnly) {
+        $Companion = Join-Path $Release "fit.ps1"
+        $FitWithDiskRule = (Get-Content -LiteralPath $Fit -Raw) -replace '("disk_needed_gb": )\d+', '${1}120'
+        [IO.File]::WriteAllText($Companion, $FitWithDiskRule)
+        Set-TestManifest
+        $Messages = Invoke-TestInstall "does not run on this chip" $Check
+        Assert-Equal ($Messages[0] -like "*fit: client only*") $true
 
-    $env:RAGON_FIT_FIXTURES = Join-Path $Temp "missing-memory"
-    Copy-Item -LiteralPath (Join-Path $Fixtures "amd395-64") -Destination $env:RAGON_FIT_FIXTURES -Recurse
-    Remove-Item -LiteralPath (Join-Path $env:RAGON_FIT_FIXTURES "memory.json")
-    $null = Invoke-TestInstall "memory of this machine could not be read" $Check
+        $env:RAGON_FIT_FIXTURES = Join-Path $Temp "missing-memory"
+        Copy-Item -LiteralPath (Join-Path $Fixtures "amd395-64") -Destination $env:RAGON_FIT_FIXTURES -Recurse
+        Remove-Item -LiteralPath (Join-Path $env:RAGON_FIT_FIXTURES "memory.json")
+        $null = Invoke-TestInstall "memory of this machine could not be read" $Check
 
-    $env:RAGON_FIT_FIXTURES = Join-Path $Fixtures "amd395-64"
-    $Messages = Invoke-TestInstall "host preparation reached" ($Check + @("host"))
-    Assert-Equal ($Messages[0] -like "*fit: entry node*") $true
+        $env:RAGON_FIT_FIXTURES = Join-Path $Fixtures "amd395-64"
+        $Messages = Invoke-TestInstall "host preparation reached" ($Check + @("host"))
+        Assert-Equal ($Messages[0] -like "*fit: entry node*") $true
 
-    $null = Invoke-TestInstall "needs an elevated PowerShell" $Check -Unelevated
+        $null = Invoke-TestInstall "needs an elevated PowerShell" $Check -Unelevated
 
-    $env:RAGON_FIT_FIXTURES = Join-Path $Temp "short-disk"
-    Copy-Item -LiteralPath (Join-Path $Fixtures "amd395-64") -Destination $env:RAGON_FIT_FIXTURES -Recurse
-    Set-Content -LiteralPath (Join-Path $env:RAGON_FIT_FIXTURES "disk.json") -Value '{"FreeBytes": 1073741824}'
-    $Messages = Invoke-TestInstall "free more disk space before installing a Ragon node" $Check
-    Assert-Equal ($Messages[1] -like "*WARNING: disk: free 119 GB more*") $true
-    Assert-Equal ($Messages[-1] -like "*-NoModel*Nothing was installed.*") $true
+        $env:RAGON_FIT_FIXTURES = Join-Path $Temp "short-disk"
+        Copy-Item -LiteralPath (Join-Path $Fixtures "amd395-64") -Destination $env:RAGON_FIT_FIXTURES -Recurse
+        Set-Content -LiteralPath (Join-Path $env:RAGON_FIT_FIXTURES "disk.json") -Value '{"FreeBytes": 1073741824}'
+        $Messages = Invoke-TestInstall "free more disk space before installing a Ragon node" $Check
+        Assert-Equal ($Messages[1] -like "*WARNING: disk: free 119 GB more*") $true
+        Assert-Equal ($Messages[-1] -like "*-NoModel*Nothing was installed.*") $true
 
-    $Messages = Invoke-TestInstall "host preparation reached" ($Check + @("host")) -NoModel
-    Assert-Equal ($Messages[1] -like "*WARNING: disk: free 119 GB more*") $true
+        $Messages = Invoke-TestInstall "host preparation reached" ($Check + @("host")) -NoModel
+        Assert-Equal ($Messages[1] -like "*WARNING: disk: free 119 GB more*") $true
 
-    $Messages = Invoke-TestInstall "carries no ragon for" $Check -Role client
-    Assert-Equal ($Messages[1] -like "*WARNING: disk: free 119 GB more*") $true
+        $Messages = Invoke-TestInstall "carries no ragon for" $Check -Role client
+        Assert-Equal ($Messages[1] -like "*WARNING: disk: free 119 GB more*") $true
 
-    Add-Content -LiteralPath $Companion -Value 'throw "unexpected companion execution"'
-    $null = Invoke-TestInstall "does not match its checksum" $Check
-    Set-Content -LiteralPath $Companion -Value 'Write-Output "invalid fit output"; exit 0'
-    Set-TestManifest
-    $null = Invoke-TestInstall "no usable answer" $Check
+        Add-Content -LiteralPath $Companion -Value 'throw "unexpected companion execution"'
+        $null = Invoke-TestInstall "does not match its checksum" $Check
+        Set-Content -LiteralPath $Companion -Value 'Write-Output "invalid fit output"; exit 0'
+        Set-TestManifest
+        $null = Invoke-TestInstall "no usable answer" $Check
 
-    @'
+        @'
 Write-Output '{"schema":1,"tier":"full","facts":{"chip":"Fixture"},"reason_key":"fc.reason.full","disk_short_gb":0}'
 exit 9
 '@ | Set-Content -LiteralPath $Companion
-    Set-TestManifest
-    $null = Invoke-TestInstall "no usable answer" $Check
+        Set-TestManifest
+        $null = Invoke-TestInstall "no usable answer" $Check
 
-    Remove-Item -LiteralPath $Companion
-    $null = Invoke-TestInstall "could not get fit.ps1" $Verify
+        Remove-Item -LiteralPath $Companion
+        $null = Invoke-TestInstall "could not get fit.ps1" $Verify
+    }
 
     # An unsigned neighbor must be ignored, even when uninstalling a client-only machine.
     $env:RAGON_FIT_FIXTURES = Join-Path $Fixtures "nvidia-pc-32"
     $Entry = Join-Path $Temp "install.ps1"
     [IO.File]::WriteAllText($Entry, $Installer)
     Copy-Item -LiteralPath $Fit -Destination (Join-Path $Temp "fit.ps1")
-    $null = Invoke-TestInstall "could not get fit.ps1" $Verify -FromFile
+    if (-not $UninstallOnly) { $null = Invoke-TestInstall "could not get fit.ps1" $Verify -FromFile }
     $Messages = Invoke-TestInstall "" @("uninstall") -FromFile -Uninstall
     Assert-Equal ($Messages[0] -like "*Removed the node: fixture node*") $true
 
+    # The old graphics memory and page file come after the removal, with -HostSetup as the yes (#4443).
+    $Memory = Join-Path $Temp "Ragon-Node-Settings\memory.json"
+    New-Item -ItemType Directory -Path (Split-Path -Parent $Memory) | Out-Null
+    foreach ($File in $Memory, (Join-Path (Split-Path -Parent $Memory) "ragon.exe")) { Set-Content -LiteralPath $File -Value "{}" }
+    $BackExit = 1
+    $Messages = Invoke-TestInstall "not every setting of this PC was put back" @("uninstall", "server setup --restore --yes") -FromFile -Uninstall -HostSetup
+    Assert-Equal (($Messages -join "|") -like "*Removed the node*The old values stay in*") $true
+    $BackExit = 3
+    $Messages = Invoke-TestInstall "" @("uninstall", "server setup --restore --plan") -FromFile -Uninstall
+    Assert-Equal $Messages[-1] ""
+    Assert-Equal ($Messages[-2] -like "The old values stay in*") $true
+    $BackExit = 0
+    $Messages = Invoke-TestInstall "" @("uninstall", "server setup --restore --yes") -FromFile -Uninstall -HostSetup
+    Assert-Equal $Messages[-1] ""
+    Assert-Equal (($Messages -join "|") -like "*old values*") $false
+
+    if ($UninstallOnly) { Write-Host "Installer uninstall checks passed."; return }
     Set-TestManifest -WithoutFit
     $Messages = Invoke-TestInstall "cannot install a Ragon node without a usable fit check (release $Tag has no signed fit.ps1)" $Verify -FromFile
     Assert-Equal ($Messages[0] -like "*fit: not checked*") $true

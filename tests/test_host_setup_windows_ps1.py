@@ -111,3 +111,25 @@ def test_a_task_that_runs_something_else_is_not_taken_for_ragons(tmp_path: Path)
 
 def test_an_unknown_request_is_refused(tmp_path: Path) -> None:
     assert ask(tmp_path, {"operation": "Format"}) == ["error: Invalid Windows setup operation."]
+
+
+def test_the_way_back_removes_only_the_rule_that_ragon_made(tmp_path: Path) -> None:
+    look = {"operation": "Rule", "ruleName": "Mine"}
+    remove = {"operation": "NoRule", "ruleName": "Mine", "words": WORDS}
+    assert ask(tmp_path, {**remove, "words": WORDS.replace("8000", "9000")}, look) == [
+        "error: The firewall rule is not as Ragon made it any more.",
+        WORDS,
+    ]
+    assert ask(tmp_path, remove, look) == ["none", "none"]
+    # The other rule of the PC is still there.
+    assert ask(tmp_path, remove, before="$script:Rules[1].Name = 'Mine2'") == ["none"]
+
+
+def test_the_way_back_removes_only_the_task_that_ragon_made(tmp_path: Path) -> None:
+    on = {**TASK, "operation": "TaskOn", "xml": XML}
+    off = {**TASK, "operation": "TaskOff"}
+    look = {**TASK, "operation": "Task"}
+    assert ask(tmp_path, on, off, look) == ["on", "off", "off"]
+    other = {**on, "xml": XML.replace("ragon.exe", "other.exe")}
+    refused = "error: The scheduled task is not as Ragon made it any more."
+    assert ask(tmp_path, other, off, look) == ["changed", refused, "changed"]

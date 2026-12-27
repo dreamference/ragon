@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent.parent
 INSTALL = (ROOT / "install.ps1").read_text(encoding="utf-8")
 NODE_UPDATE = (ROOT / "ragon-rs" / "src" / "node_update.rs").read_text(encoding="utf-8")
 LOCATOR = ROOT / "ragon-rs" / "node-locator" / "src" / "lib.rs"
+INSTALLER_FLOW = ROOT / "tests" / "windows" / "install-fit.tests.ps1"
 PROOF_HARNESS = ROOT / "tests" / "windows" / "node-proof.ps1"
 
 
@@ -620,7 +621,103 @@ def test_the_host_setup_is_the_last_step_of_a_node_install() -> None:
     assert "Install-" not in INSTALL[step:] and "Say " not in INSTALL[step:]
     # Only the switch stands for the yes, and it belongs to a node install.
     assert INSTALL.count("[switch]$HostSetup") == 1
-    assert '$HostSetup -and ($Role -ne "node" -or $Uninstall -or $UndoSsh)' in INSTALL
+    assert '$HostSetup -and ($Role -ne "node" -or $UndoSsh)' in INSTALL
+
+
+@pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
+@pytest.mark.parametrize(
+    ("record", "yes", "can_ask", "words", "said"),
+    [
+        ("memory.json", "$false", "$true", "server setup --restore", "The old values stay in"),
+        ("memory.json", "$false", "$false", "server setup --restore --plan", "To put them back"),
+        ("memory.json", "$true", "$false", "server setup --restore --yes", ""),
+        ("host.json", "$true", "$true", "", "Not every setting of this PC could be put back"),
+        ("", "$true", "$true", "", ""),
+    ],
+)
+def test_an_uninstall_offers_the_old_memory_last(
+    tmp_path: Path, record: str, yes: str, can_ask: str, words: str, said: str
+) -> None:
+    """Tracker #4443: with the node's folder gone, the kept ragon puts the old values back."""
+    pwsh = _find_pwsh()
+    assert pwsh is not None
+    node, settings = tmp_path / "node", tmp_path / "settings"
+    (node / "bin").mkdir(parents=True)
+    (node / "engine").mkdir()
+    settings.mkdir()
+    if record:
+        (settings / record).write_text("{}")
+    ragon = node / "bin/ragon.exe"
+    ragon.write_text(
+        "#!/bin/sh\n"
+        'if [ "$2" = --help ]; then echo "server setup --restore [--plan]"; exit 0; fi\n'
+        f'echo "$*" >> "{tmp_path}/calls"\n'
+        f'case "$*" in *--yes) rm "{settings}/memory.json";; esac\nexit 3\n'
+    )
+    ragon.chmod(0o755)
+    (node / "engine/ragon-graphics-memory.exe").write_text("graphics")
+    script = tmp_path / "run.ps1"
+    script.write_text(
+        f"""
+$Tree = [Management.Automation.Language.Parser]::ParseFile("{ROOT / "install.ps1"}", [ref]$null, [ref]$null)
+$Names = "Invoke-NodeNative", "Get-NodeServerUsage", "Invoke-NodeLook", "Save-NodeWayBack", "Invoke-NodeWayBack"
+$Tree.EndBlock.Statements | Where-Object {{
+    $_ -is [Management.Automation.Language.FunctionDefinitionAst] -and $Names -contains $_.Name
+}} | ForEach-Object {{ Invoke-Expression $_.Extent.Text }}
+$Paths = @{{ MemoryRecord = "{settings}/memory.json"; Bin = "{node}/bin"; Engine = "{node}/engine" }}
+Save-NodeWayBack $Paths
+Remove-Item -Recurse -Force "{node}"
+"code:$(Invoke-NodeWayBack $Paths @{{}} {yes} {can_ask})"
+"""
+    )
+    done = subprocess.run(
+        [pwsh, "-NoProfile", "-File", str(script)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env=dict(os.environ, HOME=str(tmp_path), DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1"),
+    )
+    assert f"code:{3 if words else ''}\n" in done.stdout, done.stdout + done.stderr
+    calls = tmp_path / "calls"
+    assert (calls.read_text().strip() if calls.exists() else "") == words
+    assert said in done.stdout
+    if yes == "$true" and record == "memory.json":
+        assert "old values" not in done.stdout
+    # Nothing is left of a PC on which nothing was changed.
+    assert settings.exists() == bool(record)
+    if words:
+        assert (settings / "ragon-graphics-memory.exe").read_text() == "graphics"
+
+
+@pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
+@pytest.mark.skipif(shutil.which("ssh-keygen") is None, reason="pwsh test: ssh-keygen is missing")
+def test_the_whole_installer_puts_the_memory_back_after_the_uninstall(tmp_path: Path) -> None:
+    """The installer's own flow, with stand-ins for the release and for this PC's programs."""
+    pwsh = _find_pwsh()
+    assert pwsh is not None
+    done = subprocess.run(
+        [pwsh, "-NoProfile", "-File", str(INSTALLER_FLOW), "-UninstallOnly"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        stdin=subprocess.DEVNULL,
+        env=dict(
+            os.environ
+            | dict.fromkeys(
+                ("HOME", "TMPDIR", "TEMP", "USERPROFILE", "LOCALAPPDATA"), str(tmp_path)
+            ),
+            DOTNET_SYSTEM_GLOBALIZATION_INVARIANT="1",
+        ),
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "Installer uninstall checks passed." in done.stdout
+
+
+def test_the_way_back_is_the_last_step_of_an_uninstall() -> None:
+    start = INSTALL.index("$Gone = Uninstall-RagonNode $NodePaths")
+    step = INSTALL.index("$BackExit = Invoke-NodeWayBack $NodePaths", start)
+    after = INSTALL[step : INSTALL.index("return", step)]
+    assert "Say " not in after and "Remove-" not in after
 
 
 @pytest.mark.skipif(_find_pwsh() is None, reason="pwsh is not installed")
