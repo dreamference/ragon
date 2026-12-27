@@ -504,3 +504,4 @@ def test_admin_can_see_pending_private_home_and_retry_instructions(primary_env) 
     [entry] = answer["fields"]["removed"]
     assert entry["name"] == "ana" and uid in entry["erasurePending"]
     assert "root" in entry["erasurePending"] and "retry" in entry["erasurePending"]
+    assert entry["erasurePending"] in answer["summary"]
