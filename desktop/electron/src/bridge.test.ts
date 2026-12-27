@@ -5,7 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { BusyTracker, HeartbeatTurns, busyMarker, classify, clearSlowerMode, codexHome, findAdminTool, findRagon, oldHome, oldHomeNotice, servedModel, slowerMode } from "./bridge";
+import { countsAsOn } from "./airgapped";
+import { busyMarker, BusyTracker, classify, clearSlowerMode, codexHome, findAdminTool, findRagon, HeartbeatTurns, levelWithoutRagon, noRagon, oldHome, oldHomeNotice, servedModel, slowerMode } from "./bridge";
 import { remoteSessionsEnabled, remoteSessionsRequest } from "./remote-sessions";
 import { vetOutgoing as vet, type PromptSource } from "../../shared/policy";
 
@@ -124,36 +125,107 @@ describe("the bridge", () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it("finds ragon bundled beside the app before the one on PATH, and never a bare codex", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-desktop-find-"));
-    const resources = path.join(dir, "resources");
-    const bin = path.join(dir, "bin");
-    fs.mkdirSync(resources);
-    fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(bin, "codex"), "");
-    const env = { PATH: bin, HOME: dir };
-    expect(findRagon(resources, env, "linux")).toBeNull();
-    fs.writeFileSync(path.join(bin, "ragon"), "");
-    expect(findRagon(resources, env, "linux")).toBe(path.join(bin, "ragon"));
-    // Packaged audit (`bundledOnly: true`) refuses PATH and ~/.local/bin fallbacks when resources/ragon is missing,
+  // Each system's own paths, on whatever system this runs (#4179).
+  it.each([
+    { platform: "linux" as const, rules: path.posix, top: "/t", name: "ragon" },
+    { platform: "darwin" as const, rules: path.posix, top: "/t", name: "ragon" },
+    { platform: "win32" as const, rules: path.win32, top: "D:\\t", name: "ragon.exe" },
+  ])("finds ragon bundled beside the app before the one on PATH, and never a bare codex, by the rules of $platform", ({ platform, rules, top, name }) => {
+    const [resources, bin] = [rules.join(top, "resources"), rules.join(top, "bin")];
+    const present = new Set([rules.join(bin, "codex")]);
+    const find = (from: string | null, env: NodeJS.ProcessEnv, bundledOnly = false) => findRagon(from, env, platform, { bundledOnly, isFile: (file) => present.has(file) });
+    const env = { PATH: ["relative", "", rules.join(top, "other"), bin].join(rules.delimiter), HOME: top };
+    expect(find(resources, env)).toBeNull();
+    present.add(rules.join(bin, name));
+    expect(find(resources, env)).toBe(rules.join(bin, name));
+    // Packaged audit (`bundledOnly: true`) refuses PATH and the installer's folder when resources/ragon is missing,
     // while still honoring an explicit RAGON_BIN override (e.g. egress_audit.py).
-    const localBin = path.join(dir, ".local", "bin");
-    fs.mkdirSync(localBin, { recursive: true });
-    fs.writeFileSync(path.join(localBin, "ragon"), "");
-    expect(findRagon(resources, env, "linux", { bundledOnly: true })).toBeNull();
-    expect(findRagon(resources, { ...env, RAGON_BIN: path.join(bin, "ragon") }, "linux", { bundledOnly: true })).toBe(path.join(bin, "ragon"));
-    expect(findRagon(resources, { ...env, RAGON_BIN: path.join(bin, "missing") }, "linux", { bundledOnly: true })).toBeNull();
-    fs.writeFileSync(path.join(resources, "ragon"), "");
-    expect(findRagon(resources, env, "linux")).toBe(path.join(resources, "ragon"));
-    expect(findRagon(resources, env, "linux", { bundledOnly: true })).toBe(path.join(resources, "ragon"));
-    expect(findRagon(resources, { ...env, RAGON_BIN: path.join(bin, "ragon") }, "linux")).toBe(path.join(bin, "ragon"));
-    // Windows (Phase 3 item 12): ragon.exe, bundled or where install.ps1 puts it.
-    fs.writeFileSync(path.join(bin, "ragon.exe"), "");
-    expect(findRagon(resources, { LOCALAPPDATA: dir, PATH: bin, RAGON_INSTALL_DIR: bin }, "win32", { bundledOnly: true })).toBeNull();
-    expect(findRagon(null, { LOCALAPPDATA: "/nowhere", PATH: bin }, "win32")).toBe(path.join(bin, "ragon.exe"));
-    expect(findRagon(null, { RAGON_INSTALL_DIR: bin }, "win32")).toBe(path.join(bin, "ragon.exe"));
-    expect(findRagon(null, { PATH: "/nowhere" }, "win32")).toBeNull();
-    fs.rmSync(dir, { recursive: true, force: true });
+    const local = platform === "win32" ? rules.join(top, "Programs", "Ragon", "bin") : rules.join(top, ".local", "bin");
+    present.add(rules.join(local, name));
+    const installed = { ...env, LOCALAPPDATA: top, RAGON_INSTALL_DIR: bin };
+    expect(find(resources, installed, true)).toBeNull();
+    expect(find(resources, { ...env, RAGON_BIN: rules.join(bin, name) }, true)).toBe(rules.join(bin, name));
+    expect(find(resources, { ...env, RAGON_BIN: rules.join(bin, "missing") }, true)).toBeNull();
+    // Where the installer puts it, when PATH has none.
+    expect(find(null, { HOME: top, LOCALAPPDATA: top, PATH: rules.join(top, "nowhere") })).toBe(rules.join(local, name));
+    expect(find(null, { PATH: rules.join(top, "nowhere") })).toBeNull();
+    // Windows (Phase 3 item 12): where install.ps1 was told to put it.
+    if (platform === "win32") expect(find(null, { RAGON_INSTALL_DIR: bin })).toBe(rules.join(bin, name));
+    present.add(rules.join(resources, "app.asar.unpacked", name));
+    expect(find(resources, env)).toBe(rules.join(resources, "app.asar.unpacked", name));
+    present.add(rules.join(resources, name));
+    expect(find(resources, env)).toBe(rules.join(resources, name));
+    expect(find(resources, env, true)).toBe(rules.join(resources, name));
+    expect(find(resources, { ...env, RAGON_BIN: rules.join(bin, name) })).toBe(rules.join(bin, name));
+    // The one the user named, or none: not the one bundled, on PATH or installed.
+    const missing = { ...installed, RAGON_BIN: rules.join(bin, "missing") };
+    expect(find(resources, missing)).toBeNull();
+    expect(noRagon(undefined, missing)).toContain(missing.RAGON_BIN);
+    // Whether that one's air gap is on cannot be asked, so it counts as on; where nothing is installed there is none.
+    expect(countsAsOn(levelWithoutRagon(missing))).toBe(true);
+    expect(countsAsOn(levelWithoutRagon({}))).toBe(false);
+  });
+
+  it("finds real files by the rules of the system it runs on", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-desktop-find-"));
+    const [resources, bin] = [path.join(dir, "resources"), path.join(dir, "bin")];
+    const name = process.platform === "win32" ? "ragon.exe" : "ragon";
+    // A folder of that name is no program.
+    fs.mkdirSync(path.join(resources, name), { recursive: true });
+    fs.mkdirSync(bin);
+    try {
+      expect(findRagon(resources, { PATH: bin, HOME: dir })).toBeNull();
+      fs.writeFileSync(path.join(bin, name), "");
+      expect(findRagon(resources, { PATH: bin, HOME: dir })).toBe(path.join(bin, name));
+      fs.rmdirSync(path.join(resources, name));
+      fs.writeFileSync(path.join(resources, name), "");
+      expect(findRagon(resources, { PATH: bin, HOME: dir })).toBe(path.join(resources, name));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("names the drive, and the file that starts, on Windows", () => {
+    const [from, files] = ["D:\\work", ["D:\\r\\ragon.exe", "D:\\r\\ragon", "\\r\\ragon.exe", "\\r\\ragon"]];
+    const find = (env: NodeJS.ProcessEnv, at = from) => findRagon(null, env, "win32", { from: at, isFile: (file) => files.includes(file) });
+    const envs: NodeJS.ProcessEnv[] = [{ RAGON_BIN: "\\r\\ragon.exe" }, { PATH: "\\r" }, { RAGON_INSTALL_DIR: "\\r" }];
+    // Without a drive it is another file for each who reads it.
+    for (const env of envs) for (const at of [from, "\\work"]) expect(find(env, at), `${JSON.stringify(env)} from ${at}`).toBeNull();
+    for (const env of [{ RAGON_BIN: "D:\\r\\ragon.exe" }, { PATH: "D:\\r" }, { RAGON_INSTALL_DIR: "D:\\r" }]) expect(find(env), JSON.stringify(env)).toBe("D:\\r\\ragon.exe");
+    // A program given by its full name is that file or none, whatever lies beside it.
+    for (const RAGON_BIN of ["D:\\r\\ragon", "D:\\r\\ragon.run", "D:\\r\\other.exe"]) {
+      expect(findRagon(null, { RAGON_BIN }, "win32", { from, isFile: (file) => ["D:\\r\\ragon", `${RAGON_BIN}.exe`, `${RAGON_BIN}.com`].includes(file) }), RAGON_BIN).toBeNull();
+    }
+    const admin = (env: NodeJS.ProcessEnv, found: string | null = null) => findAdminTool(env, () => found, "win32", { from, isFile: (file) => file === "D:\\h\\.local\\bin\\ragon-admin.exe" });
+    expect(admin({ RAGON_ADMIN: "D:\\a\\ragon-admin.exe" })).toBe("D:\\a\\ragon-admin.exe");
+    expect(admin({ RAGON_ADMIN: "\\a\\ragon-admin.exe" })).toBeNull();
+    expect(admin({}, "\\a\\ragon-admin.exe")).toBeNull();
+    expect(admin({ HOME: "\\h" })).toBeNull();
+    expect(admin({ HOME: "D:\\h" })).toBe("D:\\h\\.local\\bin\\ragon-admin.exe");
+  });
+
+  it("answers with an absolute path, or not at all, whatever it was given", () => {
+    const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-desktop-find-")));
+    const [app, project] = [path.join(dir, "app"), path.join(dir, "project")];
+    const name = process.platform === "win32" ? "ragon.exe" : "ragon";
+    for (const folder of [app, project]) {
+      fs.mkdirSync(path.join(folder, "bin"), { recursive: true });
+      fs.writeFileSync(path.join(folder, "bin", name), folder);
+    }
+    const from = process.cwd();
+    // The folder the app runs in: a relative path is looked for there, and would be run in a project's.
+    process.chdir(app);
+    try {
+      expect(findRagon(null, { RAGON_BIN: path.join("bin", name) })).toBe(path.join(app, "bin", name));
+      expect(findRagon("bin", {})).toBe(path.join(app, "bin", name));
+      expect(findRagon(null, { PATH: ["bin", ""].join(path.delimiter) })).toBeNull();
+      expect(findRagon(null, { PATH: ["bin", path.join(project, "bin")].join(path.delimiter) })).toBe(path.join(project, "bin", name));
+      expect(findAdminTool({ RAGON_ADMIN: path.join("bin", "ragon-admin") }, () => null)).toBe(path.join(app, "bin", "ragon-admin"));
+      expect(findAdminTool({}, () => path.join("bin", "ragon-admin"))).toBe(path.join(app, "bin", "ragon-admin"));
+    } finally {
+      process.chdir(from);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -219,12 +291,12 @@ describe("findAdminTool", () => {
   it("finds ragon-admin in ~/.local/bin when the launcher's PATH lacks it, and RAGON_ADMIN first", () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-admin-"));
     fs.mkdirSync(path.join(home, ".local", "bin"), { recursive: true });
-    const tool = path.join(home, ".local", "bin", "ragon-admin");
+    const tool = path.join(home, ".local", "bin", process.platform === "win32" ? "ragon-admin.exe" : "ragon-admin");
     expect(findAdminTool({ HOME: home }, () => null)).toBeNull();
     fs.writeFileSync(tool, "#!/bin/sh\n", { mode: 0o755 });
     expect(findAdminTool({ HOME: home }, () => null)).toBe(tool);
-    expect(findAdminTool({ HOME: home }, () => "/usr/bin/ragon-admin")).toBe("/usr/bin/ragon-admin");
-    expect(findAdminTool({ HOME: home, RAGON_ADMIN: "/x/stand-in" }, () => "/usr/bin/ragon-admin")).toBe("/x/stand-in");
+    expect(findAdminTool({ HOME: home }, () => path.resolve("/usr/bin/ragon-admin"))).toBe(path.resolve("/usr/bin/ragon-admin"));
+    expect(findAdminTool({ HOME: home, RAGON_ADMIN: path.resolve("/x/stand-in") }, () => "/usr/bin/ragon-admin")).toBe(path.resolve("/x/stand-in"));
   });
 });
 

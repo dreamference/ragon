@@ -169,16 +169,16 @@ impl Mac {
         })
     }
 
-    fn command(&self, words: &[&str]) -> std::process::Command {
-        let Some(tools) = &self.tools else { return std::process::Command::new(words[0]) };
+    fn command(&self, words: &[&str]) -> std::io::Result<std::process::Command> {
+        let Some(tools) = &self.tools else { return ragon_safegit::programs::start(words[0]).into_program() };
         let mut command = std::process::Command::new(tools.join(words[0]));
         command.env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
-        command
+        Ok(command)
     }
 
     /// Runs a command; its exit code (`None`: it did not start) and what it said.
     fn run(&self, words: &[&str]) -> (Option<i32>, String) {
-        match self.command(words).args(&words[1..]).stdin(Stdio::null()).output() {
+        match self.command(words).and_then(|mut command| command.args(&words[1..]).stdin(Stdio::null()).output()) {
             Ok(out) => {
                 let mut said = String::from_utf8_lossy(&out.stdout).into_owned();
                 said.push_str(&String::from_utf8_lossy(&out.stderr));
@@ -202,7 +202,7 @@ impl Mac {
     fn authorised(&self, yes: bool) -> bool {
         // `sudo -v` wants a password even where a rule asks none for commands, so that comes first.
         self.root(&["true"]).is_ok()
-            || (!yes && self.command(&["sudo"]).arg("-v").status().is_ok_and(|status| status.success()))
+            || (!yes && self.command(&["sudo"]).and_then(|mut sudo| sudo.arg("-v").status()).is_ok_and(|status| status.success()))
     }
 
     fn plist(&self, label: &str) -> PathBuf {

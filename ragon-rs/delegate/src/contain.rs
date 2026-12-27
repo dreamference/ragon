@@ -19,8 +19,10 @@
 
 use std::io;
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, ExitStatus};
 use std::time::{Duration, Instant};
+
+use ragon_safegit::programs::{Given, Started};
 
 /// How long the rest of an ended command may take to end.
 const ENDS: Duration = Duration::from_secs(10);
@@ -28,7 +30,7 @@ const ENDS: Duration = Duration::from_secs(10);
 const LEFT: &str = "a process it started could not be ended";
 
 pub struct Contained {
-    child: Child,
+    child: Started,
     #[cfg(target_os = "linux")]
     quiet: std::io::PipeReader,
     #[cfg(windows)]
@@ -63,17 +65,19 @@ impl Contained {
 
 #[cfg(target_os = "linux")]
 impl Contained {
-    pub fn spawn(cmd: &mut Command) -> io::Result<Self> {
+    pub fn spawn(cmd: &mut Given) -> io::Result<Self> {
         use std::os::fd::AsRawFd;
         use std::os::unix::process::CommandExt;
         // Both ends close at an exec, so the command never holds one.
         let (quiet, says) = io::pipe()?;
         let fd = says.as_raw_fd();
-        cmd.process_group(0);
-        // SAFETY: `supervise` only makes system calls, which is what a forked child may do.
-        unsafe {
-            cmd.pre_exec(move || supervisor::supervise(fd));
-        }
+        cmd.configure(|cmd| {
+            cmd.process_group(0);
+            // SAFETY: `supervise` only makes system calls, which is what a forked child may do.
+            unsafe {
+                cmd.pre_exec(move || supervisor::supervise(fd));
+            }
+        });
         let child = cmd.spawn()?;
         Ok(Self { child, quiet })
     }
@@ -251,9 +255,11 @@ mod supervisor {
 
 #[cfg(target_os = "macos")]
 impl Contained {
-    pub fn spawn(cmd: &mut Command) -> io::Result<Self> {
+    pub fn spawn(cmd: &mut Given) -> io::Result<Self> {
         use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
+        cmd.configure(|cmd| {
+            cmd.process_group(0);
+        });
         let before = family::Before::now()?;
         let mut child = cmd.spawn()?;
         match family::Family::of(child.id() as i32, before) {
@@ -498,7 +504,7 @@ mod family {
 
 #[cfg(all(unix, not(target_os = "linux"), not(target_os = "macos")))]
 impl Contained {
-    pub fn spawn(_cmd: &mut Command) -> io::Result<Self> {
+    pub fn spawn(_cmd: &mut Given) -> io::Result<Self> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "this system does not show that all a command started has ended",
@@ -516,11 +522,14 @@ impl Contained {
 
 #[cfg(windows)]
 impl Contained {
-    pub fn spawn(cmd: &mut Command) -> io::Result<Self> {
+    pub fn spawn(cmd: &mut Given) -> io::Result<Self> {
         use std::os::windows::process::CommandExt;
         // It runs nothing before it is in its job.
         const CREATE_SUSPENDED: u32 = 0x4;
-        let mut child = cmd.creation_flags(CREATE_SUSPENDED).spawn()?;
+        cmd.configure(|cmd| {
+            cmd.creation_flags(CREATE_SUSPENDED);
+        });
+        let mut child = cmd.spawn()?;
         match job::Job::around(&child) {
             Ok(job) => Ok(Self { child, job }),
             Err(e) => {

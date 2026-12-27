@@ -10,7 +10,7 @@
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -234,6 +234,14 @@ impl Live {
 }
 
 impl Live {
+    /// The launcher, by the full path that this server was given; none for any other name of it.
+    fn launcher(&self) -> Option<ragon_safegit::programs::Given> {
+        if !ragon_safegit::programs::is_full(&self.ragon) || !ragon_safegit::programs::runnable(&self.ragon) {
+            return None;
+        }
+        ragon_safegit::programs::given(&self.ragon).ok()
+    }
+
     fn post(&self, port: u16, body: &Value) -> (u16, Value) {
         let secret = std::fs::read_to_string(&self.secret_file).map(|s| s.trim().to_string()).unwrap_or_default();
         if secret.is_empty() {
@@ -276,12 +284,12 @@ impl Live {
     /// The request goes to the supervisor whose state is read. It acknowledges the request as soon as its
     /// request file is written.
     fn start_sidecar(&self, deadline: Instant) -> bool {
-        let mut command = Command::new(&self.ragon);
-        command.args(["server", "sidecar", "start", SIDECAR_ID]);
+        let Some(mut launcher) = self.launcher() else { return false };
+        launcher.args(["server", "sidecar", "start", SIDECAR_ID]);
         if let Some(dir) = &self.state_dir {
-            command.arg("--state-dir").arg(dir);
+            launcher.arg("--state-dir").arg(dir);
         }
-        let child = command
+        let child = launcher
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -303,7 +311,7 @@ impl Live {
 
 impl Machine for Live {
     fn air_gapped(&self) -> bool {
-        let mut command = Command::new(&self.ragon);
+        let Some(mut command) = self.launcher() else { return true };
         command.args(["airgapped", "--json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
         if let Some(pid) = self.parent {
             command.args(["--sealed-by", &pid.to_string()]);
@@ -340,6 +348,7 @@ impl Machine for Live {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use std::process::Command;
 
     struct Fake {
         gapped: bool,

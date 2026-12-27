@@ -200,7 +200,7 @@ def test_a_running_app_is_closed_and_its_folder_replaced_whole_or_not_at_all():
     # Asked to close first; then ended by path only, so the ragon.exe install.ps1 put in ..\bin (a
     # terminal may be running it) is never touched; then stopped, never installed over leftovers.
     polite, force, failed = (
-        free.index("taskkill /im"),
+        free.index('nsExec::Exec \'"$SYSDIR\\taskkill.exe" /im'),
         free.index("free_force:"),
         free.index("free_failed:"),
     )

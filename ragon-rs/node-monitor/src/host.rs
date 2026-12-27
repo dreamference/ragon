@@ -11,7 +11,7 @@ use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// One HTTP answer from a loopback port.
@@ -284,7 +284,7 @@ impl RealHost {
 
         const MAX_OUTPUT: usize = 16 * 1024;
         let deadline = Instant::now() + timeout;
-        let mut child = Command::new(program)
+        let mut child = ragon_safegit::programs::given(program)?
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -344,7 +344,7 @@ impl RealHost {
 
         const MAX_OUTPUT: usize = 16 * 1024;
         let deadline = Instant::now() + timeout;
-        let mut child = Command::new(program)
+        let mut child = ragon_safegit::programs::given(program)?
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -560,7 +560,7 @@ impl Host for RealHost {
     }
 
     fn run(&self, program: &str, args: &[&str], timeout: Duration) -> io::Result<CmdOutput> {
-        let mut child = Command::new(program)
+        let mut child = ragon_safegit::programs::given(program)?
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

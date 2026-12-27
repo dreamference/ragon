@@ -71,7 +71,7 @@ fn definition(exe: &Path, jobs: &Path) -> Result<String, String> {
 }
 
 fn scheduler(script: &str, input: &str) -> Result<(), String> {
-    let root = std::env::var_os("SystemRoot").ok_or("SystemRoot is missing")?;
+    let root = std::env::var_os("SystemRoot").filter(|root| std::path::Path::new(root).is_absolute()).ok_or("SystemRoot is missing")?;
     let ps = Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
     let mut child = Command::new(ps)
         .args([

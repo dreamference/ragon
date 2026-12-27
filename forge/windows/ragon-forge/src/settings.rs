@@ -156,7 +156,7 @@ pub fn acl_args(root: &Path, account: &str) -> Result<Vec<String>, String> {
 #[cfg(windows)]
 fn close_to_others(root: &Path, account: &str) -> std::io::Result<()> {
     let args = acl_args(root, account).map_err(std::io::Error::other)?;
-    let out = std::process::Command::new("icacls").args(&args).output()?;
+    let out = std::process::Command::new(ragon_safegit::programs::system("icacls.exe")).args(&args).output()?;
     if out.status.success() {
         Ok(())
     } else {

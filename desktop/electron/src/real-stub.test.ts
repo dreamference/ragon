@@ -23,6 +23,18 @@ describe("packagedAppExecutable", () => {
 });
 
 describe("real-stub scripted model server", () => {
+  // The app sends nothing until `ragon login status --json` has read a node's info (tracker #4645).
+  it("says who it is, as a node without accounts", async () => {
+    const stub = await startStub("pong");
+    try {
+      const answer = await fetch(`${stub.url}/ragon/v1/info`);
+      expect(answer.status).toBe(200);
+      expect(await answer.json()).toEqual({ node_id: "stub-node", accounts: false });
+    } finally {
+      await stub.close();
+    }
+  });
+
   it("builds a shell function_call item with sandbox_permissions until call_output arrives", () => {
     const req: Record<string, unknown> = {
       tools: [{ name: "exec_command" }],

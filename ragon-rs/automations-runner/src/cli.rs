@@ -203,7 +203,7 @@ pub fn main_with(args: &[String]) -> i32 {
             return Err("systemd-run --user --scope is not available; refusing to run without limits".to_owned());
         }
         if spawned_scope.get() {
-            let _ = std::process::Command::new("systemctl")
+            let _ = ragon_safegit::programs::start("systemctl")
                 .args(["--user", "stop", &format!("{unit}.scope")])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -212,7 +212,8 @@ pub fn main_with(args: &[String]) -> i32 {
         spawned_scope.set(linux);
         // BR-2: an automation may read pages in the clean browser, read-only, unless the run is
         // `/airgapped on`, which has no browser at all.
-        let program = ragon_program();
+        // Its full path: `systemd-run` would look a name up again, in the project.
+        let program = ragon_safegit::programs::chosen(ragon_program().as_os_str(), cwd).map_err(|e| e.to_string())?;
         let flags = if unattended_browser {
             browser_declaration(&program, &parsed.codex_home)
         } else {
@@ -226,7 +227,7 @@ pub fn main_with(args: &[String]) -> i32 {
     });
     if spawned_scope.get() {
         // The scope outlives the app-server only if the model detached something; stop it all.
-        let _ = std::process::Command::new("systemctl")
+        let _ = ragon_safegit::programs::start("systemctl")
             .args(["--user", "stop", &format!("{unit}.scope")])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -265,8 +266,10 @@ fn start_limited(_: Vec<OsString>, _: &[(String, String)], _: &Path, _: &Limits)
 
 /// Whether a user scope can be created: the version check passes without a user manager.
 fn scope_works() -> bool {
-    std::process::Command::new("systemd-run")
-        .args(["--user", "--scope", "--quiet", "--collect", "true"])
+    let Ok(nothing) = ragon_safegit::programs::find("true") else { return false };
+    ragon_safegit::programs::start("systemd-run")
+        .args(["--user", "--scope", "--quiet", "--collect"])
+        .arg(nothing)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()

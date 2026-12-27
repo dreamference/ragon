@@ -379,9 +379,7 @@ pub fn plan(servers: &BTreeMap<String, Server>, approved: &[String], exe: &Path,
 }
 
 fn bwrap_installed() -> bool {
-    std::env::var_os("PATH")
-        .map(|path| std::env::split_paths(&path).any(|dir| dir.join("bwrap").is_file()))
-        .unwrap_or(false)
+    ragon_safegit::programs::find("bwrap").is_ok()
 }
 
 /// The session's MCP settings in the mode.
@@ -467,31 +465,37 @@ pub fn run_server(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let mut process = if offline {
-        let mut process = std::process::Command::new("bwrap");
-        process.args(["--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", "--"]).arg(&command).args(&arguments);
-        process
-    } else {
-        let mut process = std::process::Command::new(&command);
-        process.args(&arguments);
-        process
+    // Looked up before the sandbox, which would look a name up again, in this folder's environment.
+    let own = vars.iter().rev().find(|(name, _)| if cfg!(windows) { name.eq_ignore_ascii_case("PATH") } else { name == "PATH" });
+    let path = own.map(|(_, path)| path.into()).or_else(|| std::env::var_os("PATH"));
+    let started = ragon_safegit::programs::chosen_with(command.as_ref(), &root, path.as_deref()).and_then(|program| {
+        let mut process = if offline {
+            let mut process = ragon_safegit::programs::start("bwrap");
+            process.args(["--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", "--"]).arg(program);
+            process
+        } else {
+            ragon_safegit::programs::given(program)?
+        };
+        process.args(&arguments).envs(vars).current_dir(&root);
+        Ok(process)
+    });
+    let failed = |error: std::io::Error| {
+        eprintln!("MCP server {name}: could not start {command}: {error}");
+        1
     };
-    process.envs(vars).current_dir(&root);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        let err = process.exec();
-        eprintln!("MCP server {name}: could not start {command}: {err}");
-        1
+        match started.and_then(|process| process.into_program()) {
+            Ok(mut process) => failed(process.exec()),
+            Err(error) => failed(error),
+        }
     }
     #[cfg(not(unix))]
     {
-        match process.status() {
+        match started.and_then(|mut process| process.status()) {
             Ok(status) => status.code().unwrap_or(1),
-            Err(err) => {
-                eprintln!("MCP server {name}: could not start {command}: {err}");
-                1
-            }
+            Err(error) => failed(error),
         }
     }
 }

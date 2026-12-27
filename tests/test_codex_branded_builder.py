@@ -2879,7 +2879,12 @@ def test_missing_bubblewrap_gives_no_bundled_copy_warning_and_approval_names_rag
         (tmp_path / "bwrap_real.rs").write_text(
             "use crate::{libc, which};\n" + bwrap_prod, encoding="utf-8"
         )
-        (tmp_path / "userns_real.rs").write_text(userns_prod, encoding="utf-8")
+        (tmp_path / "userns_real.rs").write_text(
+            userns_prod + "\nuse crate::ragon_safegit;\n", encoding="utf-8"
+        )
+        lookup = Path("ragon", "safegit", "src", "programs.rs")
+        (tmp_path / "ragon_safegit").mkdir()
+        shutil.copy(export / "codex-rs" / lookup, tmp_path / "ragon_safegit" / "programs.rs")
         harness = tmp_path / "sandbox_notice_probe.rs"
         harness.write_text(
             """
@@ -2942,6 +2947,10 @@ pub mod airgapped {
 #[allow(dead_code)]
 #[path = "bwrap_real.rs"]
 mod bwrap;
+#[allow(dead_code)]
+pub mod ragon_safegit {
+    pub mod programs;
+}
 #[allow(dead_code)]
 #[path = "userns_real.rs"]
 mod userns;

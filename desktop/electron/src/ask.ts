@@ -8,9 +8,9 @@
 // thread is recognised later: a thread with one is resumed and forked in its folder, whatever the
 // page asks for, and attachments for it land there. No Electron here, so this tests on its own.
 
-import { execFileSync, spawn } from "node:child_process";
 import { command } from "./platform";
-import { endChild } from "../../shared/server";
+import { readProgram } from "../../shared/leader";
+import { execTimed, ONLY_READS } from "../../shared/server";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -294,7 +294,7 @@ export function windowsProgramData(): string {
   if (cachedProgramData !== undefined) return cachedProgramData;
   let found = "C:\\ProgramData";
   try {
-    const out = execFileSync("C:\\Windows\\System32\\reg.exe", ["query", "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", "/v", "ProgramData"], { encoding: "utf8", windowsHide: true, timeout: 3000 });
+    const out = readProgram("C:\\Windows\\System32\\reg.exe", ["query", "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", "/v", "ProgramData"], { timeout: 3000 });
     const value = /ProgramData\s+REG_(?:EXPAND_)?SZ\s+(.+)/.exec(out)?.[1]?.trim().replace(/^%SystemDrive%/i, "C:");
     if (value && path.win32.isAbsolute(value)) found = value;
   } catch {
@@ -424,29 +424,16 @@ export function ideVersionCheckEnabled(codexHome: string): boolean {
  * The system prompt a session under `name` receives: `ragon prompt show <name> --composed`, run in
  * the Ask root with the app-server's own environment, as `ragon web` runs it.
  */
-export function composePrompt(ragon: string, name: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs = COMPOSE_TIMEOUT_MS, killTree?: (pid: number) => boolean): Promise<string> {
+export function composePrompt(ragon: string, name: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs = COMPOSE_TIMEOUT_MS): Promise<string> {
   privateDir(cwd);
   return new Promise((resolve, reject) => {
     const run = command(ragon, ["prompt", "show", name, "--composed"]);
-    const child = spawn(run.file, run.args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], shell: run.shell, windowsHide: true });
-    let stdout = "";
-    let stderr = "";
-    const timer = setTimeout(() => {
-      endChild(child, run.shell, killTree);
-      reject(new Error(`composing the ${name} prompt took too long`));
-    }, timeoutMs);
-    // Decoded as a stream: a character split between two reads stays whole.
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => (stdout += chunk));
-    child.stderr.on("data", (chunk: string) => (stderr += chunk));
-    child.once("error", (error) => {
-      clearTimeout(timer);
-      reject(new Error(`could not run ${ragon}: ${error.message}`));
-    });
-    child.once("close", (code) => {
-      clearTimeout(timer);
-      if (code !== 0 || stdout.trim() === "") reject(new Error(`the ${name} prompt could not be composed: ${stderr.trim()}`));
+    const options = { cwd, env, timeout: timeoutMs, shell: run.shell, windowsHide: true, stdin: "ignore", maxBuffer: Infinity, look: ONLY_READS } as const;
+    execTimed(run.file, run.args, options, (error, stdout, stderr) => {
+      if (error?.killed) reject(new Error(`composing the ${name} prompt took too long`));
+      else if (error?.ran === "maybe" || error?.ran === "yes") reject(new Error(`the ${name} prompt could not be composed: ${error.message}`));
+      else if (typeof error?.code === "string") reject(new Error(`could not run ${ragon}: ${error.message}`));
+      else if (error || stdout.trim() === "") reject(new Error(`the ${name} prompt could not be composed: ${stderr.trim()}`));
       else resolve(stdout);
     });
   });

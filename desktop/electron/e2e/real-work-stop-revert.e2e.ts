@@ -75,7 +75,10 @@ async function startScriptedStub(respond: (request: Record<string, unknown>, tur
     req.on("data", (chunk) => chunks.push(chunk));
     req.on("end", () => {
       const route = (req.url ?? "").split("?")[0].replace(/\/$/, "");
-      if (req.method === "GET" && route === "/v1/models") {
+      if (req.method === "GET" && route === "/ragon/v1/info") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ node_id: "stub-node", accounts: false }));
+      } else if (req.method === "GET" && route === "/v1/models") {
         res.writeHead(200, { "Content-Type": "application/json" });
         // `owned_by: "ragon-engine"` makes the real launcher enable `apply_patch` (freeform custom tool)
         // alongside `exec_command`, matching production nodes (ragon-rs/src/lib.rs `RAGON_ENGINE_OWNER`).

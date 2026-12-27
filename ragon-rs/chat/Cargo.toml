@@ -28,6 +28,7 @@ ragon-airgapped = { path = "../airgapped" }
 # One trace per accepted message, behind `[features] telemetry`.
 ragon-log = { path = "../log" }
 ragon-node-locator = { path = "../node-locator" }
+ragon-safegit = { path = "../safegit" }
 ragon-web-server = { path = "../web" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }

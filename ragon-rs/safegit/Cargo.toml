@@ -16,3 +16,7 @@ publish = false
 [lib]
 name = "ragon_safegit"
 path = "src/lib.rs"
+
+[[test]]
+name = "programs"
+harness = false

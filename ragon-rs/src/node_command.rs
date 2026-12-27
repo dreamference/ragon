@@ -123,20 +123,7 @@ pub fn admin_path() -> Option<PathBuf> {
     if let Some(linked) = linked.filter(|path| path.exists()) {
         return Some(linked);
     }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|dir| dir.join("ragon-admin")).find(|candidate| is_executable(candidate))
-}
-
-fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata().is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
+    ragon_safegit::programs::find("ragon-admin").ok()
 }
 
 impl Run {
@@ -164,10 +151,12 @@ impl Run {
             let _ = writeln!(out, "{notice}");
         }
         let _ = out.flush();
-        let mut command = Command::new(&self.argv[0]);
-        command.args(&self.argv[1..]).stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
-        let interrupts = Interrupts::for_child(&mut command);
-        let status = command.status();
+        let mut interrupts = None;
+        let status = ragon_safegit::programs::given(&self.argv[0]).and_then(|mut command| {
+            command.args(&self.argv[1..]).stdin(Stdio::inherit()).stdout(Stdio::inherit()).stderr(Stdio::inherit());
+            command.configure(|command| interrupts = Some(Interrupts::for_child(command)));
+            command.status()
+        });
         let summary = match &status {
             Ok(status) if status.success() => format!("node {}: done (exit 0)", self.label),
             Ok(status) => match status.code() {
@@ -273,7 +262,7 @@ impl Drop for Interrupts {
 
 /// Runs `stty <args>` on this process's terminal and returns its output.
 fn stty(args: &[&str]) -> Option<String> {
-    let output = Command::new("stty").args(args).stdin(Stdio::inherit()).stderr(Stdio::null()).output().ok()?;
+    let output = ragon_safegit::programs::start("stty").args(args).stdin(Stdio::inherit()).stderr(Stdio::null()).output().ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
@@ -431,11 +420,14 @@ mod tests {
         let file = dir.join("ragon-admin");
         std::fs::write(&file, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(!is_executable(&file), "no execute bit");
+        let found = || ragon_safegit::programs::find_in("ragon-admin", Some(dir.as_os_str()));
+        assert_eq!(found(), None, "no execute bit");
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(is_executable(&file));
-        assert!(!is_executable(&dir), "a directory");
-        assert!(!is_executable(&dir.join("missing")));
+        assert_eq!(found().as_ref(), Some(&file));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(found(), None, "missing");
+        std::fs::create_dir(&file).unwrap();
+        assert_eq!(found(), None, "a directory");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

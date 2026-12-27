@@ -6,7 +6,6 @@
 //! foreground. `--check` reads the configuration, prints the tunnel's program and exits.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -60,7 +59,7 @@ fn load(path: &Path) -> Result<Config, String> {
 /// Keeps the tunnel up until `stop` is set; returns 0.
 pub fn supervise(config: &Config, stop: &AtomicBool) -> i32 {
     while !stop.load(Ordering::SeqCst) {
-        match Command::new(&config.tunnel[0]).args(&config.tunnel[1..]).spawn() {
+        match ragon_safegit::programs::given(&config.tunnel[0]).and_then(|mut command| command.args(&config.tunnel[1..]).spawn()) {
             Ok(mut child) => loop {
                 if stop.load(Ordering::SeqCst) {
                     let _ = child.kill();

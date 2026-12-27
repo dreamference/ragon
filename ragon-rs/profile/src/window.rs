@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -155,7 +155,8 @@ fn run_cmd(cmd: &Cmd, timeout: Duration) -> Result<(bool, String), String> {
     let Some((prog, args)) = cmd.split_first() else {
         return Ok((true, String::new()));
     };
-    let mut child = Command::new(prog)
+    let mut child = ragon_safegit::programs::given(prog)
+        .map_err(|e| format!("{prog}: {e}"))?
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -137,7 +137,8 @@ describe("Tasks.stop on Windows", () => {
     for (const made of folders.splice(0)) rmSync(made, { recursive: true, force: true, maxRetries: 5 });
   });
 
-  it.skipIf(windows)("starts the system's taskkill by its full path, not one of the working folder", async () => {
+  // The holder that started the task ends it with all it started (`Hold`): no taskkill is looked up or started.
+  it.skipIf(windows)("starts no taskkill, neither the system's nor one of the working folder", async () => {
     const [root, work] = [folder(), folder()];
     const said = path.join(root, "said");
     const program = (name: string) => `#!/bin/sh\necho "${name} $*" >> '${said}'\nkill "$2"\n`;
@@ -153,8 +154,8 @@ describe("Tasks.stop on Windows", () => {
     const id = tasks.run("long", "exec sleep 30", cwd);
     Object.defineProperty(process, "platform", { ...platform, value: "win32" });
     tasks.stop(id);
-    await exited(id);
-    expect(readFileSync(said, "utf8")).toMatch(/^system \/pid \d+ \/t \/f\n$/);
+    expect((await exited(id)).kind).toBe("exit");
+    expect(existsSync(said)).toBe(false);
   });
 
   it.runIf(windows)("does not start a taskkill.exe of the working folder", async () => {

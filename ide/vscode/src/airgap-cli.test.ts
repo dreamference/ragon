@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
+import { holderStandIn } from "../../../desktop/electron/src/test-ragon";
 import { MAX_DIAGNOSTIC_CHARS, MAX_DIAGNOSTIC_LINES, MAX_SELECTION_CHARS, applyContext, truncateChars, type IdeContext } from "./context";
 import { toWireContext } from "./ipc";
 import { readAirgapped, writeAirgappedDefault } from "./node";
@@ -24,6 +25,19 @@ function fakeRagon(out: string, code = 0, err = ""): { bin: string; log: () => s
 }
 
 describe.skipIf(!posix)("readAirgapped fails closed (the stand-in binary)", () => {
+  it("is unknown where Windows does not hold the program, whatever it would answer", async () => {
+    const r = fakeRagon('{"level":"off","source":"default"}');
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    // There is no PowerShell here, as on a Windows that forbids it.
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    try {
+      // By its full name in Windows' rules, or it is refused before anything holds it.
+      expect((await readAirgapped(`/${r.bin}`, null)).source.startsWith("unknown")).toBe(true);
+      await expect(writeAirgappedDefault(`/${r.bin}`, "on")).rejects.toThrow("so Ragon did not start it");
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+    }
+  });
   it("passes the answer through", async () => {
     const r = fakeRagon('{"level":"on","source":"thread"}');
     expect(await readAirgapped(r.bin, null)).toEqual({ level: "on", source: "thread" });
@@ -71,6 +85,26 @@ describe.skipIf(!posix)("writeAirgappedDefault", () => {
     const r = fakeRagon("");
     await expect(writeAirgappedDefault(r.bin, "maybe" as never)).rejects.toThrow("off or on");
     expect(() => r.log()).toThrow();
+  });
+  it.each([
+    ["starting\n", "Ragon lost this command while Windows was starting it, so it may have run. Look at the air-gap level before you rely on it."],
+    ["starting\nstarted\nexit 0\n", "This command ran and ended, but Windows may have ended what it left running. Look at the air-gap level before you rely on it."],
+  ])("does not say what it printed where Windows lost it after %j (#4178)", async (says, message) => {
+    const own = mkdtempSync(path.join(dir, "lost-"));
+    const holder = holderStandIn(own, { says, prints: "default is on" });
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const root = process.env.SystemRoot;
+    process.env.SystemRoot = holder.root;
+    Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+    try {
+      await expect(writeAirgappedDefault(`/${fakeRagon("").bin}`, "on")).rejects.toThrow(new Error(message));
+      expect((await readAirgapped(`/${fakeRagon("").bin}`, null)).source.startsWith("unknown")).toBe(true);
+      expect(holder.started()[0]).toMatch(/airgapped default on$/);
+    } finally {
+      Object.defineProperty(process, "platform", platform);
+      if (root === undefined) delete process.env.SystemRoot;
+      else process.env.SystemRoot = root;
+    }
   });
   it("runs `airgapped default <level>` and returns trimmed stdout", async () => {
     const r = fakeRagon("default is on\n");

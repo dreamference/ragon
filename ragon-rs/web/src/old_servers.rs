@@ -10,7 +10,7 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -44,7 +44,7 @@ pub struct WebServer {
 /// Those of every account, on a system whose `ps` shows them; None when it cannot be asked.
 fn running() -> Option<Vec<WebServer>> {
     let asked = SystemTime::now();
-    let listing = Command::new("ps").args(["-axww", "-o", COLUMNS]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+    let listing = ragon_safegit::programs::start("ps").args(["-axww", "-o", COLUMNS]).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     let servers = String::from_utf8_lossy(&listing.stdout).lines().filter_map(|line| server_in(line, asked)).collect();
     listing.status.success().then_some(servers)
 }
@@ -188,7 +188,7 @@ fn target(uid: u32) -> String {
 /// everybody's. Returns a line for the person about each.
 pub fn restart_replaced() -> Vec<String> {
     restarted(&running().unwrap_or_default(), |uid| {
-        let done = Command::new("launchctl").args(["kickstart", "-k", &target(uid)]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        let done = ragon_safegit::programs::start("launchctl").args(["kickstart", "-k", &target(uid)]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
         done.is_ok_and(|status| status.success())
     })
 }
@@ -281,6 +281,7 @@ fn line(server: &WebServer, open: Option<bool>) -> Option<String> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn server(line: &str) -> WebServer {
         server_in(line, SystemTime::UNIX_EPOCH + Duration::from_secs(1 << 30)).unwrap_or_else(|| panic!("{line}"))
@@ -454,6 +455,7 @@ mod tests {
 mod everywhere {
     use super::*;
     use crate::page_process::tests::{Fake, ME, NODE};
+    use std::process::Command;
 
     /// A state folder with what a server on `port` wrote there.
     fn state(pid: u32, port: u16) -> tempfile::TempDir {

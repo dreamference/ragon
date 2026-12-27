@@ -74,6 +74,47 @@ fn fixture_subprocess() {
     }
 }
 
+/// `$EDITOR` may be a name: it is the user's own program, not one that lies in the project the command
+/// runs in. The case runs again in a process of its own, in a project that holds such a program.
+#[cfg(unix)]
+#[test]
+fn an_editor_named_without_a_folder_does_not_come_from_the_project() {
+    use std::os::unix::fs::PermissionsExt;
+    const CASE: &str = "RAGON_EDITOR_CASE";
+    if let Some(root) = std::env::var_os(CASE) {
+        let mut h = Harness::new();
+        h.env.editor = vec!["tool".to_string()];
+        let added = h.run(&["add", "--id", "check", "--name", "Check", "--rrule", "FREQ=DAILY;BYHOUR=8;BYMINUTE=30", "--cwd", ".", "--paused", "--prompt", "look"]);
+        assert_eq!(added.exit_code, 0, "{}", added.stderr);
+        let edited = h.run(&["edit", "check"]);
+        std::fs::write(Path::new(&root).join("said"), edited.stderr).unwrap();
+        return;
+    }
+    let root = TempDir::new().unwrap();
+    for folder in ["project", "tools"] {
+        let tool = root.path().join(folder).join("tool");
+        std::fs::create_dir(tool.parent().unwrap()).unwrap();
+        std::fs::write(&tool, format!("#!/bin/sh\necho {folder} >> '{}'\n", root.path().join("ran").display())).unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let ran = |path: &str| {
+        let _ = std::fs::remove_file(root.path().join("ran"));
+        let case = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "an_editor_named_without_a_folder_does_not_come_from_the_project"])
+            .current_dir(root.path().join("project"))
+            .env(CASE, root.path())
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(case.status.success(), "{}", String::from_utf8_lossy(&case.stdout));
+        std::fs::read_to_string(root.path().join("ran")).unwrap_or_default()
+    };
+    assert_eq!(ran(&format!(".:{}", root.path().join("tools").display())), "tools\n");
+    assert_eq!(ran("."), "");
+    let said = std::fs::read_to_string(root.path().join("said")).unwrap();
+    assert!(said.contains("tool was not found"), "{said}");
+}
+
 struct Harness {
     _tmp: TempDir,
     pub env: Environment,

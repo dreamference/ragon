@@ -531,7 +531,7 @@ mod windows {
 
     fn icacls(path: &Path, args: &[&str]) -> io::Result<()> {
         // `/L`: a link put in the folder's place meanwhile takes the change itself, not what it leads to.
-        let out = std::process::Command::new("icacls").arg(path).args(args).arg("/L").output()?;
+        let out = std::process::Command::new(ragon_safegit::programs::system("icacls.exe")).arg(path).args(args).arg("/L").output()?;
         if out.status.success() {
             return Ok(());
         }

@@ -74,10 +74,11 @@ const present = (file: string) => fs.lstat(file).catch((error: NodeJS.ErrnoExcep
  * Throws when it cannot be told whether there is one.
  */
 async function unfinished(root: string): Promise<string | null> {
+  // Each of these is the checkout's own, a linked worktree's too, so all are in its git folder: git is asked once.
+  const folder = path.resolve(root, (await git(root, ["rev-parse", "--absolute-git-dir"])).trim());
   for (const [marker, operation] of [["MERGE_HEAD", "merge"], ["rebase-merge", "rebase"], ["rebase-apply", "rebase"],
     ["CHERRY_PICK_HEAD", "cherry-pick"], ["REVERT_HEAD", "revert"], ["sequencer", "cherry-pick or revert"], ["BISECT_LOG", "bisect"]]) {
-    const file = path.resolve(root, (await git(root, ["rev-parse", "--git-path", marker])).trim());
-    const found = await present(file).catch((error: Error) => {
+    const found = await present(path.join(folder, marker)).catch((error: Error) => {
       throw new Error(`Ragon could not check whether a ${operation} is unfinished in ${root}: ${error.message}`);
     });
     if (found) return operation;

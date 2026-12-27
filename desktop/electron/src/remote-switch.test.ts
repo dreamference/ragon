@@ -17,7 +17,7 @@ import { nodeScript } from "./test-ragon";
 vi.mock("electron", () => ({ powerSaveBlocker: { start: vi.fn(() => 42), stop: vi.fn() }, powerMonitor: {} }));
 
 let dir = "";
-let cleanups: (() => void)[] = [];
+let cleanups: (() => unknown)[] = [];
 
 const switchTo = (value: string) => fs.writeFileSync(path.join(dir, "config.toml"), `[features]\nremote_sessions = ${value}\n`);
 const enabled = () => remoteSessionsEnabled(dir);
@@ -26,9 +26,12 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-remote-switch-"));
   vi.stubEnv("CODEX_HOME", dir);
   switchTo("true");
+  // Once: while a server runs, Windows lets nobody write its script again.
+  vi.stubEnv("RAGON_BIN", nodeScript(dir, "ragon", agent));
 });
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
+afterEach(async () => {
+  // A server's stop settles once it holds nothing of the folder any more.
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   vi.unstubAllEnvs();
   vi.clearAllMocks();
   fs.rmSync(dir, { recursive: true, force: true });
@@ -61,7 +64,6 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
 const changes = () => fs.readFileSync(path.join(dir, "remote.log"), "utf8").split("\n").filter((line) => /^(en|dis)able/.test(line));
 
 async function host() {
-  vi.stubEnv("RAGON_BIN", nodeScript(dir, "ragon", agent));
   const answers: unknown[] = [];
   const server = new AppServer(null, {
     deliver: (message) => { if (message.channel === "work://message") answers.push(message.payload); }, busyChanged: () => {},

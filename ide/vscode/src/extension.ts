@@ -293,7 +293,7 @@ function attachSurface(
 
   /** `work/start` with `[features] ide_version_check` on: no child until the executable's version passes (IE-5). */
   async function checkedStart(found: Found, attempt: { cancelled: boolean }): Promise<unknown> {
-    const result = await (options.compatibility ?? sessionCompatibility)(found.path, env, ownVersion, platform);
+    const result = await (options.compatibility ?? sessionCompatibility)(found.path, env, ownVersion);
     if (disposed) throw new Error("the panel is closed");
     if (attempt.cancelled) throw new Error("The session start was cancelled.");
     if (result.level === "refuse") throw new Error(result.message);

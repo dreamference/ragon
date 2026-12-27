@@ -211,7 +211,7 @@ pub fn unit_text(ragon: &Path) -> String {
 }
 
 fn systemctl(args: &[&str]) -> Result<(), String> {
-    let status = std::process::Command::new("systemctl")
+    let status = ragon_safegit::programs::start("systemctl")
         .arg("--user")
         .args(args)
         .status()
@@ -1182,7 +1182,7 @@ fn status(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
             .and_then(|state| crate::sidecar::sidecar_running_in_state(state, crate::sidecar::SIDECAR_ID))
             .unwrap_or(false)
     } else {
-        std::process::Command::new("systemctl")
+        ragon_safegit::programs::start("systemctl")
             .args(["--user", "is-active", "--quiet", UNIT_NAME])
             .status()
             .is_ok_and(|status| status.success())

@@ -16,6 +16,7 @@ name = "ragon_skills"
 path = "src/lib.rs"
 
 [dependencies]
+ragon-safegit = { path = "../safegit" }
 flate2 = "1.1.8"
 serde_yaml = "0.9"
 sha2 = "0.10"

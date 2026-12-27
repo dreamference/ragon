@@ -17,6 +17,8 @@
 //! One window stays: a name added between the read and the run. Callers that have a sandbox use it
 //! too; this is the layer for the ones that do not.
 
+pub mod programs;
+
 use std::ffi::OsString;
 use std::io::{self, Read};
 use std::path::Path;
@@ -84,16 +86,16 @@ pub const FIXED_ENV: &[(&str, &str)] = &[
 /// driver name as written. The user's global and the system config are trusted and left alone, so a
 /// user's own git-lfs filter keeps working. Empty when git cannot say.
 fn checkout_config(dir: &Path) -> Vec<(String, String)> {
-    run(config_command(dir), Duration::from_secs(10)).ok().filter(|o| o.status.success()).map(|o| checkout_entries(&o.stdout)).unwrap_or_default()
+    config_command(dir).and_then(|cmd| run(cmd, Duration::from_secs(10))).ok().filter(|o| o.status.success()).map(|o| checkout_entries(&o.stdout)).unwrap_or_default()
 }
 
-fn config_command(dir: &Path) -> Command {
-    let mut cmd = Command::new("git");
+fn config_command(dir: &Path) -> io::Result<Command> {
+    let mut cmd = crate::programs::start("git").into_program()?;
     // `safe.directory=*` only so that git reads the config of a checkout another user owns (it
     // runs nothing); the command the caller then runs decides for itself.
     cmd.args(["-c", "safe.directory=*", "-C"]).arg(dir).args(["config", "--list", "--null", "--show-scope"]);
     apply_env(&mut cmd);
-    cmd
+    Ok(cmd)
 }
 
 fn checkout_entries(listed: &[u8]) -> Vec<(String, String)> {
@@ -236,12 +238,12 @@ pub fn apply_env(cmd: &mut Command) {
 }
 
 /// A `git -C <dir> …` command with everything above applied. The caller sets stdio and may add
-/// environment of its own; it must not add `-c` pairs that name programs.
-pub fn command(dir: &Path, args: &[&str]) -> Command {
-    let mut cmd = Command::new("git");
+/// environment of its own; it must not add `-c` pairs that name programs. An error where there is no git.
+pub fn command(dir: &Path, args: &[&str]) -> io::Result<Command> {
+    let mut cmd = crate::programs::start("git").into_program()?;
     cmd.arg("-C").arg(dir).args(hardened_args(Some(dir), args));
     apply_env(&mut cmd);
-    cmd
+    Ok(cmd)
 }
 
 /// Runs `cmd` to completion, killing it when `timeout` passes. stdin is closed unless the caller
@@ -277,7 +279,7 @@ pub fn run(mut cmd: Command, timeout: Duration) -> std::io::Result<Output> {
 
 /// `git -C dir args…`, hardened, with the default timeout.
 pub fn output(dir: &Path, args: &[&str]) -> std::io::Result<Output> {
-    run(command(dir, args), DEFAULT_TIMEOUT)
+    run(command(dir, args)?, DEFAULT_TIMEOUT)
 }
 
 /// `git -C dir args…`, hardened, with its standard output handed to `keep` as it comes; `None` when git
@@ -289,11 +291,11 @@ pub fn read_by<T: Send + 'static>(
     deadline: Instant,
     keep: impl FnOnce(ChildStdout) -> io::Result<T> + Send + 'static,
 ) -> io::Result<Option<T>> {
-    let listed = collect(config_command(dir), deadline, |mut output| {
+    let listed = collect(config_command(dir)?, deadline, |mut output| {
         let mut bytes = Vec::new();
         output.read_to_end(&mut bytes).map(|_| bytes)
     })?;
-    let mut cmd = Command::new("git");
+    let mut cmd = crate::programs::start("git").into_program()?;
     cmd.arg("-C").arg(dir).args(pinned(blanked(checkout_entries(&listed.unwrap_or_default())))).args(safe_flags(args));
     apply_env(&mut cmd);
     collect(cmd, deadline, keep)
@@ -548,7 +550,7 @@ mod tests {
         plain(&repo, &["init", "-q"]);
         let system = root.join("gitconfig");
         fs::write(&system, "[core]\n\tautocrlf = true\n").unwrap();
-        let mut cmd = command(&repo, &["config", "--get", "core.autocrlf"]);
+        let mut cmd = command(&repo, &["config", "--get", "core.autocrlf"]).unwrap();
         cmd.env("GIT_CONFIG_SYSTEM", &system).env_remove("GIT_CONFIG_NOSYSTEM");
         let out = run(cmd, DEFAULT_TIMEOUT).unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "true");
@@ -601,13 +603,13 @@ mod tests {
         // The file read as the system config (the caller sets the variable after `command`).
         let (repo, system, marker) = hostile_system("system-proof");
         for args in [vec!["status", "--porcelain"], vec!["diff"], vec!["log", "-p", "-1"]] {
-            let mut cmd = command(&repo, &args);
+            let mut cmd = command(&repo, &args).unwrap();
             cmd.env("GIT_CONFIG_SYSTEM", &system).env_remove("GIT_CONFIG_NOSYSTEM");
             let out = run(cmd, DEFAULT_TIMEOUT).unwrap();
             assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         }
         for (key, pin) in SYSTEM_PINS {
-            let mut cmd = command(&repo, &["config", "--get", key]);
+            let mut cmd = command(&repo, &["config", "--get", key]).unwrap();
             cmd.env("GIT_CONFIG_SYSTEM", &system).env_remove("GIT_CONFIG_NOSYSTEM");
             let out = run(cmd, DEFAULT_TIMEOUT).unwrap();
             assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'), *pin, "{key}");

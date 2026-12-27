@@ -4,11 +4,12 @@
 // reader every component uses (specs/DREAMFERENCE_RAGON_AIRGAPPED.md §6.5), never read here; the
 // answers it accepts are the `answer` cases of ragon-rs/airgapped/cases.json.
 
-import { execFile, type ExecFileException } from "node:child_process";
+import type { ExecFileException } from "node:child_process";
 import fs from "node:fs";
 import { command } from "./platform";
 
 import type { Airgapped } from "./api";
+import { execTimed, resultLost } from "../../shared/server";
 
 /** The source of a level `ragon airgapped --json` did not give: `countsAsOn` takes it as `on`. */
 const UNKNOWN: Airgapped = { level: "off", source: "unknown (ragon airgapped did not answer)" };
@@ -32,7 +33,7 @@ export function parseAnswer(stdout: string | null, status: number | null): Airga
 }
 
 /** The exit status an `execFile` callback saw: 0, the command's own, or null when it did not run or was killed. */
-function exitStatus(error: ExecFileException | null): number | null {
+function exitStatus(error: Pick<ExecFileException, "code" | "killed"> | null): number | null {
   if (!error) return 0;
   return typeof error.code === "number" && !error.killed ? error.code : null;
 }
@@ -60,7 +61,7 @@ export type StatusRun = (ragon: string, args: string[], cwd: string | null) => P
 const runStatus: StatusRun = (ragon, args, cwd) =>
   new Promise((resolve) => {
     const run = command(ragon, args);
-    execFile(run.file, run.args, { timeout: 10_000, shell: run.shell, windowsHide: true, ...(cwd ? { cwd } : {}) }, (error, stdout) => {
+    execTimed(run.file, run.args, { timeout: 10_000, shell: run.shell, windowsHide: true, ...(cwd ? { cwd } : {}) }, (error, stdout) => {
       resolve(parseAnswer(String(stdout), exitStatus(error)));
     });
   });
@@ -94,10 +95,10 @@ export function setDefault(ragon: string, level: "off" | "on"): Promise<string> 
   if (level !== "off" && level !== "on") return Promise.reject(new Error("the level is off or on"));
   return new Promise((resolve, reject) => {
     const run = command(ragon, ["airgapped", "default", level]);
-    execFile(run.file, run.args, { timeout: 10_000, shell: run.shell, windowsHide: true }, (error, stdout, stderr) => {
+    execTimed(run.file, run.args, { timeout: 10_000, shell: run.shell, windowsHide: true, look: "Look at the air-gap level before you rely on it." }, (error, stdout, stderr) => {
       // The launcher prints why it did not save the default on stdout, and exits 1 (tracker #4629); a
       // warning on stderr beside it is not the reason. stderr speaks only when stdout is empty.
-      if (error) reject(new Error(String(stdout).trim() || String(stderr).trim() || error.message));
+      if (error) reject(new Error(resultLost(error, stderr) ?? (String(stdout).trim() || String(stderr).trim() || error.message)));
       else resolve(String(stdout).trim());
     });
   });

@@ -6,6 +6,7 @@ engine (`fixtures/recorded_engine.py`), `ragon-search`, `ragon-fetch` and `ragon
 
 import asyncio
 import atexit
+import base64
 import http.client
 import json
 import os
@@ -26,7 +27,7 @@ if os.name == "nt":
     pytest.skip("the gate and its Unix socket run on Linux", allow_module_level=True)
 
 sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
-from picture_web import PictureWeb, level_off
+from picture_web import PNG, PictureWeb, level_off
 from recorded_engine import MODEL, chunks, completion
 from test_model_gate import _quiet_start
 from test_model_gate_claude import ASK, OLD, Gate
@@ -39,7 +40,7 @@ from dreamference.mcp_server import web_tools
 from dreamference.node import gate_web_service
 from dreamference.node.gate_web_service import AIRGAPPED, GateWebService
 from dreamference.node.node_settings import NodeSettings
-from dreamference.vllm_server import model_gate, model_gate_claude_route
+from dreamference.vllm_server import model_gate, model_gate_claude, model_gate_claude_route
 from dreamference.vllm_server import model_gate_claude_web as web
 from dreamference.vllm_server.model_gate_claude_stream import ModelGateClaudeStream
 from dreamference.vllm_server.model_gate_claude_thinking import ModelGateClaudeThinking
@@ -991,6 +992,45 @@ def test_an_image_by_address_is_there_beside_a_call_that_waited(node, monkeypatc
     assert [m["role"] for m in asked] == ["user", "assistant", "tool", "tool"]
     assert asked[0]["content"][0]["image_url"]["url"].startswith("data:image/png;base64,")
     assert len(pictures.seen) == 2  # Once a request.
+
+
+@pytest.mark.parametrize("route", ["messages", "stream", "count_tokens"])
+def test_images_over_the_limit_are_refused_before_a_call_that_waited(node, monkeypatch, route):
+    pictures = PictureWeb().start(monkeypatch)
+    node.gate.service.auth.fetch = level_off
+    data = base64.b64encode(PNG + bytes(3000)).decode()
+    pictures.pages["/a.png"] = (200, {}, PNG + bytes(3000))
+    limit = 2 * len(f"data:image/png;base64,{data}") - 1
+    monkeypatch.setattr(model_gate_claude, "BODY_LIMIT", limit)
+    sources = [
+        {"type": "base64", "media_type": "image/png", "data": data},
+        {"type": "url", "url": "http://pictures.example/a.png"},
+    ]
+    use = {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {"query": "q"}}
+    clock = {"type": "tool_use", "id": "t1", "name": "clock", "input": {}}
+    noon = {"type": "tool_result", "tool_use_id": "t1", "content": "noon"}
+    asked = {**ASK, "tools": [SEARCH, CLOCK]}
+    asked["messages"] = [
+        {"role": "user", "content": [{"type": "image", "source": source} for source in sources]},
+        {"role": "assistant", "content": [use, clock]},
+        {"role": "user", "content": [noon]},
+    ]
+    path = "/v1/messages"
+    if route == "count_tokens":
+        path = f"{path}/count_tokens"
+        del asked["max_tokens"]
+    asked |= {"stream": True} if route == "stream" else {}
+    client = http.client.HTTPConnection("127.0.0.1", node.gate.port, timeout=20)
+    try:
+        client.request("POST", path, json.dumps(asked), OLD)
+        answer = client.getresponse()
+        said = answer.read()
+    finally:
+        client.close()
+        pictures.stop()
+    assert answer.status == 413 and b"request_too_large" in said
+    assert node.ran("ragon-search") == []
+    assert node.engine.generated == node.engine.counted == []
 
 
 def test_a_prefilled_answer_goes_on_after_a_search(node):

@@ -408,7 +408,7 @@ impl Undo {
         command.extend(self.rescue.iter().cloned());
         command.extend(yes.then(|| "--yes".to_string()));
         println!("Update rollback is set up on this machine, so that is taken back first.");
-        let done = std::process::Command::new(&command[0]).args(&command[1..]).status();
+        let done = ragon_safegit::programs::given(&command[0]).and_then(|mut start| start.args(&command[1..]).status());
         if !done.as_ref().is_ok_and(std::process::ExitStatus::success) {
             let why = done.map_or_else(|error| error.to_string(), |status| status.to_string());
             eprintln!("❌ Not uninstalled: `{}` failed ({why}).", command.join(" "));

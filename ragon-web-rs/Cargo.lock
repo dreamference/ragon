@@ -811,11 +811,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ragon-safegit"
+version = "0.1.0"
+
+[[package]]
 name = "ragon-supervisor"
 version = "0.1.0"
 dependencies = [
  "ragon-airgapped",
  "ragon-log",
+ "ragon-safegit",
  "sha1",
  "sha2",
  "tar",

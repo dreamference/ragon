@@ -246,7 +246,7 @@ pub fn find_browser(os: Os, home: Option<&Path>, path: &std::ffi::OsStr, applica
         Os::Linux => {
             let mut confined_one = None;
             for (name, browser) in linux_candidates() {
-                for dir in std::env::split_paths(path) {
+                for dir in ragon_safegit::programs::folders(Some(path)) {
                     let candidate = dir.join(name);
                     if candidate.exists() {
                         // Resolve the link: `/usr/bin/chromium` may be a snap wrapper.

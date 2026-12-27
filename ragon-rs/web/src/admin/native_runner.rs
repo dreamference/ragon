@@ -2202,7 +2202,7 @@ fn clean_rotated_logs(log_dir: &Path) -> u64 {
 /// `docker image prune -f` through `program`: dangling images only.
 fn prune_unused_images(program: &str) -> Result<(), Value> {
     let failed = || refused("Could not prune unused container images.", "command_failed");
-    match Command::new(program).args(["image", "prune", "-f"]).stdin(Stdio::null()).output() {
+    match ragon_safegit::programs::given(program).and_then(|mut command| command.args(["image", "prune", "-f"]).stdin(Stdio::null()).output()) {
         Ok(done) if done.status.success() => Ok(()),
         Ok(_) => Err(failed()),
         Err(_) => Err(refused("Container runtime is unavailable on this node.", "unavailable")),

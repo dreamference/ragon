@@ -8,9 +8,11 @@
 use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+use ragon_safegit::programs::Started;
 
 /// How long the helper may take: another starter may hold the queue while it starts its run.
 const ANSWER_WITHIN: Duration = Duration::from_secs(30);
@@ -30,7 +32,7 @@ pub enum Place {
 
 /// The helper that holds the queue for the run that starts now.
 pub(crate) struct Held {
-    child: Child,
+    child: Started,
     answer: Option<ChildStdin>,
 }
 
@@ -85,9 +87,9 @@ pub(crate) fn leave(admin: &[OsString], home: &Path, path: &OsString, run_id: &s
     }
 }
 
-fn helper(admin: &[OsString], home: &Path, path: &OsString, asked: &str) -> Result<Child, String> {
+fn helper(admin: &[OsString], home: &Path, path: &OsString, asked: &str) -> Result<Started, String> {
     let (program, base) = admin.split_first().ok_or_else(|| "no ragon-admin is configured".to_string())?;
-    let mut command = Command::new(program);
+    let mut command = ragon_safegit::programs::given_with(program, Some(path)).map_err(|error| error.to_string())?;
     command.args(base).args(["node", "agent-run", asked]).env("HOME", home).env("PATH", path);
     if home.is_dir() {
         command.current_dir(home);

@@ -332,7 +332,7 @@ describe("an Ask thread in the app", () => {
       expect(received[0].params.deskView).toBeUndefined();
       expect(received[1].params.config).toBeUndefined();
     } finally {
-      server.stop();
+      await server.stop();
     }
   }, 45_000);
 
@@ -375,7 +375,7 @@ describe("an Ask thread in the app", () => {
       // Nothing outside the allow-list reaches the server.
       await expect(server.send({ id: 5, method: "feedback/upload", params: {} })).rejects.toThrow();
     } finally {
-      server.stop();
+      await server.stop();
     }
   }, 45_000);
 });
@@ -412,7 +412,7 @@ describe("plugins and the air gap in the app (AIRGAPPED §14.12)", () => {
       expect(added).toMatchObject({ id: 4, method: "marketplace/add" });
       expect(offStart.params).toEqual({ model: "m", cwd: "/work/repo" });
     } finally {
-      server.stop();
+      await server.stop();
     }
   }, 45_000);
 });
@@ -558,7 +558,7 @@ process.stdin.on("data", (chunk) => {
       expect(server.incognito("forget", "t-ask")).toBe(true);
       expect(server.incognito("sweep")).toBe(0);
     } finally {
-      server.stop();
+      await server.stop();
       if (savedHome === undefined) delete process.env.CODEX_HOME;
       else process.env.CODEX_HOME = savedHome;
       if (savedBin === undefined) delete process.env.RAGON_BIN;

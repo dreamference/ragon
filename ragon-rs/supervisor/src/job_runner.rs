@@ -391,10 +391,11 @@ pub mod unix {
     use super::*;
     use crate::footprint::{Footprint, SIGKILL, SystemFootprint, signal_job};
     use std::os::unix::process::CommandExt;
-    use std::process::{Child, Command, Stdio};
+    use ragon_safegit::programs::Started;
+    use std::process::Stdio;
 
     pub struct UnixJob {
-        child: Child,
+        child: Started,
         cap: u64,
         peak: u64,
         tripped: bool,
@@ -403,12 +404,14 @@ pub mod unix {
 
     pub fn spawn(argv: &[String], memory_bytes: u64, log: &Path) -> io::Result<Box<dyn RunningJob>> {
         let file = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
-        let child = Command::new(&argv[0])
+        let child = ragon_safegit::programs::given(&argv[0])?
             .args(&argv[1..])
             .stdin(Stdio::null())
             .stdout(file.try_clone()?)
             .stderr(file)
-            .process_group(0)
+            .configure(|command| {
+                command.process_group(0);
+            })
             .spawn()?;
         Ok(Box::new(UnixJob { child, cap: memory_bytes, peak: 0, tripped: false, exited: None }))
     }
@@ -468,10 +471,11 @@ pub mod windows {
     use super::*;
     use crate::windows_job::{ENGINE_CREATION_FLAGS, JobLimits, LimitedJob};
     use std::os::windows::process::CommandExt;
-    use std::process::{Child, Command, Stdio};
+    use ragon_safegit::programs::Started;
+    use std::process::Stdio;
 
     pub struct WindowsJob {
-        child: Child,
+        child: Started,
         job: LimitedJob,
         exited: Option<i32>,
     }
@@ -479,12 +483,14 @@ pub mod windows {
     pub fn spawn(argv: &[String], memory_bytes: u64, log: &Path) -> io::Result<Box<dyn RunningJob>> {
         let job = LimitedJob::new(JobLimits { memory_bytes, max_processes: jobs::MAX_PROCESSES })?;
         let file = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
-        let mut child = Command::new(&argv[0])
+        let mut child = ragon_safegit::programs::given(&argv[0])?
             .args(&argv[1..])
             .stdin(Stdio::null())
             .stdout(file.try_clone()?)
             .stderr(file)
-            .creation_flags(ENGINE_CREATION_FLAGS)
+            .configure(|command| {
+                command.creation_flags(ENGINE_CREATION_FLAGS);
+            })
             .spawn()?;
         if let Err(e) = job.adopt_suspended(&child) {
             let _ = child.kill();

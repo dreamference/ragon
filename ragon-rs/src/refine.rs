@@ -728,7 +728,7 @@ fn hook() -> i32 {
     prune(&dir);
     let out = dir.join(format!("{session}.md"));
     let log_path = dir.join(format!("{session}.log"));
-    let program: OsString = std::env::current_exe().map(OsString::from).unwrap_or_else(|_| "ragon".into());
+    let Ok(program) = std::env::current_exe().map(OsString::from) else { return 0 };
     let mut args: Vec<OsString> = vec![program, "exec".into(), "--ephemeral".into(), "--skip-git-repo-check".into()];
     args.extend(["-s".into(), "read-only".into(), "-C".into(), cwd.into_os_string()]);
     args.extend(["-o".into(), out.as_os_str().to_os_string(), "-".into()]);

@@ -8,6 +8,7 @@
 //! memory, and, for the heavy runs, the `ragon-batch.slice` scope at `nice 10` so the owner's browser and the
 //! model server stay responsive.
 
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -71,41 +72,52 @@ pub trait Runner {
 /// The real runner.
 pub struct SystemRunner;
 
-fn on_path(program: &str) -> bool {
-    std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|d| d.join(program).is_file()))
-        .unwrap_or(false)
-}
-
 /// True when `systemd-run --user --scope` works here (probed once).
 fn scope_available() -> bool {
     static AVAILABLE: OnceLock<bool> = OnceLock::new();
     *AVAILABLE.get_or_init(|| {
-        on_path("systemd-run")
-            && Command::new("systemd-run")
-                .args(["--user", "--scope", "--quiet", &format!("--slice={BATCH_SLICE}"), "true"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
+        let Ok(nothing) = ragon_safegit::programs::find("true") else {
+            return false;
+        };
+        ragon_safegit::programs::start("systemd-run")
+            .args(["--user", "--scope", "--quiet"])
+            .arg(format!("--slice={BATCH_SLICE}"))
+            .arg(nothing)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
     })
 }
 
-fn batch_wrap(argv: Vec<String>) -> Vec<String> {
-    let mut wrapped: Vec<String> = Vec::new();
-    if scope_available() {
-        wrapped.extend(
-            ["systemd-run", "--user", "--scope", "--quiet", &format!("--slice={BATCH_SLICE}")]
-                .map(String::from),
-        );
+/// The words that run `program` in the batch slice at `nice 10`. The wrappers look a name up again, in
+/// the run's folder and environment, so all three are full paths. A script stays without them: only a
+/// start of its own holds it open.
+fn batch_wrap(program: &Path) -> Vec<OsString> {
+    let mut words: Vec<OsString> = Vec::new();
+    if !ragon_safegit::programs::is_script(program) {
+        if scope_available()
+            && let Ok(systemd_run) = ragon_safegit::programs::find("systemd-run")
+        {
+            words.push(systemd_run.into());
+            words.extend(["--user", "--scope", "--quiet"].map(OsString::from));
+            words.push(format!("--slice={BATCH_SLICE}").into());
+        }
+        if let Ok(nice) = ragon_safegit::programs::find("nice") {
+            words.push(nice.into());
+            words.extend(["-n", "10"].map(OsString::from));
+        }
     }
-    if on_path("nice") {
-        wrapped.extend(["nice", "-n", "10"].map(String::from));
-    }
-    wrapped.extend(argv);
-    wrapped
+    words.push(program.into());
+    words
+}
+
+/// The search path a run's program gets: the run's own, else this process's.
+fn search_path(spec: &RunSpec) -> Option<OsString> {
+    let named = |name: &str| if cfg!(windows) { name.eq_ignore_ascii_case("PATH") } else { name == "PATH" };
+    let own = spec.env.iter().rev().find(|(name, _)| named(name)).map(|(_, value)| value.into());
+    own.or_else(|| std::env::var_os("PATH"))
 }
 
 fn drain(
@@ -159,23 +171,28 @@ pub fn fix_user_bus(cmd: &mut Command) {
 
 impl Runner for SystemRunner {
     fn run(&self, spec: &RunSpec) -> Result<RunOutput, String> {
-        let argv = if spec.batch { batch_wrap(spec.argv.clone()) } else { spec.argv.clone() };
-        let (program, args) = argv.split_first().ok_or("empty command")?;
-        let mut cmd = Command::new(program);
-        cmd.args(args)
+        let (program, args) = spec.argv.split_first().ok_or("empty command")?;
+        let failed = |e: std::io::Error| format!("cannot run {program}: {e}");
+        let path = search_path(spec);
+        let found = ragon_safegit::programs::chosen_with(program.as_ref(), &spec.cwd, path.as_deref())
+            .map_err(failed)?;
+        let words = if spec.batch { batch_wrap(&found) } else { vec![found.into()] };
+        let mut cmd = ragon_safegit::programs::given(&words[0]).map_err(failed)?;
+        cmd.args(&words[1..])
+            .args(args)
             .current_dir(&spec.cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if program == "systemctl" {
-            fix_user_bus(&mut cmd);
+            cmd.configure(fix_user_bus);
         }
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }
         let started = Instant::now();
         let mut contained =
-            Contained::spawn(&mut cmd).map_err(|e| format!("cannot run {program}: {e}"))?;
+            Contained::spawn(&mut cmd).map_err(failed)?;
         let child = contained.child();
         let tail = Arc::new(Mutex::new(Vec::new()));
         let keep = if program == "git" {
@@ -344,10 +361,7 @@ pub fn absolute_program(program: &str) -> String {
     if program.contains('/') {
         return program.to_string();
     }
-    std::env::var_os("PATH")
-        .and_then(|paths| std::env::split_paths(&paths).map(|d| d.join(program)).find(|p| p.is_file()))
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| program.to_string())
+    ragon_safegit::programs::find(program).map_or_else(|_| program.to_string(), |found| found.display().to_string())
 }
 
 /// The `ragon` that provides `ragon sandbox` (`DREAMFERENCE_DELEGATE_RAGON`, default `ragon`).
@@ -551,17 +565,18 @@ impl Submodules {
 
 /// The paths the text of a `.gitmodules` declares, read by git itself.
 fn declared(text: String) -> Result<Vec<String>, String> {
-    let mut git = Command::new("git");
+    let mut git = ragon_safegit::programs::start("git");
     git.current_dir(std::env::temp_dir())
         .args(["config", "--no-includes", "--file", "-"])
         .args(["--null", "--get-regexp", r"^submodule\..*\.path$"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    ragon_safegit::apply_env(&mut git);
+    git.configure(ragon_safegit::apply_env);
     // The text alone is asked: no repository, so no config of one.
     git.env("GIT_DIR", ".gitmodules/none");
-    let mut git = git.spawn().map_err(|e| e.to_string())?;
+    let mut git =
+        git.spawn().map_err(|e| e.to_string())?;
     let mut input = git.stdin.take().ok_or("git takes no input")?;
     let writer = std::thread::spawn(move || {
         use std::io::Write;

@@ -134,7 +134,7 @@ pub fn phone_admin_for(home: &Path, launcher: &Path, remote_peer: bool) -> Optio
     if !remote_peer || cfg!(windows) {
         return None;
     }
-    let admin = crate::admin::runtime::resolve_admin_executable(home, launcher);
+    let admin = crate::admin::runtime::resolve_admin_executable(home, launcher).ok()?;
     admin.is_file().then_some(admin)
 }
 
@@ -502,7 +502,7 @@ fn exec_path(path: &Path) -> String {
 
 #[cfg_attr(windows, allow(dead_code, reason = "Windows starts the server itself, without a service manager"))]
 fn systemctl(args: &[&str]) -> Result<(), String> {
-    let status = std::process::Command::new("systemctl")
+    let status = ragon_safegit::programs::start("systemctl")
         .arg("--user")
         .args(args)
         .status()
@@ -537,7 +537,7 @@ pub fn launchd_plist(ragon: &Path, lan: bool, port: u16, log: &Path) -> String {
 
 #[cfg_attr(windows, allow(dead_code, reason = "Windows starts the server itself, without a service manager"))]
 fn launchctl(args: &[&str]) -> Result<(), String> {
-    let status = std::process::Command::new("launchctl")
+    let status = ragon_safegit::programs::start("launchctl")
         .args(args)
         .status()
         .map_err(|err| format!("could not run launchctl: {err}"))?;
@@ -631,8 +631,7 @@ pub(crate) fn windows_task(ragon: &Path, serve: &[String], user: &str) -> String
 #[cfg(windows)]
 fn windows_tool(name: &str, args: &[&str]) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
-    let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-    let output = std::process::Command::new(root.join("System32").join(name))
+    let output = std::process::Command::new(ragon_safegit::programs::system(name))
         .args(args)
         .stdin(std::process::Stdio::null())
         .creation_flags(0x0800_0000)
@@ -850,7 +849,7 @@ fn stop(environment: &Environment) -> i32 {
             let stopped = systemctl(&["stop", UNIT_NAME]);
             // A server that had already failed stays "failed" after a stop, and the node monitor would
             // take it for one to repair.
-            let _ = std::process::Command::new("systemctl")
+            let _ = ragon_safegit::programs::start("systemctl")
                 .args(["--user", "reset-failed", UNIT_NAME])
                 .stderr(std::process::Stdio::null())
                 .status();
@@ -913,7 +912,7 @@ fn open_browser(url: &str) -> bool {
     } else {
         ("xdg-open", &[])
     };
-    std::process::Command::new(opener)
+    ragon_safegit::programs::start(opener)
         .args(first)
         .arg(url)
         .stdin(std::process::Stdio::null())

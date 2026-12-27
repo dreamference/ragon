@@ -678,12 +678,9 @@ mod platform {
     /// password is a refused one.
     fn remove_watchdog(sudo: &Path, program: &Path, options: &Options) -> Option<String> {
         let purge = options.purge.then_some("--purge");
-        let done = std::process::Command::new(sudo)
-            .args(options.yes.then_some("-n"))
-            .arg(program)
-            .arg("uninstall")
-            .args(purge)
-            .status();
+        let done = ragon_safegit::programs::given(sudo).and_then(|mut command| {
+            command.args(options.yes.then_some("-n")).arg(program).arg("uninstall").args(purge).status()
+        });
         let why = match done {
             Ok(status) if status.success() => return None,
             Ok(_) => "it was not removed".to_string(),
