@@ -56,6 +56,7 @@ class Primary(ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), Handler)
         self.asked: list[str] = []  # the thread each question named
+        self.traceparents: list[list[str]] = []  # those of each model request
         self.seats = threading.Condition()
         self.closed = False
 
@@ -96,6 +97,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.server.traceparents.append(self.headers.get_all("traceparent", []))
         self.server.hold(self.headers.get("thread-id"))
         text = [{"type": "output_text", "text": "the answer", "annotations": []}]
         item = {"type": "message", "id": "msg_1", "role": "assistant", "content": text}
@@ -157,7 +159,25 @@ def ragon(primary, request):
         request.addfinalizer(end)
         return process
 
+    start.home = home
     return start
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_a_model_request_names_the_trace_of_its_turn_only_while_telemetry_is_on(ragon, primary, on):
+    """Codex's core names it (codex-patches 0083), so that the gate and the engine join the trace (#162)."""
+    config = ragon.home / "config.toml"
+    config.write_text(config.read_text() + f"[features]\ntelemetry = {str(on).lower()}\n")
+    run = ragon("exec", "--skip-git-repo-check", "hi", stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    with primary.seats:
+        primary.closed = True  # this test waits for no place in the queue
+        primary.seats.notify_all()
+    output, _ = run.communicate(timeout=100)
+    assert b"the answer" in output
+    assert primary.traceparents
+    for sent in primary.traceparents:
+        assert len(sent) == int(on), sent
+        assert all(re.fullmatch(r"00-[0-9a-f]{32}-[0-9a-f]{16}-01", each) for each in sent), sent
 
 
 def test_the_app_server_tells_its_clients_the_place(ragon, primary):

@@ -17,6 +17,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::PoisonError;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -37,6 +38,7 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::SessionSource;
 use codex_protocol::protocol::StreamErrorEvent;
 use http::HeaderMap;
+use http::HeaderValue;
 use http::Method;
 
 const PATH: &str = "ragon/v1/queue";
@@ -59,6 +61,33 @@ static ELSEWHERE: Mutex<Option<String>> = Mutex::new(None);
 /// in a turn. The start-up screen knows it by its first words (desktop/ui/src/nodechoice.ts).
 pub fn waiting(primary: &str, why: &str) -> String {
     format!("⏳ Waiting for the primary ({primary}), {why}; Ragon goes on by itself when it is back.")
+}
+
+/// Who names the span of a thread's model request under way, as a `traceparent` value.
+static TRACE: OnceLock<fn(&str) -> Option<String>> = OnceLock::new();
+
+/// The launcher says who knows the spans of this process's turns (ragon-rs/src/turn_trace.rs).
+pub fn set_trace(source: fn(&str) -> Option<String>) {
+    let _ = TRACE.set(source);
+}
+
+/// Names the trace of a traced model request to the primary's gate or the model server, so that their
+/// spans join it (specs/DREAMFERENCE_OBSERVABILITY.md O3). Codex's core calls this (patch 0083).
+/// Any other server gets nothing.
+pub fn name_trace(base_url: &str, thread: &str, headers: &mut HeaderMap) {
+    let gate = GATE.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if let Some(source) = TRACE.get() {
+        traced(gate.as_deref(), base_url, || source(thread), headers);
+    }
+}
+
+fn traced(gate: Option<&str>, base_url: &str, source: impl FnOnce() -> Option<String>, headers: &mut HeaderMap) {
+    if queue_url(gate, base_url).is_none() {
+        return;
+    }
+    if let Some(value) = source().and_then(|value| HeaderValue::from_str(&value).ok()) {
+        headers.insert("traceparent", value);
+    }
 }
 
 /// The launcher names the primary this process talks to: no other model server is ever asked.
@@ -272,6 +301,26 @@ mod tests {
 
     fn number(place: u32) -> (String, bool) {
         (format!("You are number {place} in the queue"), true)
+    }
+
+    #[test]
+    fn only_the_primary_and_a_traced_request_get_a_traceparent() {
+        const NAMED: &str = "00-01010101010101010101010101010101-0303030303030303-01";
+        let gate = Some("http://node:8000");
+        let sent = |base: &str, source: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            traced(gate, base, || source.map(str::to_string), &mut headers);
+            headers.get("traceparent").map(|value| value.to_str().unwrap().to_string())
+        };
+        assert_eq!(sent("http://node:8000/v1", Some(NAMED)).as_deref(), Some(NAMED));
+        assert_eq!(sent("http://node:8000/v1/", Some(NAMED)).as_deref(), Some(NAMED));
+        for other in ["https://api.openai.com/v1", "http://node:8001/v1", "http://node:8000.example/v1", "http://node:8000"] {
+            assert_eq!(sent(other, Some(NAMED)), None, "{other}");
+        }
+        assert_eq!(sent("http://node:8000/v1", None), None);
+        let mut headers = HeaderMap::new();
+        traced(None, "http://node:8000/v1", || Some(NAMED.to_string()), &mut headers);
+        assert!(headers.is_empty(), "no primary named: {headers:?}");
     }
 
     #[test]

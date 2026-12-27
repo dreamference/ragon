@@ -141,8 +141,11 @@ start of the turn to its end, made in the process that runs the turn. Below it, 
 `provider.dispatch` for the first attempt and one `provider.retry` for every further one, numbered by
 `attempt`. An attempt that was dropped without an error gets its outcome from what followed. Repeats
 the HTTP client makes before it has an answer are inside one attempt. Each `tool.call` is one call
-with its outcome, without the tool's name. The trace stays in the process: it is on no request to the
-model server yet and never in the environment of a child process. Turns of subagents, `review`,
+with its outcome, without the tool's name. A model request of a traced turn to Ragon's own server (the
+base address is the gate or model server the launcher named) carries one `traceparent` header, naming
+its `provider.dispatch` or `provider.retry` span (codex-patches 0083), so that `gate.request` and
+`engine.request` below it join the trace where their rules allow. A request to any other server
+carries none, and the trace is never in the environment of a child process. Turns of subagents, `review`,
 and a terminal session attached to another app-server start no trace.
 
 The model gate records `gate.request` for each generation request in the OpenAI format, from its head

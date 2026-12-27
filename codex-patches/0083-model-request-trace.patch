@@ -1,0 +1,8 @@
+diff --git a/codex-rs/core/src/client.rs b/codex-rs/core/src/client.rs
+index 50ee646..ff0a7a4 100644
+--- a/codex-rs/core/src/client.rs
++++ b/codex-rs/core/src/client.rs
+@@ -1778,2 +1778,3 @@ impl ModelClientSession {
+             inference_trace_attempt.add_request_headers(&mut options.extra_headers);
++            ragon_queue::name_trace(&client_setup.api_provider.base_url, &self.client.state.thread_id.to_string(), &mut options.extra_headers);
+             if let Some(input) = tool_metadata::bounded_input(&request, &request.input) {

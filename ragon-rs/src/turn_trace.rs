@@ -11,7 +11,9 @@
 //! reports the turn's model requests and tool calls. A span holds the outcome and a word for the kind
 //! of error, never a message, a name of a tool or a model.
 //!
-//! The trace stays in this process: no request header, environment variable or child process gets it.
+//! The trace leaves this process in one place: the `traceparent` header of a model request to Ragon's own
+//! server ([`Tracer::traceparent`], patch 0083), which names the attempt's span. No environment variable
+//! or child process gets it.
 //! `[features] telemetry` of the user's configuration is read when a turn is taken in; off, nothing is
 //! made. The app-server's peer is a process of the same account or an authenticated Ragon service, so
 //! its trace may be continued.
@@ -297,6 +299,15 @@ impl Tracer {
             state.attempt(&parent, &span, before, elapsed, (Outcome::Error, None), may);
         }
         Some(number)
+    }
+
+    /// The `traceparent` of the attempt that `thread` asked last and that has no answer yet. `None`
+    /// outside a traced turn.
+    pub(crate) fn traceparent(&self, thread: &str) -> Option<String> {
+        let mut state = self.state();
+        let turn = state.turn(thread)?;
+        let running = turn.calls.iter().filter_map(|call| call.running.as_ref());
+        running.max_by_key(|(number, _)| *number).map(|(_, span)| span.own.header())
     }
 
     /// The attempt `number` ended. `None`: nobody said how. `last`: no other attempt follows it.
@@ -699,6 +710,33 @@ mod tests {
     }
 
     #[test]
+    fn a_model_request_is_named_after_the_span_of_its_attempt() {
+        let home = tempfile::tempdir().unwrap();
+        let _writer = Writer::start(true, &home.path().join("t")).unwrap();
+        let tracer = entry(home.path(), true, "cli.exec");
+        assert_eq!(tracer.traceparent("t1"), None, "no turn yet");
+        tracer.received("t1", None).started("u1");
+        assert_eq!(tracer.traceparent("t1"), None, "no request yet");
+        let failed = tracer.asked("t1").unwrap();
+        let first = tracer.traceparent("t1").unwrap();
+        tracer.answered(failed, Some((Outcome::Error, None)), false);
+        assert_eq!(tracer.traceparent("t1"), None, "the attempt is over");
+        let good = tracer.asked("t1").unwrap();
+        let second = tracer.traceparent("t1").unwrap();
+        assert_eq!(tracer.traceparent("another thread"), None);
+        tracer.answered(good, Some(OK), true);
+        assert_eq!(tracer.traceparent("t1"), None);
+        tracer.ended("u1", || json!(["completed", null]));
+
+        let records = stored(home.path(), 4);
+        let named = |operation| {
+            let span = of(&records, operation)[0];
+            format!("00-{}-{}-01", span["trace_id"].as_str().unwrap(), span["span_id"].as_str().unwrap())
+        };
+        assert_eq!((first, second), (named("provider.dispatch"), named("provider.retry")));
+    }
+
+    #[test]
     fn a_cancelled_turn_ends_everything_in_it_as_cancelled() {
         let home = tempfile::tempdir().unwrap();
         let _writer = Writer::start(true, &home.path().join("t")).unwrap();
@@ -753,6 +791,7 @@ mod tests {
             let tracer = entry(home.path(), false, root);
             tracer.received("t1", None).started("u1");
             assert!(tracer.asked("t1").is_none());
+            assert_eq!(tracer.traceparent("t1"), None);
             tracer.tool_begins("t1", "call-1");
             tracer.ended("u1", || panic!("nothing is traced"));
             assert!(tracer.state().producers.is_empty());

@@ -28,6 +28,8 @@ impl std::fmt::Debug for Hooks {
 /// of it. Called from `airgapped::install`, which every thread's registry already calls.
 pub(crate) fn install<C: Sync>(registry: &mut ExtensionRegistryBuilder<C>) {
     install_on(registry, &TRACER);
+    // The primary's gate and the engine continue the trace of the attempt under way (patch 0083).
+    ragon_queue::set_trace(|thread| TRACER.traceparent(thread));
 }
 
 pub(crate) fn install_on<C: Sync>(registry: &mut ExtensionRegistryBuilder<C>, tracer: &'static Tracer) {

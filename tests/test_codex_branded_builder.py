@@ -708,6 +708,9 @@ def test_the_patches_stay_small():
     assert sizes.pop("0081-http-log-without-body.patch") <= 862
     # #3802: patch-specific allowance approved 2026-12-27T05:19Z.
     assert sizes.pop("0082-patch-approval-waiters.patch") <= 4_269
+    # #162: 0083 hands ragon-rs/queue the headers of a model request, which names the turn's trace to
+    # Ragon's own server (one line). Its allowance is its own size.
+    assert sizes.pop("0083-model-request-trace.patch") <= 539
     assert sum(sizes.values()) - sign_in_growth - log_growth < 133_294
 
 
