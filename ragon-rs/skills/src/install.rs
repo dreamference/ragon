@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::io::Write;
 use std::path::Component;
 use std::path::Path;
 use std::path::PathBuf;
@@ -23,6 +24,7 @@ pub const ORIGIN_FILE: &str = ".ragon-origin.toml";
 /// A skill larger than this is refused.
 pub const MAX_BUNDLE_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_FILES: usize = 5_000;
+const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
 
 /// Where `add` was told to look.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,6 +192,121 @@ fn behind_a_link(destination: &Path, relative: &Path) -> bool {
     })
 }
 
+/// Links Windows refused to create. Keep them reserved during extraction, then write copies
+/// from the staged tree once all regular files have been written.
+#[derive(Default)]
+struct LinkCopies {
+    pending: BTreeMap<PathBuf, PathBuf>,
+}
+
+impl LinkCopies {
+    fn occupies(&self, relative: &Path) -> bool {
+        relative.ancestors().any(|ancestor| self.pending.contains_key(ancestor))
+    }
+
+    fn create(
+        &mut self,
+        relative: &Path,
+        link: &Path,
+        target: &Path,
+        create_symlink: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    ) -> Result<(), String> {
+        if !link_stays_inside(relative, link) {
+            return Err(format!("refused: the link {} points outside the skill", relative.display()));
+        }
+        let Err(error) = create_symlink(link, target) else {
+            return Ok(());
+        };
+        // Tests can supply the same OS error on any host without changing system privileges.
+        if !cfg!(any(windows, test)) || error.raw_os_error() != Some(ERROR_PRIVILEGE_NOT_HELD) {
+            return Err(error.to_string());
+        }
+        let mut file = relative.parent().unwrap_or(Path::new("")).to_path_buf();
+        for component in link.components() {
+            match component {
+                Component::ParentDir => {
+                    file.pop();
+                }
+                Component::CurDir => {}
+                component => file.push(copy_component(component)?),
+            }
+        }
+        if file.as_os_str().is_empty() {
+            return Err(format!("refused: the link {} does not point to a file", relative.display()));
+        }
+        for component in relative.components().chain(file.components()) {
+            copy_component(component)?;
+        }
+        self.pending.insert(relative.to_path_buf(), file);
+        Ok(())
+    }
+
+    fn materialize(self, destination: &Path, total: &mut u64) -> Result<(), String> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let root = destination.canonicalize().map_err(|error| error.to_string())?;
+        for (alias, target) in &self.pending {
+            let mut target = target.as_path();
+            // The archive entry limit also bounds the length of a resolvable chain.
+            for _ in 0..self.pending.len() {
+                let Some(next) = self.pending.get(target) else {
+                    break;
+                };
+                target = next;
+            }
+            if self.pending.contains_key(target) {
+                return Err(format!("refused: the link {} is part of a cycle", alias.display()));
+            }
+            let source = copy_path(&root, target)?;
+            let metadata = source.symlink_metadata().map_err(|error| error.to_string())?;
+            if !metadata.is_file() || is_reparse_point(&metadata) {
+                return Err(format!("refused: the link {} does not point to a regular file", alias.display()));
+            }
+            let dest = copy_path(&root, alias)?;
+            let mut input = std::fs::File::open(source).map_err(|error| error.to_string())?;
+            let contents = read_within(&mut input, total)?;
+            let mut output = std::fs::File::create_new(dest).map_err(|error| error.to_string())?;
+            output.write_all(&contents).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+fn copy_component(component: Component<'_>) -> Result<&std::ffi::OsStr, String> {
+    match component {
+        // A colon can select an alternate stream or turn a pushed component into a drive prefix.
+        Component::Normal(name) if !name.to_string_lossy().contains(':') => Ok(name),
+        _ => Err("refused: invalid path for a link copy".into()),
+    }
+}
+
+fn copy_path(root: &Path, relative: &Path) -> Result<PathBuf, String> {
+    let parent = relative.parent().ok_or("refused: invalid path for a link copy")?;
+    let mut path = root.to_path_buf();
+    for component in parent.components() {
+        path.push(copy_component(component)?);
+        let metadata = path.symlink_metadata().map_err(|error| error.to_string())?;
+        if !metadata.is_dir() || is_reparse_point(&metadata) {
+            return Err(format!("refused: {} lies behind a link or non-directory", relative.display()));
+        }
+    }
+    let name = relative.file_name().ok_or("refused: invalid path for a link copy")?;
+    Ok(path.join(name))
+}
+
+#[cfg(windows)]
+fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_metadata: &std::fs::Metadata) -> bool {
+    false
+}
+
 /// Unpacks one folder of a gzipped repository tarball (as GitHub serves it: one top-level folder,
 /// then the repository) into `destination`. Tries `paths` in order and returns the one found.
 ///
@@ -209,6 +326,7 @@ fn unpack_with_symlink(
     let mut found: Option<usize> = None;
     let mut total = 0u64;
     let mut files = 0usize;
+    let mut links = LinkCopies::default();
     let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(tarball));
     let entries = archive.entries().map_err(|error| format!("not a tarball: {error}"))?;
     for entry in entries {
@@ -234,7 +352,7 @@ fn unpack_with_symlink(
         let relative =
             safe_relative(&relative).ok_or_else(|| format!("refused: {} leaves the skill's folder", full.display()))?;
         let target = destination.join(&relative);
-        if behind_a_link(destination, &relative) {
+        if links.occupies(&relative) || behind_a_link(destination, &relative) {
             return Err(format!("refused: {} lies behind a link", relative.display()));
         }
         let kind = entry.header().entry_type();
@@ -251,10 +369,7 @@ fn unpack_with_symlink(
         }
         if kind.is_symlink() {
             let link = entry.link_name().map_err(|error| error.to_string())?.unwrap_or_default().into_owned();
-            if !link_stays_inside(&relative, &link) {
-                return Err(format!("refused: the link {} points outside the skill", relative.display()));
-            }
-            create_symlink(&link, &target).map_err(|error| error.to_string())?;
+            links.create(&relative, &link, &target, &create_symlink)?;
             continue;
         }
         if !kind.is_file() {
@@ -265,6 +380,7 @@ fn unpack_with_symlink(
         std::fs::write(&target, &contents).map_err(|error| error.to_string())?;
         set_mode(&target, entry.header().mode().unwrap_or(0o644));
     }
+    links.materialize(destination, &mut total)?;
     match found {
         Some(index) => Ok(paths[index].clone()),
         None => Err(format!("no such folder in the repository: {}", paths.join(" or "))),
@@ -274,19 +390,28 @@ fn unpack_with_symlink(
 /// Unpacks a skill's zip (as ClawHub serves it: the skill's files at the top) into `destination`,
 /// under the same rules as [`unpack`].
 pub fn unzip(bytes: &[u8], destination: &Path) -> Result<(), String> {
+    unzip_with_symlink(bytes, destination, symlink)
+}
+
+fn unzip_with_symlink(
+    bytes: &[u8],
+    destination: &Path,
+    create_symlink: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|error| format!("not a zip: {error}"))?;
     if archive.len() > MAX_FILES {
         return Err(format!("refused: more than {MAX_FILES} files"));
     }
     std::fs::create_dir_all(destination).map_err(|error| error.to_string())?;
     let mut total = 0u64;
+    let mut links = LinkCopies::default();
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index).map_err(|error| format!("the download is damaged: {error}"))?;
         let name = entry.name().to_string();
         let relative =
             safe_relative(Path::new(&name)).ok_or_else(|| format!("refused: {name} leaves the skill's folder"))?;
         let target = destination.join(&relative);
-        if behind_a_link(destination, &relative) {
+        if links.occupies(&relative) || behind_a_link(destination, &relative) {
             return Err(format!("refused: {} lies behind a link", relative.display()));
         }
         if entry.is_dir() {
@@ -300,17 +425,14 @@ pub fn unzip(bytes: &[u8], destination: &Path) -> Result<(), String> {
         let contents = read_within(&mut entry, &mut total)?;
         if entry.is_symlink() {
             let link = PathBuf::from(String::from_utf8_lossy(&contents).into_owned());
-            if !link_stays_inside(&relative, &link) {
-                return Err(format!("refused: the link {} points outside the skill", relative.display()));
-            }
-            symlink(&link, &target).map_err(|error| error.to_string())?;
+            links.create(&relative, &link, &target, &create_symlink)?;
             continue;
         }
         std::fs::write(&target, &contents).map_err(|error| error.to_string())?;
         // Zips made off Unix carry no mode: readable, executable only where the zip says so.
         set_mode(&target, 0o644 | (entry.unix_mode().unwrap_or(0) & 0o111));
     }
-    Ok(())
+    links.materialize(destination, &mut total)
 }
 
 /// A skill found in a catalogue's tarball.
@@ -398,10 +520,19 @@ fn too_large() -> String {
 pub fn copy_local(source: &Path, destination: &Path) -> Result<(), String> {
     let mut total = 0u64;
     let mut files = 0usize;
-    copy_tree(source, source, destination, &mut total, &mut files)
+    let mut links = LinkCopies::default();
+    copy_tree(source, source, destination, &mut total, &mut files, &mut links)?;
+    links.materialize(destination, &mut total)
 }
 
-fn copy_tree(root: &Path, from: &Path, to: &Path, total: &mut u64, files: &mut usize) -> Result<(), String> {
+fn copy_tree(
+    root: &Path,
+    from: &Path,
+    to: &Path,
+    total: &mut u64,
+    files: &mut usize,
+    links: &mut LinkCopies,
+) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|error| error.to_string())?;
     let entries = std::fs::read_dir(from).map_err(|error| format!("{}: {error}", from.display()))?;
     for entry in entries.flatten() {
@@ -419,12 +550,9 @@ fn copy_tree(root: &Path, from: &Path, to: &Path, total: &mut u64, files: &mut u
         if metadata.is_symlink() {
             let link = std::fs::read_link(&source).map_err(|error| error.to_string())?;
             let relative = source.strip_prefix(root).unwrap_or(&source);
-            if !link_stays_inside(relative, &link) {
-                return Err(format!("refused: the link {} points outside the skill", relative.display()));
-            }
-            symlink(&link, &target).map_err(|error| error.to_string())?;
+            links.create(relative, &link, &target, symlink)?;
         } else if metadata.is_dir() {
-            copy_tree(root, &source, &target, total, files)?;
+            copy_tree(root, &source, &target, total, files, links)?;
         } else {
             *total += metadata.len();
             if *total > MAX_BUNDLE_BYTES {
@@ -909,6 +1037,56 @@ mod tests {
     }
 
     #[test]
+    fn zip_installs_a_link_chain_when_symlink_privilege_is_missing() {
+        let root = scratch("zip-link-without-privilege");
+        let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        archive.add_symlink("alias.md", "docs/link.md", options).unwrap();
+        archive.add_symlink("docs/link.md", "../SKILL.md", options).unwrap();
+        archive.start_file("SKILL.md", options).unwrap();
+        archive.write_all(SKILL.as_bytes()).unwrap();
+        let bytes = archive.finish().unwrap().into_inner();
+
+        let installed = unzip_with_symlink(&bytes, &root, |_, _| Err(std::io::Error::from_raw_os_error(ERROR_PRIVILEGE_NOT_HELD)));
+        assert_eq!(installed, Ok(()));
+        for relative in ["alias.md", "docs/link.md"] {
+            let path = root.join(relative);
+            assert!(path.symlink_metadata().is_ok_and(|metadata| metadata.is_file()));
+            assert_eq!(std::fs::read_to_string(path).as_deref().ok(), Some(SKILL));
+        }
+    }
+
+    #[test]
+    fn zip_refuses_entries_below_a_link_awaiting_a_copy() {
+        let root = scratch("zip-link-ancestor-without-privilege");
+        let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        archive.add_symlink("alias", "SKILL.md", options).unwrap();
+        archive.start_file("alias/child.md", options).unwrap();
+        archive.write_all(b"child").unwrap();
+        let bytes = archive.finish().unwrap().into_inner();
+
+        let installed = unzip_with_symlink(&bytes, &root, |_, _| Err(std::io::Error::from_raw_os_error(ERROR_PRIVILEGE_NOT_HELD)));
+        assert!(installed.is_err_and(|error| error.contains("lies behind a link")));
+        assert!(!root.join("alias").exists());
+    }
+
+    #[test]
+    fn bundle_charges_link_copies_to_the_size_limit() {
+        let root = scratch("bundle-link-size-limit");
+        let file = "x".repeat((MAX_BUNDLE_BYTES / 2 + 1) as usize);
+        let bytes = crate::testing::tarball_links(
+            &[("r-1/skill/large.txt", &file)],
+            &[("r-1/skill/alias.txt", "large.txt")],
+        );
+        let installed = unpack_with_symlink(bytes.as_slice(), &["skill".into()], &root, |_, _| {
+            Err(std::io::Error::from_raw_os_error(ERROR_PRIVILEGE_NOT_HELD))
+        });
+        assert!(installed.is_err_and(|error| error.contains("larger than 50 MB")));
+        assert!(!root.join("alias.txt").exists());
+    }
+
+    #[test]
     fn a_bundle_that_escapes_links_out_or_is_too_large_is_refused() {
         let root = scratch("unpack-refused");
         let escape = crate::testing::tarball_raw(&[("r-1/skill/../../evil", b"x".as_slice(), false)]);
@@ -922,6 +1100,7 @@ mod tests {
         assert!(unpack(absolute.as_slice(), &["skill".into()], &root.join("c")).is_err());
         let inside = crate::testing::tarball_links(&[("r-1/skill/SKILL.md", SKILL)], &[("r-1/skill/docs/alias.md", "../SKILL.md")]);
         assert!(unpack(inside.as_slice(), &["skill".into()], &root.join("d")).is_ok());
+        assert_eq!(std::fs::read_to_string(root.join("d/docs/alias.md")).as_deref().ok(), Some(SKILL));
 
         let big = vec![b'x'; (MAX_BUNDLE_BYTES + 1) as usize];
         let huge = crate::testing::tarball_raw(&[("r-1/skill/big.bin", big.as_slice(), false)]);
