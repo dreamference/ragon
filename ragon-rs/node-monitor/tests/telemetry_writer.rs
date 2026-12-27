@@ -2,8 +2,11 @@
 //! sends what `ragon-serve --telemetry` sends, byte for byte, over the real socket.
 #![cfg(target_os = "linux")]
 
-use std::io::Write;
-use std::os::unix::net::UnixStream;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -23,15 +26,24 @@ impl Drop for Monitor {
 
 /// The monitor in a home of its own, looking at an empty root, so that it asks nothing of this machine.
 fn monitor(home: &Path) -> Monitor {
+    start(home, None)
+}
+
+fn start(home: &Path, notify: Option<&Path>) -> Monitor {
     let root = home.join("root");
     std::fs::create_dir_all(&root).unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_ragon-node-monitor"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ragon-node-monitor"));
+    if let Some(socket) = notify {
+        command.env("NOTIFY_SOCKET", socket);
+    } else {
+        command.env_remove("NOTIFY_SOCKET");
+    }
+    let child = command
         .args(["run", "--port", "1", "--engine-port", "2", "--root"])
         .arg(&root)
         .env("HOME", home)
         .env_remove("CODEX_HOME")
         .env_remove("XDG_STATE_HOME")
-        .env_remove("NOTIFY_SOCKET")
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
@@ -60,6 +72,17 @@ fn stored(telemetry: &Path) -> String {
         .collect()
 }
 
+fn send(socket: &Path, frames: &[&str]) -> UnixStream {
+    let mut engine = UnixStream::connect(socket).unwrap();
+    for json in frames {
+        engine
+            .write_all(&(json.len() as u32).to_be_bytes())
+            .unwrap();
+        engine.write_all(json.as_bytes()).unwrap();
+    }
+    engine
+}
+
 #[test]
 fn an_engines_spans_reach_the_file_exactly_while_telemetry_is_on() {
     // Not below $TMPDIR, which may be long: the path of a Unix socket has at most 107 bytes.
@@ -79,13 +102,7 @@ fn an_engines_spans_reach_the_file_exactly_while_telemetry_is_on() {
 
     switch(home.path(), "[features]\ntelemetry = true\n");
     wait_for("no writer runs", || UnixStream::connect(&socket).is_ok());
-    let mut engine = UnixStream::connect(&socket).unwrap();
-    for json in [DROPPED, SPAN] {
-        engine
-            .write_all(&(json.len() as u32).to_be_bytes())
-            .unwrap();
-        engine.write_all(json.as_bytes()).unwrap();
-    }
+    let _engine = send(&socket, &[DROPPED, SPAN]);
     wait_for("the engine's span is not in the writer's file", || {
         let stored = stored(&telemetry);
         stored.contains("0af7651916cd43dd8448eb211c80319c") && stored.contains("engine.request")
@@ -96,5 +113,120 @@ fn an_engines_spans_reach_the_file_exactly_while_telemetry_is_on() {
     });
 
     switch(home.path(), "[features]\ntelemetry = false\n");
+    wait_for("the writer still runs", || !socket.exists());
+}
+
+/// What the service manager hears of a monitor. The 30 s only end a failed test: nothing here is
+/// measured against a clock.
+struct ServiceManager(UnixDatagram);
+
+impl ServiceManager {
+    fn listen(path: &Path) -> ServiceManager {
+        let socket = UnixDatagram::bind(path).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        ServiceManager(socket)
+    }
+
+    /// Three heartbeats sent after this call, each at the end of a round that has sampled. A monitor
+    /// that waits for the store sends at most one more, that of the round it was in.
+    fn hears_three_rounds(&self, when: &str) {
+        self.0.set_nonblocking(true).unwrap();
+        while self.0.recv(&mut [0; 64]).is_ok() {}
+        self.0.set_nonblocking(false).unwrap();
+        let mut rounds = 0;
+        while rounds < 3 {
+            let mut said = [0; 64];
+            let n = self
+                .0
+                .recv(&mut said)
+                .unwrap_or_else(|e| panic!("{when}: {rounds} heartbeats, then {e}"));
+            // The programs that a round runs may speak here too: systemctl says EXIT_STATUS=0.
+            rounds += u8::from(&said[..n] == b"WATCHDOG=1");
+        }
+    }
+}
+
+/// A named pipe in a file's place: who opens or reads it waits for the other end, as for a disk that
+/// does not answer.
+fn hang(file: &Path) {
+    let name = std::ffi::CString::new(file.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+}
+
+/// The other end of a [`hang`] that the writer is reading: it goes on waiting until this is dropped.
+fn writer_waits_at(file: &Path) -> File {
+    let start = Instant::now();
+    loop {
+        // Refused while nobody reads it.
+        let end = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(file);
+        if let Ok(end) = end {
+            return end;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "the writer does not read the store"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_store_that_hangs_at_the_writers_start_does_not_hold_the_monitor() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let telemetry = home.path().join(".local/state/dreamference/logs/telemetry");
+    std::fs::create_dir_all(&telemetry).unwrap();
+    let counters = telemetry.join("counters.json");
+    hang(&counters);
+    let notify = home.path().join("notify");
+    let manager = ServiceManager::listen(&notify);
+    switch(home.path(), "[features]\ntelemetry = true\n");
+    let _monitor = start(home.path(), Some(&notify));
+
+    let held = writer_waits_at(&counters);
+    manager.hears_three_rounds("the store hangs at the writer's start");
+    let socket = telemetry.join("engine.sock");
+    assert!(!socket.exists(), "the store did not hang");
+
+    std::fs::remove_file(&counters).unwrap();
+    drop(held);
+    wait_for("the writer did not start afterwards", || {
+        UnixStream::connect(&socket).is_ok()
+    });
+}
+
+#[test]
+fn a_store_that_hangs_at_the_switch_off_does_not_hold_the_monitor() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let telemetry = home.path().join(".local/state/dreamference/logs/telemetry");
+    let socket = telemetry.join("engine.sock");
+    let notify = home.path().join("notify");
+    let manager = ServiceManager::listen(&notify);
+    switch(home.path(), "[features]\ntelemetry = true\n");
+    let _monitor = start(home.path(), Some(&notify));
+    wait_for("no writer runs", || UnixStream::connect(&socket).is_ok());
+
+    // The counters of this span must be saved before the writer may end.
+    let save = telemetry.join("counters.json.new");
+    hang(&save);
+    let _engine = send(&socket, &[SPAN]);
+    wait_for("the span is not stored", || {
+        stored(&telemetry).contains("engine.request")
+    });
+    switch(home.path(), "[features]\ntelemetry = false\n");
+    manager.hears_three_rounds("the store hangs at the switch-off");
+    assert!(socket.exists(), "the store did not hang");
+
+    let mut saved = String::new();
+    File::open(&save)
+        .unwrap()
+        .read_to_string(&mut saved)
+        .unwrap();
+    assert!(saved.contains("\"written\":1"), "{saved}");
     wait_for("the writer still runs", || !socket.exists());
 }
