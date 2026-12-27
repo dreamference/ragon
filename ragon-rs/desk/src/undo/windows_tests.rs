@@ -31,6 +31,14 @@ impl Fixture {
         SnapshotStore::open_with_home_check(&self.home, &self.folder, Limits::default(), None)
     }
 
+    /// `desk` with two entries: all rights for this user, and these for everyone.
+    fn desk_for_everyone(&self, rights: &str) {
+        let desk = self.home.join("desk");
+        fs::create_dir_all(&desk).unwrap();
+        let (mine, all) = (format!("{}:(OI)(CI)(F)", me()), format!("{EVERYONE}:(OI)(CI)({rights})"));
+        icacls(&desk, &["/inheritance:r", "/grant:r", &mine, &all]);
+    }
+
     fn outside(&self) -> PathBuf {
         let outside = self.root.path().join("outside");
         fs::create_dir_all(&outside).unwrap();
@@ -72,10 +80,9 @@ fn assert_private(path: &Path) {
 }
 
 #[test]
-fn a_new_store_is_private_and_the_desk_folder_keeps_its_rights() {
+fn a_new_store_is_private_and_others_may_still_read_the_desk_folder() {
     let fx = Fixture::new();
-    fs::create_dir_all(fx.home.join("desk")).unwrap();
-    icacls(&fx.home.join("desk"), &["/grant", &format!("{EVERYONE}:(OI)(CI)(RX)")]);
+    fx.desk_for_everyone("RX");
     let before = access(&fx.home.join("desk"));
 
     let store = fx.open().unwrap();
@@ -89,6 +96,34 @@ fn a_new_store_is_private_and_the_desk_folder_keeps_its_rights() {
     for name in ["snapshots.json", "HEAD", "objects"] {
         assert_eq!(access(&store.store_dir().join(name)).len(), 2, "{name}");
     }
+}
+
+/// Who may write in `desk` could put a folder of this user, filled by others, in the store's place.
+#[test]
+fn others_can_no_longer_write_in_the_desk_folder() {
+    let fx = Fixture::new();
+    let desk = fx.home.join("desk");
+    fx.desk_for_everyone("M");
+    let before = access(&desk);
+    assert!(before.iter().any(|e| e.ends_with("(OI)(CI)(M)")), "{before:?}");
+
+    fx.open().unwrap();
+    let after = access(&desk);
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert!(after.iter().any(|e| e.ends_with("(OI)(CI)(RX)")), "{after:?}");
+    let me = format!("{}:(OI)(CI)(F)", me()).to_lowercase();
+    assert!(after.iter().any(|e| e.to_lowercase() == me), "{after:?}");
+    fx.open().unwrap();
+    assert_eq!(access(&desk), after);
+
+    // Also when the rights come from the folder above, as they do on a second drive.
+    icacls(&fx.home, &["/grant", &format!("{EVERYONE}:(OI)(CI)(M)")]);
+    icacls(&desk, &["/reset"]);
+    assert!(access(&desk).iter().any(|e| e.ends_with("(I)(OI)(CI)(M)")), "{:?}", access(&desk));
+    fx.open().unwrap();
+    let after = access(&desk);
+    assert!(!after.iter().any(|e| e.contains("(M)") || e.contains("(I)")), "{after:?}");
+    assert!(after.iter().any(|e| e.to_lowercase() == me), "{after:?}");
 }
 
 #[test]

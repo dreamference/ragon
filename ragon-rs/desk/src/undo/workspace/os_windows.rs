@@ -32,6 +32,7 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, AddAccessAllowedAceEx,
+    AddAccessDeniedAceEx,
     CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
     GetSecurityDescriptorControl, GetTokenInformation, InitializeAcl,
     InitializeSecurityDescriptor, IsWellKnownSid, OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION,
@@ -822,6 +823,11 @@ const INHERIT_ONLY: u8 = 0x08;
 const TO_FILES: u8 = OBJECT_INHERIT_ACE as u8;
 const TO_FOLDERS: u8 = CONTAINER_INHERIT_ACE as u8;
 const ALLOWS: u8 = 0;
+const DENIES: u8 = 1;
+/// `INHERITED_ACE`: the entry came from the folder above.
+const FROM_ABOVE: u8 = 0x10;
+/// What an account may have that looks and starts programs, but changes nothing.
+const LOOK: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE | GENERIC_READ | GENERIC_EXECUTE;
 
 struct Entry {
     kind: u8,
@@ -916,10 +922,16 @@ impl Access {
 
     /// This user, the system or the administrators own it.
     fn is_trusted(&self, me: &Account) -> bool {
-        !self.owner.is_null()
-            && (me.is(self.owner)
-                || is_known(self.owner, WinLocalSystemSid)
-                || is_known(self.owner, WinBuiltinAdministratorsSid))
+        !self.owner.is_null() && trusts(me, self.owner)
+    }
+
+    /// Only this user, the system and the administrators may change it or what it holds.
+    fn others_only_look(&self, me: &Account) -> Result<bool> {
+        Ok(self.entries()?.is_some_and(|entries| {
+            entries.iter().all(|e| {
+                e.kind == DENIES || (e.kind == ALLOWS && (e.rights & !LOOK == 0 || trusts(me, e.who)))
+            })
+        }))
     }
 
     /// This user owns it, nothing comes from the folder above, and the list names only this user and
@@ -937,6 +949,11 @@ impl Access {
                 .iter()
                 .all(|e| e.kind == ALLOWS && (me.is(e.who) || is_known(e.who, WinLocalSystemSid))))
     }
+}
+
+/// This user, the system or the administrators.
+fn trusts(me: &Account, who: PSID) -> bool {
+    me.is(who) || is_known(who, WinLocalSystemSid) || is_known(who, WinBuiltinAdministratorsSid)
 }
 
 fn is_known(who: PSID, known: i32) -> bool {
@@ -978,11 +995,11 @@ impl Account {
     }
 }
 
-struct AccessList([u64; 64]);
+struct AccessList([u64; 128]);
 
 impl AccessList {
     fn new() -> Result<Self> {
-        let mut list = Self([0; 64]);
+        let mut list = Self([0; 128]);
         let size = size_of_val(&list.0) as u32;
         // SAFETY: the buffer is as long as said.
         if unsafe { InitializeAcl(list.acl(), size, ACL_REVISION) } == 0 {
@@ -1015,6 +1032,27 @@ impl AccessList {
             }
         }
         Ok(list)
+    }
+
+    /// The list `now` without the right to change anything for others: they keep what they may read.
+    fn others_look(now: &Access, me: &Account) -> Result<Self> {
+        let entries = now.entries()?.unwrap_or_default();
+        let mut list = Self::new()?;
+        let (add, deny) = (AddAccessAllowedAceEx, AddAccessDeniedAceEx);
+        let below = OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE;
+        // SAFETY: every account leads into `now` or `me`, which outlive the calls, and the calls
+        // refuse an entry the list has no room for.
+        let full = unsafe {
+            entries.iter().filter(|e| e.kind == DENIES).all(|e| {
+                deny(list.acl(), ACL_REVISION, u32::from(e.flags & !FROM_ABOVE), e.rights, e.who) != 0
+            }) && add(list.acl(), ACL_REVISION, below, FILE_ALL_ACCESS, me.sid()) != 0
+                && entries.iter().filter(|e| e.kind == ALLOWS && !me.is(e.who)).all(|e| {
+                    let rights = if trusts(me, e.who) { e.rights } else { e.rights & LOOK };
+                    let flags = u32::from(e.flags & !FROM_ABOVE);
+                    rights == 0 || add(list.acl(), ACL_REVISION, flags, rights, e.who) != 0
+                })
+        };
+        if full { Ok(list) } else { Err(Error::last_os_error()) }
     }
 
     fn give(&mut self, file: &File, inherit: u32) -> Result<()> {
@@ -1081,8 +1119,9 @@ fn unsafe_store(path: &Path, why: &str) -> UndoError {
 }
 
 /// Opens or makes `<home>\desk\undo\<folder id>`. `undo` and what is below it get an access list for
-/// this user and the system. `desk` keeps its own, because sandboxed commands of other accounts read
-/// the tools in it. All four stay pinned while the answer lives, so that no account that may write in
+/// this user and the system. In `desk` others may read, because sandboxed commands of other accounts
+/// use the tools in it, but not write: between two runs they could put a folder of this user that they
+/// may fill in the place of the store. All four stay pinned while the answer lives, so that no account that may write in
 /// the upper two can put another folder in the place of the store.
 pub(crate) fn private_store(
     home: &Path,
@@ -1122,6 +1161,17 @@ pub(crate) fn private_store(
         if !private {
             if !trusted(&dir)? {
                 return Err(unsafe_store(&path, "is owned by another user"));
+            }
+            if !Access::of(&dir)?.others_only_look(&me)? {
+                folder(above, name, FOLDER | WRITE_DAC, PINNED)
+                    .and_then(|dir| {
+                        let mut list = AccessList::others_look(&Access::of(&dir)?, &me)?;
+                        list.give(&dir, PROTECTED_DACL_SECURITY_INFORMATION)
+                    })
+                    .map_err(|_| unsafe_store(&path, "can be changed by other users"))?;
+                if !Access::of(&dir)?.others_only_look(&me)? {
+                    return Err(unsafe_store(&path, "can be changed by other users"));
+                }
             }
         } else if !Access::of(&dir)?.is_private(&me)? {
             if !me.is(Access::of(&dir)?.owner) {
