@@ -678,7 +678,8 @@ def test_the_client_is_installed_from_the_release_checked_and_linked(tmp_path, r
     result = run_install(tmp_path, server, "--role", "client")
     assert result.returncode == 0, result.stdout + result.stderr
     bin_dir = tmp_path / ".local/share/dreamference/ragon/bin"
-    assert sorted(path.name for path in bin_dir.iterdir()) == [
+    # `.install.lock` is the lock of the install and `ragon update`; it stays (tracker #2703).
+    assert sorted(path.name for path in bin_dir.iterdir() if path.name != ".install.lock") == [
         "codex-code-mode-host",
         "ragon",
         "ragon-fetch",
@@ -1012,7 +1013,8 @@ def test_reinstalling_replaces_the_binaries_in_place(tmp_path, release_server):
     assert run_install(tmp_path, release_server(binaries()), "--role", "client").returncode == 0
     assert run_install(tmp_path, release_server(binaries()), "--role", "client").returncode == 0
     bin_dir = tmp_path / ".local/share/dreamference/ragon/bin"
-    assert not [path.name for path in bin_dir.iterdir() if path.name.startswith(".")]
+    hidden = {path.name for path in bin_dir.iterdir() if path.name.startswith(".")}
+    assert hidden <= {".install.lock"}, "something staged was left"
 
 
 def test_installing_again_ends_an_admin_update_that_could_not_be_undone(tmp_path, release_server):
