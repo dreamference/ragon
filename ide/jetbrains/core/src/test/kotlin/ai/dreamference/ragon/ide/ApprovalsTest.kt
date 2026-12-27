@@ -474,7 +474,7 @@ class ApprovalsTest {
     @Test fun anApprovalBeforeItsChangeDetailsCannotBeAccepted() {
         val r = Rig(); r.c.handleServerMessage(request())
         val view = r.c.pendingFileApprovals().single()
-        assertTrue(view.acceptDisabled); assertEquals(ApprovalText.WAITING_FOR_DETAILS, view.dirtyMessage)
+        assertTrue(view.acceptDisabled); assertEquals(Messages.text("declineOnly"), view.dirtyMessage)
         for (d in listOf("accept", "acceptForSession")) assertEquals("noChangeDetails", (r.c.answerFileChange(r.card(), d) as AnswerResult.Lost).reason)
         assertTrue(r.host.sent.isEmpty())
         assertTrue(r.c.answerFileChange(r.card(), "decline") is AnswerResult.Won)   // refusing never needs details

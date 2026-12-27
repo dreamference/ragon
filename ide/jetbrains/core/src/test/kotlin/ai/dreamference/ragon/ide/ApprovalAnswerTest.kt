@@ -4,6 +4,7 @@ import javax.swing.SwingUtilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /** What a card shows and what its buttons send are one value: through the coordinator, the card and the answer it writes. */
@@ -105,7 +106,7 @@ class ApprovalAnswerTest {
             for (word in words) assertTrue(word as String in text, "$name: $word in $text")
             for (line in shown["files"] as List<*>) for (part in operation(line as String)) assertTrue(part in text.lines(), "$name: $part in $text")
             for (field in shown["unshown"] as List<*>) {
-                val said = if (field == "files") ApprovalText.WAITING_FOR_DETAILS else field as String
+                val said = if (field == "files") Messages.text("declineOnly") else field as String
                 assertTrue(said in text, "$name: $said in $text")
             }
         }
@@ -158,7 +159,7 @@ class ApprovalAnswerTest {
             first.changes(list)
             first.ask(fileChange, emptyMap())
             val text = assertAccepts(false, first, name)
-            assertTrue(ApprovalText.WAITING_FOR_DETAILS in text && "a.txt" !in text, "$name: $text")
+            assertTrue(Messages.text("declineOnly") in text && "a.txt" !in text, "$name: $text")
 
             for (replace in listOf<(Rig) -> Unit>({ it.patched(list) }, { it.changes(list) })) {
                 val later = Rig()
@@ -1482,5 +1483,27 @@ class ApprovalAnswerTest {
         assertTrue(drawn(mapOf("command" to "$a $b"), ::isCommand) != drawn(mapOf("command" to "$a\n$b"), ::isCommand), "a command")
         val places = { text: javax.swing.JTextArea -> text.text.startsWith("May read") }
         assertTrue(drawn(permits(mapOf("read" to listOf("$a $b"))), places) != drawn(permits(mapOf("read" to listOf(a, b))), places), "places")
+    }
+
+    /** A request that came before its change can never be accepted: neither the card nor the refused answer says to wait. */
+    @Test fun aRequestThatCanOnlyBeDeclinedSaysSoAndNotToWait() {
+        val rig = Rig()
+        val shown = rig.ask(fileChange, emptyMap())
+        assertNotEquals(ApprovalText.WAITING_FOR_DETAILS, shown.dirtyMessage)
+        assertEquals(Messages.text("declineOnly"), shown.dirtyMessage)
+        val lost = rig.answer(shown, "accept") as AnswerResult.Lost
+        assertEquals(Messages.text("declineOnly"), lost.message)
+        assertTrue(rig.sent.isEmpty())
+    }
+
+    /** A folder that cannot be used for a moment leaves Accept to come back: there "wait" is right. */
+    @Test fun aRequestWhoseFolderIsOutsideForAMomentSaysToWait() {
+        val rig = Rig()
+        rig.changes(listOf(change("a.txt", update())))
+        rig.ask(fileChange, emptyMap())
+        rig.worksIn("/elsewhere")
+        assertEquals(ApprovalText.WAITING_FOR_DETAILS, rig.card().dirtyMessage)
+        rig.worksIn("/work/p")
+        assertFalse(rig.card().acceptDisabled)
     }
 }
