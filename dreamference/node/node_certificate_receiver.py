@@ -8,6 +8,7 @@ request with nothing in it lets the node go: the certificate is deleted, and the
 its primary (model_gate_report.py) closes.
 """
 
+import contextlib
 import hashlib
 import json
 import sys
@@ -20,9 +21,15 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls, ClusterTlsError
+from dreamference.node.cluster_tls import (
+    NODE_FILE,
+    PAIRED_FILE,
+    TRUST_FILE,
+    ClusterTls,
+    ClusterTlsError,
+)
 from dreamference.node.node_identity import NodeIdentity
-from dreamference.node.node_primary_only import NodePrimaryOnly
+from dreamference.node.node_primary_only import CLOSED, NodePrimaryOnly
 from dreamference.node.node_settings import PAIRING_ID, NodeSettings
 
 READ_OPERATION: Final[str] = "certificate-read"
@@ -158,11 +165,11 @@ class NodeCertificateReceiver:
 
         Raises:
             ClusterTlsError: When they do not belong together or to this node.
-            OSError: When a file cannot be written.
+            OSError: When a file cannot be written, or a port of this machine did not close.
         """
         if not certificate and not trust:
             cls.remove()
-            NodePrimaryOnly.apply()  # its ports open again
+            NodePrimaryOnly.apply(reconcile=True)  # its ports open again
             return
         folder = ClusterTls.directory()
         node_id = NodeIdentity.read()
@@ -174,13 +181,24 @@ class NodeCertificateReceiver:
             key_pem = (folder / PENDING_KEY).read_bytes()
             if cls._load_key(key_pem).public_key() != leaf.public_key():
                 raise ClusterTlsError("the certificate is for another key")
+            before = (folder / NODE_FILE).read_bytes() if (folder / NODE_FILE).is_file() else None
             ClusterTls.write(folder / NODE_FILE, key_pem + certificate.encode("ascii"))
         else:
-            cls.check((folder / NODE_FILE).read_text(encoding="ascii"), trust, node_id)
-        ClusterTls.write(folder / TRUST_FILE, trust.encode("ascii"))
+            before = (folder / NODE_FILE).read_bytes()
+            cls.check(before.decode("ascii"), trust, node_id)
+        try:
+            ClusterTls.write(folder / TRUST_FILE, trust.encode("ascii"))
+        except OSError:
+            # Beside the trust of an earlier pairing the new certificate would close the ports, or
+            # would not fit the one in use.
+            if before is None:
+                (folder / NODE_FILE).unlink(missing_ok=True)
+            elif certificate:
+                ClusterTls.write(folder / NODE_FILE, before)
+            raise
         if certificate:
             (folder / PENDING_KEY).unlink(missing_ok=True)
-        NodePrimaryOnly.apply()
+        cls._close_if_paired()
 
     @staticmethod
     def remove() -> None:
@@ -189,7 +207,7 @@ class NodeCertificateReceiver:
         The folder stays, because the gate's container has it mounted. The trust stays too: it is
         no secret, and its revocation list may not be replaced by an older one at the next pairing.
         """
-        for name in (NODE_FILE, PENDING_KEY):
+        for name in (NODE_FILE, PENDING_KEY, PAIRED_FILE):
             (ClusterTls.directory() / name).unlink(missing_ok=True)
 
     @classmethod
@@ -223,6 +241,7 @@ class NodeCertificateReceiver:
         """
         try:
             if operation == READ_OPERATION:
+                cls._close_if_paired()
                 sys.stdout.write(json.dumps(cls.read()) + "\n")
                 return 0
             sent = json.loads(source.read(MAX_BYTES))
@@ -239,6 +258,24 @@ class NodeCertificateReceiver:
             return 1
         sys.stdout.write("installed\n")
         return 0
+
+    @staticmethod
+    def _close_if_paired() -> None:
+        """Closes the ports of a paired machine, also of one that an earlier build left open.
+
+        The primary asks once it has saved a pairing, and sends no certificate when the one here
+        fits. What this starts may print, and the primary reads its answer on stdout.
+
+        Raises:
+            OSError: When a port did not close. The certificate stays, and the next request tries
+                again. A machine that closed before stays closed, and only says the fault.
+        """
+        if not NodePrimaryOnly.on():
+            return
+        with contextlib.redirect_stdout(sys.stderr):
+            fault = NodePrimaryOnly.apply()
+        if fault is not None and NodeSettings.read_value(CLOSED) is not True:
+            raise OSError(f"this machine still answers other machines: {fault}")
 
     @classmethod
     def _authorised(cls, sent: object) -> tuple[str, str]:

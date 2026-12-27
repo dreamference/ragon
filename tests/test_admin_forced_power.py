@@ -484,6 +484,21 @@ def test_an_undo_that_fails_is_tried_again_at_the_next_start(
     assert versions(programs) == ["0.9.11", "0.9.11", "0.9.11"] and not marker(node).exists()
 
 
+def test_a_rollback_that_only_half_undoes_a_cut_off_update_says_programs_changed(
+    node: Path, programs: Path, half_done: subprocess.Popen[bytes], restarted: list[str]
+) -> None:
+    """Bug #2853: the rollback itself is the first to put `ragon` back, then a sibling's copy is gone."""
+    os.killpg(half_done.pid, signal.SIGKILL)
+    half_done.wait()
+    (programs / ".codex-code-mode-host.rollback").rename(node / "away")
+    assert versions(programs)[0] == "0.9.12"
+    answer = AdminUpdatePowerActions.update_rollback({"nodes": [NODE]})
+    assert answer["ok"] is False and "not undone yet" in answer["summary"]
+    assert versions(programs)[0] == "0.9.11" and marker(node).is_file()
+    assert answer["fields"]["stoppedOn"] == NODE
+    assert answer["fields"]["changed"] is True
+
+
 @pytest.mark.parametrize("record", [None, "{half", "{}", '{"binaryPath": "/", "backupPath": 7}'])
 @pytest.mark.parametrize("by", ["start", "update"])
 def test_a_cut_off_update_whose_record_is_lost_says_so_and_holds_nothing_up(

@@ -7,6 +7,7 @@
 pub mod advisor_answers;
 pub mod advisor_stage;
 pub mod advisor_pair;
+pub mod beside;
 pub mod canary;
 pub mod cli;
 #[cfg(unix)]
@@ -51,6 +52,7 @@ pub mod sidecar_log;
 pub mod sidecar_run;
 pub mod seatbelt;
 pub mod service_profile;
+pub mod start_guard;
 #[cfg(unix)]
 pub mod state_folder;
 #[cfg(windows)]

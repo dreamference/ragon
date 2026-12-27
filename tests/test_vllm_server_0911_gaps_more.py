@@ -2,8 +2,9 @@
 
 import asyncio
 import socket
+from types import SimpleNamespace
 
-from dreamference.vllm_server import psi_watchdog
+from dreamference.vllm_server import model_gate_tls, psi_watchdog
 from dreamference.vllm_server.host_safety_setup import HostSafetySetup
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
@@ -29,7 +30,11 @@ def test_peek_falls_back_to_select_when_the_loop_has_no_add_reader(monkeypatch):
             right.send(b"G")  # data arrives while the helper thread waits
             return real_select(*args)
 
-        monkeypatch.setattr("dreamference.vllm_server.model_gate_tls.select.select", spy)
+        # The gate's own name for the module, not `select.select`, which every caller shares (#3914).
+        monkeypatch.setattr(model_gate_tls, "select", SimpleNamespace(select=spy))
+        # Another caller of the standard `select`, as the event loop itself is on Windows (#3914).
+        real_select([right], [], [], 0)
+        __import__("select").select([right], [], [], 0)
         return await asyncio.wait_for(ModelGateTls.peek(left), 5)
 
     try:
@@ -47,6 +52,7 @@ def test_docker_api_answers_false_without_af_unix_and_never_opens_a_socket(monke
     opened: list[object] = []
     monkeypatch.setattr(psi_watchdog.socket, "socket", lambda *a, **k: opened.append(a))
     dog = MemoryPressureWatchdog("name")
+    dog._container_id = "abc123"
     assert dog._docker_api("kill?signal=SIGKILL") is False
     assert opened == []
 
@@ -55,7 +61,9 @@ def test_docker_api_refuses_a_tcp_docker_host_before_touching_a_socket(monkeypat
     monkeypatch.setenv("DOCKER_HOST", "tcp://127.0.0.1:2375")
     opened: list[object] = []
     monkeypatch.setattr(psi_watchdog.socket, "socket", lambda *a, **k: opened.append(a))
-    assert MemoryPressureWatchdog("name")._docker_api("kill") is False
+    dog = MemoryPressureWatchdog("name")
+    dog._container_id = "abc123"
+    assert dog._docker_api("kill") is False
     assert opened == []
 
 

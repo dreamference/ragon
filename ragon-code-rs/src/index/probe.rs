@@ -4,7 +4,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +86,7 @@ pub fn busy(body: &str) -> bool {
 
 /// A container named like the model server (`dreamference-vllm-<port>`, both engines) exists.
 fn model_container_present() -> bool {
-    Command::new("docker")
+    ragon_safegit::programs::start("docker")
         .args([
             "ps",
             "--filter",

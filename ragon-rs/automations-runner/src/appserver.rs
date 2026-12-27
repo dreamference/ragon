@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -66,7 +66,7 @@ impl Transport for ChannelTransport {
 
 /// The real `ragon app-server` child; a reader thread turns its stdout lines into messages.
 pub struct ChildTransport {
-    child: Child,
+    child: ragon_safegit::programs::Started,
     stdin: ChildStdin,
     rx: Receiver<Recv>,
     contained: Option<crate::contain::Contained>,
@@ -137,14 +137,14 @@ impl ChildTransport {
         let (program, args) = argv
             .split_first()
             .ok_or_else(|| std::io::Error::other("empty command"))?;
-        let mut cmd = Command::new(program);
+        let mut cmd = ragon_safegit::programs::given_in(program, cwd, std::env::var_os("PATH").as_deref())?;
         cmd.args(args)
             .current_dir(cwd)
             .envs(env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        prepare(&mut cmd);
+        cmd.configure(prepare);
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take().ok_or_else(|| std::io::Error::other("no stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| std::io::Error::other("no stdout"))?;

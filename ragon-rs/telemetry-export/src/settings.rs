@@ -43,16 +43,13 @@ pub fn is_running(dir: &Path) -> bool {
 
 /// What [`NOT_CONFIRMED_FILE`] says, if it is there.
 pub fn not_confirmed(dir: &Path) -> Option<String> {
-    match fs::read_to_string(dir.join(NOT_CONFIRMED_FILE)) {
-        Ok(why) => Some(why),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(_) => Some("the note about it cannot be read".into()),
-    }
+    let note = ragon_airgapped::read_file(&dir.join(NOT_CONFIRMED_FILE))?;
+    Some(note.unwrap_or_else(|_| "the note about it cannot be read".into()))
 }
 
 /// Whether [`UNANSWERED_FILE`] is there. One that cannot be looked at counts as there.
 pub fn unanswered(dir: &Path) -> bool {
-    dir.join(UNANSWERED_FILE).try_exists().unwrap_or(true)
+    ragon_airgapped::read_file(&dir.join(UNANSWERED_FILE)).is_some()
 }
 
 const MAX_BYTES: u64 = 256 * 1024;

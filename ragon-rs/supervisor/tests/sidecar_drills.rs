@@ -238,8 +238,10 @@ fn a_described_sidecar_runs_on_the_set_port_is_restarted_after_a_kill_and_obeys_
 
 #[test]
 fn a_sidecar_whose_port_is_taken_is_refused_with_the_port_and_the_setting() {
-    let port = free_port();
-    let holder = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    // The listener that takes the port is the one that chose it: no moment where the port is free
+    // and another program can bind it first (tracker #4467).
+    let holder = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = holder.local_addr().unwrap().port();
     let (state, dir) = layout("taken", port, &[("standin", DESCRIPTOR.to_string())]);
     let sup = run(&state, &dir);
     let refused = wait_for(&state, "standin", 30, "refused");

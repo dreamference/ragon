@@ -392,7 +392,7 @@ FAILED test_blank_line</pre>
 </div>
 </section>
 <section id="desktop-app" class="desktop-app">
-<header class="section-intro"><h2>مکالمے، آمنے سامنے تبدیلیاں اور کمٹ ایک ہی ونڈو میں</h2><p>بائیں طرف پراجیکٹس اور گفتگو رکھیں، دائیں طرف کسی حصے پر تبصرہ کریں یا سطروں کو تیار اور واپس کریں، اور اسی اسکرین سے کمٹ یا پش کریں۔ <a href="/docs/apps/desktop/use/">دستاویزات: ڈیسک ٹاپ</a></p></header>
+<header class="section-intro"><h2>مکالمے، آمنے سامنے تبدیلیاں اور کمٹ ایک ہی ونڈو میں</h2><p>بائیں طرف پراجیکٹس اور گفتگو رکھیں، دائیں طرف سطروں پر تبصرہ کریں اور حصوں یا فائلوں کو تیار یا واپس کریں، اور اسی اسکرین سے کمٹ یا پش کریں۔ <a href="/docs/apps/desktop/use/">دستاویزات: ڈیسک ٹاپ</a></p></header>
 <!-- A real picture of the packaged app: docs/assets/desktop/review.png in 64 colours. -->
 <img src="/assets/desktop/review.webp" alt="سیشنز کی فہرست اور ایک فرق کے ساتھ ڈیسک ٹاپ ونڈو" width="1280" height="800" loading="lazy">
 </section>
@@ -566,7 +566,7 @@ ragon</code></pre>
 </ul>
 <div class="hardware-list"><h3>چار نوڈ پلیٹ فارمز</h3><p>64 GB یکجا میموری ابتدائی نوڈ چلاتی ہے؛ 128 GB مکمل نوڈ چلاتی ہے۔ Linux اور Windows پر طبعی 32 GB مشینیں آغاز پر ہی GiB میں واضح پیغام کے ساتھ مسترد کر دی جاتی ہیں (بجائے اس کے کلائنٹ موڈ استعمال کریں)۔ 32 GB کا Apple M5 Mac پھر بھی ہاتھ سے انسٹال کیا جا سکتا ہے (install.sh --role node)، ایک وقت میں ایک مختصر گفتگو کے لیے، اور کم میموری کی وارننگ کے ساتھ شروع ہوتا ہے، الا یہ کہ macOS میموری کا حجم نہ بتائے یا ایک مختصر سیشن بھی دستیاب میموری میں نہ سمائے۔ AMD اور Apple silicon نوڈز صرف متن اور کوڈ فراہم کرتے ہیں اور تصویری درخواستیں مسترد کرتے ہیں۔</p><ul>
 <li>NVIDIA DGX Spark (128 GB یکجا میموری، Linux، متن اور تصویری ان پٹ)</li>
-<li>Apple silicon Mac (M5 Max اور M5 Pro، 64 GB یا 128 GB، macOS 27.2+)</li>
+<li>Apple silicon Mac (M3 یا نیا، 48 GB یا زیادہ؛ M5 پر 32 GB سے دستی؛ M5 پر پوری رفتار؛ macOS 27.2+)</li>
 <li>AMD Ryzen AI Max پر Windows 11 (Strix Halo، 64 GB یا 128 GB)</li>
 <li>AMD Ryzen AI Max پر Linux (Strix Halo، 64 GB یا 128 GB، Ubuntu 24.04)</li>
 </ul></div>
@@ -611,7 +611,7 @@ ragon</code></pre>
 <section id="faq">
 <h2>عمومی سوالات</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>کیا مجھے DGX Spark چاہیے؟</summary><p>DGX Spark پر ماڈل چلتا ہے۔ Ragon AMD Ryzen AI Max والے Linux (64 GB یا 128 GB) پر بھی ماڈل چلاتا ہے؛ طبعی 32 GB مشینیں GiB پیغام کے ساتھ مسترد ہوتی ہیں۔ Apple silicon Mac (M5 Max اور M5 Pro، 64 GB یا 128 GB) اور AMD Ryzen AI Max والا Windows 11 (Strix Halo، 64 GB یا 128 GB) سپورٹ حاصل ہے۔ کوئی بھی Linux، macOS یا Windows 11 کمپیوٹر بطور کلائنٹ جڑ سکتا ہے (Windows <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">PowerShell انسٹال اسکرپٹ</a> استعمال کرتا ہے)۔</p></details>
+<details class="faq-item"><summary>کیا مجھے DGX Spark چاہیے؟</summary><p>DGX Spark پر ماڈل چلتا ہے۔ Ragon AMD Ryzen AI Max والے Linux (64 GB یا 128 GB) پر بھی ماڈل چلاتا ہے؛ طبعی 32 GB مشینیں GiB پیغام کے ساتھ مسترد ہوتی ہیں۔ Apple silicon Mac (M3 یا نیا، 48 GB یا زیادہ؛ M5 پر 32 GB سے دستی؛ M5 پر پوری رفتار) اور AMD Ryzen AI Max والا Windows 11 (Strix Halo، 64 GB یا 128 GB) سپورٹ حاصل ہے۔ کوئی بھی Linux، macOS یا Windows 11 کمپیوٹر بطور کلائنٹ جڑ سکتا ہے (Windows <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">PowerShell انسٹال اسکرپٹ</a> استعمال کرتا ہے)۔</p></details>
 <details class="faq-item"><summary>کیا واقعی اس پر کچھ خرچ نہیں ہوتا؟</summary><p>پروگرام یا ماڈل کے لیے کچھ نہیں۔ Ragon AGPL کے تحت اوپن سورس ہے (<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">GitHub پر LICENSE پڑھیں</a>)، اور ماڈل کے وزن استعمال کے لیے مفت ہیں۔ آپ مشین اور اس کی بجلی کی قیمت ادا کرتے ہیں۔</p></details>
 <details class="faq-item"><summary>مشین کے علاوہ مجھے اور کیا چاہیے؟</summary><p>DGX Spark پر: DGX OS 7 یا Ubuntu 24.04، NVIDIA Container Toolkit سمیت Docker، Python 3 اور Git۔ AMD Ryzen AI Max والے Linux پر فرم ویئر GPU میموری تخصیص سمیت Ubuntu 24.04 اور Docker۔ Apple silicon Mac پر macOS 27.2 یا بعد کا ورژن؛ AMD Ryzen AI Max والے Windows 11 پر PowerShell (Docker درکار نہیں)۔ <code>ragon-admin host check</code> بتاتا ہے کہ کیا کمی ہے۔</p></details>
 <details class="faq-item"><summary>کیا کوئی چیز کبھی انٹرنیٹ پر جاتی ہے؟</summary><p>صرف وہی جو آپ یا مددگار مانگتے ہیں: ایک ویب سرچ ایسی سروس کے ذریعے جو آپ کی اپنی مشین پر چلتی ہے، اور پہلی بار استعمال پر ڈاؤن لوڈز۔ <code>/airgapped on</code> کے ساتھ سینڈ باکس میں چلنے والی ایجنٹ کی کمانڈز کو نیٹ ورک نہیں ملتا، اور ویب سرچ اور صفحات لانا بند رہتا ہے۔ اس سے سب کچھ بند نہیں ہوتا: <a href="https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions">دیکھیں کہ ایئر گیپ کن چیزوں پر لاگو نہیں ہوتا</a>۔</p></details>

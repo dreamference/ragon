@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::Read as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use ragon_automations::{
@@ -170,7 +170,7 @@ fn probe_gpu_lock(path: &Path) -> Option<bool> {
     #[cfg(target_os = "macos")]
     {
         std::fs::metadata(path).ok()?;
-        probe_lock(Command::new("lsof").args(["-t", "--"]).arg(path))
+        probe_lock(ragon_safegit::programs::start("lsof").into_program().ok()?.args(["-t", "--"]).arg(path))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -180,7 +180,7 @@ fn probe_gpu_lock(path: &Path) -> Option<bool> {
 
 /// Cap the probe pipe while it is being read, including when a child never closes it after overflow.
 #[cfg(any(target_os = "macos", all(test, unix)))]
-fn probe_lock(command: &mut Command) -> Option<bool> {
+fn probe_lock(command: &mut std::process::Command) -> Option<bool> {
     let mut child = command.stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
     let output = child.stdout.take().and_then(|pipe| read_bounded(pipe, 64 * 1024));
     if output.is_none() {
@@ -275,9 +275,10 @@ fn user_manager_dir() -> Option<PathBuf> {
 /// `runtime_dir`. No clear answer holds the machine: starting beside a benchmark spoils it.
 #[cfg(target_os = "linux")]
 pub fn swe_unit_reason(systemctl: &Path, runtime_dir: Option<&Path>) -> Option<String> {
-    let mut cmd = Command::new(systemctl);
-    cmd.args(["--user", "list-units", "--state=active", "--no-legend", "--plain", "ragon-swe-*"]).env("XDG_RUNTIME_DIR", runtime_dir?);
-    match ragon_safegit::run(cmd, Duration::from_secs(5)) {
+    let runtime_dir = runtime_dir?;
+    let Ok(mut cmd) = ragon_safegit::programs::given(systemctl) else { return Some(REASON_CANNOT_TELL.to_string()) };
+    cmd.args(["--user", "list-units", "--state=active", "--no-legend", "--plain", "ragon-swe-*"]).env("XDG_RUNTIME_DIR", runtime_dir);
+    match cmd.into_program().and_then(|cmd| ragon_safegit::run(cmd, Duration::from_secs(5))) {
         Ok(listed) if listed.status.success() => {
             (!String::from_utf8_lossy(&listed.stdout).trim().is_empty()).then(|| "a ragon-swe-* unit is active".to_string())
         }
@@ -558,7 +559,7 @@ struct Child_ {
     automation_id: String,
     thread_id: Option<String>,
     night: bool,
-    child: Child,
+    child: ragon_safegit::programs::Started,
 }
 
 /// Starts or reconnects to the shared server when a due heartbeat finds no listener.
@@ -711,16 +712,58 @@ pub fn system_requirements_path() -> Option<PathBuf> {
     }
 }
 
-/// Whether one `requirements.toml` sets `[features] in_app_local_automation` to anything but `true`:
-/// a value of the wrong type (a string, a number) counts as off, never as absent. A missing, non-regular or unparsable file disables nothing.
-fn requirements_disable_automations(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else { return false };
-    if !meta.file_type().is_file() {
-        return false;
+/// One `requirements.toml`: `Ok(None)` where there is none. A file that is there and cannot be read
+/// whole (no access, not a regular file, not UTF-8, not TOML, a table or list of another type) is an
+/// error, and whoever asked keeps off everything such a file can restrict.
+pub fn read_requirements_file(path: &Path) -> Result<Option<toml::Table>, String> {
+    use std::io::ErrorKind;
+    if let Err(error) = std::fs::symlink_metadata(path) {
+        return match error.kind() {
+            ErrorKind::NotFound | ErrorKind::NotADirectory => Ok(None),
+            _ => Err(error.to_string()),
+        };
     }
-    let Ok(raw) = std::fs::read_to_string(path) else { return false };
-    let Ok(table) = raw.parse::<toml::Table>() else { return false };
-    table.get("features").or_else(|| table.get("feature_requirements")).and_then(toml::Value::as_table).and_then(|f| f.get("in_app_local_automation")).is_some_and(|value| value.as_bool() != Some(true))
+    // Followed through a link, as Codex follows it; a pipe is never opened.
+    if !std::fs::metadata(path).map_err(|error| error.to_string())?.is_file() {
+        return Err("it is not a regular file".into());
+    }
+    let raw = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+    let table = raw.parse::<toml::Table>().map_err(|error| error.message().to_owned())?;
+    for name in ["features", "feature_requirements"] {
+        if table.get(name).is_some_and(|value| !value.is_table()) {
+            return Err(format!("`{name}` is not a table"));
+        }
+    }
+    if table.get("allowed_approval_policies").is_some_and(|value| !value.is_array()) {
+        return Err("`allowed_approval_policies` is not a list".into());
+    }
+    Ok(Some(table))
+}
+
+/// Why what `path` can restrict is off, in words for the person; `why` is [`read_requirements_file`]'s error.
+pub fn requirements_unread(path: &Path, why: &str) -> String {
+    format!("{} could not be read, so what it can restrict is off: {why}", path.display())
+}
+
+/// [`requirements_unread`] for the first of `paths` that cannot be read; None when all can.
+pub fn requirements_fault(paths: impl IntoIterator<Item = PathBuf>) -> Option<String> {
+    paths.into_iter().find_map(|path| Some(requirements_unread(&path, &read_requirements_file(&path).err()?)))
+}
+
+/// Whether one `requirements.toml` keeps automations off: it cannot be read, or
+/// [`requirements_table_disables_automations`].
+pub fn requirements_disable_automations(path: &Path) -> bool {
+    read_requirements_file(path).map_or(true, |table| table.is_some_and(|table| requirements_table_disables_automations(&table)))
+}
+
+/// Whether a `requirements.toml` that was read sets `in_app_local_automation` to anything but `true`,
+/// under `[features]` or `[feature_requirements]`: a value of the wrong type (a string, a number)
+/// counts as off, never as absent.
+pub fn requirements_table_disables_automations(table: &toml::Table) -> bool {
+    ["features", "feature_requirements"]
+        .iter()
+        .filter_map(|name| table.get(*name)?.get("in_app_local_automation"))
+        .any(|value| value.as_bool() != Some(true))
 }
 
 /// The machine the scheduler runs on.
@@ -909,7 +952,7 @@ impl HostMachine {
             self.home.join(".local/share/dreamference/venv/bin").join(ADMIN_NAME),
         ];
         own.extend(self.run_one.first().map(|first| Path::new(first).with_file_name(ADMIN_NAME)));
-        let on_path = || std::env::split_paths(&self.search_path).filter(|folder| folder.is_absolute()).map(|folder| folder.join(ADMIN_NAME)).find(|path| runner_is_executable(path));
+        let on_path = || ragon_safegit::programs::find_in(ADMIN_NAME, Some(&self.search_path));
         // One that cannot run is named only when no other can, so that its error is shown.
         let found = own.iter().find(|path| runner_is_executable(path)).cloned().or_else(on_path);
         found.or_else(|| own.into_iter().find(|path| path.exists())).map(|path| vec![path.into_os_string()])
@@ -1007,7 +1050,7 @@ impl HostMachine {
         }
 
         let ragon = self.resolve_ragon();
-        let mut cmd = Command::new(&ragon);
+        let mut cmd = ragon_safegit::programs::given(&ragon).map_err(|err| format!("could not run {}: {err}", ragon.display()))?;
         cmd.args(["night", "add"]);
         if let Some(test) = sidecar.test.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             cmd.args(["--test", test]);
@@ -1095,7 +1138,7 @@ impl HostMachine {
     fn start_night_window(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
         let admin_argv = self.resolve_night_admin();
         let (program, base_args) = admin_argv.split_first().ok_or_else(|| "no night runner is configured".to_string())?;
-        let mut command = Command::new(program);
+        let mut command = ragon_safegit::programs::given(program).map_err(|err| format!("could not run {}: {err}", program.to_string_lossy()))?;
         command.args(base_args).args(["night", "run"]);
         if let Some(end) = sidecar.effective_window_end() {
             command.args(["--until", end]);
@@ -1358,7 +1401,7 @@ impl Machine for HostMachine {
             return self.start_night_window(file, sidecar, record);
         }
         let (program, args) = self.run_one.split_first().ok_or_else(|| "no runner is configured".to_string())?;
-        let mut command = Command::new(program);
+        let mut command = ragon_safegit::programs::given(program).map_err(|err| format!("could not run {}: {err}", program.to_string_lossy()))?;
         command.args(args).arg(&record.run_id)
             .env("HOME", &self.home)
             .env("CODEX_HOME", &self.codex_home)
@@ -1876,6 +1919,7 @@ mod lock_tests {
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod probe_tests {
     use super::*;
+    use std::process::Command;
 
     #[test]
     fn excessive_probe_output_is_unknown_and_an_existing_unknown_lock_defers_runs() {
@@ -2013,7 +2057,7 @@ mod tests {
         let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
             let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/closed_model_port.py");
             for case in ["pool", "serves", "stopped", "another-server", "no-door"] {
-                let mut run = Command::new("python3");
+                let mut run = std::process::Command::new("python3");
                 run.arg(&fixture).arg(case).arg(std::env::current_exe().unwrap());
                 let run = run.args(["--exact", "host::tests::a_model_server_behind_its_door_is_up", "--nocapture"]).output().unwrap();
                 assert!(run.status.success(), "{case}: {}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));

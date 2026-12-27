@@ -7,7 +7,7 @@
   const APPROVALS = ["item/commandExecution/requestApproval", "item/fileChange/requestApproval"];
   // The agent's other questions: this page has no form for them, so it says that the session waits.
   const ELSEWHERE = ["item/permissions/requestApproval", "item/tool/requestUserInput", "mcpServer/elicitation/request"];
-  const MAX_FRAME = 1 << 20, MAX_THREADS = 64, MAX_PENDING = 128, MAX_LOG = 64 << 10;
+  const MAX_FRAME = 1 << 20, MAX_THREADS = 64, MAX_PENDING = 128, MAX_LOG = 64 << 10, MAX_ITEMS = 64, MAX_ENDED = 16384;
   let connection = null, stopped = "";
   // The public front's CSRF value: it goes with everything that changes something and, as a
   // subprotocol, with the socket. The other routes have none.
@@ -33,6 +33,303 @@
   const threadOf = (m) => { const p = m.params || {}; return p.threadId || (p.thread && p.thread.id) || ""; };
 
   function say(node, text) { node.textContent = text; }
+
+  // What an approval asks for, as lines of text: the same list as the app's (desktop/ui/src/
+  // approval-scope.ts), both held to vectors/approval-scope.json. A field that is not known here, or
+  // that cannot be put into words, is named in `unshown`; with anything there the card has no Approve.
+  // `mayAnswer` is the one decision made from it, asked by the buttons and by what sends the answer.
+  const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+  const absent = (v) => v === null || v === undefined;
+  const COMMON = ["threadId", "turnId", "itemId", "startedAtMs", "reason", "availableDecisions"];
+  const KNOWN = {
+    "item/commandExecution/requestApproval": [...COMMON, "kind", "approvalId", "environmentId", "networkApprovalContext", "command", "cwd",
+      "additionalPermissions", "commandActions", "proposedExecpolicyAmendment", "proposedNetworkPolicyAmendments"],
+    "item/fileChange/requestApproval": [...COMMON, "grantRoot"],
+  };
+  // Characters that are not seen, or that reorder the text around them, are written out.
+  const UNSEEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
+  const escaped = (c) => c === "\n" ? "\\n" : c === "\t" ? "\\t" : "\\u{" + c.charCodeAt(0).toString(16) + "}";
+  const plainLine = (v) => v.replace(UNSEEN, escaped);
+  const plainText = (v) => v.replace(UNSEEN, (c) => c === "\n" || c === "\t" ? c : escaped(c));
+  const SPECIAL = { root: "the whole disk", minimal: "the system's own files", project_roots: "the project's folders",
+    tmpdir: "the temporary folder ($TMPDIR)", slash_tmp: "/tmp" };
+  const ACCESS = { read: "May read", write: "May write", deny: "May not open" };
+  const PROTOCOL = ["http", "https", "socks5Tcp", "socks5Udp"];
+  const onlyKeys = (v, known) => Object.entries(v).every(([key, entry]) => known.includes(key) || absent(entry));
+  function keysIn(v, known, at, unshown) {
+    for (const [key, entry] of Object.entries(v)) if (!known.includes(key) && !absent(entry)) unshown.push(at + key);
+  }
+  function place(path) {
+    if (!isObject(path)) return null;
+    if (path.type === "path" && typeof path.path === "string" && path.path && onlyKeys(path, ["type", "path"])) return plainLine(path.path);
+    if (path.type === "glob_pattern" && typeof path.pattern === "string" && path.pattern && onlyKeys(path, ["type", "pattern"])) return plainLine(path.pattern) + " (pattern)";
+    if (path.type !== "special" || !isObject(path.value) || !onlyKeys(path, ["type", "value"])) return null;
+    const { kind, subpath } = path.value;
+    if (typeof kind !== "string" || !Object.hasOwn(SPECIAL, kind) || !onlyKeys(path.value, ["kind", "subpath"])) return null;
+    if (absent(subpath)) return SPECIAL[kind];
+    return kind === "project_roots" && typeof subpath === "string" ? SPECIAL[kind] + ", " + plainLine(subpath) : null;
+  }
+  function permissionLines(profile, at, unshown) {
+    if (absent(profile)) return [];
+    if (!isObject(profile)) { unshown.push(at); return []; }
+    const lines = [], { network, fileSystem } = profile;
+    keysIn(profile, ["network", "fileSystem"], at + ".", unshown);
+    if (isObject(network)) {
+      keysIn(network, ["enabled"], at + ".network.", unshown);
+      if (typeof network.enabled === "boolean") lines.push(["Network access", network.enabled ? "on, to any host" : "off"]);
+      else if (!absent(network.enabled)) unshown.push(at + ".network.enabled");
+    } else if (!absent(network)) unshown.push(at + ".network");
+    if (isObject(fileSystem)) {
+      const files = at + ".fileSystem.", places = { read: [], write: [], deny: [] };
+      const add = (access, name) => { if (!places[access].includes(name)) places[access].push(name); };
+      keysIn(fileSystem, ["read", "write", "entries", "globScanMaxDepth"], files, unshown);
+      for (const access of ["read", "write"]) {
+        const list = fileSystem[access];
+        if (absent(list)) continue;
+        if (Array.isArray(list) && list.every((entry) => typeof entry === "string" && entry)) for (const entry of list) add(access, plainLine(entry));
+        else unshown.push(files + access);
+      }
+      if (Array.isArray(fileSystem.entries)) {
+        for (const entry of fileSystem.entries) {
+          const name = isObject(entry) && onlyKeys(entry, ["path", "access"]) ? place(entry.path) : null;
+          const access = isObject(entry) && typeof entry.access === "string" && Object.hasOwn(ACCESS, entry.access) ? entry.access : null;
+          if (name && access) add(access, name);
+          else if (!unshown.includes(files + "entries")) unshown.push(files + "entries");
+        }
+      } else if (!absent(fileSystem.entries)) unshown.push(files + "entries");
+      for (const access of ["read", "write", "deny"]) if (places[access].length) lines.push([ACCESS[access], places[access].join("\n")]);
+      if (typeof fileSystem.globScanMaxDepth === "number") lines.push(["Patterns reach", fileSystem.globScanMaxDepth + " folders deep"]);
+      else if (!absent(fileSystem.globScanMaxDepth)) unshown.push(files + "globScanMaxDepth");
+    } else if (!absent(fileSystem)) unshown.push(at + ".fileSystem");
+    return lines;
+  }
+  const CHANGE = { add: "Create", delete: "Delete", update: "Change" };
+  function changeLines(changes) {
+    // One entry that is not understood, in its path or any part of its operation, and the list says nothing.
+    const lines = (Array.isArray(changes) ? changes : []).map((c) => {
+      if (!isObject(c) || !onlyKeys(c, ["path", "kind", "diff"]) || typeof c.diff !== "string" || typeof c.path !== "string" || !c.path.trim()) return "";
+      const kind = c.kind;
+      if (!isObject(kind) || typeof kind.type !== "string" || !Object.hasOwn(CHANGE, kind.type)) return "";
+      if (!onlyKeys(kind, kind.type === "update" ? ["type", "move_path"] : ["type"])) return "";
+      if (absent(kind.move_path)) return CHANGE[kind.type] + " " + plainLine(c.path);
+      return typeof kind.move_path === "string" && kind.move_path.trim() ? "Move " + plainLine(c.path) + " to " + plainLine(kind.move_path) : "";
+    });
+    return lines.includes("") ? [] : lines;
+  }
+  function approvalScope(method, params, item) {
+    const p = isObject(params) ? params : {}, unshown = [], lines = [];
+    keysIn(p, KNOWN[method], "", unshown);
+    const read = (key) => {
+      if (typeof p[key] === "string") return p[key];
+      if (!absent(p[key])) unshown.push(key);
+      return "";
+    };
+    const line = (label, value) => { if (value) lines.push([label, plainLine(value)]); };
+    const reason = plainText(read("reason"));
+    if (!absent(p.availableDecisions) && !Array.isArray(p.availableDecisions)) unshown.push("availableDecisions");
+    let command = "";
+    if (method === "item/commandExecution/requestApproval") {
+      command = read("command") || item.command || "";
+      if (p.kind === "writeStdin") lines.push(["Kind", "input for a program that is already running"]);
+      else if (!absent(p.kind) && p.kind !== "command") unshown.push("kind");
+      line("In folder", read("cwd"));
+      const network = p.networkApprovalContext;
+      if (isObject(network)) {
+        keysIn(network, ["host", "protocol"], "networkApprovalContext.", unshown);
+        if (typeof network.host === "string" && network.host.trim()) {
+          const known = PROTOCOL.includes(network.protocol);
+          if (!known) unshown.push("networkApprovalContext.protocol");
+          line("Network host", network.host + (known ? " (" + network.protocol + ")" : ""));
+        } else unshown.push("networkApprovalContext.host");
+      } else if (!absent(network)) unshown.push("networkApprovalContext");
+      lines.push(...permissionLines(p.additionalPermissions, "additionalPermissions", unshown));
+      if (!command.trim() && !isObject(network)) unshown.push("command");
+      if (p.environmentId !== "local") line("Environment", read("environmentId"));
+    } else {
+      line("Write anywhere under, until this session ends", read("grantRoot"));
+      if (!item.files.length) unshown.push("files");
+    }
+    return { command: plainText(command), reason, lines, unshown };
+  }
+  // The one decision about an answer: a refusal is always possible; an approval needs a request that is
+  // shown whole, an item that is in progress and, where it lists its answers, one that lists this. No list is an older server's: each.
+  function mayAnswer(method, params, item, decision) {
+    if (decision === "decline") return true;
+    if (item.state) return false;
+    const listed = isObject(params) ? params.availableDecisions : null;
+    return decision === "accept" && !approvalScope(method, params, item).unshown.length && (absent(listed) || listed.includes("accept"));
+  }
+  // Whether two values of a message are the same one, whatever the order of their fields.
+  function same(one, other) {
+    if (Array.isArray(one)) return Array.isArray(other) && one.length === other.length && one.every((v, i) => same(v, other[i]));
+    if (!isObject(one)) return Object.is(one, other);
+    const keys = Object.keys(one);
+    return isObject(other) && Object.keys(other).length === keys.length && keys.every((k) => Object.hasOwn(other, k) && same(one[k], other[k]));
+  }
+  // Follows the connection: every message of the node, in the order it came. The same rule as the app's
+  // (Asked in desktop/ui/src/approval-scope.ts). An item is known by its thread, turn and id: what it
+  // says, readable or null, and its state, running, over or unreadable (none was told by a list of
+  // changes alone). An approval keeps what its item said when it was asked: the agent fixes what it
+  // will do before it asks, so a later message can only withdraw that; then only declining stays
+  // possible. One that is over begins again only as the same kind of item that says what it said last
+  // (`last`). An item there is no place for is kept in `ended` by its id and how it is closed; when not
+  // even that is possible (`lost`), one that is not known may be over. The relay follows the same
+  // connection and checks an approval again as it passes it on.
+  const items = new Map(), ended = new Map(), asked = new Map();
+  let changes = 0, lost = false;
+  const only = (state) => ({ evidence: null, state, kind: "other", last: null });
+  const knownOf = (key) => items.get(key) ?? (ended.has(key) ? only(ended.get(key)) : lost ? only("unreadable") : undefined);
+  const kindOf = (item) => item.type === "commandExecution" ? "command" : item.type === "fileChange" ? "changes" : "other";
+  const misses = (method, kind) => kind !== (method === "item/fileChange/requestApproval" ? "changes" : "command");
+  const isClosed = (state) => state === "over" || state === "unreadable";
+  const idOf = (v) => typeof v === "string" ? v : "";
+  // The only place that decides whether an item can be read; undefined for a kind no request asks about.
+  function evidenceOf(item) {
+    if (item.type === "commandExecution") return typeof item.command === "string" ? { command: item.command } : null;
+    if (item.type !== "fileChange") return typeof item.type === "string" ? undefined : null;
+    if (!changeLines(item.changes).length) return null;
+    return { changes: item.changes.map(({ path, kind }) => ({ path, kind: { type: kind.type, ...(absent(kind.move_path) ? {} : { move_path: kind.move_path }) } })) };
+  }
+  function stateOf(item) {
+    if (item.status === "inProgress") return "running";
+    return ["completed", "failed", "declined"].includes(item.status) ? "over" : "unreadable";
+  }
+  const CLOSED = {
+    over: "The agent says that this step is already over, so it can only be declined.",
+    unreadable: "The agent did not say that this step is in progress, so it can only be declined.",
+  };
+  function end(key) { if (asked.delete(key)) changes++; }
+  // News of the item these requests are about: what they showed goes when it says otherwise, and one that is closed stays so.
+  function withdraw(from, evidence, closed, kind) {
+    for (const entry of asked.values()) {
+      if (!from(entry)) continue;
+      const why = closed ?? (kind && misses(entry.method, kind) ? "unreadable" : undefined);
+      const otherwise = entry.evidence && !same(entry.evidence, evidence), closes = why && !entry.closed;
+      if (otherwise) entry.evidence = null;
+      if (closes) entry.closed = why;
+      if (otherwise || closes) changes++;
+    }
+  }
+  function forget(key, state) {
+    if (!ended.has(key) && ended.size >= MAX_ENDED) lost = true;
+    else ended.set(key, state);
+  }
+  function keep(key, known) {
+    items.delete(key); items.set(key, known);
+    if (items.size <= MAX_ITEMS) return;
+    // The oldest that is not in progress goes first.
+    const gone = [...items].find(([, { state }]) => state !== "running")?.[0] ?? items.keys().next().value, { state } = items.get(gone);
+    items.delete(gone);
+    forget(gone, isClosed(state) ? state : "unreadable");
+  }
+  // Nothing is known any more of the items this names; an empty name is any.
+  function unread(t, turn, item) {
+    const about = (of, on, id) => (!t || of === t) && (!turn || !on || on === turn) && (!item || !id || id === item);
+    const not = (known) => ({ ...known, evidence: null, state: "unreadable" });
+    for (const [key, known] of items) if (about(...JSON.parse(key))) items.set(key, not(known));
+    const key = JSON.stringify([t, turn, item]);
+    if (t && turn && item) keep(key, not(knownOf(key) ?? only()));
+    withdraw((e) => about(e.thread, e.turn, e.item), null, "unreadable");
+  }
+  // `said`: the state its message gives the item ("over", or "none" for a list of changes), where the item's own does not count.
+  function tell(t, turn, item, said, snapshot) {
+    const id = isObject(item) ? idOf(item.id) : "";
+    // One that does not say whose it is may be about any.
+    if (!t || !turn || !id) return unread(t, turn, id);
+    const key = JSON.stringify([t, turn, id]), known = knownOf(key), typed = typeof item.type === "string";
+    // One that does not say its kind is taken for the one it was.
+    const kind = typed ? kindOf(item) : known?.kind ?? "other";
+    const about = (e) => e.thread === t && e.turn === turn && e.item === id;
+    if (typed && kind === "other" && (!known || known.kind === "other")) {
+      if (!known) forget(key);
+      return withdraw(about, null, isClosed(known?.state) ? known.state : undefined, kind);
+    }
+    let evidence = evidenceOf(item) ?? null;
+    let state = said === "none" ? known?.state : said ?? stateOf(item);
+    let last = evidence ?? known?.last ?? null;
+    // Whether this can be the one that was known: what it says now is what it said last, or cannot be read.
+    const itself = known && known.last !== null && (evidence === null || same(known.last, evidence));
+    if (known && known.kind !== kind) {
+      // Another kind of item under the id is another operation.
+      state = known.state === "over" || state === "over" ? "over" : "unreadable";
+      last = null;
+    } else if (known && snapshot) {
+      if (!same(known.evidence, evidence)) evidence = null;
+      // From before what is known, or after: an end stays one, and nothing else makes up for a state that is not known.
+      if (known.state !== undefined && known.state !== state) state = known.state === "over" || state === "over" ? "over" : "unreadable";
+      last = itself ? known.last : null;
+    } else if (isClosed(known?.state)) {
+      // It begins again only as what it was: the agent asks again about a command that the sandbox refused.
+      if (state === "running" && !(itself && evidence)) state = known.state;
+      last = itself ? known.last : null;
+    }
+    keep(key, { evidence, state, kind, last });
+    withdraw(about, evidence, isClosed(state) ? state : undefined, kind);
+  }
+  // Takes in one message. Returns the ids of the approvals a newer request took the place of.
+  function take(m) {
+    const p = isObject(m.params) ? m.params : {};
+    if (typeof m.method === "string") {
+      if (m.id !== undefined) return ask(m.id, m.method, p);
+      notice(m.method, p);
+    } else if (isObject(m.result) && isObject(m.result.thread)) {
+      const { id, turns } = m.result.thread;
+      for (const turn of Array.isArray(turns) ? turns : []) for (const item of Array.isArray(turn?.items) ? turn.items : []) tell(idOf(id), idOf(turn.id), item, undefined, true);
+    }
+    return [];
+  }
+  function ask(id, method, p) {
+    const key = JSON.stringify(id), before = asked.get(key), ended = [];
+    const again = before !== undefined && before.method === method && same(before.params, p);
+    if (before && !again) { end(key); ended.push(id); }
+    if (!Object.hasOwn(KNOWN, method)) return ended;
+    const t = idOf(p.threadId), turn = idOf(p.turnId), item = idOf(p.itemId), named = idOf(p.approvalId) || item;
+    // The agent keeps one waiting question for each call of a turn: an answer to an older one would reach this one.
+    for (const [other, e] of [...asked]) {
+      if (other === key || !named || e.thread !== t || e.turn !== turn || e.named !== named) continue;
+      end(other); ended.push(JSON.parse(other));
+    }
+    const known = t && turn && item ? knownOf(JSON.stringify([t, turn, item])) : undefined, now = known?.evidence;
+    // Sent again as it was (a session opened again): what was withdrawn stays so.
+    const evidence = again && before.evidence !== undefined ? (same(before.evidence, now) ? before.evidence : null) : now;
+    // The agent says that a change began before it asks about it: one it only listed is not known to be in progress.
+    const state = known?.state ?? (known && method === "item/fileChange/requestApproval" ? "unreadable" : undefined);
+    const closed = (again ? before.closed : undefined) ?? (isClosed(state) ? state : known && misses(method, known.kind) ? "unreadable" : undefined);
+    if (!again || !same(before.evidence, evidence) || before.closed !== closed) changes++;
+    asked.set(key, { method, params: p, thread: t, turn, item, named, evidence, closed });
+    return ended;
+  }
+  function notice(method, p) {
+    const t = idOf(p.threadId), cut = !absent(p.truncated);
+    if (method === "serverRequest/resolved") end(JSON.stringify(p.requestId));
+    else if (["item/started", "item/completed", "item/fileChange/patchUpdated"].includes(method)) {
+      const item = method === "item/fileChange/patchUpdated" ? { type: "fileChange", id: p.itemId, changes: p.changes } : p.item;
+      if (cut) unread(t, idOf(p.turnId), idOf(p.itemId) || idOf(isObject(item) ? item.id : null));
+      else tell(t, idOf(p.turnId), item, method === "item/fileChange/patchUpdated" ? "none" : method === "item/completed" ? "over" : undefined);
+    } else if (method === "turn/started" || method === "turn/completed") {
+      const turn = isObject(p.turn) ? p.turn : {}, id = idOf(turn.id) || idOf(p.turnId);
+      if (cut || !(absent(turn.items) || Array.isArray(turn.items))) unread(t, id, "");
+      else for (const item of turn.items || []) tell(t, id, item);
+      // The agent withdraws what a turn asked when it ends and when another begins.
+      for (const [key, e] of [...asked]) {
+        if (t && e.thread !== t) continue;
+        if (method === "turn/completed" ? !id || e.turn === id : id && e.turn && e.turn !== id) end(key);
+      }
+    }
+  }
+  // What a card shows of an approval; null when it does not wait.
+  function seenOf(id) {
+    const entry = asked.get(JSON.stringify(id));
+    if (!entry) return null;
+    const { method, params, evidence, closed } = entry;
+    const wants = method === "item/fileChange/requestApproval" ? "changes" : idOf(params.command) ? null : "command";
+    return { method, params, item: wants && evidence && wants in evidence ? evidence : null, ...(closed ? { state: closed } : {}) };
+  }
+  // The item of an approval as a card takes it.
+  function askedOf(seen) {
+    const item = seen && seen.item;
+    return { files: item && item.changes ? changeLines(item.changes.map((c) => ({ ...c, diff: "" }))) : [], ...(item && item.command !== undefined ? { command: item.command } : {}), ...(seen && seen.state ? { state: seen.state } : {}) };
+  }
   // One frame of the relay's tab protocol: {call, message} out, {answer, result|error} back.
   function call(message) {
     if (!ws || stopped) return Promise.reject(new Error("disconnected"));
@@ -160,24 +457,37 @@
     }
   }
   function onMessage(m) {
+    const before = changes;
+    // One that a newer question took the place of has no card any more, whatever the newer one is.
+    for (const id of take(m)) drop(id);
+    if (m.id !== undefined && m.method && !APPROVALS.includes(m.method) && !ELSEWHERE.includes(m.method)) drop(m.id);
+    route(m);
+    if (changes !== before) renderApprovals();
+  }
+  // Ids are the connection's, not a session's.
+  function drop(id) {
+    for (const [t, cards] of [...approvals]) if (cards.delete(id) && !cards.size) approvals.delete(t);
+  }
+  function route(m) {
     if (m.id !== undefined && !m.method && pending.has(m.id)) {
       const w = pending.get(m.id); pending.delete(m.id);
       m.error ? w.reject(new Error(m.error.message || "refused")) : w.resolve(m.result);
     } else if (m.method === "serverRequest/resolved") {
-      const t = threadOf(m), cards = approvals.get(t);
-      if (cards && cards.delete(m.params.requestId)) {
-        if (!cards.size) approvals.delete(t);
-        if (thread === t) renderApprovals();
-      }
+      drop(m.params?.requestId);
+      renderApprovals();
     } else if ((APPROVALS.includes(m.method) || ELSEWHERE.includes(m.method)) && m.id !== undefined) {
-      const elsewhere = ELSEWHERE.includes(m.method), t = threadOf(m);
+      const elsewhere = ELSEWHERE.includes(m.method), t = threadOf(m), of = [...approvals].find(([, cards]) => cards.has(m.id));
+      // A question is known by its id alone; one of another session or kind takes its place.
+      if (of && (of[0] !== t || Boolean(of[1].get(m.id).elsewhere) !== elsewhere)) drop(m.id);
       if (!t || typeof t !== "string" || t.length > 256) return;
       if (!approvals.has(t)) {
         if (approvals.size >= MAX_THREADS) return stopOnOverflow();
         approvals.set(t, new Map());
       }
       const cards = approvals.get(t);
-      if (cards.has(m.id)) return;
+      // Sent again as it was: the card stands. With anything else under its id it is another request.
+      const known = cards.get(m.id);
+      if (known && (elsewhere ? known.elsewhere : same(known.message, m))) return;
       if (typeof m.id !== "string" && !Number.isSafeInteger(m.id)) return;
       if (String(m.id).length > 256 || (!elsewhere && JSON.stringify(m).length > 8192)) return stopOnOverflow();
       let count = 0;
@@ -239,7 +549,9 @@
       ws.onopen = async () => {
         try {
           await call(host === null ? { type: "work/start" } : { type: "work/start", host });
-          await send("initialize", { clientInfo: { name: "ragon-phone", title: "Ragon phone page", version: "1" } });
+          await send("initialize", { clientInfo: { name: "ragon-phone", title: "Ragon phone page", version: "1" },
+            // Without it the app-server leaves `additionalPermissions` out of what it asks.
+            capabilities: { experimentalApi: true } });
           await call({ type: "work/send", message: { method: "initialized" } });
           resolve();
         } catch (e) { reject(e); }
@@ -266,8 +578,27 @@
       box.append(what); $("approvals").append(box);
       return;
     }
-    const p = message.params || {};
-    say(what, p.command || p.reason || message.method);
+    const p = message.params || {}, file = message.method === "item/fileChange/requestApproval";
+    // What the card is drawn with is what its buttons answer for, and goes with the answer.
+    const seen = seenOf(message.id), item = askedOf(seen), scope = approvalScope(message.method, p, item);
+    const may = (decision) => decision === "decline" || (seen !== null && same(seen.params, p) && mayAnswer(message.method, p, item, decision));
+    what.className = "ask";
+    say(what, scope.command || (file ? "Change these files?" : isObject(p.networkApprovalContext) ? "Reach this host?" : "Run a command?"));
+    const lines = [...(file && item.files.length ? [["Files", item.files.join("\n")]] : []), ...(scope.reason ? [["Why", scope.reason]] : []), ...scope.lines];
+    for (const [label, value] of lines) {
+      const row = document.createElement("div");
+      say(row, label + ": " + value); what.append(row);
+    }
+    if (item.state) {
+      const row = document.createElement("div");
+      say(row, CLOSED[item.state]); what.append(row);
+    }
+    if (!may("accept") && (scope.unshown.length || !item.state)) {
+      const row = document.createElement("div");
+      say(row, (scope.unshown.length ? "This request asks for something this page cannot show (" + scope.unshown.join(", ") + ")." : "This request cannot be approved from this page.") +
+        " Answer it in the Ragon app or the terminal.");
+      what.append(row);
+    }
     const yes = document.createElement("button"); say(yes, "Approve");
     const no = document.createElement("button"); say(no, "Decline"); no.className = "no";
     const note = document.createElement("div"); note.className = "note";
@@ -275,12 +606,20 @@
     yes.disabled = no.disabled = entry.sending;
     say(note, entry.note);
     const answer = async (decision) => {
-      if (thread !== t || approvals.get(t)?.get(message.id) !== entry || entry.sending) return;
+      if (thread !== t || approvals.get(t)?.get(message.id) !== entry || entry.sending || !may(decision)) return;
+      if (decision !== "decline" && !same(seenOf(message.id), seen)) return;
+      // Its turn is over: nothing waits for this answer, and the card goes.
+      if (!seenOf(message.id)) {
+        const cards = approvals.get(t);
+        cards.delete(message.id);
+        if (!cards.size) approvals.delete(t);
+        return renderApprovals();
+      }
       entry.sending = true; entry.note = "Sending...";
       renderApprovals();
       try {
         if (!ws) throw new Error("disconnected");
-        await call({ type: "work/send", message: { id: message.id, result: { decision } } });
+        await call({ type: "work/send", message: { id: message.id, result: { decision }, seen } });
         const cards = approvals.get(t);
         if (cards?.get(message.id) === entry) {
           cards.delete(message.id);
@@ -293,7 +632,7 @@
       if (thread === t) renderApprovals();
     };
     yes.onclick = () => answer("accept"); no.onclick = () => answer("decline");
-    box.append(what, yes, no, note); $("approvals").append(box);
+    box.append(what, ...(may("accept") ? [yes] : []), no, note); $("approvals").append(box);
   }
 
   async function sessions() {

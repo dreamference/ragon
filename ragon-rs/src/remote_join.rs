@@ -601,7 +601,7 @@ pub fn trust_commands(os: &str, ca: &Path, id: &str, linux_tool: Option<&str>) -
         "darwin" => Ok(vec![run(&[
             "sudo", "security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k", "/Library/Keychains/System.keychain", &ca,
         ])]),
-        "windows" => Ok(vec![run(&["certutil", "-addstore", "-f", "Root", &ca])]),
+        "windows" => Ok(vec![run(&[&ragon_safegit::programs::system("certutil.exe").display().to_string(), "-addstore", "-f", "Root", &ca])]),
         other => Err(format!("remote access is not supported on {other}")),
     }
 }
@@ -932,12 +932,13 @@ pub fn install_commands(os: &str, staged: &Path) -> Result<Vec<Vec<String>>, Str
     let run = |argv: &[&str]| argv.iter().map(|arg| arg.to_string()).collect::<Vec<String>>();
     if os == "windows" {
         let target = windows_client_path()?;
+        let cmd = ragon_safegit::programs::system("cmd.exe").display().to_string();
         // By the last separator, not `Path::parent`, so the plan is the same on every platform.
         let folder = target.rfind(['\\', '/']).map(|end| target[..end].to_string()).unwrap_or_default();
         return Ok(vec![
-            run(&["cmd", "/C", "if", "not", "exist", &folder, "mkdir", &folder]),
+            run(&[&cmd, "/C", "if", "not", "exist", &folder, "mkdir", &folder]),
             wintun_command(&wintun, &target),
-            run(&["cmd", "/C", "copy", "/Y", &staged, &target]),
+            run(&[&cmd, "/C", "copy", "/Y", &staged, &target]),
         ]);
     }
     Ok(vec![run(&["sudo", "install", "-m", "0755", &staged, "/usr/local/bin/netbird"])])
@@ -1374,7 +1375,7 @@ impl ClientFacts {
     /// NetBird client.
     pub fn here(os: &str) -> Result<ClientFacts, String> {
         let name = if os == "windows" { "netbird.exe" } else { "netbird" };
-        let on_path = std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file()));
+        let on_path = ragon_safegit::programs::find_in(name, std::env::var_os("PATH").as_deref());
         let fixed = if os == "windows" { windows_client_path()? } else { "/usr/local/bin/netbird".to_string() };
         let registered = match os {
             "windows" => registered_in_registry(),
@@ -1480,7 +1481,8 @@ fn client_arch(client: &Path) -> Option<&'static str> {
 pub fn wintun_command(staged: &Path, client: &str) -> Vec<String> {
     let folder = client.rfind(['\\', '/']).map_or(0, |end| end + 1);
     let target = format!("{}wintun.dll", &client[..folder]);
-    ["cmd", "/C", "copy", "/Y"].iter().map(|arg| arg.to_string()).chain([staged.display().to_string(), target]).collect()
+    let cmd = ragon_safegit::programs::system("cmd.exe").display().to_string();
+    [&cmd, "/C", "copy", "/Y"].iter().map(|arg| arg.to_string()).chain([staged.display().to_string(), target]).collect()
 }
 
 /// The architecture whose wintun a Windows client needs beside it, or `None` when the DLL there
@@ -1604,7 +1606,7 @@ fn run_steps(purpose: &str, steps: &[Vec<String>]) -> Result<(), String> {
         println!("   {}", step.join(" "));
     }
     for step in steps {
-        let status = Command::new(&step[0]).args(&step[1..]).status().map_err(|error| format!("{}: {error}", step[0]))?;
+        let status = ragon_safegit::programs::given(&step[0]).and_then(|mut command| command.args(&step[1..]).status()).map_err(|error| format!("{}: {error}", step[0]))?;
         if !status.success() {
             return Err(format!("`{}` failed ({status})", step.join(" ")));
         }
@@ -2858,7 +2860,7 @@ mod tests {
         assert_eq!(mac[0][..6], ["sudo", "security", "add-trusted-cert", "-d", "-r", "trustRoot"]);
         assert!(mac[0].contains(&"/Library/Keychains/System.keychain".to_string()));
         let windows = trust_commands("windows", ca, NODE_ID, None).unwrap();
-        assert_eq!(windows[0][..4], ["certutil", "-addstore", "-f", "Root"]);
+        assert_eq!(windows[0][..4], [ragon_safegit::programs::system("certutil.exe").display().to_string().as_str(), "-addstore", "-f", "Root"]);
         assert!(trust_commands("linux", ca, NODE_ID, None).is_err());
     }
 
@@ -2902,13 +2904,13 @@ mod tests {
         let windows = install_commands("windows", Path::new("C:\\t\\netbird.exe")).unwrap();
         assert_eq!(windows.len(), 3);
         // The folder may be there from a join that stopped part way.
-        assert_eq!(windows[0][..5], ["cmd", "/C", "if", "not", "exist"]);
+        assert_eq!(windows[0][..5], [ragon_safegit::programs::system("cmd.exe").display().to_string().as_str(), "/C", "if", "not", "exist"]);
         assert!(windows[0][5].ends_with("\\Ragon\\NetBird") && windows[0][6] == "mkdir" && windows[0][7] == windows[0][5], "{:?}", windows[0]);
         // wintun first, the client last: the client is what a later join takes for an installation.
-        assert_eq!(windows[1][..4], ["cmd", "/C", "copy", "/Y"]);
+        assert_eq!(windows[1][..4], [ragon_safegit::programs::system("cmd.exe").display().to_string().as_str(), "/C", "copy", "/Y"]);
         assert!(windows[1][4].ends_with("wintun.dll"), "{:?}", windows[1]);
         assert!(windows[1][5].ends_with("\\Ragon\\NetBird\\wintun.dll"), "{:?}", windows[1]);
-        assert_eq!(windows[2][..5], ["cmd", "/C", "copy", "/Y", "C:\\t\\netbird.exe"]);
+        assert_eq!(windows[2][..5], [ragon_safegit::programs::system("cmd.exe").display().to_string().as_str(), "/C", "copy", "/Y", "C:\\t\\netbird.exe"]);
         assert!(windows[2][5].ends_with("\\Ragon\\NetBird\\netbird.exe"), "{:?}", windows[2]);
     }
 
@@ -3365,7 +3367,7 @@ mod tests {
     #[test]
     fn wintun_goes_beside_the_client_it_serves() {
         let command = wintun_command(Path::new("/tmp/r/wintun.dll"), "/opt/NetBird/netbird.exe");
-        assert_eq!(command, ["cmd", "/C", "copy", "/Y", "/tmp/r/wintun.dll", "/opt/NetBird/wintun.dll"]);
+        assert_eq!(command, [ragon_safegit::programs::system("cmd.exe").display().to_string().as_str(), "/C", "copy", "/Y", "/tmp/r/wintun.dll", "/opt/NetBird/wintun.dll"]);
         let command = wintun_command(Path::new("C:\\r\\wintun.dll"), "C:\\Program Files\\Ragon\\NetBird\\netbird.exe");
         assert_eq!(command[5], "C:\\Program Files\\Ragon\\NetBird\\wintun.dll");
     }
@@ -3531,7 +3533,7 @@ mod tests {
         assert!(trust_commands("linux", ca, "id", None).unwrap_err().contains("neither"));
         assert!(trust_commands("linux", ca, "id", Some("something-else")).is_err());
         assert_eq!(trust_commands("freebsd", ca, "id", None).unwrap_err(), "remote access is not supported on freebsd");
-        assert_eq!(trust_commands("windows", ca, "id", None).unwrap()[0][..3], ["certutil", "-addstore", "-f"]);
+        assert_eq!(trust_commands("windows", ca, "id", None).unwrap()[0][..3], [ragon_safegit::programs::system("certutil.exe").display().to_string().as_str(), "-addstore", "-f"]);
     }
 
     #[test]

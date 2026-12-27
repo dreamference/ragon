@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { configuredGate } from "./admin-connection";
-import { automationsEnabledByRequirements, featureInFile, ideVersionCheckEnabled } from "./ask";
+import { allowedByRequirements, automationsEnabledByRequirements, requirementsFault, requirementsNotice, featureInFile, ideVersionCheckEnabled } from "./ask";
 import { scheduledViewEnabled } from "./automations";
 import { approvalReviewConfig, remoteSessionsEnabled as bridgeRemoteSessions } from "./bridge";
 import { readConfig as readCloudConfig } from "./cloud-tasks";
@@ -108,5 +108,34 @@ describe("the TOML cases every part of Ragon reads alike", () => {
 
   it.each(vectors.invalid)("refuses: $name", ({ toml }) => {
     expect(() => parseToml(toml)).toThrow();
+  });
+});
+
+describe("a requirements file that is there and cannot be read", () => {
+  it.each<[string, string | Buffer]>([
+    ["bad TOML", "[features\n"],
+    ["a table of another type", "feature_requirements = []\n"],
+    ["bytes that are not text", Buffer.from([0xff, 0x0a])],
+    ["a list of another type", "allowed_approval_policies = 1\n"],
+  ])("keeps what it can restrict off, and says why (%s)", (_name, content) => {
+    const file = path.join(home, "requirements.toml");
+    fs.writeFileSync(file, content);
+    expect(automationsEnabledByRequirements(home, "linux")).toBe(false);
+    expect(allowedByRequirements(home, "ide_dev_containers", "linux")).toBe(false);
+    expect(requirementsFault(home, "linux")?.file).toBe(file);
+    expect(requirementsNotice(home, "linux")?.detail).toContain(file);
+  });
+
+  it("is also one that is a folder", () => {
+    fs.mkdirSync(path.join(home, "requirements.toml"));
+    expect(automationsEnabledByRequirements(home, "linux")).toBe(false);
+  });
+
+  it("restricts nothing where there is no file, and any value but true restricts", () => {
+    expect(requirementsNotice(home, "linux")).toBeNull();
+    expect(automationsEnabledByRequirements(home, "linux")).toBe(true);
+    write("requirements.toml", '[features]\nx = 1\n[feature_requirements]\nin_app_local_automation = "no"\n');
+    expect(requirementsFault(home, "linux")).toBeNull();
+    expect(automationsEnabledByRequirements(home, "linux")).toBe(false);
   });
 });

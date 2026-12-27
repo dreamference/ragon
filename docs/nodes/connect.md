@@ -34,9 +34,17 @@ its web search answers only the node itself, and it serves no model and no web U
 A node that belongs to a cluster is different: its model answers only the node itself and the
 cluster's primary, and the web search of a DGX Spark or Linux node only the node itself. Use the primary from your
 other computers; a program that still has the node's address gets an error that names the primary.
+You keep using the node itself as before: a DGX Spark or Linux PC that already worked by itself when you ran
+`ragon-admin node add` still serves its own model and web page to you at that machine.
+If this machine already has accounts but you have never chosen an accounts role, adding it makes it
+a member even after an update. To keep it as the accounts primary, run `ragon-admin node primary --self`
+on it before adding nodes to its cluster. If you already added it to another cluster, remove it from
+that cluster first, then run the same command on the machine.
+
 A node that joined its cluster with an earlier version stays open until you take it in again. On the
 primary, run `ragon-admin node upgrade <name>` for a DGX Spark or Linux node, or
-`ragon-admin node add` for a Windows node.
+`ragon-admin node add` for a Windows node. One that already has the cluster's certificate closes when
+you update it.
 
 `ragon` on that computer finds the node and remembers it:
 
@@ -244,7 +252,14 @@ directly; see [First sign-in](accounts.md#first-sign-in).
 
 Run `ragon-admin node remove <node>` on the primary. If the node does not confirm that it dropped the
 key, the pairing is kept: run the command again when the node answers. Use `--local-only` only when the
-node is gone, or was reinstalled without the key.
+node is gone, or was reinstalled without the key. If the node lost its record of the primary’s
+signing key, it cannot verify the removal. The primary reports that the node did not leave and
+keeps its pairing key. To make the node a primary of its own, run `ragon-admin node primary --self`
+on that machine.
+
+To move a paired node to another primary, run `ragon-admin node primary <new-primary>` on the node,
+then pair it from the new primary. The change removes the old pairing and registers a service key
+with the new primary. Choosing the same primary again keeps the existing pairing.
 
 ### What goes away in 0.9.13
 

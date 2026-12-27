@@ -9,16 +9,15 @@
  *
  * No editor API here: the setting, the environment and the file test arrive as arguments.
  */
-import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
 import { askRoot, canonicalRoot, composePrompt } from "../../../desktop/electron/src/ask";
 import { codexHome, servedModel } from "../../../desktop/electron/src/bridge";
-import { command } from "../../../desktop/electron/src/platform";
+import { command, programFile, type Looking } from "../../../desktop/electron/src/platform";
 import type { Requester } from "../../../desktop/shared/login";
-import { ChildProcess, parseLine, type ChildEvents, type RestartPolicy } from "../../../desktop/shared/server";
+import { ChildProcess, parseLine, type ChildEvents, type RestartPolicy, execTimed, resultLost } from "../../../desktop/shared/server";
 import { EditorPrompts, FAILED, PolicyFilter, airgapThread, levelMatters, promptToCompose, STATE_LIMIT } from "./policy";
 import { INSTALL_COMMANDS, stringsFor } from "./strings";
 
@@ -31,14 +30,12 @@ export const RELEASE_PAGE = "https://github.com/dreamference/ragon/releases";
 export const INSTALL_COMMAND = INSTALL_COMMANDS.posix;
 export const WINDOWS_INSTALL_COMMAND = INSTALL_COMMANDS.windows;
 
-export interface FinderInput {
+export interface FinderInput extends Looking {
   /** The value of `ragon.executable`, "" or undefined when unset. */
   setting?: string;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   home?: string;
-  /** Whether a path is a file that can be run; tests replace it. */
-  isFile?: (candidate: string) => boolean;
 }
 
 function runnableFile(candidate: string, platform: NodeJS.Platform = process.platform): boolean {
@@ -84,22 +81,28 @@ export function findRagon(input: FinderInput = {}): Found | null {
   const isFile = input.isFile ?? ((candidate) => runnableFile(candidate, platform));
   const windows = platform === "win32";
   const absolute = windows ? path.win32.isAbsolute : path.posix.isAbsolute;
+  // The full name of the file that starts (`programFile`): `\tools` is absolute on Windows, but on the drive of whoever reads it.
+  const program = (place: string, via: FoundVia): Found | null => {
+    const found = programFile(place, platform, { from: input.from, isFile });
+    return found === null ? null : { path: found, via };
+  };
   const setting = input.setting?.trim();
   if (setting) {
     if (!absolute(setting)) return null;
-    return isFile(setting) ? { path: setting, via: "setting" } : null;
+    return program(setting, "setting");
   }
   const name = windows ? "ragon.exe" : "ragon";
   const join = windows ? path.win32.join : path.posix.join;
   // Only absolute entries: an empty or relative one would be read against the workspace folder.
   for (const dir of (env.PATH ?? env.Path ?? "").split(windows ? ";" : ":").filter(Boolean)) {
     if (!absolute(dir)) continue;
-    const candidate = join(dir, name);
-    if (isFile(candidate)) return { path: candidate, via: "path" };
+    const found = program(join(dir, name), "path");
+    if (found) return found;
   }
   const home = input.home ?? env.HOME ?? env.USERPROFILE ?? "";
   for (const candidate of installLocations(platform, env, home)) {
-    if (isFile(candidate)) return { path: candidate, via: "install" };
+    const found = program(candidate, "install");
+    if (found) return found;
   }
   return null;
 }
@@ -143,7 +146,6 @@ export function appServer(found: Found, events: ChildEvents, options: { env?: No
     events,
     {
       restart: options.restart === null ? undefined : (options.restart ?? DEFAULT_RESTART),
-      launcher: (file, args) => command(file, args),
     },
   );
 }
@@ -182,7 +184,7 @@ function runAirgapStatus(
 ): Promise<AirgapStatus | null> {
   return new Promise((resolve) => {
     const run = command(ragon, args, platform);
-    execFile(
+    execTimed(
       run.file,
       run.args,
       { timeout: 10_000, env, shell: run.shell, windowsHide: true, ...(cwd ? { cwd } : {}) },
@@ -236,8 +238,10 @@ export function writeAirgappedDefault(
   if (level !== "off" && level !== "on") return Promise.reject(new Error("the level is off or on"));
   return new Promise((resolve, reject) => {
     const run = command(ragon, ["airgapped", "default", level]);
-    execFile(run.file, run.args, { timeout: 10_000, env, shell: run.shell, windowsHide: true }, (error, stdout, stderr) => {
-      if (error) reject(new Error(String(stderr || stdout || error.message).trim()));
+    execTimed(run.file, run.args, { timeout: 10_000, env, shell: run.shell, windowsHide: true, look: "Look at the air-gap level before you rely on it." }, (error, stdout, stderr) => {
+      // The launcher prints why it did not save the default on stdout, and exits 1 (tracker #4629); a
+      // warning on stderr beside it is not the reason. stderr speaks only when stdout is empty.
+      if (error) reject(new Error(resultLost(error, stderr) ?? (String(stdout).trim() || String(stderr).trim() || error.message)));
       else resolve(String(stdout).trim());
     });
   });

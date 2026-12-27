@@ -14,6 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { HEARTBEAT_CLIENT_ID_PREFIX } from "../../shared/policy";
+import { fullName, programFile, programIn, programOnPath, type Looking } from "./platform";
 import { parseToml } from "./toml";
 
 type JsonObject = Record<string, unknown>;
@@ -250,15 +251,18 @@ const isFile = (file: string) => {
   }
 };
 
-export interface FindRagonOptions {
+export interface FindRagonOptions extends Looking {
   /** Require a bundled binary under `resourcesPath` unless `RAGON_BIN` is explicitly set. */
   bundledOnly?: boolean;
 }
 
 /**
- * The `ragon` executable: `$RAGON_BIN`, then the one bundled beside the app (`resourcesPath`,
- * then the unpacked asar), then (unless `options.bundledOnly`) `ragon` on PATH, then `~/.local/bin/ragon`.
+ * The `ragon` executable: `$RAGON_BIN`, that one or none, where it is set; else the one bundled beside the
+ * app (`resourcesPath`, then the unpacked asar), then (unless `options.bundledOnly`) `ragon` on PATH, then `~/.local/bin/ragon`.
  * Never a bare `codex`: the launcher is what brings Ragon's model server, prompt and home (§4.3).
+ * The answer is a full name (`programFile`), also for a relative setting: it is run in other folders than
+ * this process's. A relative PATH entry names no folder of its own and is passed over, as in `programOnPath`.
+ * Paths are read by the rules of `platform`, not of the computer this runs on.
  */
 export function findRagon(
   resourcesPath: string | null,
@@ -266,38 +270,54 @@ export function findRagon(
   platform: NodeJS.Platform = process.platform,
   options: FindRagonOptions = {},
 ): string | null {
+  const windows = platform === "win32";
+  const rules = windows ? path.win32 : path.posix;
+  const present = (place: string) => programFile(place, platform, { from: options.from, isFile: options.isFile ?? isFile });
   if (env.RAGON_BIN) {
-    if (isFile(env.RAGON_BIN)) return env.RAGON_BIN;
-    if (options.bundledOnly) return null;
+    // The user's own choice: that program or none (`noRagon`).
+    return present(env.RAGON_BIN);
   }
   // On Windows `ragon.exe`, and where install.ps1 puts it rather than ~/.local/bin (DESKTOP_PARITY Phase 3 item 12).
-  const windows = platform === "win32";
   const name = windows ? "ragon.exe" : "ragon";
   if (resourcesPath) {
-    for (const candidate of [path.join(resourcesPath, name), path.join(resourcesPath, "app.asar.unpacked", name)]) {
-      if (isFile(candidate)) return candidate;
-    }
+    const bundled = present(rules.join(resourcesPath, name)) ?? present(rules.join(resourcesPath, "app.asar.unpacked", name));
+    if (bundled) return bundled;
   }
   if (options.bundledOnly) return null;
-  for (const dir of (env.PATH ?? env.Path ?? "").split(windows ? ";" : path.delimiter).filter(Boolean)) {
-    const candidate = path.join(dir, name);
-    if (isFile(candidate)) return candidate;
+  for (const dir of (env.PATH ?? env.Path ?? "").split(rules.delimiter).filter((folder) => rules.isAbsolute(folder))) {
+    const candidate = present(rules.join(dir, name));
+    if (candidate) return candidate;
   }
   const local = windows
-    ? (env.RAGON_INSTALL_DIR || (env.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, "Programs", "Ragon", "bin") : null))
-    : env.HOME ? path.join(env.HOME, ".local", "bin") : null;
-  return local && isFile(path.join(local, name)) ? path.join(local, name) : null;
+    ? (env.RAGON_INSTALL_DIR || (env.LOCALAPPDATA ? rules.join(env.LOCALAPPDATA, "Programs", "Ragon", "bin") : null))
+    : env.HOME ? rules.join(env.HOME, ".local", "bin") : null;
+  return local ? present(rules.join(local, name)) : null;
+}
+
+/** Why there is no `ragon` (`findRagon`): the one the user named is not there, or `otherwise`. */
+export function noRagon(otherwise = "ragon is not installed", env: NodeJS.ProcessEnv = process.env): string {
+  return env.RAGON_BIN ? `RAGON_BIN names ${env.RAGON_BIN}, and there is no such program: correct it, or unset it to use the installed Ragon` : otherwise;
+}
+
+/** The air-gap level where there is no `ragon` to ask: nothing is installed, or the named one is missing, which counts as on. */
+export function levelWithoutRagon(env: NodeJS.ProcessEnv = process.env): { level: "off"; source: string } {
+  return { level: "off", source: env.RAGON_BIN ? `unknown (${noRagon("", env)})` : noRagon() };
 }
 
 /**
  * `ragon-admin` for the Scheduled view: `$RAGON_ADMIN`, then `onPath` (PATH), then
  * `~/.local/bin/ragon-admin`: an app opened from `ragon.desktop` or the Start Menu carries no shell
- * PATH, so the installer's own directory is looked in as `findRagon` does.
+ * PATH, so the installer's own directory is looked in as `findRagon` does. A full name, as there.
  */
-export function findAdminTool(env: NodeJS.ProcessEnv, onPath: (name: string) => string | null): string | null {
-  if (env.RAGON_ADMIN) return env.RAGON_ADMIN;
+export function findAdminTool(
+  env: NodeJS.ProcessEnv,
+  onPath: (name: string) => string | null = programOnPath,
+  platform: NodeJS.Platform = process.platform,
+  looking: Looking = {},
+): string | null {
+  if (env.RAGON_ADMIN) return fullName(env.RAGON_ADMIN, platform, looking.from);
   const found = onPath("ragon-admin");
-  if (found) return found;
-  const local = env.HOME ? path.join(env.HOME, ".local", "bin", "ragon-admin") : null;
-  return local && isFile(local) ? local : null;
+  if (found) return fullName(found, platform, looking.from);
+  const rules = platform === "win32" ? path.win32 : path.posix;
+  return env.HOME ? programIn(rules.join(env.HOME, ".local", "bin"), "ragon-admin", platform, { from: looking.from, isFile: looking.isFile ?? isFile }) : null;
 }

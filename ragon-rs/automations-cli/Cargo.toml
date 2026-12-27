@@ -27,6 +27,7 @@ ragon-automations = { package = "ragon-automations-contract", path = "../../cont
 ragon-automations-sched = { path = "../automations-sched" }
 ragon-node-locator = { path = "../node-locator" }
 ragon-remote-node = { path = "../remote-node" }
+ragon-safegit = { path = "../safegit" }
 rand = "0.9"
 rustls = { version = "0.23.45", default-features = false, features = ["aws_lc_rs", "std"] }
 serde = { version = "1", features = ["derive"] }

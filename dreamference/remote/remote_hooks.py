@@ -38,6 +38,7 @@ from typing import Any, Final
 
 from dreamference.config.file_lock import FileLock
 from dreamference.node.service_key import is_private_path
+from dreamference.remote import stored_json
 from dreamference.remote.hooks_certificate import JOURNAL, HooksCertificate
 from dreamference.remote.remote_box import (
     AS_ROOT,
@@ -68,6 +69,10 @@ RECORD_KEY: Final[str] = "hooks_name"
 # `--pem` and `--pfx` bundles.
 LEGO_SUFFIXES: Final[frozenset[str]] = frozenset({"crt", "key", "issuer.crt", "json", "pem", "pfx"})
 SETTINGS_FILE: Final[str] = "hooks.json"
+SETTINGS_KEYS: Final[frozenset[str]] = frozenset({"enabled", "name", "port"})
+SETTINGS_LIMIT: Final[int] = 4096  # bytes; the listener reads no more (ragon-rs/chat/src/hooks.rs)
+# Nested arrays and objects: its JSON reader (serde_json) takes no more.
+SETTINGS_DEPTH: Final[int] = 127
 CERT_FILE: Final[str] = "hooks_cert.pem"
 KEY_FILE: Final[str] = "hooks_key.pem"
 SECRET_FILE: Final[str] = "hooks_secret"
@@ -203,7 +208,7 @@ class RemoteHooks:
     # -- the node's files --------------------------------------------------------------------------
 
     @staticmethod
-    def _read_file(path: Path, limit: int, private: bool = False) -> str:
+    def _read_bytes(path: Path, limit: int, private: bool = False) -> bytes:
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
         with os.fdopen(_open_nofollow(path, flags), "rb") as handle:
             mode = os.fstat(handle.fileno()).st_mode
@@ -216,7 +221,11 @@ class RemoteHooks:
             data = handle.read(limit + 1)
         if len(data) > limit:
             raise OSError("hooks file is too large")
-        return data.decode("ascii")
+        return data
+
+    @classmethod
+    def _read_file(cls, path: Path, limit: int, private: bool = False) -> str:
+        return cls._read_bytes(path, limit, private).decode("ascii")
 
     @classmethod
     def make_secret(cls) -> str:
@@ -251,6 +260,56 @@ class RemoteHooks:
         return secret
 
     @classmethod
+    def _depth(cls, value: object) -> int:
+        """How deep arrays and objects are nested in a JSON value (0 for a plain one)."""
+        if isinstance(value, dict):
+            value = list(value.values())
+        return 1 + max(map(cls._depth, value), default=0) if isinstance(value, list) else 0
+
+    @classmethod
+    def _switch_extras(cls, *, opening: bool) -> dict[str, Any]:
+        """The fields of the listener's switch that this version does not know (none without a file).
+
+        Raises:
+            ValueError: The file is there and the listener could not read it as a JSON object.
+        """
+        try:
+            data = cls._read_bytes(RemoteSettings.path(SETTINGS_FILE), SETTINGS_LIMIT)
+            settings = stored_json.loads(data.decode("utf-8"), finite=opening)
+            too_deep = cls._depth(settings) > SETTINGS_DEPTH
+        except FileNotFoundError:
+            return {}
+        except (OSError, OverflowError, RecursionError) as error:
+            raise ValueError(f"{SETTINGS_FILE} cannot be read") from error
+        if too_deep or not isinstance(settings, dict):
+            raise ValueError(f"{SETTINGS_FILE} holds no object the listener reads")
+        stored_json.dumps(settings).encode("utf-8")
+        return {key: value for key, value in settings.items() if key not in SETTINGS_KEYS}
+
+    @staticmethod
+    def _switch_text(extras: dict[str, Any], **fields: str | int) -> str:
+        """Return a switch within the native reader's byte limit."""
+        text = stored_json.dumps(extras | fields) + "\n"
+        if len(text.encode("utf-8")) > SETTINGS_LIMIT:
+            raise ValueError(f"{SETTINGS_FILE} would be larger than {SETTINGS_LIMIT} bytes")
+        return text
+
+    @classmethod
+    def _write_switch_off(cls) -> None:
+        """Clear the owned fields. Without an enabled field the native listener also stays closed."""
+        try:
+            extras = cls._switch_extras(opening=False)
+        except ValueError:
+            extras = {}
+        try:
+            text = cls._switch_text(extras, enabled=False)
+        except ValueError:
+            # At the limit even a newline may not fit. Removing owned fields and whitespace
+            # from the bounded input leaves room for every extension in the closed object.
+            text = stored_json.dumps(extras)
+        RemoteSettings.write_private(SETTINGS_FILE, text)
+
+    @classmethod
     def write_node_files(cls, name: str) -> bool:
         """Puts lego's certificate and key where `ragon chat serve` reads them, and switches the listener on.
 
@@ -263,6 +322,23 @@ class RemoteHooks:
         Returns:
             bool: True when the files are written.
         """
+        try:
+            extras = cls._switch_extras(opening=True)
+        except ValueError:
+            LOG.error(
+                f"❌ {SETTINGS_FILE} is damaged, so the hooks listener was not switched on: "
+                "`ragon-admin remote hooks off` writes it anew."
+            )
+            return False
+        try:
+            switch = cls._switch_text(extras, enabled=True, name=name, port=HOOKS_PORT)
+        except ValueError:
+            LOG.error(
+                f"❌ {RemoteSettings.path(SETTINGS_FILE)} holds other fields that leave no room for the "
+                f"hooks name (the listener reads {SETTINGS_LIMIT} bytes), so it was not switched on: "
+                "shorten them, then run `ragon-admin remote hooks on` again."
+            )
+            return False
         certificate, key = RemotePublicCertificate.files(name)
         try:
             RemoteSettings.write_private(CERT_FILE, cls._read_file(certificate, 256 * 1024))
@@ -272,11 +348,7 @@ class RemoteHooks:
             return False
         try:
             cls.make_secret()
-            RemoteSettings.write_private(
-                SETTINGS_FILE,
-                json.dumps({"enabled": True, "name": name, "port": HOOKS_PORT}, sort_keys=True)
-                + "\n",
-            )
+            RemoteSettings.write_private(SETTINGS_FILE, switch)
         except OSError:
             LOG.error("❌ the hooks listener's secret or setting could not be written.")
             cls.remove_node_files()
@@ -293,7 +365,7 @@ class RemoteHooks:
         left = False
         # The switch first: a listener that reads `enabled: false` opens nothing even if a delete fails.
         try:
-            RemoteSettings.write_private(SETTINGS_FILE, json.dumps({"enabled": False}) + "\n")
+            cls._write_switch_off()
         except OSError:
             left = True
         for name in (CERT_FILE, KEY_FILE, SECRET_FILE):
@@ -447,7 +519,7 @@ class RemoteHooks:
             settings = json.loads(RemoteSettings.path(SETTINGS_FILE).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False
-        return isinstance(settings, dict) and settings.get("enabled") is False
+        return isinstance(settings, dict) and settings.get("enabled") is not True
 
     @staticmethod
     def reopen_hint(record: dict[str, Any]) -> str:
@@ -474,7 +546,7 @@ class RemoteHooks:
     def _switch_listener_off(cls) -> bool:
         """Closes the node's end alone: the certificate, its key and the path secret stay for `on`."""
         try:
-            RemoteSettings.write_private(SETTINGS_FILE, json.dumps({"enabled": False}) + "\n")
+            cls._write_switch_off()
         except OSError:
             return False
         cls.restart_listener()

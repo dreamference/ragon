@@ -16,6 +16,8 @@ describe("activity", () => {
     expect(describeItem({ type: "commandExecution", command: "pytest -q", exitCode: 1 } as unknown as ThreadItem)).toEqual({ kind: "command", summary: "Ran pytest -q (exit 1)", failed: true });
     expect(describeItem({ type: "fileChange", status: "completed", changes: [{ path: "/w/a.py", kind: { type: "update" } }, { path: "/w/b.py", kind: { type: "add" } }] } as unknown as ThreadItem)?.summary).toBe("Edited a.py, b.py");
     expect(describeItem({ type: "fileChange", status: "completed", changes: ["a", "b", "c", "d", "e"].map((n) => ({ path: `/w/${n}.md`, kind: { type: "add" } })) } as unknown as ThreadItem)?.summary).toBe("Added a.md, b.md, c.md and 2 more");
+    // An entry that names no operation (tracker #3967) is a change of unknown kind.
+    expect(describeItem({ type: "fileChange", status: "completed", changes: [{ path: "/w/odd.py" }, { path: "/w/b.py", kind: { type: "add" } }] } as unknown as ThreadItem)?.summary).toBe("Changed odd.py, b.py");
     expect(describeItem({ type: "mcpToolCall", server: "ragon-code", tool: "refs", error: null } as unknown as ThreadItem)?.summary).toBe("Called ragon-code.refs");
     expect(describeItem({ type: "agentMessage", text: "done" } as unknown as ThreadItem)).toBeNull();
     expect(describeItem({ type: "userMessage", content: [] } as unknown as ThreadItem)).toBeNull();

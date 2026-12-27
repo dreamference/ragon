@@ -204,6 +204,62 @@ async fn a_paired_account_does_not_spend_a_code() {
     assert_eq!(stand.bodies("sendMessage").last().unwrap()["text"], "This Telegram account is already paired.");
 }
 
+/// A stand-in primary in `dir/primary.json`: the paired account's key is revoked, `ABC234` is the
+/// one fresh code. `home` is a scratch chat folder; the answer is one under it, as a user's is, so
+/// that the node's service key has a place.
+async fn revoked_primary(home: &std::path::Path) -> std::path::PathBuf {
+    let dir = home.join(".ragon").join("chat");
+    std::fs::create_dir_all(&dir).unwrap();
+    for entry in std::fs::read_dir(home).unwrap().map(Result::unwrap).filter(|entry| entry.file_type().unwrap().is_file()) {
+        std::fs::copy(entry.path(), dir.join(entry.file_name())).unwrap();
+    }
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/service-key"), "sk-ragon-service\n").unwrap();
+    let redeem = axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+        if body["code"] == "ABC234" {
+            (StatusCode::OK, axum::Json(json!({ "id": "b2", "username": "ada", "key": "sk-ragon-fresh" })))
+        } else {
+            (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": { "code": "invalid_code" } })))
+        }
+    });
+    let app = Router::new()
+        .route("/ragon/v1/bindings", axum::routing::get(|| async { StatusCode::UNAUTHORIZED }))
+        .route("/ragon/v1/bindings/redeem", redeem);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    ragon_chat::bindings::write_primary(&dir, &format!("http://{}", listener.local_addr().unwrap()), "node-one", None).unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    dir
+}
+
+/// An account unpaired on the Account page is not "already paired": a spent code stays refused, a
+/// fresh one pairs it again (#3860).
+#[tokio::test]
+async fn a_revoked_account_pairs_again_with_a_fresh_code() {
+    let (stand, api) = stand_in(default_answer()).await;
+    let dir = revoked_primary(&scratch("revoked")).await;
+    let (hub, _inbound) = mpsc::unbounded_channel();
+    let mut poller = Poller::new(api, dir.clone(), hub);
+    poller.handle(&private_message(111, "/pair OLD999")).await;
+    assert_eq!(stand.bodies("sendMessage").last().unwrap()["text"], ragon_chat::bindings::instruction("telegram"));
+    assert!(ragon_chat::bindings::Bindings::load(&dir).get("telegram", "111").is_none());
+    poller.handle(&private_message(111, "/pair ABC234")).await;
+    assert_eq!(ragon_chat::bindings::Bindings::load(&dir).get("telegram", "111").unwrap().key, "sk-ragon-fresh");
+}
+
+/// The limit on wrong codes holds for an account that pairs again too.
+#[tokio::test]
+async fn a_revoked_account_pairs_again_only_inside_the_limit() {
+    let (_stand, api) = stand_in(default_answer()).await;
+    let dir = revoked_primary(&scratch("revoked-limit")).await;
+    let (hub, _inbound) = mpsc::unbounded_channel();
+    let mut poller = Poller::new(api, dir.clone(), hub);
+    for _ in 0..10 {
+        poller.handle(&private_message(111, "/pair OLD999")).await;
+    }
+    poller.handle(&private_message(111, "/pair ABC234")).await;
+    assert!(ragon_chat::bindings::Bindings::load(&dir).get("telegram", "111").is_none());
+}
+
 /// A message is judged by who sent it, not by the chat it is in.
 #[tokio::test]
 async fn a_message_from_a_stranger_is_refused_even_in_a_paired_users_chat() {
@@ -1543,9 +1599,13 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
         &tg_wt,
         true,
     );
+    // The page answers for what it showed.
+    let mut seen = Value::Null;
     while let Some(Ok(Message::Text(txt))) = page_ws.next().await {
         let v: Value = serde_json::from_str(&txt).unwrap();
         if v.pointer("/event/payload/id").and_then(Value::as_u64) == Some(901) {
+            let asked = v.pointer("/event/payload").unwrap();
+            seen = json!({ "method": asked["method"], "params": asked["params"], "item": null });
             break;
         }
     }
@@ -1555,7 +1615,7 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
                 "call": 6,
                 "message": {
                     "type": "work/send",
-                    "message": { "jsonrpc": "2.0", "id": 901, "result": { "decision": "accept" } }
+                    "message": { "jsonrpc": "2.0", "id": 901, "result": { "decision": "accept" }, "seen": seen }
                 }
             })
             .to_string()
@@ -3088,4 +3148,57 @@ async fn node_pairing_button_is_delivered_and_accepted_only_in_the_bound_private
     renderer.render(messages.try_recv().unwrap()).await;
     assert!(messages.try_recv().is_err());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The choices of a request, and what stands for them: more text, and the labels of the buttons.
+type Case<'a> = (&'a [&'a str], &'a str, &'a [&'a str]);
+
+#[tokio::test]
+async fn bug_3729_every_choice_is_named_on_its_button_or_in_the_text() {
+    let long = ["Keep the settings of the node as they are", "Keep the settings of the node, but restart", "Decline"];
+    let cases: [Case; 5] = [
+        (&["Approve", "Decline"], "", &["Approve", "Decline"]),
+        (&["Approve once", "Decline"], "", &["Approve once", "Decline"]),
+        (&["Queue it", "Cancel"], "", &["Queue it", "Cancel"]),
+        (&long, "\n\n1. Keep the settings of the node as they are\n2. Keep the settings of the node, but restart\n3. Decline", &["1", "2", "3. Decline"]),
+        // A letter outside ASCII is wide on a phone.
+        (&["노드의 설정을 지금 그대로 둡니다", "거절"], "\n\n1. 노드의 설정을 지금 그대로 둡니다\n2. 거절", &["1", "2. 거절"]),
+    ];
+    let (stand, api) = stand_in(default_answer()).await;
+    let renderer = Renderer::new(api);
+    for (n, (options, listed, labels)) in cases.into_iter().enumerate() {
+        renderer.render(Outbound::Approval { chat: "telegram:111".into(), id: format!("c{n}"), text: "Which?".into(), options: options.iter().map(|o| o.to_string()).collect() }).await;
+        let sent = &stand.bodies("sendMessage")[n];
+        let buttons: Vec<(&str, &str)> = sent["reply_markup"]["inline_keyboard"].as_array().unwrap().iter().map(|row| (row[0]["text"].as_str().unwrap(), row[0]["callback_data"].as_str().unwrap())).collect();
+        let presses: Vec<String> = (0..options.len()).map(|choice| format!("a:c{n}:{choice}")).collect();
+        assert_eq!(buttons, labels.iter().copied().zip(presses.iter().map(String::as_str)).collect::<Vec<_>>(), "{options:?}");
+        assert_eq!(sent["text"], format!("Which?{listed}"), "{options:?}");
+    }
+}
+
+#[tokio::test]
+async fn bug_3729_an_approval_that_telegram_does_not_take_is_reported_to_the_hub() {
+    let refuses: Answer = Arc::new(|method, _, _| match method {
+        "sendMessage" => (StatusCode::BAD_REQUEST, json!({ "ok": false, "error_code": 400, "description": "Bad Request: message is too long" })),
+        _ => ok(json!({ "message_id": 900 })),
+    });
+    let ask = |id: &str| Outbound::Approval { chat: "telegram:111".into(), id: id.into(), text: "Run?".into(), options: vec!["Approve once".into(), "Decline".into()] };
+    for (answer, unshown) in [(refuses, true), (default_answer(), false)] {
+        let (_stand, api) = stand_in(answer).await;
+        let (hub, mut inbound) = mpsc::unbounded_channel();
+        Renderer::new(api).with_hub(&hub).render(ask("ab")).await;
+        assert_eq!(inbound.try_recv().ok(), unshown.then(|| Inbound::NotShown { chat: "telegram:111".into(), approval: "ab".into() }));
+    }
+}
+
+#[tokio::test]
+async fn bug_3729_more_choices_than_telegram_has_buttons_are_not_offered_in_part() {
+    for (count, offered) in [(100, true), (101, false)] {
+        let (stand, api) = stand_in(default_answer()).await;
+        let (hub, mut inbound) = mpsc::unbounded_channel();
+        let options = (1..count).map(|n| format!("choice {n}")).chain(["Decline".to_string()]).collect();
+        Renderer::new(api).with_hub(&hub).render(Outbound::Approval { chat: "telegram:111".into(), id: "ab".into(), text: "Which?".into(), options }).await;
+        assert_eq!(stand.bodies("sendMessage").len(), usize::from(offered), "{count}");
+        assert_eq!(inbound.try_recv().ok(), (!offered).then(|| Inbound::NotShown { chat: "telegram:111".into(), approval: "ab".into() }), "{count}");
+    }
 }

@@ -496,9 +496,11 @@ impl ServiceNode {
     #[cfg(windows)]
     fn send(&self, line: &str) -> io::Result<String> {
         use ragon_supervisor::{named_pipe, windows_service};
-        let process = match self.process {
-            Some(process) => process,
-            None => windows_service::query(&self.name)?.map(|service| service.pid).filter(|pid| *pid != 0).ok_or(io::ErrorKind::NotConnected)?,
+        // Asked before the line is sent and again after the answer.
+        let (named, service) = (self.process, self.name.clone());
+        let process = move || match named {
+            Some(process) => Ok(process),
+            None => Ok(windows_service::query(&service)?.map(|found| found.pid).filter(|pid| *pid != 0).ok_or(io::ErrorKind::NotConnected)?),
         };
         match named_pipe::call(&named_pipe::name(&self.name), process, line, ANSWER) {
             // Windows lets a stranger write nothing at all.
@@ -792,13 +794,13 @@ mod files_tests {
 
     #[test]
     fn the_installed_service_is_found_by_what_it_runs_whatever_its_name() {
-        let other = |name: &str, line: &str| (name.to_string(), line.to_string());
+        let other = |name: &str, line: &str| (name.to_string(), Ok(line.to_string()));
         let others = [
             other("EventLog", r"%SystemRoot%\System32\svchost.exe -k LocalServiceNetworkRestricted -p"),
             other("db", r#""C:\db\db.exe" server run --config C:\db"#),
         ];
         assert_eq!(among(&others), Ok(None));
-        let node = |name: &str, state: &str| (name.to_string(), service_line(name, state));
+        let node = |name: &str, state: &str| (name.to_string(), Ok(service_line(name, state)));
         for (name, state) in [("ragon-node", r"C:\ProgramData\Ragon\node"), ("custom-node", r"D:\my nodes\one\")] {
             let services = [&others[..], &[node(name, state)]].concat();
             let node = FoundNode { name: name.into(), program: r"C:\Program Files\Ragon\ragon.exe".into(), state: state.into() };
@@ -948,8 +950,9 @@ mod files_tests {
     fn the_command_lines_of_this_pcs_services_are_read() {
         let services = services::command_lines().unwrap();
         let log = services.iter().find(|(name, _)| name.eq_ignore_ascii_case("EventLog")).expect("every Windows has it");
-        assert!(log.1.to_ascii_lowercase().contains("svchost.exe"), "{log:?}");
-        assert_eq!(InstalledNode::find().unwrap().is_some(), services.iter().any(|(_, line)| line.contains("server run --service")));
+        assert!(log.1.as_ref().unwrap().to_ascii_lowercase().contains("svchost.exe"), "{log:?}");
+        let a_node = services.iter().any(|(_, line)| line.as_ref().is_ok_and(|line| line.contains("server run --service")));
+        assert_eq!(InstalledNode::find().unwrap().is_some(), a_node);
     }
 
     struct Both(io::Cursor<Vec<u8>>, Vec<u8>);

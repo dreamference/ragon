@@ -73,6 +73,7 @@ fn thread_of(event: &AgentEvent) -> Option<&str> {
         | AgentEvent::ToolCompleted { thread, .. }
         | AgentEvent::AutomationToolCall { thread, .. }
         | AgentEvent::UseChecked { thread, .. }
+        | AgentEvent::FilesProposed { thread, .. }
         | AgentEvent::ThreadSealed { thread, .. } => Some(thread),
         AgentEvent::Connected | AgentEvent::Disconnected | AgentEvent::ThreadReady { .. } | AgentEvent::ThreadFailed { .. } | AgentEvent::NightRepos { .. } | AgentEvent::RequestResolved { .. } => None,
     }
@@ -193,9 +194,9 @@ impl GroupTurns {
                 Vec::new()
             }
             // No approval is ever given in a group (GR2 brings them): the request is declined.
-            AgentEvent::Approval { id, .. } => vec![
+            AgentEvent::Approval { id, kind, .. } => vec![
                 self.refused(&group, "refused-approval"),
-                Do::Respond { id: id.clone(), result: serde_json::json!({ "decision": "decline" }) },
+                Do::Respond { id: id.clone(), result: kind.refusal() },
             ],
             AgentEvent::AutomationToolCall { id, .. } => vec![
                 self.refused(&group, "refused-automation"),
@@ -295,7 +296,7 @@ mod tests {
     fn every_approval_in_a_group_is_declined() {
         let mut turns = GroupTurns::default();
         let thread = open(&mut turns, "g1");
-        let event = AgentEvent::Approval { id: json!(7), thread, turn: "u".into(), kind: crate::bridge::ApprovalKind::Command, command: Some("rm -rf x".to_string()), cwd: None, reason: None };
+        let event = AgentEvent::Approval { id: json!(7), thread: thread.clone(), turn: "u".into(), kind: crate::bridge::ApprovalKind::Command, command: Some("rm -rf x".to_string()), cwd: None, host: None, reason: None, item: "i".to_string(), files: Vec::new() };
         assert!(turns.owns_event(&event));
         assert_eq!(
             turns.event(&event),
@@ -304,6 +305,8 @@ mod tests {
                 Do::Respond { id: json!(7), result: json!({ "decision": "decline" }) },
             ]
         );
+        let wider = AgentEvent::Approval { id: json!(8), thread, turn: "u".into(), kind: crate::bridge::ApprovalKind::Permissions, command: None, cwd: None, host: None, reason: None, item: "i".to_string(), files: Vec::new() };
+        assert_eq!(turns.event(&wider).last(), Some(&Do::Respond { id: json!(8), result: json!({ "permissions": {}, "scope": "turn" }) }));
     }
 
     #[test]

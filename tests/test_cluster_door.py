@@ -1149,12 +1149,20 @@ def test_the_units_run_the_door_as_the_user_and_only_the_socket_is_roots():
     texts = ClusterDoorSetup.units("ann")
     assert "ListenStream=443\n" in texts[SOCKET_UNIT]
     service = texts[SERVICE_UNIT]
-    assert "\nUser=ann\n" in service and "root" not in service.lower()
+    # The interpreter's path may hold the word, from the folder it is installed in (tracker #4270).
+    assert "\nUser=ann\n" in service
+    assert "root" not in service.replace(sys.executable, "<python>").lower()
     assert f'ExecStart="{sys.executable}" -P -m dreamference.node.cluster_door\n' in service
     # The authority signs through sudo's one rule for the helper, which this would take away.
     assert "NoNewPrivileges" not in service
     with pytest.raises(ValueError, match="unit file"):
         ClusterDoorSetup.units("ann\nUser=root")
+
+
+def test_the_unit_check_passes_from_a_folder_named_for_root(monkeypatch):
+    monkeypatch.setattr(sys, "executable", "/srv/bugs-rootstep-1/bin/python")
+
+    test_the_units_run_the_door_as_the_user_and_only_the_socket_is_roots()
 
 
 def test_the_step_writes_and_starts_both_units_once(tmp_path, monkeypatch, capsys):

@@ -61,8 +61,12 @@ jobs:
         continue-on-error: true
         # The hosted runner has 16 GB and 4 cores: the defaults (6 compile jobs, 24G) overrun it.
         run: |
-          # Ubuntu 24.04 blocks the unprivileged user namespaces its sandbox and Chromium tests make.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          # The suite's sandbox tests make unprivileged user namespaces: a profile for each program,
+          # the rule left on (tracker #4269). With no system bwrap the suite would use its bundled
+          # one, which has no profile.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          bash scripts/ci/userns_profiles.sh bwrap unshare
           ragon-admin codex test --jobs 2 --test-threads 4 --memory-max 14G
       # b-node-04, tracker #35: a node job in a bubblewrap worktree (skips without user namespaces).
       - name: b-node-04 ragon-admin node run through serve-job (tracker 35)
@@ -71,10 +75,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bash scripts/ci/userns_profiles.sh bwrap
           python -m pytest tests/test_node_run_through_serve_job.py -q -rs
       # Trackers 721 and 739: a session against a scripted loopback model (/airgapped, the digest).
-      # It needs the user namespaces the step above allows.
+      # It needs the profiles the steps above load.
       - name: built ragon against a stand-in model (trackers 721, 739)
         id: stand-in-session
         continue-on-error: true
@@ -155,6 +159,16 @@ jobs:
           cd desktop/electron
           npm ci
           test -x "$RAGON_DIR/ragon-docs"
+          # The index runs its workers under bubblewrap in scopes of a systemd user manager.
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends bubblewrap systemd dbus-user-session
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
+          sudo loginctl enable-linger "$(id -un)"
+          sudo systemctl start "user@$(id -u).service"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           RAGON_DOCS_BIN="$RAGON_DIR/ragon-docs" RAGON_REAL_BIN="$RAGON_BIN" RAGON_REAL_DOCS=1 npx vitest run src/real-ragon.test.ts
       # b-desktop-14, tracker #24: Settings > Node list against `ragon node list --json`.
       - name: b-desktop-14 desktop node discovery against the real ragon (tracker 24)

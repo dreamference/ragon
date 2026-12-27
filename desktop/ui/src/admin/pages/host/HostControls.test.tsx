@@ -92,7 +92,7 @@ describe("the Host page's buttons in the Admin shell", () => {
     answers["host.check"] = () => new Promise<Result>(resolve => { finish = resolve; });
     await press("Check this node");
     expect(sent("host.check")).toHaveLength(2);
-    expect(sent("host.check")[1]).toEqual({ node: NODE, action: "host.check", inputs: {} });
+    expect(sent("host.check")[1]).toEqual({ primary: "primary", node: NODE, action: "host.check", inputs: {} });
     expect(button("Check this node").disabled).toBe(true); // no second check while one runs
 
     await act(async () => finish(checked(swapFixed, "Every check passed.")));
@@ -116,7 +116,7 @@ describe("the Host page's buttons in the Admin shell", () => {
     expect(manual()).toBeNull();
     asked.length = 0;
     await press("Show remove command");
-    expect(asked).toEqual([{ node: NODE, action: "host.root-helper.remove", inputs: {} }]);
+    expect(asked).toEqual([{ primary: "primary", node: NODE, action: "host.root-helper.remove", inputs: {} }]);
     expect(manual()).toBe(REMOVE);
   });
 
@@ -148,7 +148,7 @@ describe("the Host page's buttons in the Admin shell", () => {
 
   it("opens the Jobs page of the same node, with the support bundle's job on it", async () => {
     await press("Make a support bundle");
-    expect(sent("diag.bundle")).toEqual([{ node: NODE, action: "diag.bundle", inputs: { node: NODE } }]);
+    expect(sent("diag.bundle")).toEqual([{ primary: "primary", node: NODE, action: "diag.bundle", inputs: { node: NODE } }]);
     const [job] = jobsOf(NODE);
     await press("Open Jobs page");
     expect(readAdminRoute(adminLocation())).toEqual({ area: "jobs", target: NODE });

@@ -194,8 +194,8 @@ function Get-NodeNightCommands($Paths, [string]$Service) {
     return $Commands
 }
 
-# The node's web home (%ProgramData%\Ragon\web): the home of the `ragon web serve --lan` the service
-# runs (ragon-rs/src/supervisor_windows.rs web_sidecar). It holds the node's CA and server keys, the
+# The node's web home (%ProgramData%\Ragon\web), made for a `ragon web serve --lan` of the service
+# that no release runs yet: a user starts the page with `ragon web start --lan`. It holds the node's CA and server keys, the
 # owner token and the paired devices, so it is closed like the night folders: inheritance cut,
 # SYSTEM, Administrators and the service alone (the job account's RX on the state root stops here).
 # One icacls command (path first): the caller assigns it, `$Command = Get-NodeWebCommand ...`;
@@ -725,10 +725,13 @@ function Get-NodeBusyProcesses {
 # Whether a registered service is the one that runs the jobs of the node whose program is $Program:
 # (-Work night: the one that works its Night Shift tasks)
 # the supervisor's own command line, with that program or one of its name below the same install
-# folder (never the root of a drive or share), and the virtual account. The rule of job_service.rs
+# folder (never the root of a drive or share), and the virtual account. Where update rollback is set
+# up, its guard ($Rescue) stands before that command line (start_guard.rs). The rule of job_service.rs
 # (is_ours); ragon-rs/supervisor/tests/job-service-cases.json holds the cases of both.
-function Test-NodeJobService([string]$Service, [string]$Program, [string]$Line, [string]$Account, [string]$Work = "jobs") {
+function Test-NodeJobService([string]$Service, [string]$Program, [string]$Line, [string]$Account, [string]$Work = "jobs", [string]$Rescue = "") {
     if ($Account -ne "NT SERVICE\$Service-$Work") { return $false }
+    $Guard = "`"$Rescue`" --start=$Service-$Work -- "
+    if ($Rescue -and $Line.StartsWith($Guard, [StringComparison]::OrdinalIgnoreCase)) { $Line = $Line.Substring($Guard.Length) }
     $Command = if ($Work -eq "night") { @("night", "node") } else { @("server", "job", "runner") }
     $Fixed = @($Command) + @("--service", "$Service-$Work", "--jobs-dir") | ForEach-Object { '\s+(?:"{0}"|{0})' -f [regex]::Escape($_) }
     $Words = '^\s*(?:"([^"]+)"|([^\s"]+))' + (-join $Fixed) + '\s+(?:"[^"]*"|[^\s"]+)\s*$'
@@ -1187,7 +1190,11 @@ function Install-RagonNode($Paths, [string]$Tag, [string[]]$ClientBinaries, [str
             if (-not (Test-Path $Command[0])) { continue }
             Invoke-NodeTool $Tools.Icacls $Command | Out-Null
         }
-        $NightAccount = if (& $Hooks.JobService "$NodeServiceName-night") { "$NodeServiceAccount-night" } else { $NodeServiceAccount }
+        # Only the node's own service gets the tasks' folders. Another program's service of that name
+        # has the same account, and an older version makes none.
+        $Night = & $Hooks.JobService "$NodeServiceName-night"
+        $NightIsOurs = $Night -and (Test-NodeJobService $NodeServiceName (Join-Path $Paths.Bin "ragon.exe") $Night.Line $Night.Account "night" $Paths.Rescue)
+        $NightAccount = if ($NightIsOurs) { "$NodeServiceAccount-night" } else { $NodeServiceAccount }
         foreach ($Command in (Get-NodeNightCommands $Paths $NightAccount)) {
             New-Item -ItemType Directory -Force -Path $Command[0] | Out-Null
             Invoke-NodeTool $Tools.Icacls $Command | Out-Null
@@ -1337,10 +1344,242 @@ function Remove-NodeWatchdog($Paths, $Tools, $Hooks, [bool]$RemoveData) {
     return $Found
 }
 
+# The real place of a path: its links and junctions followed, with / between its parts. An error when a part of
+# it cannot be read or the links do not end: the path itself is no answer, it may lead anywhere. -MayBeMissing,
+# for a path that need not exist: a part that is not there leads nowhere else.
+function Get-NodeRealPath([string]$Path, [switch]$MayBeMissing) {
+    $Text = $Path
+    $Unknown = "the real place of $Path cannot be read"
+    for ($Hop = 0; $Hop -lt 16; $Hop++) {
+        $Text = $Text -replace '^\\\\\?\\', ''
+        # A volume name in the input or in a mount target must resolve to the same drive namespace.
+        if ($Text -match '^Volume\{') {
+            if ($Text -notmatch '^(Volume\{[0-9a-f-]+\})(?:[\\/](.*))?$') { throw $Unknown }
+            $Device = '\\?\' + $Matches[1] + '\'
+            $Suffix = $Matches[2]
+            try { $Volumes = @(Get-CimInstance Win32_Volume -ErrorAction Stop | Where-Object { $_.DeviceID -eq $Device }) }
+            catch { throw "$($Unknown): $($_.Exception.Message)" }
+            if ($Volumes.Count -ne 1 -or -not $Volumes[0].DriveLetter) { throw "$($Unknown): the volume has no unique drive letter" }
+            $Text = $Volumes[0].DriveLetter + [IO.Path]::DirectorySeparatorChar + $Suffix
+        }
+        $At = $Text
+        $Rest = ""
+        $Next = $null
+        while ($At) {
+            $Item = $null
+            try { $Item = Get-Item -Force -LiteralPath $At -ErrorAction Stop } catch {
+                $Missing = $_.Exception -is [Management.Automation.ItemNotFoundException] -or $_.Exception -is [Management.Automation.DriveNotFoundException]
+                if (-not ($Missing -and $MayBeMissing)) { throw "${Unknown}: $($_.Exception.Message)" }
+            }
+            $Parent = Split-Path -Parent $At
+            if ($Item -and ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                $Targets = @($Item.Target)
+                if ($Targets.Count -ne 1 -or [string]::IsNullOrWhiteSpace($Targets[0])) { throw "$($Unknown): the reparse target is unreadable" }
+                $Next = $Targets[0] -replace '^\\\\\?\\', ''
+                if ($Next -notmatch '^Volume\{' -and -not [IO.Path]::IsPathRooted($Next)) { $Next = Join-Path $Parent $Next }
+                if ($Rest) { $Next = $Next.TrimEnd([char[]]"\/") + $Rest }
+                break
+            }
+            # Above a drive or a share there is nothing to look at.
+            if (-not $Parent -or $At -eq [IO.Path]::GetPathRoot($At)) { break }
+            $Rest = [IO.Path]::DirectorySeparatorChar + (Split-Path -Leaf $At) + $Rest
+            $At = $Parent
+        }
+        if (-not $Next) { return $Text.Replace("\", "/").TrimEnd("/") }
+        $Text = $Next
+    }
+    throw "${Unknown}: its links do not end"
+}
+
+function Test-NodeUnder([string]$Real, [string]$Root) { return $Real.StartsWith("$Root/", [StringComparison]::OrdinalIgnoreCase) }
+
+# What a web server wrote about itself: Value, the Text and the time (Written) it was read from, or Error when
+# it cannot be read; $null when there is none.
+function Get-NodeWebRecord([string]$File) {
+    if (-not (Test-Path -LiteralPath $File)) { return $null }
+    $Record = @{ File = $File; Text = $null; Written = [long]0; Value = $null; Error = $null }
+    try {
+        $Record.Written = (Get-Item -Force -LiteralPath $File -ErrorAction Stop).LastWriteTimeUtc.ToFileTimeUtc()
+        $Record.Text = [IO.File]::ReadAllText($File)
+        $Value = $Record.Text | ConvertFrom-Json
+        $Number = { param($Of) $Of -is [int] -or $Of -is [long] }
+        if (-not (& $Number $Value.pid) -or ($null -ne $Value.port -and -not (& $Number $Value.port)) -or
+            ($null -ne $Value.started -and -not ($Value.started -is [string] -and $Value.started -match '^\d+$'))) { throw "it does not say which process it is" }
+        $Record.Value = @{ Id = [int]$Value.pid; Port = $(if ($null -ne $Value.port) { [int]$Value.port } else { 3100 }); Started = $Value.started }
+    } catch { $Record.Error = "$($_.Exception.Message)" }
+    return $Record
+}
+
+# Whether a process with the number in the record is the one that wrote it: $true, $false (it has only the
+# number) or $null (nobody can say). A version that wrote no time (up to v0.9.11.1): it had the number when
+# the record was written, and it listens on the port.
+function Test-NodeWebRecord($Record, [string]$Started, $Hooks) {
+    if (-not $Started) { return $null }
+    if ($Record.Value.Started) { return $Record.Value.Started -eq $Started }
+    try { $Listens = [bool](& $Hooks.Listens $Record.Value.Id $Record.Value.Port) } catch { return $null }
+    $Before = [long]$Started -le $Record.Written
+    if ($Before -and $Listens) { return $true }
+    if (-not $Before -and -not $Listens) { return $false }
+    return $null
+}
+
+# Removes the record that was looked at, not one that a server has written since. An error when such a one was
+# moved aside and cannot be put back: it is kept, and named.
+function Remove-NodeWebRecord($Record) {
+    $Same = { param($File) $Now = Get-NodeWebRecord $File; $Now -and $Now.Text -ceq $Record.Text -and $Now.Written -eq $Record.Written }
+    if (-not (& $Same $Record.File)) { return }
+    # Taken away first: what is looked at then is what is removed.
+    $Taken = "$($Record.File).$([Guid]::NewGuid().ToString('N'))"
+    try { [IO.File]::Move($Record.File, $Taken) } catch { return }
+    if (& $Same $Taken) { Remove-Item -LiteralPath $Taken -Force -ErrorAction SilentlyContinue; return }
+    # Move never replaces a file that is there.
+    try { [IO.File]::Move($Taken, $Record.File) } catch {
+        if (Test-Path -LiteralPath $Record.File -PathType Leaf) {
+            throw "two other web servers of this account wrote $($Record.File) meanwhile. The later one's is there; the earlier one's is kept as $Taken. Look with ``ragon web status``, and delete $Taken when only one runs."
+        }
+        throw "another web server of this account wrote $($Record.File) meanwhile, and that file could not be put back ($($_.Exception.Message)). It is kept as ${Taken}: rename it to server.json, or ``ragon web stop`` does not find that server."
+    }
+}
+
+# Which processes are this account's web page, run from the node's folder ($null when it does not run). The
+# rule is that of `ragon web stop` and `ragon update` (ragon-rs/web/src/page_process.rs): a number says
+# nothing by itself, so a process is held first and everything is read from it; it is the server that this
+# account's server.json names (Test-NodeWebRecord), run by this account, and its real program is the node's
+# ragon.exe. What it started belongs to it when each step down has the same account and a program of the same
+# folder; $Ended are the page's processes that were ended before, still held, for what they started last.
+# Anything else that runs from the folder is refused, before anything is changed, and so is a process that
+# nobody can look at, unless its name is no program of the folder. One whose path leads nobody knows where is
+# refused under any name (a link can give a program another one). Left out: the node's services with what
+# they started, this script with what started it, and what the job and sandbox accounts (by their SIDs) run
+# (the uninstall asks for those to be closed once no new one can come).
+function Get-NodeWebPage($Paths, $Hooks, $Ended = @()) {
+    $Root = Get-NodeRealPath $Paths.Root -MayBeMissing
+    $All = @(& $Hooks.Processes)
+    $ById = @{}
+    foreach ($One in $All) { $ById[[int]$One.Id] = $One }
+    # A start that Windows does not say is no proof of an order.
+    $After = { param($Child, $Up) $Child.Start -and $Up.Start -and [long]$Child.Start -ge [long]$Up.Start }
+    $Kept = @{}
+    foreach ($One in $All) { if ($One.Service) { $Kept[[int]$One.Id] = $true } }
+    do {
+        $More = @($All | Where-Object { $Kept[[int]$_.Parent] -and -not $Kept[[int]$_.Id] -and (& $After $_ $ById[[int]$_.Parent]) })
+        foreach ($One in $More) { $Kept[[int]$One.Id] = $true }
+    } while ($More.Count)
+    $Next = $ById[[int]$PID]
+    $Kept[[int]$PID] = $true
+    while ($Next) {
+        $Up = $ById[[int]$Next.Parent]
+        if (-not $Up -or $Kept[[int]$Up.Id] -or -not (& $After $Next $Up)) { break }
+        $Kept[[int]$Up.Id] = $true
+        $Next = $Up
+    }
+    $Accounts = @(@($NodeJobAccount) + $NodeSandboxAccounts | ForEach-Object { & $Hooks.Sid $_ } | Where-Object { $_ })
+    $Me = & $Hooks.Me
+    $Record = Get-NodeWebRecord (Join-Path (& $Hooks.WebState) "server.json")
+    $By = { param($Held) if (-not $Held.Owner) { ", its account cannot be read" } elseif ($Held.Owner -ne $Me) { ", run by $(if ($Held.User) { $Held.User } else { $Held.Owner })" } }
+    $Programs = $null
+    $Here = @{}
+    $Other = @()
+    foreach ($One in $All) {
+        if ($Kept[[int]$One.Id]) { continue }
+        # A place that cannot be read excludes nothing: the process is held and looked at again.
+        $Real = if ($One.Path) { try { Get-NodeRealPath $One.Path } catch { "" } }
+        if ($Real -and -not (Test-NodeUnder $Real $Root)) { continue }
+        try { $Held = & $Hooks.Hold ([int]$One.Id) } catch {
+            if (-not $One.Path) {
+                $Recorded = $Record -and $Record.Value -and $Record.Value.Id -eq $One.Id -and (Test-NodeWebRecord $Record $One.Start $Hooks) -ne $false
+                if ($null -eq $Programs) { $Programs = @("ragon.exe") + @(if (Test-Path -LiteralPath $Paths.Root) { Get-ChildItem -LiteralPath $Paths.Root -Recurse -Force -File -ErrorAction Stop | ForEach-Object Name }) }
+                if (-not $Recorded -and $Programs -notcontains $One.Name) { continue }
+            }
+            $Other += "process $($One.Id) ($(if ($One.Path) { $One.Path } else { $One.Name }): $($_.Exception.Message))"
+            continue
+        }
+        if (-not $Held -or ($Held.Owner -and $Accounts -contains $Held.Owner)) { continue }
+        try { $Held.Real = Get-NodeRealPath $Held.Path } catch {
+            $Other += "process $($Held.Id) ($($Held.Path)$(& $By $Held); it may be one of the folder: $($_.Exception.Message))"
+            continue
+        }
+        # Its number is another program's by now.
+        if (-not (Test-NodeUnder $Held.Real $Root)) { continue }
+        $Here[[int]$One.Id] = $Held
+    }
+    $Server = $null
+    if ($Record -and $Record.Value) {
+        $Found = $Here[$Record.Value.Id]
+        if ($Found -and $Found.Owner -and $Found.Owner -eq $Me -and (Split-Path -Leaf $Found.Real) -eq "ragon.exe" -and
+            (Test-NodeWebRecord $Record $Found.Started $Hooks) -eq $true) { $Server = $Found }
+    }
+    $Members = @($Ended) + @(if ($Server) { $Server })
+    for ($At = 0; $At -lt $Members.Count; $At++) {
+        $Up = $Members[$At]
+        $Folder = Split-Path -Parent $Up.Real
+        foreach ($Held in @($Here.Values)) {
+            if ($Held.Parent -ne $Up.Id -or @($Members | Where-Object { $_.Id -eq $Held.Id }).Count) { continue }
+            if ($Held.Owner -eq $Me -and [long]$Held.Started -ge [long]$Up.Started -and (Split-Path -Parent $Held.Real) -eq $Folder) { $Members += $Held }
+        }
+    }
+    foreach ($Held in @($Here.Values | Sort-Object { $_.Id })) {
+        if (@($Members | Where-Object { $_.Id -eq $Held.Id }).Count) { continue }
+        $Other += "process $($Held.Id) ($($Held.Path)$(& $By $Held))"
+    }
+    if ($Other.Count) {
+        $Unread = if ($Record -and $Record.Error) { "$($Record.File), in which the web page writes what it is, cannot be read ($($Record.Error)), and " }
+        throw "${Unread}these run from the node's folder and are not known to be this account's web page: $($Other -join '; '). Whoever started them closes them first (a web page: ``ragon web stop`` as that user); then run the uninstall again."
+    }
+    $New = @($Members | Select-Object -Skip @($Ended).Count)
+    if ($New.Count) { return @{ Members = $New; Server = $Server; Record = $Record } }
+}
+
+# Whether a task is the one `ragon web start` writes for the account $Me, for the ragon.exe of the node. An
+# error when its program has a path that leads nobody knows where.
+function Test-NodeWebTask($Task, [string]$Me, [string]$Root) {
+    if (-not $Me -or $Task.Owner -ne $Me -or $Task.Execute -ne "conhost.exe") { return $false }
+    $Shape = '^--headless (?:"(?<exe>[^"]+)"|(?<exe>[^"\s]+)) web serve(?: --lan)?(?: --port \d+)?(?: --log (?:"[^"]+"|[^"\s]+))?$'
+    if ([string]$Task.Arguments -cnotmatch $Shape) { return $false }
+    $Exe = Get-NodeRealPath $Matches["exe"] -MayBeMissing
+    return (Test-NodeUnder $Exe $Root) -and (Split-Path -Leaf $Exe) -eq "ragon.exe"
+}
+
+# Ends this account's web page before anything of the node is removed: a program that runs cannot be
+# deleted (tracker #3742). Its task goes first, or it would start the page again.
+function Stop-NodeProcesses($Paths, $Hooks) {
+    $Left = "Nothing was removed."
+    $Stopped = ""
+    $Ended = @()
+    try {
+        $Page = Get-NodeWebPage $Paths $Hooks
+        $Task = & $Hooks.WebTask
+        if ($Task -and (Test-NodeWebTask $Task (& $Hooks.Me) (Get-NodeRealPath $Paths.Root -MayBeMissing))) {
+            try { & $Hooks.RemoveTask $Task } catch { throw "the task `"$($Task.Name)`", which starts the web page, could not be removed: $($_.Exception.Message)." }
+            $Left = "The task `"$($Task.Name)`", which starts the web page, was removed (``ragon web start`` makes it again); nothing else was."
+        }
+        # Looked at again: the task may have started one just before it went.
+        if (-not $Page) { $Page = Get-NodeWebPage $Paths $Hooks }
+        for ($Pass = 1; $Page; $Pass++) {
+            if ($Pass -gt 3) { throw "the web page starts again each time it is ended: stop what starts it, then run the uninstall again." }
+            $Lost = ""
+            foreach ($Held in $Page.Members) {
+                try { & $Held.End }
+                catch { throw "process $($Held.Id) ($($Held.Path)) of the web page could not be ended: $($_.Exception.Message). Run ``ragon web stop``, then the uninstall again." }
+                $Ended += $Held
+                if ($Page.Server -and $Held.Id -eq $Page.Server.Id) {
+                    $Stopped = " The web page was ended (``ragon web start`` starts it again)."
+                    # What it started is ended all the same.
+                    try { Remove-NodeWebRecord $Page.Record } catch { $Lost = $_.Exception.Message }
+                }
+            }
+            if ($Lost) { throw $Lost }
+            $Page = Get-NodeWebPage $Paths $Hooks $Ended
+        }
+    } catch { throw "$($_.Exception.Message) $Left$Stopped" }
+}
+
 # $WithWatchdog: also remove the primary's watchdog. The clean-up of an install that failed leaves it: it
 # did not come with that install. $LeaveData: the kept data keeps its owners too, as that install had not
 # taken it over yet.
 function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]$RemoveData, [bool]$WithWatchdog = $false, [bool]$LeaveData = $false) {
+    # First: when a program of the folder cannot be ended, the node stays as it is.
+    Stop-NodeProcesses $Paths $Hooks
     Remove-NodeRollback $Paths $Tools
     # Before the services it watches: it would start them again.
     $NoWatchdog = $WithWatchdog -and (Remove-NodeWatchdog $Paths $Tools $Hooks $RemoveData)
@@ -1391,7 +1630,7 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
     # not know them.
     foreach ($Work in @("jobs", "night")) {
         $JobService = & $Hooks.JobService "$NodeServiceName-$Work"
-        if ($JobService -and (Test-NodeJobService $NodeServiceName $Ragon $JobService.Line $JobService.Account $Work)) {
+        if ($JobService -and (Test-NodeJobService $NodeServiceName $Ragon $JobService.Line $JobService.Account $Work $Paths.Rescue)) {
             Invoke-NodeNative $Tools.Sc @("stop", "$NodeServiceName-$Work") | Out-Null
             Invoke-NodeNative $Tools.Sc @("delete", "$NodeServiceName-$Work") | Out-Null
         }
@@ -1649,13 +1888,31 @@ function Get-Asset([string]$Name, [switch]$Quiet) {
     return $Path
 }
 
-function Expand-Gzip([string]$From, [string]$To) {
-    $In = [IO.File]::OpenRead($From)
+# Unpacks a download that has the checksum $Wanted and returns the SHA-256 of what is in it, or nothing
+# when the checksum is another. The archive stays open meanwhile, and nobody can write a file that is
+# open like this, so the bytes that were compared are the bytes that are unpacked and summed.
+function Expand-Checked([string]$From, [string]$Wanted, [string]$To) {
+    $In = [IO.File]::Open($From, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $Sha = [Security.Cryptography.SHA256]::Create()
     try {
+        $Hex = { param($Bytes) ([BitConverter]::ToString($Bytes) -replace "-", "").ToLower() }
+        if ((& $Hex $Sha.ComputeHash($In)) -ne $Wanted) { return }
+        $In.Position = 0
         $Gzip = New-Object IO.Compression.GZipStream($In, [IO.Compression.CompressionMode]::Decompress)
         $Out = [IO.File]::Create($To)
-        try { $Gzip.CopyTo($Out) } finally { $Out.Dispose(); $Gzip.Dispose() }
-    } finally { $In.Dispose() }
+        try {
+            $Summed = New-Object Security.Cryptography.CryptoStream($Out, $Sha, [Security.Cryptography.CryptoStreamMode]::Write)
+            $Gzip.CopyTo($Summed)
+            $Summed.FlushFinalBlock()
+            return (& $Hex $Sha.Hash)
+        } finally { $Out.Dispose(); $Gzip.Dispose() }
+    } finally { $Sha.Dispose(); $In.Dispose() }
+}
+
+# Holds a file open until the downloads are removed, so nobody can write it between its check and its use.
+$Held = @()
+function Lock-File([string]$Path) {
+    $script:Held += [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
 }
 
 try {
@@ -1720,6 +1977,8 @@ try {
             }
             # LF and no byte-order mark, which ssh-keygen reads as it reads a file written on Linux.
             [IO.File]::WriteAllText($Signers, (($Lines -join "`n") + "`n"))
+            Lock-File $Signers
+            Lock-File $SignedSums
             if (-not (Test-Signature $Keygen $Signers "ragon-release" $Signature $SignedSums)) {
                 Fail "release $Tag failed its signature check: SHA256SUMS is not signed by Ragon's release key ($VerifyOutput). Nothing was installed."
             }
@@ -1788,6 +2047,76 @@ try {
         $NodeHooks = @{
             Acl = { param($Path) Get-NodeAclShape $Path }
             Busy = { Get-NodeBusyProcesses }
+            Me = { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+            WebState = { Join-Path $(if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME ".ragon" }) "web" }
+            # Every process, also one of which Windows says no program or start. The services come after:
+            # a number that is a service's then is not a listed process that has ended.
+            Processes = {
+                $All = @(Get-CimInstance Win32_Process)
+                $Services = @{}
+                $Names = @($NodeServiceName, "$NodeServiceName-jobs", "RagonAdvisor", "ragon-public-web")
+                foreach ($Service in @(Get-CimInstance Win32_Service -Filter "ProcessId>0")) { if ($Names -contains $Service.Name) { $Services[[int]$Service.ProcessId] = $true } }
+                foreach ($Process in $All) {
+                    @{
+                        Id = [int]$Process.ProcessId; Parent = [int]$Process.ParentProcessId; Name = $Process.Name; Path = $Process.ExecutablePath
+                        Start = $(if ($Process.CreationDate) { [string]$Process.CreationDate.ToFileTimeUtc() } else { "" }); Service = [bool]$Services[[int]$Process.ProcessId]
+                    }
+                }
+            }
+            # Opens a process: as long as the handle is open its number is nobody else's, so what is asked by
+            # number afterwards is about this one, and it is ended through the same handle.
+            Hold = {
+                param($Id)
+                try { $Process = [Diagnostics.Process]::GetProcessById($Id) } catch [ArgumentException] { return $null }
+                $null = $Process.Handle
+                if ($Process.HasExited) { return $null }
+                $Row = Get-CimInstance Win32_Process -Filter "ProcessId=$Id"
+                if ($Process.HasExited) { return $null }
+                if (-not $Row -or -not $Row.ExecutablePath) { throw "its program cannot be read" }
+                @{
+                    Id = $Id; Parent = [int]$Row.ParentProcessId; Path = $Row.ExecutablePath
+                    Started = [string]$Process.StartTime.ToFileTimeUtc()
+                    Owner = [string](Invoke-CimMethod -InputObject $Row -MethodName GetOwnerSid -ErrorAction SilentlyContinue).Sid
+                    User = [string](Invoke-CimMethod -InputObject $Row -MethodName GetOwner -ErrorAction SilentlyContinue).User
+                    End = {
+                        if ($Process.HasExited) { return }
+                        $Process.Kill()
+                        if (-not $Process.WaitForExit(10000)) { throw "it did not end" }
+                    }.GetNewClosure()
+                }
+            }
+            # Whether a process listens on a port, as Windows' own table has it.
+            Listens = { param($Id, $Port) @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -eq $Port -and $_.OwningProcess -eq $Id }).Count -gt 0 }
+            # The SID of an account of this computer; nothing when there is none of that name.
+            Sid = { param($Name) $User = Get-LocalUser -Name $Name -ErrorAction SilentlyContinue; if ($User) { $User.SID.Value } }
+            # This account's task of `ragon web start`, by its exact name.
+            WebTask = {
+                $Name = "Ragon web ($([Security.Principal.WindowsIdentity]::GetCurrent().Name.Replace('\', ' ')))"
+                $Service = New-Object -ComObject Schedule.Service
+                $Service.Connect()
+                $Folder = $Service.GetFolder("\")
+                $Task = @($Folder.GetTasks(1) | Where-Object { $_.Name -eq $Name })[0]
+                if (-not $Task) { return $null }
+                $Xml = [xml]$Task.Xml
+                $Runs = @($Xml.Task.Principals.Principal)
+                $Owner = if ($Runs.Count -eq 1) { [string]$Runs[0].UserId } else { "" }
+                if ($Owner -and $Owner -notlike "S-1-*") { $Owner = (New-Object Security.Principal.NTAccount($Owner)).Translate([Security.Principal.SecurityIdentifier]).Value }
+                $Actions = @($Xml.Task.Actions.ChildNodes | Where-Object { $_.NodeType -eq "Element" })
+                $One = $Actions.Count -eq 1 -and $Actions[0].LocalName -eq "Exec"
+                @{
+                    Name = $Task.Name; Owner = $Owner; Text = $Task.Xml
+                    Execute = $(if ($One) { [string]$Actions[0].Command }); Arguments = $(if ($One) { [string]$Actions[0].Arguments })
+                }
+            }
+            RemoveTask = {
+                param($Task)
+                $Service = New-Object -ComObject Schedule.Service
+                $Service.Connect()
+                $Folder = $Service.GetFolder("\")
+                $Now = @($Folder.GetTasks(1) | Where-Object { $_.Name -eq $Task.Name })[0]
+                if (-not $Now -or $Now.Xml -cne $Task.Text) { throw "it is no longer the one that was looked at" }
+                $Folder.DeleteTask($Now.Name, 0)
+            }
             UserExists = { param($Name) [bool](Get-LocalUser -Name $Name -ErrorAction SilentlyContinue) }
             # A local account for the node's jobs: not an administrator, a long random password. The
             # first pairing (`ragon node add` on the primary) logs in with it once and authorises the
@@ -1939,6 +2268,7 @@ try {
     Say $SignatureNote
 
     $SumsFile = Get-Asset $SumsName
+    Lock-File $SumsFile
     if ($null -ne $Signed) {
         if (-not $Signed.ContainsKey($SumsName)) { Fail "SHA256SUMS has no checksum for $SumsName; nothing was installed." }
         if ((Get-FileHash -Algorithm SHA256 -Path $SumsFile).Hash.ToLower() -ne $Signed[$SumsName]) {
@@ -1959,11 +2289,9 @@ try {
         $Asset = "$Name-$Target.gz"
         $Archive = Get-Asset $Asset
         if (-not $Sums.ContainsKey($Asset)) { Fail "$SumsName has no checksum for $Asset; nothing was installed." }
-        $Actual = (Get-FileHash -Algorithm SHA256 -Path $Archive).Hash.ToLower()
-        if ($Actual -ne $Sums[$Asset]) { Fail "$Asset does not match its checksum; nothing was installed." }
         $Binary = Join-Path $Work "$Name.exe"
-        Expand-Gzip $Archive $Binary
-        $NodeExpect.Binaries["$Name.exe"] = (Get-FileHash -Algorithm SHA256 -LiteralPath $Binary).Hash.ToLower()
+        $NodeExpect.Binaries["$Name.exe"] = Expand-Checked $Archive $Sums[$Asset] $Binary
+        if (-not $NodeExpect.Binaries["$Name.exe"]) { Fail "$Asset does not match its checksum; nothing was installed." }
         $Ready += $Name
     }
 
@@ -2103,6 +2431,7 @@ try {
         }
     }
 } finally {
+    $Held | ForEach-Object { $_.Dispose() }
     if (-not ($Uninstall -or $UndoSsh)) { Remove-Item -Recurse -Force -LiteralPath $Work -ErrorAction SilentlyContinue }
 }
 
@@ -2159,6 +2488,149 @@ function Test-SandboxSetUp([string]$CodexDir) {
     return $true
 }
 
+# The Administrator step. Its text is this constant, and it goes with the call: a file could be changed
+# while the prompt is open.
+$RaisedStep = @'
+$ErrorActionPreference = "Continue"
+# Modules, programs and temporary files: from the system and this step's own folder, never the user's.
+$env:PSModulePath = Join-Path $PSHOME "Modules"
+$env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine")
+$Values = ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('@VALUES@')))
+if ($Values.Id -notmatch "^[0-9a-f]{32}$") { exit 1 }
+$Parent = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Ragon Setup"
+$Folder = Join-Path $Parent $Values.Id
+# SYSTEM and Administrators write, users read (the log), nothing is inherited.
+$Acl = New-Object Security.AccessControl.DirectorySecurity
+$Acl.SetAccessRuleProtection($true, $false)
+$Acl.SetOwner((New-Object Security.Principal.SecurityIdentifier("S-1-5-32-544")))
+# S-1-3-4 (owner rights): the account that agreed owns what it makes here, and gets no more by that.
+foreach ($Entry in @(@("S-1-5-18", "FullControl"), @("S-1-5-32-544", "FullControl"), @("S-1-5-32-545", "ReadAndExecute"), @("S-1-3-4", "ReadAndExecute"))) {
+    $Sid = New-Object Security.Principal.SecurityIdentifier($Entry[0])
+    $Acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($Sid, $Entry[1], "ContainerInherit,ObjectInherit", "None", "Allow")))
+}
+# Whether a folder is as the step makes it: itself no link, SYSTEM's or Administrators', and nobody else
+# has more than read and execute (0x1200A9). One that cannot be read is not. Only steps make folders of
+# this name, so one that is different is somebody else's: it is not listed, cleaned or taken over.
+function Closed([string]$Path) {
+    try {
+        $Item = Get-Item -Force -LiteralPath $Path -ErrorAction Stop
+        if (-not $Item.PSIsContainer -or ($Item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+        $Kind = [Security.Principal.SecurityIdentifier]
+        $List = Get-Acl -LiteralPath $Path -ErrorAction Stop
+        $Admins = @("S-1-5-18", "S-1-5-32-544")
+        if (-not $List.AreAccessRulesProtected -or $Admins -notcontains $List.GetOwner($Kind).Value) { return $false }
+        $Rules = @($List.GetAccessRules($true, $true, $Kind))
+        foreach ($Rule in $Rules) {
+            if ($Admins -contains $Rule.IdentityReference.Value) { continue }
+            if ("$($Rule.AccessControlType)" -ne "Allow" -or ([int]$Rule.FileSystemRights -band -bnot 0x1200A9)) { return $false }
+        }
+        return $Rules.Count -gt 0
+    } catch { return $false }
+}
+# Made closed in one call when it is not there. Exit code 5: install.ps1 says that it cannot be trusted.
+try { [IO.Directory]::CreateDirectory($Parent, $Acl) | Out-Null } catch { exit 5 }
+if (-not (Closed $Parent)) { exit 5 }
+if (Test-Path -LiteralPath $Folder) { exit 1 }
+# What earlier steps left: their logs, and a program that was still running.
+Get-ChildItem -LiteralPath $Parent -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match "^[0-9a-f]{32}$" -and $_.CreationTime -lt (Get-Date).AddHours(-1) } |
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+try { [IO.Directory]::CreateDirectory($Folder, $Acl) | Out-Null } catch { exit 1 }
+if (-not (Closed $Folder)) { exit 5 }
+$Log = Join-Path $Folder "step.log"
+function Note([string]$Text) { Add-Content -LiteralPath $Log -Value $Text -Encoding UTF8 }
+$Bin = Join-Path $Folder "bin"
+$env:TEMP = $env:TMP = Join-Path $Folder "temp"
+New-Item -ItemType Directory -Path $Bin, $env:TEMP | Out-Null
+# The release's programs, copied here and compared here: only these copies are run. When one differs, is
+# gone or has no sum, nothing is run and the firewall stays as it is.
+$Programs = @($Values.Programs | Where-Object { $_ } | ForEach-Object { $_.PSObject.Properties })
+$Same = @($Programs | Where-Object { $_.Name -eq "ragon.exe" }).Count -eq 1
+if (-not $Same) { Note "changed=ragon.exe" }
+foreach ($Program in $Programs) {
+    $Name = $Program.Name
+    if ($Name -notmatch "^[a-z0-9-]+\.exe$") { exit 1 }
+    $Copy = Join-Path $Bin $Name
+    Copy-Item -LiteralPath (Join-Path $Values.InstallDir $Name) -Destination $Copy -ErrorAction SilentlyContinue
+    $Sum = (Get-FileHash -Algorithm SHA256 -LiteralPath $Copy -ErrorAction SilentlyContinue).Hash
+    if ("$($Program.Value)" -notmatch "^[0-9a-f]{64}$" -or $Sum -ne $Program.Value) { $Same = $false; Note "changed=$Name" }
+}
+$Ragon = Join-Path $Bin "ragon.exe"
+# The rule of one program (section 16.4): the first 8 hex digits of the SHA-256 of its full path,
+# lowercased, in UTF-8.
+function RuleName([string]$Program) {
+    $Sha = [Security.Cryptography.SHA256]::Create()
+    try { $Hash = $Sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Program.ToLowerInvariant())) } finally { $Sha.Dispose() }
+    return "Ragon-mDNS-" + (($Hash[0..3] | ForEach-Object { $_.ToString("x2") }) -join "")
+}
+if ($Same) {
+    & $Ragon sandbox setup --elevated --user $Values.User --codex-home $Values.CodexHome 2>&1 | ForEach-Object { Note "$_" }
+    Note "sandbox-setup-exit=$LASTEXITCODE"
+    try {
+        # Only this install's rules go: those whose program is in its folders, whatever their name; a
+        # rule that points at another user's install stays.
+        $Mine = @($Values.InstallDir, $Values.AppDir) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd("\") + "\" }
+        Get-NetFirewallRule | Where-Object { $_.Name -like "Ragon-mDNS-*" } | ForEach-Object {
+            $Program = [string]($_ | Get-NetFirewallApplicationFilter).Program
+            $Ours = $false
+            foreach ($Dir in $Mine) { if ($Program.StartsWith($Dir, [StringComparison]::OrdinalIgnoreCase)) { $Ours = $true } }
+            if ($Ours) { $_ | Remove-NetFirewallRule -ErrorAction Stop }
+        }
+        foreach ($Program in $Values.Rules) {
+            New-NetFirewallRule -Name (RuleName $Program) -DisplayName "Ragon node discovery (mDNS, $Program)" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 5353 -Program $Program -Profile Private, Domain -ErrorAction Stop | Out-Null
+        }
+        Note "firewall=ok"
+    } catch {
+        Note "firewall=failed: $($_.Exception.Message)"
+    }
+    # The audit as the user would run it: their CODEX_HOME (the remembered node), their home folder
+    # (the configuration file), and their variables, never the administrator's.
+    $env:CODEX_HOME = $Values.CodexHome
+    if ($Values.UserHome) { $env:HOME = $Values.UserHome }
+    foreach ($Pair in @(@("DREAMFERENCE_VLLM_HOST", $Values.VllmHost), @("RAGON_NODE", $Values.Node), @("DREAMFERENCE_CONFIG_PATH", $Values.ConfigPath))) {
+        if ($Pair[1]) { Set-Item -Path "Env:$($Pair[0])" -Value $Pair[1] } else { Remove-Item -Path "Env:$($Pair[0])" -ErrorAction SilentlyContinue }
+    }
+    & $Ragon audit egress 2>&1 | ForEach-Object { Note "$_" }
+    Note "audit-exit=$LASTEXITCODE"
+}
+# Only the log stays, for the installer to read; what still runs goes with the next step.
+Remove-Item -Recurse -Force -LiteralPath $Bin, $env:TEMP -ErrorAction SilentlyContinue
+'@
+
+# The arguments with which PowerShell runs the step. The values are in its text as JSON in base64, which
+# has no quote, so nothing in a path is ever read as PowerShell. A command line ends at 32767 characters
+# (tests/test_install_ps1.py keeps the text below that).
+function Get-RaisedStep($Values) {
+    $Json = $Values | ConvertTo-Json -Compress
+    $Packed = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($Json))
+    # Comments stay here: they only make the command line longer.
+    $Lines = @($RaisedStep -split "`r?`n" | Where-Object { $_ -notmatch "^\s*#" })
+    $Command = ($Lines -join "`n").Replace("@VALUES@", $Packed)
+    return "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Command))
+}
+
+# Runs the step and gives its exit code; with -Prompt Windows asks for Administrator rights first. The
+# tests start the step with this function too, so they start it as the installer does.
+function Invoke-RaisedStep([string]$Shell, [string]$Arguments, [switch]$Prompt) {
+    if ($Prompt) {
+        return (Start-Process -FilePath $Shell -ArgumentList $Arguments -Verb RunAs -Wait -PassThru -WindowStyle Hidden).ExitCode
+    }
+    # In this session the step gets standard handles of its own, as it does behind the prompt: no input,
+    # and pipes that only this function reads. With this session's, the step's progress went into an ssh
+    # or PowerShell pipe that was no longer read, filled it, and neither the step nor the installer went on.
+    $Start = New-Object Diagnostics.ProcessStartInfo($Shell, $Arguments)
+    $Start.UseShellExecute = $false
+    $Start.RedirectStandardInput = $true
+    $Start.RedirectStandardOutput = $true
+    $Start.RedirectStandardError = $true
+    $Step = [Diagnostics.Process]::Start($Start)
+    $Step.StandardInput.Close()
+    # Read to the end, so that the step never waits for room; the step's log is what the installer reads.
+    $null = $Step.StandardOutput.ReadToEndAsync(), $Step.StandardError.ReadToEndAsync()
+    $Step.WaitForExit()
+    return $Step.ExitCode
+}
+
 $Ragon = Join-Path $InstallDir "ragon.exe"
 if ($NoSandbox) {
     Say ""
@@ -2191,72 +2663,27 @@ if ($NoSandbox) {
         $Programs += Join-Path $AppDir "Ragon.exe"
         $Programs += Join-Path $AppDir "resources\ragon.exe"
     }
-    $Step = Join-Path ([IO.Path]::GetTempPath()) ("ragon-elevated-" + [Guid]::NewGuid().ToString("N"))
-    New-Item -ItemType Directory -Path $Step | Out-Null
-    $Script = Join-Path $Step "elevated.ps1"
-    $Log = Join-Path $Step "elevated.log"
-    Set-Content -Path $Script -Encoding ASCII -Value @'
-param([string]$Ragon, [string]$User, [string]$CodexHome, [string]$UserHome, [string]$VllmHost, [string]$Node,
-      [string]$ConfigPath, [string]$InstallDir, [string]$AppDir, [string]$Programs, [string]$Log)
-$ErrorActionPreference = "Continue"
-function Note([string]$Text) { Add-Content -Path $Log -Value $Text -Encoding UTF8 }
-# The rule of one program (section 16.4): the first 8 hex digits of the SHA-256 of its full path,
-# lowercased, in UTF-8.
-function RuleName([string]$Program) {
-    $Sha = [Security.Cryptography.SHA256]::Create()
-    try { $Hash = $Sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Program.ToLowerInvariant())) } finally { $Sha.Dispose() }
-    return "Ragon-mDNS-" + (($Hash[0..3] | ForEach-Object { $_.ToString("x2") }) -join "")
-}
-& $Ragon sandbox setup --elevated --user $User --codex-home $CodexHome 2>&1 | ForEach-Object { Note "$_" }
-Note "sandbox-setup-exit=$LASTEXITCODE"
-try {
-    # Only this install's rules go: those whose program is in its folders, whatever their name; a
-    # rule that points at another user's install stays.
-    $Mine = @($InstallDir, $AppDir) | Where-Object { $_ } | ForEach-Object { $_.TrimEnd("\") + "\" }
-    Get-NetFirewallRule | Where-Object { $_.Name -like "Ragon-mDNS-*" } | ForEach-Object {
-        $Program = [string]($_ | Get-NetFirewallApplicationFilter).Program
-        $Ours = $false
-        foreach ($Dir in $Mine) { if ($Program.StartsWith($Dir, [StringComparison]::OrdinalIgnoreCase)) { $Ours = $true } }
-        if ($Ours) { $_ | Remove-NetFirewallRule -ErrorAction Stop }
-    }
-    foreach ($Program in ($Programs -split "\|" | Where-Object { $_ })) {
-        New-NetFirewallRule -Name (RuleName $Program) -DisplayName "Ragon node discovery (mDNS, $Program)" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 5353 -Program $Program -Profile Private, Domain -ErrorAction Stop | Out-Null
-    }
-    Note "firewall=ok"
-} catch {
-    Note "firewall=failed: $($_.Exception.Message)"
-}
-# The audit as the user would run it: their CODEX_HOME (the remembered node), their home folder
-# (the configuration file), and their variables, never the administrator's.
-$env:CODEX_HOME = $CodexHome
-if ($UserHome) { $env:HOME = $UserHome }
-foreach ($Pair in @(@("DREAMFERENCE_VLLM_HOST", $VllmHost), @("RAGON_NODE", $Node), @("DREAMFERENCE_CONFIG_PATH", $ConfigPath))) {
-    if ($Pair[1]) { Set-Item -Path "Env:$($Pair[0])" -Value $Pair[1] } else { Remove-Item -Path "Env:$($Pair[0])" -ErrorAction SilentlyContinue }
-}
-& $Ragon audit egress 2>&1 | ForEach-Object { Note "$_" }
-Note "audit-exit=$LASTEXITCODE"
-'@
-    # Each value quoted; an empty one is left out, since Windows PowerShell 5.1 can drop an empty
-    # quoted argument and take the next parameter's name for its value. A trailing backslash is
-    # doubled, so it does not escape the closing quote.
-    $Pass = [ordered]@{
-        Ragon = $Ragon; User = $User; CodexHome = $CodexHome; UserHome = $UserHome
+    # The step's folder: a new one under Program Files, where only administrators write. The step makes
+    # it, copies the programs into it, compares them there with the sums of the checked download, and
+    # leaves its log in it.
+    $StepId = [Guid]::NewGuid().ToString("N")
+    $Log = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) "Ragon Setup\$StepId\step.log"
+    $Values = [ordered]@{
+        Id = $StepId; InstallDir = $InstallDir; AppDir = $AppDir; Programs = $NodeExpect.Binaries; Rules = $Programs
+        User = $User; CodexHome = $CodexHome; UserHome = $UserHome
         VllmHost = $env:DREAMFERENCE_VLLM_HOST; Node = $env:RAGON_NODE; ConfigPath = $env:DREAMFERENCE_CONFIG_PATH
-        InstallDir = $InstallDir; AppDir = $AppDir; Programs = ($Programs -join "|"); Log = $Log
     }
-    $Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$Script`""
-    foreach ($Key in $Pass.Keys) {
-        $Value = [string]$Pass[$Key]
-        if ($Value.EndsWith("\")) { $Value += "\" }
-        if ($Value) { $Arguments += " -$Key `"$Value`"" }
-    }
+    # The system's own PowerShell: a name alone is looked up in folders and keys that the user can change.
+    $Shell = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"
+    $Arguments = Get-RaisedStep $Values
     $Principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
     $NoDesktop = $false
+    $Exit = $null
     Say ""
     try {
         if ($Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
             Say "Setting up the Windows sandbox and the firewall rule (already running as Administrator)..."
-            Start-Process -FilePath "powershell.exe" -ArgumentList $Arguments -Wait -NoNewWindow
+            $Exit = Invoke-RaisedStep $Shell $Arguments
         } elseif (-not [Environment]::UserInteractive) {
             # Over SSH, or from a service, the session has no desktop (session 0, a window station
             # that is not visible): Windows cannot show the Administrator prompt there, and the
@@ -2266,14 +2693,24 @@ Note "audit-exit=$LASTEXITCODE"
         } else {
             Say "Windows will ask once for Administrator rights: to set up the sandbox that runs the agent's"
             Say "commands, to let ragon find nodes on Private networks, and to run the egress audit."
-            Start-Process -FilePath "powershell.exe" -ArgumentList $Arguments -Verb RunAs -Wait -WindowStyle Hidden
+            $Exit = Invoke-RaisedStep $Shell $Arguments -Prompt
         }
     } catch {
         Say "The Administrator prompt was declined or failed ($($_.Exception.Message))."
     }
     $Lines = @()
-    if (Test-Path $Log) { $Lines = @(Get-Content -Path $Log -Encoding UTF8) }
-    Remove-Item -Recurse -Force -Path $Step -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $Log) { $Lines = @(Get-Content -LiteralPath $Log -Encoding UTF8) }
+    if ($Exit -eq 5) {
+        Say "The folder $(Split-Path -Parent (Split-Path -Parent $Log)) is not as this installer makes it: another account may"
+        Say "change it, or its rights cannot be read. So nothing of this install was run as Administrator, and the"
+        Say "firewall was left as it was. Look whose it is, and move it away. Then: Run install.ps1 again."
+    }
+    # Said whatever else holds: an earlier install's sandbox does not make the changed file right.
+    $Changed = @($Lines -match "^changed=" | ForEach-Object { $_.Substring(8) })
+    if ($Changed.Count -gt 0) {
+        Say "$($Changed -join ', ') in $InstallDir is not the release's any more: something changed it after it was"
+        Say "installed, so nothing of this install was run as Administrator. Find out what did that. Then: Run install.ps1 again."
+    }
     if ($Lines -contains "sandbox-setup-exit=0") {
         Say "Windows sandbox: set up for $User."
     } elseif (Test-SandboxSetUp $CodexHome) {
@@ -2281,7 +2718,7 @@ Note "audit-exit=$LASTEXITCODE"
         Say "Windows sandbox: set up for $User (by an earlier install; still in place)."
     } else {
         Say "Windows sandbox: NOT set up. Commands will run without one, and /airgapped on is refused."
-        foreach ($Line in $Lines) { if ($Line -notmatch "^(firewall|audit-exit)=" -and $Line -notmatch "^sandbox-setup-exit=") { Say "  $Line" } }
+        foreach ($Line in $Lines) { if ($Line -notmatch "^(firewall|audit-exit|changed)=" -and $Line -notmatch "^sandbox-setup-exit=") { Say "  $Line" } }
         if ($NoDesktop) {
             Say "  The sandbox setup needs a desktop session. At this PC's screen, run install.ps1 again and accept"
             Say "  the Administrator prompt; or ask an administrator to run, in an Administrator terminal:"
@@ -2290,6 +2727,8 @@ Note "audit-exit=$LASTEXITCODE"
     }
     if ($Lines -contains "firewall=ok") {
         Say "Firewall: ragon may hear node announcements (UDP 5353) on Private and Domain networks."
+    } elseif ($Changed.Count -gt 0) {
+        Say "Firewall: left as it was."
     } elseif ($Lines.Count -gt 0) {
         Say "Firewall: the mDNS rule was not added; discovery may find nothing (ragon node use <address> still works)."
     } elseif ($NoDesktop) {

@@ -7,15 +7,18 @@ import kotlin.test.assertEquals
 class PanelLanguageTest {
     @Test(groups = ["germanMessages"])
     fun theApprovalCardIsGerman() {
-        val file = PendingApproval(ApprovalKind.FILE_CHANGE, 1, "t", "u", "i", reason = "R", files = listOf("a.txt"), grantRoot = "/g")
+        val file = PendingApproval(ApprovalKind.FILE_CHANGE, 1, "t", "u", "i", reason = "R", files = listOf("a.txt"),
+            operations = listOf(FileUpdateChange("a.txt", PatchKind.Update("b.txt"), "")).map { change -> ApprovalText.operation(change) { it } },
+            grantRoot = "/g")
         assertEquals(
-            listOf("Ragon möchte a.txt ändern", "Grund: R", "Schreibzugriff gewähren auf: /g"), ApprovalText.cardLines(file),
+            listOf("Ragon möchte Dateien ändern", "Verschieben von: a.txt", "Verschieben nach: b.txt", "Grund: R", "Schreibzugriff gewähren auf: /g"),
+            cardLines(file),
         )
         val command = PendingApproval(ApprovalKind.COMMAND, 1, "t", "u", "i", reason = null, command = "ls {cwd}", cwd = "/w")
-        assertEquals(listOf("Ragon möchte ls {cwd} ausführen", "Arbeitsordner: /w"), ApprovalText.cardLines(command))
+        assertEquals(listOf("Ragon bittet um Freigabe eines Befehls", "\u27e6ls {cwd}\u27e7", "Arbeitsordner: /w"), cardLines(command))
         val network = command.copy(networkHost = "h:443", networkProtocol = "https", cwd = null)
         assertEquals(
-            listOf("Ragon bittet um Netzwerkzugriff auf h:443 (https)", "Befehl: ls {cwd}"), ApprovalText.cardLines(network),
+            listOf("Ragon bittet um Netzwerkzugriff auf h:443 (https)", "Befehl:", "\u27e6ls {cwd}\u27e7"), cardLines(network),
         )
         val card = ApprovalCard(file) {}
         assertEquals(listOf("Annehmen", "Ablehnen"), listOf(card.accept.text, card.decline.text))

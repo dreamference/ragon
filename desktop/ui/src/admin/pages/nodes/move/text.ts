@@ -41,4 +41,5 @@ export const moveText = localized({
   jobEnded: (state: string) => msg("The move's job ended ({state}) without an answer.", { state }),
   failed: "The primary did not accept the request.",
   copy: "Copy",
+  copyFailed: "Copy failed. The line is selected; copy it by hand.",
 } as const);

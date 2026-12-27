@@ -28,6 +28,7 @@ ragon-airgapped = { path = "../airgapped" }
 # One trace per accepted message, behind `[features] telemetry`.
 ragon-log = { path = "../log" }
 ragon-node-locator = { path = "../node-locator" }
+ragon-safegit = { path = "../safegit" }
 ragon-web-server = { path = "../web" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
@@ -37,6 +38,7 @@ toml = "0.9.5"
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-tungstenite = { version = "0.28.0", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
+unicode-segmentation = "1.12.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.182"

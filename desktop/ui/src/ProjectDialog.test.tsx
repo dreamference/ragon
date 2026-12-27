@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { webSession, webWindowOwner } from "./admin/transport";
 import { ProjectDialog, giveFolder } from "./ProjectDialog";
 import type { DropEntry } from "./projectDrop";
 import type { Project } from "./protocol/v2/Project";
@@ -55,7 +56,7 @@ afterEach(() => {
 function renderDialog(overrides: Partial<DialogProps> = {}): DialogProps {
   const props: DialogProps = {
     client: { request } as unknown as RpcClient, project: null, names: ["Alpha"],
-    onSaved: vi.fn(), onClose: vi.fn(), notice: vi.fn(), ...overrides,
+    onSaved: vi.fn(), onClose: vi.fn(), notice: vi.fn(), account: { read: async () => "ann", last: () => "ann" }, ...overrides,
   };
   act(() => root.render(<ProjectDialog {...props} />));
   return props;
@@ -131,6 +132,105 @@ describe("ProjectDialog", () => {
     await act(async () => button("Create project").click());
     expect(folders.write).toHaveBeenCalledTimes(1);
     expect(folders.write.mock.calls[0].slice(0, 2)).toEqual(["/srv/ragon-projects/ann/delta", "notes.md"]);
+  });
+
+  it("copies no more files once the window is another account's (#4288)", async () => {
+    let last = "ann";
+    folders.write.mockImplementationOnce(async (_folder, path) => { last = "bob"; return path; });
+    const props = renderDialog({ account: { read: async () => last, last: () => last } });
+    type("Name", "Delta");
+    choose([new File(["a"], "notes.md"), new File(["b"], "plan.pdf")]);
+    await act(async () => button("Create project").click());
+    expect(folders.write.mock.calls.map((call) => call[1])).toEqual(["notes.md"]);
+    expect(props.notice).toHaveBeenCalledWith("The project was made, but 1 file was not added.");
+  });
+
+  it("copies no more files once another account signed in and the window has not noticed (#4288)", async () => {
+    let now = "ann";
+    folders.write.mockImplementationOnce(async (_folder, path) => { now = "bob"; return path; });
+    const props = renderDialog({ account: { read: async () => now, last: () => "ann" } });
+    type("Name", "Delta");
+    choose([new File(["a"], "notes.md"), new File(["b"], "plan.pdf"), new File(["c"], "last.txt")]);
+    await act(async () => button("Create project").click());
+    expect(folders.write.mock.calls.map((call) => call[1])).toEqual(["notes.md"]);
+    expect(props.notice).toHaveBeenCalledWith("The project was made, but 2 files were not added.");
+  });
+
+  it("removes no knowledge file for a window that is another account's by now (#4288)", async () => {
+    knowledge.list.mockResolvedValueOnce([{ name: "guide.md", path: "/k/guide.md", size: 3 }]);
+    let now = "ann";
+    renderDialog({ project: SAMPLE, account: { read: async () => now, last: () => "ann" } });
+    await act(async () => {});
+    now = "bob";
+    await act(async () => button("Remove guide.md").click());
+    expect(knowledge.remove).not.toHaveBeenCalled();
+  });
+
+  describe("in a browser (#4288)", () => {
+    const browser = { read: () => webSession().then(webWindowOwner), last: () => null };
+    const node = { status: 200, me: { username: "ann", role: "user" } as object, setup: { accounts: true, local: true } as object };
+    let token: string | null;
+    beforeEach(() => {
+      token = "session-token";
+      Object.assign(node, { status: 200, me: { username: "ann", role: "user" }, setup: { accounts: true, local: true } });
+      vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "ragon.account.token" ? token : null) });
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => (url === "/ragon/v1/setup" ? Response.json(node.setup) : Response.json(node.me, { status: node.status }))));
+    });
+    afterEach(() => vi.unstubAllGlobals());
+    /** Opens the dialog, writes the project and presses Create. */
+    async function save(): Promise<DialogProps> {
+      const props = renderDialog({ account: browser });
+      await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+      type("Name", "Delta");
+      type("What do you want to work on?", "A private plan");
+      await act(async () => { button("Create project").click(); await new Promise((done) => setTimeout(done, 0)); });
+      return props;
+    }
+
+    it("saves for an account the node confirms, and for a node without accounts", async () => {
+      await save();
+      expect(request).toHaveBeenCalledTimes(1);
+      act(() => root.unmount());
+      root = createRoot(host);
+      token = null;
+      node.setup = { accounts: false, local: true };
+      await save();
+      expect(request).toHaveBeenCalledTimes(2);
+    });
+
+    it.each<[string, () => void]>([
+      ["a sign-in the node refuses", () => { node.status = 401; node.me = { error: { code: "invalid_token" } }; }],
+      ["a sign-in the node cannot confirm", () => { node.status = 503; node.me = {}; }],
+      ["no sign-in on a node with accounts", () => { token = null; }],
+    ])("makes nothing for %s, and keeps the text", async (_what, now) => {
+      now();
+      const props = await save();
+      expect(folders.create).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+      expect(props.onSaved).not.toHaveBeenCalled();
+      expect((field("What do you want to work on?") as HTMLTextAreaElement).value).toBe("A private plan");
+    });
+
+    it("does not send the text when the sign-in is refused, or another key is kept, while the folder is made", async () => {
+      folders.create.mockImplementationOnce(async () => { node.status = 401; node.me = {}; return "/srv/ragon-projects/ann/delta"; });
+      await save();
+      expect(request).not.toHaveBeenCalled();
+      act(() => root.unmount());
+      root = createRoot(host);
+      token = "sk-ragon-1";
+      folders.create.mockImplementationOnce(async () => { token = "sk-ragon-2"; return "/srv/ragon-projects/ann/delta"; });
+      await save();
+      expect(request).not.toHaveBeenCalled();
+    });
+  });
+
+  it("changes no project for a window that is another account's by now (#4288)", async () => {
+    let now = "ann";
+    const props = renderDialog({ project: SAMPLE, account: { read: async () => now, last: () => now } });
+    now = "bob";
+    await act(async () => button("Save").click());
+    expect(request).not.toHaveBeenCalled();
+    expect(props.onSaved).not.toHaveBeenCalled();
   });
 
   it("leaves out a file over the limit and says so", () => {

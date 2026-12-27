@@ -8,6 +8,21 @@ fn args(words: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn extension_numbers_leave_the_setup_record_readable() {
+    let home = tempfile::tempdir().unwrap();
+    let dirs = RemoteDirs::unix(home.path());
+    std::fs::create_dir_all(&dirs.state).unwrap();
+    for n in include_str!("../remote-node/tests/fixtures/extension-numbers.txt").lines() {
+        std::fs::write(
+            dirs.record(),
+            format!(r#"{{"dns_name":"box.example.org","future":{n}}}"#),
+        )
+        .unwrap();
+        assert!(matches!(existing_record(&dirs), Ok(Some(_))), "{n}");
+    }
+}
+
+#[test]
 fn setup_takes_the_box_name_and_its_options_in_any_order() {
     assert_eq!(
         SetupArgs::parse(&args(&["remote.example.org"])),

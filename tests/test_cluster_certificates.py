@@ -21,10 +21,12 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from cryptography import x509
 
+from dreamference.node import node_certificate
 from dreamference.node.cluster_authority import ClusterAuthority, ClusterAuthorityError
 from dreamference.node.cluster_certificate_timer import TIMER_UNIT, ClusterCertificateTimer
 from dreamference.node.cluster_tls import ClusterTls, ClusterTlsError
@@ -411,7 +413,11 @@ def test_pairing_leaves_the_node_with_a_certificate(nodes, primary, pairing_key,
     assert "has its cluster certificate" in capsys.readouterr().out
 
     node = nodes[NODE]
-    assert sorted(path.name for path in node.folder.iterdir()) == ["node.pem", "trust.pem"]
+    assert sorted(path.name for path in node.folder.iterdir()) == [
+        "node.pem",
+        "paired",
+        "trust.pem",
+    ]
     for path in node.folder.iterdir():
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(node.folder.stat().st_mode) == 0o700
@@ -470,13 +476,17 @@ def test_the_certificate_closes_the_ports_of_a_node_that_follows_the_primary(
     assert record["secondary"] is True
     assert record["follows_name"] == NodeSettings.short_id(NodeIdentity.read())
     assert (home / "published").read_text() == "127.0.0.1\n"
-    # A node that follows no primary of its own accounts stays as it is.
-    assert (nodes[OTHER].home / "published").read_text() == "0.0.0.0\n"
+    # A machine that waited for nobody keeps its role, and closes too (ragon-tracker #3746).
+    record = json.loads(
+        (nodes[OTHER].home / ".local/state/dreamference/model-gate/node.json").read_text()
+    )
+    assert record["secondary"] is False and record["only_primary"] == NodeIdentity.read()
+    assert (nodes[OTHER].home / "published").read_text() == "127.0.0.1\n"
 
     said = capsys.readouterr().err
     name = nodes[NODE].record["name"]
     assert f"{name}: 🔒 This machine is a node" in said, "the primary's person reads it too"
-    assert nodes[OTHER].record["name"] not in said
+    assert f"{nodes[OTHER].record['name']}: 🔒 This machine is a node" in said
 
     # A renewal finds it closed and starts nothing again.
     (home / "docker.log").unlink()
@@ -520,12 +530,22 @@ def test_a_pairing_that_stops_at_its_success_message_leaves_the_node_marked_as_n
     assert DoorNodeList.read()["new"] == [NODE, OTHER]
 
 
+@pytest.fixture
+def retry_pauses(monkeypatch):
+    """The pauses a fresh pairing asked for; recorded, so that no time passes."""
+    pauses: list[float] = []
+    clock = SimpleNamespace(sleep=pauses.append, time=time.time)
+    monkeypatch.setattr(node_certificate, "time", clock)
+    return pauses
+
+
 def test_pairing_without_the_root_helper_still_pairs_and_says_what_is_missing(
-    nodes, authority, pairing_key, capsys
+    nodes, authority, pairing_key, retry_pauses, capsys
 ):
     authority.script.write_text("echo 'sudo: a password is required' >&2; exit 1\n")
     session = Session(answer(out=f"{NODE}\nspark-1\n"))
     assert NodePairing.pair_over_session(session) is not None
+    assert retry_pauses == [10, 30, 60]
     out = capsys.readouterr().out
     assert "no cluster certificate" in out
     assert "sudo ragon-admin host root-helper install" in out
@@ -535,13 +555,14 @@ def test_pairing_without_the_root_helper_still_pairs_and_says_what_is_missing(
 
 
 def test_a_node_that_cannot_write_its_certificates_is_repaired_by_renew(
-    nodes, primary, pairing_key, capsys
+    nodes, primary, pairing_key, retry_pauses, capsys
 ):
     folder = nodes[NODE].folder
     folder.parent.mkdir(parents=True, exist_ok=True)
     folder.write_text("in the way")
     session = Session(answer(out=f"{NODE}\nspark-1\n"))
     assert NodePairing.pair_over_session(session) is not None
+    assert retry_pauses == [10, 30, 60]
     assert "no cluster certificate" in capsys.readouterr().out
     folder.unlink()
     assert NodeCertificate.run(renew=True, replace_primary=False) == 0

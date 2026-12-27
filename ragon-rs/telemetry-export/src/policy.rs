@@ -72,11 +72,9 @@ impl Files {
     /// Both switches are on, or why not.
     pub fn switched_on(&self) -> Result<(), Closed> {
         // No file is the same as an empty one: what that means is for ragon_log::telemetry to say.
-        let text = match std::fs::read_to_string(&self.config) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(_) => return Err(Closed::Off("the configuration cannot be read".into())),
-        };
+        let text = ragon_airgapped::read_file(&self.config)
+            .unwrap_or_else(|| Ok(String::new()))
+            .map_err(|_| Closed::Off("the configuration cannot be read".into()))?;
         if text.parse::<toml::Table>().is_err() {
             return Err(Closed::Off("the configuration is not TOML".into()));
         }
@@ -136,11 +134,8 @@ impl Files {
 
     /// The file that Admin named, or an empty path where the name cannot be read.
     fn admins_file(&self) -> Option<PathBuf> {
-        match std::fs::read_to_string(self.dir.join(ADMIN_POLICY_FILE)) {
-            Ok(name) => Some(PathBuf::from(name)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => Some(PathBuf::new()),
-        }
+        let name = ragon_airgapped::read_file(&self.dir.join(ADMIN_POLICY_FILE))?;
+        Some(name.map(PathBuf::from).unwrap_or_default())
     }
 
     /// Names this program's own policy file as Admin's, for `enable`, which Admin runs in its own home. Not
@@ -262,9 +257,9 @@ impl Policy for Files {
         self.network_allowed()?;
         let settings = Settings::read(&self.dir).map_err(Closed::Off)?;
         self.nothing_else_holds()?;
-        match std::fs::read_to_string(self.dir.join(settings::MOVED_FILE)) {
-            Ok(approval) if approval != settings.approval => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        match ragon_airgapped::read_file(&self.dir.join(settings::MOVED_FILE)) {
+            Some(Ok(approval)) if approval != settings.approval => {}
+            None => {}
             _ => return Err(Closed::Held(MOVED.into())),
         }
         Ok((settings, stamp))

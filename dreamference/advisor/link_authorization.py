@@ -13,6 +13,7 @@ from typing import IO, Final
 
 from dreamference.advisor.link_binding import LINK_FILES
 from dreamference.advisor.own_stage import OwnStage
+from dreamference.advisor.registered_stage import RegisteredStage
 from dreamference.advisor.stage_stop_error import StageStopError
 from dreamference.advisor.stage_unproven_error import StageUnprovenError
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
@@ -50,6 +51,10 @@ LEFT_OVER: Final[str] = (
 STOPPED: Final[str] = (
     " The Advisor stage on this node was stopped and its setup kept: run {how} to start it."
 )
+ACCESS_STAYS: Final[str] = (
+    "The access list of {folder} still allows the service's account something, by an entry that "
+    "somebody else made or that a tool joined from setup's own two, so that entry was left as it is."
+)
 START: Final[str] = "`ragon-admin advisor start`"
 SETUP: Final[str] = "the Advisor setup"
 
@@ -68,14 +73,22 @@ class LinkAuthorization:
 
     @classmethod
     @contextmanager
-    def lock(cls, root: Path, *, installing: bool = False) -> Iterator[bool]:
+    def lock(
+        cls, root: Path, *, installing: bool = False, wait_s: float | None = None
+    ) -> Iterator[bool]:
         """Holds off every other change to the stage and to this profile's link credentials.
 
         A Windows box has one stage for all profiles, and one lock for the whole box, which is held
         too. Only administrators can take it, as only they can change a service. Who is none goes on
-        without it while no stage is registered or being registered. On Windows everybody takes the
-        profile's gate, a lock outside the folders that a wipe deletes. A thread that holds a lock
-        passes it again.
+        without it while no stage is registered or being registered, and so does everybody on a box
+        where no setup has made it yet. On Windows everybody takes the profile's gate, a lock outside
+        the folders that a wipe deletes. A thread that holds a lock passes it again.
+
+        Args:
+            root: The advisor directory.
+            installing: Whether the caller registers a stage.
+            wait_s: How long to wait for each lock; None: BOX_WAIT_S for those of a Windows box, and for
+                the profile's as long as the system lets it.
 
         Yields:
             Whether a stage was registered when this asked, or is being registered. The lock of the
@@ -85,7 +98,8 @@ class LinkAuthorization:
             StageStopError: The lock of the box cannot be taken, or the service manager did not
                 answer.
         """
-        with ExitStack() as profile, cls._locks(root, profile, installing=installing) as asked:
+        locks = ExitStack()
+        with locks as profile, cls._locks(root, profile, installing, wait_s) as asked:
             yield asked
 
     @classmethod
@@ -139,7 +153,13 @@ class LinkAuthorization:
 
     @classmethod
     @contextmanager
-    def _locks(cls, root: Path, profile: ExitStack, *, installing: bool = False) -> Iterator[bool]:
+    def _locks(
+        cls,
+        root: Path,
+        profile: ExitStack,
+        installing: bool = False,
+        wait_s: float | None = None,
+    ) -> Iterator[bool]:
         """Takes the lock of the box and then that of the profile, which `profile` releases.
 
         Who waits for the box or the gate has no file of the profile open: Windows could not delete
@@ -150,19 +170,21 @@ class LinkAuthorization:
             yield cls._held.registered
             return
         windows, asked = WindowsServiceManager.here(), True
+        box_wait_s = BOX_WAIT_S if wait_s is None else wait_s
         while True:
             with ExitStack() as locks:
                 registered = windows and (installing or cls._registered())
                 box = cls._box(needed=registered) if windows else None
                 if box is not None:
-                    locks.enter_context(cls._hold(box, BOX_WAIT_S))
+                    locks.enter_context(cls._hold(box, box_wait_s))
                 if windows:
-                    locks.enter_context(cls._hold(cls._gate(), BOX_WAIT_S))
+                    locks.enter_context(cls._hold(cls._gate(), box_wait_s))
                 root.mkdir(parents=True, exist_ok=True, mode=0o700)
                 handle = path.open("a+b")
-                profile.enter_context(cls._hold(handle))
-                # While this waited, a stage was registered here, or a wipe deleted the lock's file.
-                late = windows and box is None and cls._registered()
+                profile.enter_context(cls._hold(handle, wait_s))
+                # While this waited, a stage was registered here, a setup made the lock of the box, or
+                # a wipe deleted the profile's.
+                late = windows and box is None and (cls._registered() or cls._box_is_there())
                 if not late and cls._still_at(path, handle):
                     cls._held.registered = asked and registered
                     yield cls._held.registered
@@ -206,18 +228,30 @@ class LinkAuthorization:
 
     @classmethod
     def _box(cls, *, needed: bool) -> IO[bytes] | None:
-        """The open lock file of the box; None for who is no administrator, when it is not `needed`.
+        """The open lock file of the box; None when it is not `needed` and is not there or is denied.
 
-        It is asked for without a stage too: a wipe deregisters the stage and then deletes for long.
+        A setup makes the file, in a folder that it closes to others; that stays when the stage goes.
+        Without a stage every other command takes the lock too if the file is there, for a wipe
+        deregisters the stage and then deletes for long. It makes and changes nothing for that.
         """
         try:
-            return (WindowsServiceManager.machine_folder() / BOX_LOCK_NAME).open("a+b")
+            if needed:
+                return (WindowsServiceManager.machine_folder() / BOX_LOCK_NAME).open("a+b")
+            return (WindowsServiceManager.machine_path() / BOX_LOCK_NAME).open("r+b")
         except OSError as error:
-            if not needed and cls._denied(error):
+            if not needed and (isinstance(error, FileNotFoundError) or cls._denied(error)):
                 return None
             if not needed or error.errno == errno.ENOSPC:
                 raise cls._not_taken(error) from error
             raise StageStopError(NOT_ALLOWED) from error
+
+    @classmethod
+    def _box_is_there(cls) -> bool:
+        """Whether a command that does not need the lock of the box could take it."""
+        if (box := cls._box(needed=False)) is None:
+            return False
+        box.close()
+        return True
 
     @staticmethod
     def _denied(error: OSError) -> bool:
@@ -331,7 +365,7 @@ class LinkAuthorization:
                 if stage.here or not stage.service:
                     stage.stop()
                 if stage.service:
-                    stage.service.uninstall(stage.recorded())
+                    cls._deregister(stage.service, stage.recorded())
         elif stage.left_over():
             sys.stderr.write(f"⚠️  {LEFT_OVER}\n")
         if not its:
@@ -348,8 +382,17 @@ class LinkAuthorization:
 
         others = AdvisorServeOnly(root, lambda line: sys.stderr.write(f"{line}\n"))
         others.desktop_again()
-        if not wipe:
+        if wipe:
+            from dreamference.advisor.native_model_server import NativeModelServer
+
+            NativeModelServer.release(root)
+        else:
             others.turn_on_again()
+
+    @staticmethod
+    def _deregister(service: WindowsServiceManager, stage: RegisteredStage) -> None:
+        if folder := service.uninstall(stage):
+            sys.stderr.write(f"⚠️  {ACCESS_STAYS.format(folder=folder)}\n")
 
     @staticmethod
     @contextmanager

@@ -18,6 +18,11 @@ pub const ACCOUNT_HTML: &str = include_str!("../static/account.html");
 pub const ACCOUNT_JS: &str = concat!(include_str!("../static/device-session.js"), "\n", include_str!("../static/account.js"));
 pub const LOGIN_FAILED_HTML: &str = include_str!("../static/login-failed.html");
 pub const LOGIN_HTML: &str = include_str!("../static/login.html");
+/// The page behind an invite or reset link, and its script.
+pub const INVITE_HTML: &str = include_str!("../static/invite.html");
+/// What another machine gets over plain HTTP in its place.
+pub const INVITE_PLAIN_HTML: &str = include_str!("../static/invite-plain.html");
+pub const INVITE_JS: &str = include_str!("../static/invite.js");
 pub const LOGIN_JS: &str = concat!(include_str!("../static/device-session.js"), "\n", include_str!("../static/login.js"));
 const PLACEHOLDER_HTML: &str = include_str!("../static/placeholder.html");
 
@@ -217,7 +222,7 @@ mod tests {
     fn public_pages_serve_the_shared_desktop_controls_and_themes() {
         let design = include_str!("../static/design.css");
         assert!(PAIR_CSS.contains(design));
-        for page in [LOCKED_HTML, ACCOUNT_HTML, LOGIN_HTML, LOGIN_FAILED_HTML, PLACEHOLDER_HTML] {
+        for page in [LOCKED_HTML, ACCOUNT_HTML, LOGIN_HTML, INVITE_HTML, INVITE_PLAIN_HTML, LOGIN_FAILED_HTML, PLACEHOLDER_HTML] {
             assert!(page.contains(r#"rel="stylesheet" href="/pair.css""#));
             assert!(page.contains(r#"rel="icon" href="/ragon-app-icon.png""#));
         }

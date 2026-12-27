@@ -626,12 +626,20 @@ test.describe("packaged desktop languages", () => {
     const box = page.getByRole("textbox", { name: "Mensagem", exact: true });
     await box.fill("/airgapped default on");
     await box.press("Enter");
-    await expect(page.getByRole("region", { name: "Isolamento da rede", exact: true })).toBeVisible({ timeout: 30_000 });
+    const settings = path.join(running.home, ".config", "dreamference");
     if (process.platform === "win32") {
-      // Without the Windows sandbox, which a scratch profile never has, the command refuses `on`: a person's file says it.
-      const settings = path.join(running.home, ".config", "dreamference");
+      // Without the Windows sandbox, which a scratch profile never has, the command refuses `on`, exit 1
+      // (tracker #4629): the app's notice gives the launcher's reason, as it printed it, and nothing is
+      // saved. A person's file then says on.
+      await expect(page.getByRole("status").filter({ hasText: /^Airgapped not changed: no Windows sandbox is set up/ })).toBeVisible({ timeout: 30_000 });
+      await expect(page.getByRole("region", { name: "Isolamento da rede", exact: true })).toHaveCount(0);
+      await expect(page.locator(".new-question")).toHaveText("Nova pergunta");
+      expect(fs.existsSync(path.join(settings, "config.toml")), "a refused default writes no file").toBe(false);
       fs.mkdirSync(settings, { recursive: true });
       fs.writeFileSync(path.join(settings, "config.toml"), 'ragon_airgapped = "on"\n');
+    } else {
+      await expect(page.getByRole("region", { name: "Isolamento da rede", exact: true })).toBeVisible({ timeout: 30_000 });
+      expect(fs.readFileSync(path.join(settings, "config.toml"), "utf8")).toContain('ragon_airgapped = "on"');
     }
     const work = await openWork(running);
     await expect(work.locator(".new-thread-button")).toHaveText("Nova conversa");

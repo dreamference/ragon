@@ -17,6 +17,21 @@ use crate::paths::RemoteDirs;
 /// Kept across a rerun: what `remote certificate` recorded (spec §15) and the relay's own name.
 pub const KEPT_KEYS: [&str; 3] = ["public_certificate", "relay_name", "relay_pushed"];
 
+/// What setup writes anew each time ([`record`]), `box_only` by leaving it out. A field in neither
+/// list (the hooks name and its cleanup record, a later version's) stays with its box.
+const REBUILT_KEYS: [&str; 10] = [
+    "dns_name",
+    "overlay_name",
+    "overlay_domain",
+    "netbird_version",
+    "ca_scope",
+    "set_up",
+    "ssh",
+    "node_peer",
+    "peer_check_pending",
+    "box_only",
+];
+
 /// The run's facts once its inputs are checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inputs {
@@ -214,8 +229,8 @@ pub enum PeerOutcome {
     NotJoined,
 }
 
-/// `remote.json` for this run: the new facts, what a rerun keeps ([`KEPT_KEYS`]), and the node's
-/// peer as far as it got. `set_up` is the local time, `%Y-%m-%dT%H:%M:%S%z`.
+/// `remote.json` for this run: the new facts, what a rerun keeps ([`KEPT_KEYS`], and on the same
+/// box every field this version does not write), and the node's peer as far as it got. `set_up` is the local time, `%Y-%m-%dT%H:%M:%S%z`.
 pub fn record(existing: Option<&Value>, inputs: &Inputs, peer: &PeerOutcome, set_up: &str) -> Value {
     let mut out = Value::Object(Vec::new());
     out.set("dns_name", Value::str(&inputs.dns_name));
@@ -230,6 +245,13 @@ pub fn record(existing: Option<&Value>, inputs: &Inputs, peer: &PeerOutcome, set
     for key in KEPT_KEYS {
         if let Some(value) = existing.and_then(|r| r.get(key)).filter(|v| v.truthy()) {
             out.set(key, value.clone());
+        }
+    }
+    if let Some(Value::Object(fields)) = existing.filter(|r| text(Some(*r), "dns_name") == Some(inputs.dns_name.as_str())) {
+        for (key, value) in fields {
+            if !KEPT_KEYS.contains(&key.as_str()) && !REBUILT_KEYS.contains(&key.as_str()) {
+                out.set(key, value.clone());
+            }
         }
     }
     let domain_of = |name: &str| name.split_once('.').map_or(OVERLAY_DOMAIN.to_string(), |(_, d)| d.to_string());

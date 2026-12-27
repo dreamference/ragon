@@ -205,10 +205,8 @@ fn still_trusted(check: &TrustCheck, print: &str) -> Result<bool, String> {
         TrustCheck::Anchor(path) => return Ok(path.exists()),
         TrustCheck::Certutil(argv) | TrustCheck::Keychain(argv) => argv,
     };
-    let out = std::process::Command::new(&argv[0])
-        .args(&argv[1..])
-        .stdin(std::process::Stdio::null())
-        .output()
+    let out = ragon_safegit::programs::given(&argv[0])
+        .and_then(|mut command| command.args(&argv[1..]).stdin(std::process::Stdio::null()).output())
         .map_err(|e| format!("{}: {e}", argv[0]))?;
     let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     trust_from(check, out.status.success(), &text, print)
@@ -217,8 +215,8 @@ fn still_trusted(check: &TrustCheck, print: &str) -> Result<bool, String> {
 /// The certificate's daily renewal: the scheduled task on Windows, the user timer elsewhere.
 fn remove_renewal() -> Result<(), String> {
     if cfg!(windows) {
-        let program = public_cert_task::schtasks(std::env::var_os("SystemRoot").map(PathBuf::from).as_deref());
-        let schtasks = |args: Vec<String>| std::process::Command::new(&program).args(args).output();
+        let program = public_cert_task::schtasks(Some(ragon_safegit::programs::system_root()).as_deref());
+        let schtasks = |args: Vec<String>| ragon_safegit::programs::given(&program).and_then(|mut command| command.args(args).output());
         let query = schtasks(public_cert_task::query_args()).map_err(|e| format!("schtasks: {e}"))?;
         let state = public_cert_task::task_state(query.status.code().unwrap_or(1), &String::from_utf8_lossy(&query.stdout));
         if state == "absent" {
@@ -228,7 +226,7 @@ fn remove_renewal() -> Result<(), String> {
         return deleted.status.success().then_some(()).ok_or_else(|| "schtasks /Delete failed".to_string());
     }
     // As on Linux: a timer that was never there is not an error.
-    let _ = std::process::Command::new("systemctl")
+    let _ = ragon_safegit::programs::start("systemctl")
         .args(["--user", "disable", "--now", "ragon-remote-certificate.timer"])
         .stdin(std::process::Stdio::null())
         .output();
@@ -247,13 +245,13 @@ fn leave(dirs: &RemoteDirs, node_id: Option<&str>, enrolled: bool) -> Result<(),
         .map(|client| client.path().to_string());
     let ca_file = ca::ca_certificate(dirs);
     let pem = std::fs::read(&ca_file).map_err(|e| format!("{}: {e}", ca_file.display()))?;
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let root = Some(ragon_safegit::programs::system_root());
     let tool = super::super::linux_tool();
     let (netbird_steps, untrust) = leave_steps(os, netbird.as_deref(), &ca_file, &pem, node_id, tool, root.as_deref())?;
     let (check, print) = trust_check(os, &ca_file, &pem, node_id, tool, root.as_deref())?;
     for step in netbird_steps.iter().filter(|_| enrolled) {
         println!("   {}", step.join(" "));
-        let _ = std::process::Command::new(&step[0]).args(&step[1..]).status();
+        let _ = ragon_safegit::programs::given(&step[0]).and_then(|mut command| command.args(&step[1..]).status());
     }
     if still_trusted(&check, &print)? {
         super::super::run_steps("🔐 The node's CA leaves this system's trust store", &untrust)?;

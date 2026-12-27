@@ -74,7 +74,7 @@ fn run_user() -> String {
 
 fn git(install: &Path) -> PathBuf {
     let bundled = install.join("git").join("cmd").join(if cfg!(windows) { "git.exe" } else { "git" });
-    if bundled.is_file() { bundled } else { PathBuf::from("git") }
+    if bundled.is_file() { bundled } else { ragon_safegit::programs::find("git").unwrap_or(bundled) }
 }
 
 fn found(args: &[String]) -> Result<Option<Vec<Advertised>>, String> {

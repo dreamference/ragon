@@ -392,7 +392,7 @@ Utafutaji wa njia (muunganisho wa UDP bila kutuma data): hakuna</pre>
 </div>
 </section>
 <section id="desktop-app" class="desktop-app">
-<header class="section-intro"><h2>Mijadala, tofauti za upande kwa upande na hifadhi katika dirisha moja</h2><p>Weka miradi na mazungumzo upande wa kushoto, weka maoni kwenye sehemu au andaa na rudisha mistari upande wa kulia, kisha hifadhi au tuma mabadiliko kwenye skrini hiyo hiyo. <a href="/docs/apps/desktop/use/">Nyaraka: mezani</a></p></header>
+<header class="section-intro"><h2>Mijadala, tofauti za upande kwa upande na hifadhi katika dirisha moja</h2><p>Weka miradi na mazungumzo upande wa kushoto, weka maoni kwenye mistari na uandae au urudishe sehemu au faili upande wa kulia, kisha hifadhi au tuma mabadiliko kwenye skrini hiyo hiyo. <a href="/docs/apps/desktop/use/">Nyaraka: mezani</a></p></header>
 <!-- A real picture of the packaged app: docs/assets/desktop/review.png in 64 colours. -->
 <img src="/assets/desktop/review.webp" alt="Dirisha la mezani lenye orodha ya vikao na tofauti" width="1280" height="800" loading="lazy">
 </section>
@@ -566,7 +566,7 @@ ragon</code></pre>
 </ul>
 <div class="hardware-list"><h3>Majukwaa manne ya nodi</h3><p>Kumbukumbu iliyounganishwa ya 64 GB huendesha nodi ya awali; 128 GB huendesha nodi kamili. Kwenye Linux na Windows, mashine zenye 32 GB halisi hukataliwa wakati wa kuanza kwa ujumbe wazi wa GiB (tumia hali ya mteja). Mac ya Apple M5 yenye 32 GB bado inaweza kusakinishwa kwa mkono (install.sh --role node), kwa mazungumzo mafupi moja kwa wakati, na huanza na onyo la kumbukumbu ndogo, isipokuwa macOS isiporipoti ukubwa wa kumbukumbu au hata kipindi kimoja kifupi kisipotoshea kwenye kumbukumbu iliyopo. Nodi za AMD na Apple silicon huhudumia maandishi na msimbo pekee na hukataa maombi ya picha.</p><ul>
 <li>NVIDIA DGX Spark (kumbukumbu iliyounganishwa 128 GB, Linux, maandishi na picha)</li>
-<li>Apple silicon Mac (M5 Max na M5 Pro, 64 GB au 128 GB, macOS 27.2+)</li>
+<li>Apple silicon Mac (M3 au mpya zaidi yenye 48 GB au zaidi; kwenye M5, kwa mkono kuanzia 32 GB; kasi kamili kwenye M5; macOS 27.2+)</li>
 <li>Windows 11 kwenye AMD Ryzen AI Max (Strix Halo, 64 GB au 128 GB)</li>
 <li>Linux kwenye AMD Ryzen AI Max (Strix Halo, 64 GB au 128 GB, Ubuntu 24.04)</li>
 </ul></div>
@@ -611,7 +611,7 @@ ragon</code></pre>
 <section id="faq">
 <h2>Maswali yanayoulizwa sana</h2>
 <div class="faq-list">
-<details class="faq-item"><summary>Je, ninahitaji DGX Spark?</summary><p>DGX Spark huendesha modeli. Ragon pia huendesha modeli kwenye Linux yenye AMD Ryzen AI Max (64 GB au 128 GB); mashine za 32 GB hukataliwa kwa ujumbe wa GiB. Mac za Apple silicon (M5 Max na M5 Pro, 64 GB au 128 GB) na Windows 11 yenye AMD Ryzen AI Max (Strix Halo, 64 GB au 128 GB) zinaungwa mkono. Kompyuta yoyote ya Linux, macOS au Windows 11 huunganishwa kama mteja (Windows hutumia <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">hati ya usakinishaji ya PowerShell</a>).</p></details>
+<details class="faq-item"><summary>Je, ninahitaji DGX Spark?</summary><p>DGX Spark huendesha modeli. Ragon pia huendesha modeli kwenye Linux yenye AMD Ryzen AI Max (64 GB au 128 GB); mashine za 32 GB hukataliwa kwa ujumbe wa GiB. Mac za Apple silicon (M3 au mpya zaidi yenye 48 GB au zaidi; kwenye M5, kwa mkono kuanzia 32 GB; kasi kamili kwenye M5) na Windows 11 yenye AMD Ryzen AI Max (Strix Halo, 64 GB au 128 GB) zinaungwa mkono. Kompyuta yoyote ya Linux, macOS au Windows 11 huunganishwa kama mteja (Windows hutumia <a href="https://github.com/dreamference/ragon/blob/main/install.ps1">hati ya usakinishaji ya PowerShell</a>).</p></details>
 <details class="faq-item"><summary>Je, kweli haigharimu chochote?</summary><p>Hakuna kwa programu wala modeli. Ragon ni chanzo huria chini ya AGPL (<a href="https://github.com/dreamference/ragon/blob/main/LICENSE">soma LICENSE kwenye GitHub</a>), na uzito wa modeli ni bure kutumia. Unalipa mashine na umeme inaotumia.</p></details>
 <details class="faq-item"><summary>Nahitaji nini mbali na mashine?</summary><p>Kwenye DGX Spark: DGX OS 7 au Ubuntu 24.04, Docker yenye NVIDIA Container Toolkit, Python 3 na Git. Kwenye Linux yenye AMD Ryzen AI Max, Ubuntu 24.04 yenye mgawanyo wa kumbukumbu ya GPU kwenye firmware na Docker. Kwenye Apple silicon Mac, macOS 27.2 au mpya zaidi; kwenye Windows 11 yenye AMD Ryzen AI Max, PowerShell (bila Docker). <code>ragon-admin host check</code> hukuonyesha kinachokosekana.</p></details>
 <details class="faq-item"><summary>Je, chochote kinaenda mtandaoni?</summary><p>Ni kile tu wewe au msaidizi mnachoomba: utafutaji wa wavuti kupitia huduma ya utafutaji inayoendeshwa kwenye mashine yako, na upakuaji wa matumizi ya kwanza. Kwa <code>/airgapped on</code>, amri za wakala zinazoendeshwa ndani ya sandbox hazina mtandao, na utafutaji wa wavuti na uchukuaji wa kurasa umezimwa. Haizimi kila kitu: <a href="https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions">angalia mambo ambayo air gap haihusishi</a>.</p></details>

@@ -23,6 +23,8 @@ from dreamference.advisor import (
     SystemdHost,
 )
 from dreamference.advisor.link_authorization import STATE_REL
+from dreamference.advisor.model_source import ModelSource
+from dreamference.advisor.service import WINDOWS_DISABLED
 from dreamference.advisor.stage_answers import StageAnswers
 from dreamference.advisor.stage_layout import MAC_CHAIN, PAIR, StageLayout
 from dreamference.advisor.stage_record import StageRecord
@@ -33,6 +35,8 @@ from dreamference.config.config_file_storage_manager import ConfigFileStorageMan
 from dreamference.config.config_path_resolver import ConfigPathResolver
 
 _WINDOWS: Final = "win32"
+_STOP: Final = "stop"
+_REMOVE: Final = "remove"
 USAGE: Final[str] = (
     "usage: ragon-admin advisor {setup --half {0,1} --peer NAME [--keep-desktop],"
     "status,remove [--purge],text-only {on,off}}"
@@ -67,6 +71,25 @@ class AdvisorCommand:
         return sys.platform != _WINDOWS and cls._enabled("advisor_mac_chain", config_path)
 
     @classmethod
+    def windows_later(cls, config_path: str | None = None) -> bool:
+        """Whether this is Windows without the preview, where this release has no advisor."""
+        return sys.platform == _WINDOWS and not cls._enabled("advisor_windows_pair", config_path)
+
+    @classmethod
+    def leaves_no_trace(cls, verb: str | None, config_path: str | None) -> bool:
+        """Whether this is a stop or a removal that changes nothing, so that not even a log is made.
+
+        One that cannot tell what is here changes nothing either: it says why and ends.
+        """
+        if verb not in (_STOP, _REMOVE) or not cls.windows_later(config_path):
+            return False
+        try:
+            service = AdvisorService(cls.default_env(config_path))
+            return service.windows_has_none(stopping=verb == _STOP)
+        except OSError:
+            return True
+
+    @classmethod
     def default_env(cls, config_path: str | None = None) -> AdvisorEnv:
         """The environment of this build: the real engine, Hugging Face source, ssh probe and host."""
         windows = sys.platform == _WINDOWS
@@ -98,14 +121,24 @@ class AdvisorCommand:
             made.layout, made.peer_ready, made.others = layout, front, others
             return made
 
+        source: ModelSource = HuggingFaceSource()
+        manifest_sha256, stage_manifest = PAIR.manifest, ""
+        if windows:
+            from dreamference.advisor.windows_pair_pins import WindowsPairPins
+            from dreamference.advisor.windows_pair_source import WindowsPairSource
+
+            pins = WindowsPairPins.release()
+            source = WindowsPairSource(root, source, pins)
+            manifest_sha256, stage_manifest = pins.store_sha256, pins.manifest_sha256
         env = AdvisorEnv(
             root=root,
             engine=engine(PAIR),
-            source=HuggingFaceSource(),
+            source=source,
             system=SystemdHost(),
             probe=SshLinkProbe(),
             keys=SshLinkKeys(pair),
-            manifest_sha256=PAIR.manifest,
+            manifest_sha256=manifest_sha256,
+            stage_manifest=stage_manifest,
             peer_id=lambda peer: pair.trust(peer).node,
             windows=windows,
             windows_service=WindowsServiceManager() if windows else None,
@@ -181,7 +214,10 @@ class AdvisorCommand:
             args = cls._parser(env.windows, env.chain is not None).parse_args(list(argv))
             machines = cls._machines(args)
         except AdvisorUsageError:
-            print(WINDOWS_USAGE if env.windows else CHAIN_USAGE if env.chain else USAGE)
+            if env.windows and not env.windows_pair_enabled:
+                print(WINDOWS_DISABLED)
+            else:
+                print(WINDOWS_USAGE if env.windows else CHAIN_USAGE if env.chain else USAGE)
             return USAGE_EXIT
         service = AdvisorService(env.chain if machines and env.chain else env)
         handlers: dict[str, Callable[[], int]] = {

@@ -33,7 +33,7 @@ const ORIGIN: &str = "http://127.0.0.1:3100";
 const BROWSER_COOKIE: &str = "ragon_browser_device";
 
 /// The pages a caller without an account may be shown: the sign-in pages themselves.
-const SIGN_IN_PAGES: &[&str] = &["/signin", "/device", "/codex/device", "/oauth/authorize"];
+const SIGN_IN_PAGES: &[&str] = &["/signin", "/device", "/codex/device", "/oauth/authorize", "/invite"];
 
 struct Scratch {
     dir: PathBuf,

@@ -475,6 +475,67 @@ mod tests {
         assert!(upstream(&home, &codex).unwrap_err().contains("not pinned"));
     }
 
+    /// What a stand-in machine was sent: set once any connection on either loopback address has sent bytes.
+    struct Sent {
+        flag: Arc<std::sync::atomic::AtomicBool>,
+        tasks: Vec<tokio::task::JoinHandle<()>>,
+    }
+
+    impl Sent {
+        fn finish(self) -> bool {
+            for task in &self.tasks {
+                task.abort();
+            }
+            self.flag.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    /// A stand-in machine for the name `localhost`: one port served on 127.0.0.1 and, where the host has
+    /// one, on [::1] too. The forwarder tries the addresses of the name in the system's order (::1 first
+    /// on a Mac and on Windows), and a refused first address costs a sign-in part of its time limit
+    /// (tracker #1869). Every connection is answered, so a failed handshake on one address does not end
+    /// the stand-in before the forwarder tries the other.
+    async fn loopback_machine(acceptor: tokio_rustls::TlsAcceptor) -> (u16, Sent) {
+        let v4 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = v4.local_addr().unwrap().port();
+        let v6 = TcpListener::bind(("::1", port)).await.ok();
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut tasks = Vec::new();
+        for listener in std::iter::once(v4).chain(v6) {
+            let (acceptor, flag) = (acceptor.clone(), flag.clone());
+            tasks.push(tokio::spawn(async move {
+                while let Ok((tcp, _)) = listener.accept().await {
+                    let Ok(mut tls) = acceptor.accept(tcp).await else { continue };
+                    let read = tls.read(&mut [0u8; 4096]).await.unwrap_or(0);
+                    if read > 0 {
+                        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    let _ = tls.write_all(json_ok("{}").as_bytes()).await;
+                    let _ = tls.shutdown().await;
+                }
+            }));
+        }
+        (port, Sent { flag, tasks })
+    }
+
+    /// Tracker #1869: the stand-in answers on the IPv6 loopback at the very port of the IPv4 one.
+    #[tokio::test]
+    async fn the_stand_in_machine_listens_on_both_loopback_addresses() {
+        if TcpListener::bind("[::1]:0").await.is_err() {
+            return; // a host without an IPv6 loopback has one address to serve
+        }
+        let dir = scratch("both-loopback");
+        let names = vec!["localhost".to_string()];
+        crate::node_tls::ensure(&dir, "m", &names).unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(crate::tls::load(&dir).unwrap().unwrap());
+        let (port, sent) = loopback_machine(acceptor).await;
+        for host in ["127.0.0.1", "[::1]"] {
+            let mut tcp = tokio::net::TcpStream::connect(format!("{host}:{port}")).await.unwrap_or_else(|e| panic!("{host}:{port}: {e}"));
+            tcp.write_all(b"x").await.unwrap();
+        }
+        sent.finish();
+    }
+
     /// Tracker #2507: a former primary of the cluster still has a certificate with the cluster's names. A
     /// sign-in goes to the primary that is pinned, and to no other.
     #[tokio::test]
@@ -500,23 +561,15 @@ mod tests {
             std::fs::write(tls.join("server.pem"), params.signed_by(&key, &issuer).unwrap().pem()).unwrap();
             std::fs::write(tls.join("server.key"), key.serialize_pem()).unwrap();
             let acceptor = tokio_rustls::TlsAcceptor::from(crate::tls::load(&tls).unwrap().unwrap());
-            let machine = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("https://localhost:{}", machine.local_addr().unwrap().port());
-            let sent = tokio::spawn(async move {
-                let (tcp, _) = machine.accept().await.unwrap();
-                let Ok(mut tls) = acceptor.accept(tcp).await else { return false };
-                let read = tls.read(&mut [0u8; 4096]).await.unwrap_or(0);
-                let _ = tls.write_all(json_ok("{}").as_bytes()).await;
-                let _ = tls.shutdown().await;
-                read > 0
-            });
+            let (port, sent) = loopback_machine(acceptor).await;
+            let url = format!("https://localhost:{port}");
             std::fs::write(home.join(".config/dreamference/node-advertise.json"), format!(r#"{{"primary":"node-p1","primary_url":"{url}"}}"#)).unwrap();
             let (listener, upstream, tls) = crate::cli::prepare_accounts_forward(&home, &codex, "127.0.0.1:0").await.unwrap();
             let at = listener.local_addr().unwrap().to_string();
             tokio::spawn(serve(listener, upstream, tls));
             let form = ("application/x-www-form-urlencoded", "grant_type=password");
             let (status, _) = crate::web_login::call(&at, "POST", "/oauth/token", &[], Some(form)).await.unwrap();
-            (status, sent.await.unwrap())
+            (status, sent.finish())
         };
         assert_eq!(sign_in("node-p1").await, (200, true));
         assert_eq!(sign_in("node-former").await, (503, false));

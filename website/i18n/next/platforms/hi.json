@@ -8,7 +8,7 @@
   "platforms.any_heading": "चार नोड प्लेटफ़ॉर्म",
   "platforms.any_note": "64 GB एकीकृत मेमोरी एंट्री नोड चलाती है; 128 GB पूर्ण नोड चलाती है। Linux और Windows पर भौतिक 32 GB मशीनें शुरू में ही GiB में स्पष्ट संदेश के साथ अस्वीकार की जाती हैं (क्लाइंट मोड चुनें)। 32 GB वाला Apple M5 Mac फिर भी हाथ से इंस्टॉल किया जा सकता है (install.sh --role node), एक बार में एक छोटी बातचीत के लिए, और कम मेमोरी की चेतावनी के साथ शुरू होता है, बशर्ते macOS मेमोरी का आकार बताए और कम से कम एक छोटा सेशन उपलब्ध मेमोरी में समा जाए। AMD और Apple silicon नोड केवल टेक्स्ट व कोड देते हैं और चित्र अनुरोध अस्वीकार करते हैं।",
   "platforms.type0": "NVIDIA DGX Spark (128 GB एकीकृत मेमोरी, Linux, टेक्स्ट व चित्र इनपुट)",
-  "platforms.type1": "Apple silicon Mac (M5 Max व M5 Pro, 64 GB या 128 GB, macOS 27.2+)",
+  "platforms.type1": "Apple silicon Mac (M3 या नया, 48 GB या अधिक; M5 पर 32 GB से हाथ से; M5 पर पूरी गति; macOS 27.2+)",
   "platforms.type2": "AMD Ryzen AI Max पर Windows 11 (Strix Halo, 64 GB या 128 GB)",
   "platforms.type3": "AMD Ryzen AI Max पर Linux (Strix Halo, 64 GB या 128 GB, Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark और संगत मशीनें",

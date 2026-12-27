@@ -147,7 +147,7 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: "1.95.0"
           CARGO_TARGET_DIR: ${{ runner.temp }}/target
-        run: cargo test --release --locked --manifest-path forge/windows/ragon-forge/Cargo.toml --test commands_cli --test keys_cli --test task_xml_cli
+        run: cargo test --release --locked --manifest-path forge/windows/ragon-forge/Cargo.toml --test backup_cli --test commands_cli --test keys_cli --test task_xml_cli
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-sidecars-part-programs
@@ -173,6 +173,13 @@ jobs:
         with:
           pattern: windows-sidecars-part-*
           path: parts
+      - name: Build the node's ragon-admin and private runtime
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --require-hashes --only-binary=:all: -r .github/ci-requirements/windows-advisor-builder.txt
+          python scripts/package_windows_advisor.py advisor
+          Move-Item advisor/* parts/windows-sidecars-part-programs/ship/
       - name: Pack
         shell: pwsh
         env:

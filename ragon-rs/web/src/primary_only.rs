@@ -14,6 +14,10 @@
 //! answer is reused in memory for a few seconds only. A primary that cannot be found gets one plain
 //! line. A single node (neither key) is its own primary and is unchanged.
 //!
+//! A redirect keeps the method and the body, so a sign-in is refused here and sent nowhere, and any
+//! other request that is more than a read is handed on over HTTPS only. A read is a GET or a HEAD without
+//! a body; one that brings a sign-in's code in its query is a sign-in too (tracker #4306).
+//!
 //! A secondary that also holds its cluster's certificate accepts only its primary
 //! (specs/DREAMFERENCE_FRONTDOOR.md R36, R58, R59), and the primary reaches it over the link port,
 //! never here. A browser that asks for a page is still sent to the primary's, everything else is
@@ -38,12 +42,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use axum::body::Body;
+use axum::body::{Body, HttpBody as _};
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
-use ragon_remote_node::node_account::{InstalledNode, Unsure};
+use ragon_remote_node::node_account::Unsure;
 use ragon_remote_node::primary_only::{self, Places, Said, certified};
 pub use ragon_supervisor::followed_primary::{Installed, service_primary, service_primary_in};
 use ragon_supervisor::followed_primary::{each_says, installed_now, usual_places};
@@ -82,13 +86,24 @@ fn role_beside(node: Option<String>, home: &Path) -> Role {
 /// The primary's id when this machine is a node without Python that serves its primary alone, as
 /// [`primary_only::primary`] says it; empty when it is not known which. Asked at each request.
 fn node_primary(home: &Path, installed: fn() -> Installed) -> Option<String> {
-    static SUPERVISED: OnceLock<Option<PathBuf>> = OnceLock::new();
-    let primary = match SUPERVISED.get_or_init(service_folder) {
-        Some(folder) => primary_only::primary(folder),
-        None => told(installed(), home, &usual_places(), cfg!(any(windows, target_os = "macos"))),
-    }?;
+    let without_python = cfg!(any(windows, target_os = "macos"));
+    let primary = started_or_told(supervised(), installed, home, &usual_places(), without_python)?;
     say_unread(primary.as_ref().err());
     Some(primary.unwrap_or_default())
+}
+
+/// Whom the service that started this server follows, else what [`told`] finds. When it is not known which
+/// service that was, all of them together decide as for a server that none started; when nothing is
+/// known of any, not even whether there are others, it is not known.
+fn started_or_told(
+    supervised: Option<Result<PathBuf, Unsure>>, installed: fn() -> Installed, home: &Path, usual: &Places, without_python: bool,
+) -> Option<Result<String, String>> {
+    match supervised {
+        Some(Ok(folder)) => primary_only::primary(&folder),
+        Some(Err(Unsure::Unread(reason))) => Some(Err(reason)),
+        Some(Err(several)) => told(Err(several), home, usual, without_python),
+        None => told(installed(), home, usual, without_python),
+    }
 }
 
 /// What a server that no service started learns of its node: from the installed service, which is
@@ -120,32 +135,56 @@ fn say_unread(reason: Option<&String>) {
     }
 }
 
-/// The state folder of the service that started this server; None for a server that no supervisor
-/// started. The supervisor names it to its sidecars; one from before 0.9.12 names only the folder it is in.
-fn service_folder() -> Option<PathBuf> {
-    let root = node_sidecars::node_dir_from(std::env::var_os(node_sidecars::NODE_DIR_VAR))?;
-    if let Some(state) = node_sidecars::node_dir_from(std::env::var_os(STATE_DIR_VAR)) {
-        return Some(state);
+/// [`service_folder`], looked up until it is known.
+fn supervised() -> Option<Result<PathBuf, Unsure>> {
+    static SUPERVISED: OnceLock<Option<PathBuf>> = OnceLock::new();
+    if let Some(known) = SUPERVISED.get() {
+        return known.clone().map(Ok);
     }
-    let installed = match InstalledNode::find() {
-        Ok(node) => node.map(|node| node.state).into_iter().collect(),
-        Err(unsure) => {
-            let nodes = if let Unsure::Several { nodes: Some(nodes), .. } = &unsure { &nodes[..] } else { &[] };
-            let folders: Vec<_> = nodes.iter().map(|node| node.state.clone()).collect();
-            eprintln!("ragon web: the node's folder is taken for {}: {unsure}", state_folder(&root, folders.clone()).display());
-            folders
-        }
-    };
-    Some(state_folder(&root, installed))
+    let found = service_folder();
+    if !matches!(found, Some(Err(_))) {
+        let _ = SUPERVISED.set(found.clone().and_then(Result::ok));
+    }
+    found
 }
 
-/// The folder of the one `installed` service that is in `root`, whatever its name; else the folder a
-/// service has there by default.
-fn state_folder(root: &Path, installed: Vec<PathBuf>) -> PathBuf {
-    let mut there = installed.into_iter().filter(|state| state.parent() == Some(root));
-    match (there.next(), there.next()) {
-        (Some(state), None) => state,
-        _ => root.join("node"),
+/// The state folder of the supervisor whose sidecars have their data in `node_dir`: that of the
+/// service that started this server; without one, the folder a service has there by default.
+///
+/// # Errors
+/// A service started this server, and it is not known which.
+pub(crate) fn state_folder_in(node_dir: &Path) -> Result<PathBuf, Unsure> {
+    supervised().unwrap_or_else(|| Ok(node_dir.join("node")))
+}
+
+/// The state folder of the service that started this server; None for a server that no supervisor
+/// started. The supervisor names it to its sidecars; one from before 0.9.12 names only the folder it is in.
+fn service_folder() -> Option<Result<PathBuf, Unsure>> {
+    let root = node_sidecars::node_dir_from(std::env::var_os(node_sidecars::NODE_DIR_VAR))?;
+    match node_sidecars::node_dir_from(std::env::var_os(STATE_DIR_VAR)) {
+        Some(state) => Some(Ok(state)),
+        None => Some(state_folder(&root, installed_now())),
+    }
+}
+
+/// The folder of the one `installed` service that is in `root`, whatever its name. Where all of them are
+/// known and none is there, the supervisor is no installed service, and has the folder of the usual name.
+///
+/// # Errors
+/// Two services are in `root`, or not all of them are known: one may be another's folder.
+pub fn state_folder(root: &Path, installed: Installed) -> Result<PathBuf, Unsure> {
+    let (nodes, unsure) = match installed {
+        Ok(places) => (places.into_iter().map(|places| places.state).collect(), None),
+        Err(Unsure::Several { reason, nodes: Some(nodes) }) => {
+            (nodes.iter().map(|node| node.state.clone()).collect::<Vec<_>>(), Some(Unsure::Several { reason, nodes: Some(nodes) }))
+        }
+        Err(unsure) => return Err(unsure),
+    };
+    let mut there = nodes.into_iter().filter(|state| state.parent() == Some(root));
+    match (there.next(), there.next(), unsure) {
+        (Some(_), Some(_), Some(unsure)) => Err(unsure),
+        (Some(state), ..) => Ok(state),
+        (None, ..) => Ok(root.join("node")),
     }
 }
 
@@ -171,8 +210,10 @@ fn settings_role(home: &Path) -> Role {
     Role::Single
 }
 
-/// The primary's node id on a node that accepts only its primary: one is pinned, and the cluster's
-/// certificate is here. The same rule as `NodePrimaryOnly.on` (dreamference/node/node_primary_only.py).
+/// The primary's node id on a node that accepts only its primary: the settings or the key pinned at
+/// pairing name one, and the certificate or the persistent pairing record is here. The same rule as `NodePrimaryOnly.primary`
+/// (dreamference/node/node_primary_only.py). A Linux machine that `ragon-admin node add` paired has the
+/// key and no role: it is closed to other machines, and its own person keeps the page.
 /// A node paired before 0.9.12 has no certificate and stays as it was until it gets one (R57).
 pub fn only_primary(home: &Path) -> Option<String> {
     only_primary_beside(node_primary(home, installed_now), home)
@@ -182,8 +223,15 @@ fn only_primary_beside(node: Option<String>, home: &Path) -> Option<String> {
     if node.is_some() {
         return node;
     }
-    let Role::Secondary(primary) = settings_role(home) else { return None };
-    certified(home).then_some(primary)
+    match settings_role(home) {
+        Role::Secondary(primary) => (primary_only::pairing_kept(home) || certified(home)).then_some(primary),
+        Role::Single | Role::Unpaired if cfg!(target_os = "linux") => {
+            let primary = primary_only::primary(home)?;
+            say_unread(primary.as_ref().err());
+            Some(primary.unwrap_or_default())
+        }
+        Role::Single | Role::Unpaired | Role::Primary => None,
+    }
 }
 
 /// What an unpaired node says, in the words of `dreamference/node/unpaired_node.py`.
@@ -234,6 +282,13 @@ fn page_base(url: &str) -> Option<String> {
         && !rest.contains(['/', '?', '#', '@', '\\'])
         && rest.chars().all(|c| c.is_ascii_graphic());
     clean.then(|| url.to_string())
+}
+
+const NEW_LINK: &str = "This link cannot be used here. Ask an administrator for a new link.";
+
+/// Whether nobody on the network can read what a browser sends to this origin: HTTPS, or this machine.
+fn private_origin(url: &str) -> bool {
+    url.starts_with("https://") || url.strip_prefix("http://").is_some_and(crate::admin::loopback_host)
 }
 
 /// The short display form of a node id, `node-<8 hex>` (as `NodeSettings.short_id`): never a host
@@ -334,9 +389,14 @@ impl Primary {
         Some(primary)
     }
 
-    /// Whether an open tab must end: this machine accepts only its primary, or waits for one.
-    pub fn ends_tabs(&self) -> bool {
-        self.role() == Role::Unpaired || self.closed().is_some()
+    /// Whether an open tab must end: this machine accepts only its primary, or waits for one. A tab
+    /// of this machine itself (`here`) goes on where the machine keeps its own page ([`only_primary`]).
+    pub fn ends_tabs(&self, here: bool) -> bool {
+        match self.role() {
+            Role::Unpaired => true,
+            Role::Secondary(_) => self.closed().is_some(),
+            Role::Single | Role::Primary => !here && self.closed().is_some(),
+        }
     }
 
     /// What a machine that waits for its primary answers.
@@ -387,7 +447,36 @@ fn asks_for_a_page(request: &Request<Body>) -> bool {
     html && !program && matches!(*request.method(), Method::GET | Method::HEAD)
 }
 
-/// Refuses a program's call on a node that accepts only its primary (R59), naming the primary.
+/// Whether a request is more than a read. A redirect keeps its method and its body, whatever is in it, so a
+/// GET or a HEAD is a read only when it is known here that no body follows (tracker #4306).
+fn sends(request: &Request<Body>) -> bool {
+    !matches!(*request.method(), Method::GET | Method::HEAD) || !request.body().is_end_stream()
+}
+
+/// Whether a request signs somebody in or out: it carries a password, a code or a token. The pages where
+/// a person does that are reads, and are the primary's like every other page; a read that brings the code
+/// itself is a sign-in ([`brings_a_code`]).
+fn signs_in(request: &Request<Body>) -> bool {
+    let path = request.uri().path();
+    path.starts_with("/api/auth/")
+        || brings_a_code(request)
+        || sends(request)
+            && (["/login", "/signin", "/device", "/pair", "/api/sync/pair"].contains(&path) || ["/auth/", "/oauth/"].iter().any(|routes| path.starts_with(routes)))
+}
+
+/// Whether a request, whatever its method, is one of the reads that take a sign-in's code from their
+/// query: `/login` with a query (a phone bridge's or the app's one-time code; the bare page has none), and
+/// the addresses a provider sends the browser back to, which are no pages at all.
+fn brings_a_code(request: &Request<Body>) -> bool {
+    match request.uri().path() {
+        "/login" => request.uri().query().is_some_and(|query| !query.is_empty()),
+        "/auth/enterprise/callback" | crate::forge::OAUTH_CALLBACK => true,
+        _ => false,
+    }
+}
+
+/// Refuses a call that this node neither serves nor hands on, naming the primary: a program's on a node
+/// that accepts only its primary (R59), a sign-in, and what would cross the network in the clear.
 async fn refuse(primary: &Primary, id: &str) -> Response {
     let name = primary.page(id).await.map_or_else(|| short_id(id), |page| page.url);
     let message = format!(
@@ -400,26 +489,40 @@ async fn refuse(primary: &Primary, id: &str) -> Response {
 }
 
 /// In front of every route of the server. A node that is not paired says so and serves nothing, the
-/// public page included. A secondary serves the [`kept`] paths alone and sends the
+/// public page included. A secondary serves the [`kept`] paths alone, refuses a sign-in and sends the
 /// rest to its primary. Once it holds the cluster's certificate it serves nothing to another machine,
-/// signed in or not, and the kept paths to its own programs only.
+/// signed in or not, and the kept paths to its own programs only. A machine that `node add` paired
+/// has no role: it serves its own person as before, and nobody else.
 pub(crate) async fn before_routes(State(server): State<Arc<crate::server::Server>>, request: Request<Body>, next: Next) -> Response {
     if request.extensions().get::<crate::public::FromPublic>().is_some() {
         return before_public(State(server), request, next).await;
     }
     let primary = &server.primary;
+    let peer = request.extensions().get::<ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
+    let interface = request.extensions().get::<crate::admin::Interface>().copied();
+    let here = server.local_to_node(peer, interface, request.headers());
     let id = match primary.role() {
         Role::Secondary(id) => id,
         Role::Unpaired => return primary.waits(),
-        Role::Single | Role::Primary => return next.run(request).await,
+        Role::Single | Role::Primary => match primary.closed() {
+            Some(id) if !here => return refuse(primary, &id).await,
+            _ => return next.run(request).await,
+        },
     };
     let path = request.uri().path();
     let closed = primary.closed().is_some();
-    let peer = request.extensions().get::<ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
-    if kept(path) && (!closed || server.from_this_machine(peer, request.headers())) {
+    if kept(path) && (!closed || here) {
         return next.run(request).await;
     }
-    if closed && !asks_for_a_page(&request) { refuse(primary, &id).await } else { answer(primary, &id, path).await }
+    // The secret and the new password of an invite or reset: a redirect would keep the method and send
+    // them on, perhaps in the clear, so they stop here, whatever is known of the primary.
+    if path == "/api/auth/invite" || path.starts_with("/api/auth/invite/") {
+        return plain(StatusCode::FORBIDDEN, NEW_LINK);
+    }
+    if signs_in(&request) || (closed && !asks_for_a_page(&request)) {
+        return refuse(primary, &id).await;
+    }
+    answer(primary, &id, path, request.uri().query(), sends(&request)).await
 }
 
 /// The same in front of the whole public page, its sign-in included. That page ends with the restart;
@@ -428,14 +531,23 @@ pub(crate) async fn before_public(State(server): State<Arc<crate::server::Server
     match server.primary.role() {
         Role::Secondary(_) => plain(StatusCode::SERVICE_UNAVAILABLE, "Ragon's web UI is not served here."),
         Role::Unpaired => server.primary.waits(),
+        Role::Single | Role::Primary if server.primary.closed().is_some() => plain(StatusCode::FORBIDDEN, "Ragon's web UI is not served here."),
         Role::Single | Role::Primary => next.run(request).await,
     }
 }
 
-async fn answer(primary: &Primary, id: &str, path: &str) -> Response {
+async fn answer(primary: &Primary, id: &str, path: &str, query: Option<&str>, sends: bool) -> Response {
     let Some(page) = primary.page(id).await else {
         return plain(StatusCode::SERVICE_UNAVAILABLE, &not_found_line(id));
     };
+    // The page of an invite or reset link: a one-time secret and a new password. Not over the network in
+    // the clear; and the secret of an old link is in its query, which is not handed on.
+    if path == "/invite" && (query.is_some() || !private_origin(&page.url)) {
+        return plain(StatusCode::FORBIDDEN, NEW_LINK);
+    }
+    if sends && !private_origin(&page.url) {
+        return refuse(primary, id).await;
+    }
     let target = location(&page, path);
     let Ok(value) = HeaderValue::from_str(&target) else {
         return plain(StatusCode::SERVICE_UNAVAILABLE, &not_found_line(id));
@@ -471,11 +583,39 @@ mod tests {
     #[test]
     fn the_services_folder_is_found_whatever_its_name() {
         let root = Path::new("/srv/ragon");
-        let (other, elsewhere) = (root.join("other-node"), PathBuf::from("/elsewhere/node"));
-        assert_eq!(state_folder(root, vec![other.clone()]), other);
-        assert_eq!(state_folder(root, vec![]), root.join("node"));
-        assert_eq!(state_folder(root, vec![elsewhere.clone()]), root.join("node"), "not the service that started this server");
-        assert_eq!(state_folder(root, vec![elsewhere, other.clone()]), other, "one of two services");
+        let (one, other, elsewhere) = (root.join("node"), root.join("other-node"), PathBuf::from("/elsewhere/node"));
+        let found = |installed: Installed| state_folder(root, installed);
+        let only = |state: &PathBuf| found(Ok(Some(Places::only(state))));
+        assert_eq!(only(&other), Ok(other.clone()));
+        assert_eq!(found(Ok(None)), Ok(one.clone()));
+        assert_eq!(only(&elsewhere), Ok(one.clone()), "not the service that started this server");
+        let several = |nodes: Option<[&PathBuf; 2]>| {
+            let node = |state: &PathBuf| FoundNode { name: "a".into(), program: "/x/ragon".into(), state: state.clone() };
+            Unsure::Several { reason: "two".into(), nodes: nodes.map(|nodes| nodes.map(node).to_vec()) }
+        };
+        assert_eq!(found(Err(several(Some([&elsewhere, &other])))), Ok(other.clone()), "one of two services");
+        // Tracker #2182: the folder `node` was taken, which may be the other service's.
+        for unsure in [several(Some([&one, &other])), several(None), Unsure::Unread("closed".into())] {
+            assert_eq!(found(Err(unsure.clone())), Err(unsure));
+        }
+    }
+
+    /// Tracker #2182: whom a server follows whose service is not known, beside a folder `node` that says one
+    /// is paired, or that nobody is.
+    #[test]
+    fn a_server_of_an_unknown_service_does_not_go_by_the_usual_folder() {
+        let (root, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for usual in [Holds::Nobody, Holds::Primary] {
+            let nodes = vec![service(root.path(), "node", usual), service(root.path(), "two", Holds::Nobody)];
+            let places = Places::only(&nodes[0].state);
+            let follows = |unsure| started_or_told(Some(Err(unsure)), || panic!("looked up already"), home.path(), &places, true);
+            let closed = |found: &Option<Result<String, String>>| matches!(found, Some(Err(_)));
+            for unsure in [Unsure::Unread("closed".into()), Unsure::Several { reason: "closed".into(), nodes: None }] {
+                assert!(closed(&follows(unsure.clone())), "{unsure:?}, {usual:?}");
+            }
+            let two = follows(Unsure::Several { reason: "two".into(), nodes: Some(nodes) });
+            assert_eq!(closed(&two), matches!(usual, Holds::Primary), "open only when both follow nobody: {two:?}");
+        }
     }
 
     /// Tracker #1744: the service names its primary while a shell asks for it. The shell finds that, or

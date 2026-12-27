@@ -36,7 +36,8 @@ import {
 import { webUrl } from "./links";
 import { AdminSession } from "./admin-connection";
 import { AdminForwarder } from "./admin-forward";
-import { codexHome, findAdminTool, findRagon, oldHomeNotice, remoteSessionsEnabled } from "./bridge";
+import { requirementsNotice } from "./ask";
+import { codexHome, findAdminTool, findRagon, levelWithoutRagon, noRagon, oldHomeNotice, remoteSessionsEnabled } from "./bridge";
 import { desktopFileEdit, FileEdits } from "./file-edit";
 import { officePreview } from "./office";
 import { findEditors, openCommand, openOrReveal, terminalCommand, type Editor } from "./editors";
@@ -46,7 +47,7 @@ import * as handoff from "./handoff";
 import * as prs from "./prs";
 import { changedLines } from "./repolines";
 import { runRagon } from "./account";
-import { automationsRequest, closeLocalWebSession, localWebSession, scheduledViewEnabled } from "./automations";
+import { automationsRequest, closeLocalWebSession, localWebSession, machineRequirements, scheduledViewEnabled } from "./automations";
 import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
 import { McpSignin, MCP_SIGNIN_BLOCKED } from "./mcp-signin";
@@ -629,7 +630,7 @@ export async function main(options: MainOptions): Promise<void> {
    */
   const offline = async (thread: string | null, what: string, cwd: string | null = null) => {
     const ragon = findRagon(resourcesPath());
-    const level = ragon ? await airgappedLevel(ragon, thread, cwd) : { level: "off" as const, source: "" };
+    const level = ragon ? await airgappedLevel(ragon, thread, cwd) : levelWithoutRagon();
     if (countsAsOn(level)) throw new Error(`airgapped is on (${level.source}): ${what} would reach the network`);
   };
   const mcpSignin = new McpSignin(codexHome, () => findRagon(resourcesPath()), server, async ({ thread, cwd }) => {
@@ -658,7 +659,7 @@ export async function main(options: MainOptions): Promise<void> {
     },
     async (thread, cwd) => {
       const ragon = findRagon(resourcesPath());
-      return ragon ? countsAsOn(await airgappedLevel(ragon, thread, cwd)) : false;
+      return countsAsOn(ragon ? await airgappedLevel(ragon, thread, cwd) : levelWithoutRagon());
     },
   );
   /** Settings › Node: the last list the window was given, whose choices alone it may send back. */
@@ -768,6 +769,8 @@ export async function main(options: MainOptions): Promise<void> {
   if (earlier) {
     void dialog.showMessageBox({ type: "info", message: earlier.message, detail: earlier.detail, buttons: ["OK"] }).then(earlier.told);
   }
+  const unread = options.audit === null ? requirementsNotice(codexHome() ?? "") : null;
+  if (unread) void dialog.showMessageBox({ type: "warning", ...unread, buttons: ["OK"] });
   // The pet, when Settings › Pets has it on (never in the egress audit's session).
   if (options.audit === null) syncPet();
   // Earlier questions (recall.ts): the skill and the copies' folder as Settings › Memories says.
@@ -912,7 +915,8 @@ export function createMessageHandler({
     ];
   };
 
-  let handoffInProgress = false;
+  /** Settles when the handoff in progress has ended; null while there is none. */
+  let handoffInProgress: Promise<void> | null = null;
   return async function handle(message: FromView, own: BrowserWindow): Promise<unknown> {
     // Admin mode: checked against `adminActions` here, then forwarded over HTTPS under the pin (admin-forward.ts).
     if (typeof message.type === "string" && message.type.startsWith("admin/")) return adminForwarder.forward(message);
@@ -1026,7 +1030,7 @@ export function createMessageHandler({
         return app.getPath("home");
       case "node/list": {
         const ragon = findRagon(resourcesPath());
-        if (!ragon) throw new Error("ragon is not installed");
+        if (!ragon) throw new Error(noRagon());
         return nodes.list(ragon);
       }
       case "node/install-question":
@@ -1062,12 +1066,12 @@ export function createMessageHandler({
         });
       case "status/text": {
         const ragon = findRagon(resourcesPath());
-        if (!ragon) throw new Error("ragon is not installed");
+        if (!ragon) throw new Error(noRagon());
         return statusText(ragon, message.kind);
       }
       case "node/use": {
         const ragon = findRagon(resourcesPath());
-        if (!ragon) throw new Error("ragon is not installed");
+        if (!ragon) throw new Error(noRagon());
         adminSession.clear();
         try {
           return await nodes.use(ragon, message.choice);
@@ -1088,14 +1092,14 @@ export function createMessageHandler({
       }
       case "night/add": {
         const ragon = findRagon(resourcesPath());
-        if (!ragon) throw new Error("ragon is not installed");
+        if (!ragon) throw new Error(noRagon());
         return addTask(ragon, message.repo, message.task, message.test, message.on ?? null, message.bestOf ?? null);
       }
       case "night/status":
         return nightStatus(app.getPath("home"), process.platform, codexHome() ?? undefined, findAdmin());
       case "night/drop": {
         const ragon = findRagon(resourcesPath());
-        if (!ragon) throw new Error("ragon is not installed");
+        if (!ragon) throw new Error(noRagon());
         return dropTask(ragon, message.repo, message.id);
       }
       case "night/every-add":
@@ -1117,7 +1121,7 @@ export function createMessageHandler({
       case "night/apply": {
         // A thread's task brought into the thread's checkout (DESKTOP §16 B40): git here, no network.
         const ragon = findRagon(resourcesPath());
-        if (!ragon) throw new Error("ragon is not installed");
+        if (!ragon) throw new Error(noRagon());
         return applyTask(ragon, message.cwd, message.id);
       }
       case "night/note": {
@@ -1132,13 +1136,13 @@ export function createMessageHandler({
       case "night/run": {
         const admin = findAdmin();
         if (!admin) throw new Error("ragon-admin is not on PATH: Night Shift runs on the node");
-        runNow(admin);
+        await runNow(admin);
         return null;
       }
       case "automations/request": {
         const home = codexHome();
         if (!home) throw new Error("there is no CODEX_HOME");
-        return automationsRequest(home, app.getPath("home"), message.method, message.path, message.body, renewSignIn);
+        return automationsRequest(home, app.getPath("home"), message.method, message.path, message.body, renewSignIn, process.platform, machineRequirements(() => findRagon(resourcesPath())));
       }
       case "notify/test":
         notify([own], { title: "Ragon", body: "Notifications reach you like this.", always: true }, () => own.show());
@@ -1200,20 +1204,22 @@ export function createMessageHandler({
         const ragon = findRagon(resourcesPath());
         // The page asks after `/airgapped` and on a thread's change: open preview tabs read the level again too.
         void previews.recheck().catch(() => {});
-        return ragon ? airgapped(ragon, message.thread) : { level: "off", source: "ragon is not installed" };
+        return ragon ? airgapped(ragon, message.thread) : levelWithoutRagon();
       }
       case "work/advisor-status": {
         const ragon = findRagon(resourcesPath());
         return ragon ? advisorStatus(ragon, { cwd: message.cwd, thread: message.thread }) : { state: "unknown", node: null, level: null };
       }
+      case "work/browser-status":
+        return server.browserStatus();
       case "work/advise": {
         const ragon = findRagon(resourcesPath());
-        if (!ragon) return { ok: false, reason: "ragon is not installed" };
+        if (!ragon) return { ok: false, reason: noRagon() };
         return advise(ragon, message.question, { cwd: message.cwd, thread: message.thread });
       }
       case "work/airgapped-default": {
         const ragon = findRagon(resourcesPath());
-        if (!ragon) throw new Error("ragon is not installed");
+        if (!ragon) throw new Error(noRagon());
         const lines = await setDefault(ragon, message.level);
         await previews.recheck().catch(() => {});
         return lines;
@@ -1233,6 +1239,8 @@ export function createMessageHandler({
         if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
         return git.repositories(message.cwd);
       }
+      case "git/enclosing":
+        return git.enclosing(message.cwd);
       case "git/missing":
         return git.gitToolsMissing();
       case "git/status":
@@ -1283,7 +1291,7 @@ export function createMessageHandler({
       }
       case "worktree/create": {
         const root = worktreeRoot(message.root);
-        return worktree.create({ sourceCwd: await folder(message.sourceCwd), base: message.base, withChanges: Boolean(message.withChanges), worktreeRoot: root });
+        return worktree.create({ sourceCwd: await folder(message.sourceCwd), base: message.base, withChanges: Boolean(message.withChanges), worktreeRoot: root, permanent: message.permanent === true });
       }
       case "worktree/bind":
         return worktree.bindThread(await git.checkRoot(message.checkout), message.thread);
@@ -1297,16 +1305,21 @@ export function createMessageHandler({
         return worktree.createBranch(await git.checkRoot(message.checkout), message.name);
       case "handoff/enabled":
         return handoff.enabled(codexHome());
-      case "handoff/interrupted": {
+      case "handoff/interrupted":
+      case "handoff/dismiss": {
         const home = codexHome();
-        return home && !startupAudit && !handoffInProgress ? handoff.interrupted(home) : [];
+        if (!home || startupAudit) return message.type === "handoff/interrupted" ? [] : undefined;
+        // The folder of a handoff that still runs looks like one that was cut off: answered once it ended.
+        while (handoffInProgress) await handoffInProgress;
+        return message.type === "handoff/interrupted" ? handoff.interrupted(home) : handoff.dismiss(home, message.id);
       }
       case "handoff/send":
       case "handoff/receive": {
         const home = codexHome();
         if (!home || !await handoff.enabled(home)) throw new Error("Remote sessions are disabled.");
         if (handoffInProgress) throw new Error("Another chat handoff is in progress.");
-        handoffInProgress = true;
+        let ended = () => {};
+        handoffInProgress = new Promise((resolve) => { ended = resolve; });
         const request = server.request.bind(server);
         const filters = [{ name: "Ragon handoff", extensions: ["ragon-handoff"] }];
         try {
@@ -1333,7 +1346,8 @@ export function createMessageHandler({
           if (folder.canceled || !folder.filePaths[0]) return null;
           return await handoff.receive(home, request, folder.filePaths[0], picked.filePaths[0]);
         } finally {
-          handoffInProgress = false;
+          handoffInProgress = null;
+          ended();
         }
       }
       case "worktree/handoff":
@@ -1370,7 +1384,7 @@ export function createMessageHandler({
         const dir = await folder(message.dir);
         const terminal = terminalCommand(dir);
         if (!terminal) throw new Error("no terminal emulator was found");
-        git.launch(terminal.command, terminal.args, dir);
+        await git.launch(terminal.command, terminal.args, dir);
         return null;
       }
       case "open/editor": {
@@ -1378,14 +1392,14 @@ export function createMessageHandler({
         const editor = (editors ?? (editors = findEditors())).find((entry) => entry.id === message.editor) ?? editors[0];
         if (!editor) throw new Error("no editor was found; choose one in the review pane");
         const { command, args } = openCommand(editor, dir, null);
-        git.launch(command, args, dir);
+        await git.launch(command, args, dir);
         return null;
       }
       case "desk/undo-list":
       case "desk/undo": {
         // "Undo this change" / "Undo the whole task" (DESK_WORK §6.3): `ragon desk undo` in the folder, vetted in desk-undo.ts.
         const ragon = findRagon(resourcesPath());
-        if (!ragon) throw new Error("ragon is not installed");
+        if (!ragon) throw new Error(noRagon());
         const home = codexHome();
         await requireDeskWork(home);
         const env = home ? { ...process.env, CODEX_HOME: home } : process.env;
@@ -1403,7 +1417,7 @@ export function createMessageHandler({
       case "docs/open": {
         // A citation of the user's documents: the id goes to `ragon docs locate`, the file it names to the system.
         const ragon = findRagon(resourcesPath());
-        if (!ragon) throw new Error("ragon is not installed");
+        if (!ragon) throw new Error(noRagon());
         // Only a document type opens with the system's app; anything else is shown in its folder (editors.ts).
         await openOrReveal(await locate(ragon, message.doc), shell);
         return null;
@@ -1414,7 +1428,7 @@ export function createMessageHandler({
       case "docs/reindex": {
         // Settings › Your documents: every change goes through `ragon docs`, which applies the index's rules.
         const ragon = findRagon(resourcesPath());
-        if (!ragon) throw new Error("ragon is not installed");
+        if (!ragon) throw new Error(noRagon());
         if (message.type === "docs/status") return docsStatus(ragon);
         if (message.type === "docs/add") return docsAdd(ragon, message.folder);
         if (message.type === "docs/remove") return docsRemove(ragon, message.name);
@@ -1477,6 +1491,8 @@ export function createMessageHandler({
       case "folder/check":
         // A link's folder (DESKTOP §16 B19): taken only when it is an absolute folder that exists.
         return folder(message.dir).then(() => true, () => false);
+      case "folder/same":
+        return userFs.sameFolders(message.dir, message.others);
       case "git/origin": {
         // The open projects' remotes, compared with a link's `originUrl` (DESKTOP §16 B19); asked only when a link names one.
         const root = await git.checkRoot(message.dir).catch(() => null);
@@ -1502,7 +1518,7 @@ export function createMessageHandler({
           return null;
         }
         const { command, args } = openCommand(editor, file, message.line);
-        git.launch(command, args, base);
+        await git.launch(command, args, base);
         return null;
       }
       case "preview/open":
@@ -1674,20 +1690,5 @@ export function createMessageHandler({
  * `~/.local/bin`, which is where the installer puts it and which a desktop launcher's PATH lacks.
  */
 function findAdmin(): string | null {
-  return findAdminTool(process.env, whichOnPath);
-}
-
-/** An executable on PATH, or null. */
-function whichOnPath(name: string): string | null {
-  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
-    if (!dir) continue;
-    const candidate = path.join(dir, name);
-    try {
-      fs.accessSync(candidate, fs.constants.X_OK);
-      return candidate;
-    } catch {
-      // Not here.
-    }
-  }
-  return null;
+  return findAdminTool(process.env);
 }

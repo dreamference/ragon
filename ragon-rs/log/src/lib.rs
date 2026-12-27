@@ -9,6 +9,7 @@ mod format;
 mod level;
 mod redact;
 mod sampler;
+pub mod shown;
 mod sink;
 pub mod telemetry;
 mod time;

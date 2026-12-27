@@ -203,6 +203,10 @@ pub fn make(plan: &Plan, airgapped: &Arc<AtomicBool>) -> Made {
 /// [`make`], with the node's browse and the state directory its answers are written to: a plan
 /// that is handed a browse ([`Plan::browses`]) asks it before each start.
 pub fn make_browsing(plan: &Plan, airgapped: &Arc<AtomicBool>, browsing: Option<(&Browse, &Path)>) -> Made {
+    make_with_level(plan, airgapped, browsing, None)
+}
+
+fn make_with_level(plan: &Plan, airgapped: &Arc<AtomicBool>, browsing: Option<(&Browse, &Path)>, _level: Option<&crate::cli::AirgapReader>) -> Made {
     let probe: Box<dyn Probe + Send> = match (&plan.health, plan.health_port()) {
         (Health::Http { path, .. }, Some(port)) => Box::new(HttpProbe {
             host: "127.0.0.1".into(),
@@ -216,7 +220,7 @@ pub fn make_browsing(plan: &Plan, airgapped: &Arc<AtomicBool>, browsing: Option<
     // The commands of a Night Shift task never run as the account that holds the node's keys.
     #[cfg(windows)]
     if plan.id == "night" {
-        let process = crate::night_service::process(&plan.args, airgapped.clone());
+        let process = crate::night_service::process(&plan.args, airgapped.clone(), _level.cloned());
         return (process.unwrap_or_else(|| Box::new(Unstartable("the launcher named no model server".into()))), probe);
     }
     let dir = plan.log_path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -1133,7 +1137,7 @@ pub fn state_dir_args(state_dir: &Path, account: &str, installer: &str) -> Vec<S
 pub fn close_state_dir(state_dir: &Path, account: &str) -> Result<(), String> {
     let told = |why: String| format!("{}: {why}", state_dir.display());
     let icacls = |args: &[String]| -> Result<(), String> {
-        let out = std::process::Command::new("icacls").args(args).output().map_err(|e| format!("icacls: {e}"))?;
+        let out = std::process::Command::new(ragon_safegit::programs::system("icacls.exe")).args(args).output().map_err(|e| format!("icacls: {e}"))?;
         if out.status.success() { Ok(()) } else { Err(told(format!("icacls: {}", String::from_utf8_lossy(&out.stdout).trim()))) }
     };
     let service = win::account_sid(account)?;
@@ -1197,7 +1201,7 @@ pub fn make_private_dirs(state_dir: &Path, plans: &[Plan], account: &str) -> Res
         let dir = folders.data(&plan.id);
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         if cfg!(windows) {
-            let out = std::process::Command::new("icacls")
+            let out = std::process::Command::new(ragon_safegit::programs::system("icacls.exe"))
                 .args(private_dir_args(&dir, account))
                 .output()
                 .map_err(|e| format!("icacls: {e}"))?;
@@ -1253,6 +1257,17 @@ pub fn build(
     sidecars_dir: Option<&Path>,
     handed: Vec<(String, Vec<String>)>,
     browse: Option<Browse>,
+    say: &dyn Fn(&str),
+) -> Fleet {
+    build_with_level(state_dir, sidecars_dir, handed, browse, None, say)
+}
+
+pub(crate) fn build_with_level(
+    state_dir: &Path,
+    sidecars_dir: Option<&Path>,
+    handed: Vec<(String, Vec<String>)>,
+    browse: Option<Browse>,
+    level: Option<crate::cli::AirgapReader>,
     say: &dyn Fn(&str),
 ) -> Fleet {
     let (folders, tier) = here(state_dir);
@@ -1317,7 +1332,7 @@ pub fn build(
     let plans = plans.unwrap_or_else(|| handed_plans(&unbounded(), &Settings::default()));
     let check: PortCheck = Arc::new(check_port);
     let flag = Arc::new(AtomicBool::new(false));
-    let fleet = Fleet::new(plans, |plan| make_browsing(plan, &flag, browse.as_ref().map(|b| (b, state_dir))), check)
+    let fleet = Fleet::new(plans, |plan| make_with_level(plan, &flag, browse.as_ref().map(|b| (b, state_dir)), level.as_ref()), check)
         .with_airgap_flag(flag.clone())
         .with_gpu_budget(gpu_budget_mb)
         .with_budget(tier, budget_mb)

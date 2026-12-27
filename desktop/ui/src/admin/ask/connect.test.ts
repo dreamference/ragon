@@ -1,6 +1,7 @@
 // The production Ask ports (connect.ts) on the page's own send: what goes out for a question, the
 // reference and a confirmed proposal, and the web page's v1 routes for them.
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { en } from "../english";
 import { connectAdmin, webAdminMessage } from "../production";
 import { AskAdvisorError, AskModeUnknownError, connectAsk } from "./connect";
 import { resolveProposal } from "./resolve";
@@ -200,7 +201,7 @@ describe("production Ask ports (connect.ts)", () => {
           if (mode === "unreadable") return { status: 500, body: {} };
           return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }], askMode: mode } };
         }
-        if (message.type === "admin/catalogue") return { status: 200, body: { actions: { "node.user.remove": { risk: "danger" } } } };
+        if (message.type === "admin/catalogue") return { status: 200, body: { actions: { "node.user.remove": { risk: "danger" }, "host.check": { risk: "read" } } } };
         if (message.type === "admin/v1/unlock") { locked = false; mode = after; return { status: 200, body: { ok: true } }; }
         if (locked) return { status: 423, body: { refused: "locked" } };
         if (message.type === "admin/stepUp") return { status: 200, body: { token: "step-up-token" } };
@@ -230,14 +231,18 @@ describe("production Ask ports (connect.ts)", () => {
       const unread = await lockedNode("unreadable");
       const kept = unread.transport.run(ASKED).then(() => "sent", (error: unknown) => error);
       const page = unread.transport.run(REMOVE);
+      const removed = page.then(() => "sent", (error: Error) => error.message);
+      const own = unread.transport.run({ node: NODE, action: "host.check", inputs: {} });
       await new Promise(resolve => setTimeout(resolve, 0));
       await unread.transport.unlock!("password");
       expect(await kept).toBeInstanceOf(AskModeUnknownError);
       expect(unread.sentAsk()).toBe(1);
       expect(unread.transport.askMode!()).toBe("acting");
-      // Only Ask's request is held back: the page's own request kept beside it goes out after unlock.
-      expect(await page).toHaveProperty("summary");
-      expect(unread.seen.filter(message => message.type === "admin/run" && message.ask === undefined)).toHaveLength(2);
+      // The same read did not say which node is the primary: the page's own request for it is held back too, and one
+      // that concerns this node alone goes out after the unlock.
+      expect(await removed).toBe(en.primaryUnknown);
+      expect(await own).toHaveProperty("summary");
+      expect(unread.seen.filter(message => message.type === "admin/run" && message.ask === undefined).at(-1)).toMatchObject({ action: "host.check" });
 
       const acting = await lockedNode("acting");
       const replayed = acting.transport.run(ASKED);

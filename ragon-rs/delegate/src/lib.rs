@@ -12,10 +12,17 @@
 
 pub mod classes;
 pub mod cli;
+pub mod contain;
+pub mod copy;
 pub mod exclude;
 pub mod exec;
+pub mod folder;
+pub mod links;
 pub mod lookup;
 pub mod mcp;
+pub mod paths;
+pub mod state;
+pub mod takeover;
 pub mod task;
 pub mod tools;
 pub mod watch;

@@ -2,7 +2,7 @@
 
 import json
 import subprocess
-from contextlib import closing
+from contextlib import closing, suppress
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 
@@ -71,7 +71,12 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
                     self.wfile.flush()
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
-        except (GenerationError, OSError, subprocess.SubprocessError, ValueError, OverflowError):
+        except GenerationError as error:
+            if error.reason is not None:
+                # The stream already has headers. End with the error instead of [DONE].
+                with suppress(OSError):
+                    self.wfile.write(f"data: {json.dumps(error.body())}\n\n".encode())
+        except (OSError, subprocess.SubprocessError, ValueError, OverflowError):
             # EOF without [DONE] signals failure; the HTTP headers were already sent.
             return
 
@@ -95,7 +100,8 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
                 return
             text = self.server.generator.complete(messages, max_tokens)  # type: ignore[attr-defined]
         except (GenerationError, OSError, subprocess.SubprocessError) as error:
-            self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(error)})
+            body = error.body() if isinstance(error, GenerationError) else {"error": str(error)}
+            self._send(HTTPStatus.SERVICE_UNAVAILABLE, body)
             return
         finally:
             busy.release()

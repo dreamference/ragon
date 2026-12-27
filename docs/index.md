@@ -69,7 +69,7 @@ Your own AI coding agent. On your desk. Ragon turns a supported machine into a p
 
 </div>
 
-Ragon serves a strong open model on your own node — an NVIDIA DGX Spark, AMD Ryzen AI Max machines on Ubuntu 24.04 LTS (64 GB+), Apple silicon Macs (M5 Max and M5 Pro, 64 GB+) and Windows 11 on AMD Ryzen AI Max — and puts its agent in front of it: in a terminal, in a browser, in a desktop window, in VS Code and on your phone.
+Ragon serves a strong open model on your own node — an NVIDIA DGX Spark, AMD Ryzen AI Max machines on Ubuntu 24.04 LTS (64 GB+), Apple silicon Macs (M3 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5) and Windows 11 on AMD Ryzen AI Max — and puts its agent in front of it: in a terminal, in a browser, in a desktop window, in VS Code and on your phone.
 
 ## Choose where to start
 

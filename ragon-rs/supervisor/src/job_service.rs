@@ -13,17 +13,24 @@
 //! - Without it no job runs: a queued one is refused and says what makes the service
 //!   ([`refuse_queued`]). The node's service never runs a job under its own account, and neither does
 //!   a supervisor started without the service manager ([`refuse_all`]).
+//! - A job here has the network. The job service asks the node's service for the air-gap level right
+//!   before each start, on a pipe of its own ([`pipe`]): at `on` the job is refused, and without an
+//!   answer none starts (`job_runner::Runner::level`). Its own account may not read the level.
 //! - A service of that name that another program made is not started, stopped or removed ([`is_ours`]).
+//! - Where update rollback is set up, each service starts through its guard (src/start_guard.rs), and
+//!   one made there gets it too. src/beside.rs has what is done in each state.
 //!
 //! The Night Shift tasks of other machines have a third service, `<service>-night` ([`Work::Night`],
 //! tracker #1441), made, started and removed the same way: a task's files are closed to the jobs'
 //! account, so the two do not share one. src/night_service.rs starts and stops it.
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::cli::windows_command_line;
+use crate::beside::{Held, Manager};
+use crate::cli::{AirgapReader, windows_command_line};
 use crate::job_exec;
 use crate::jobs::{self, Store};
 use crate::json::Value;
@@ -71,7 +78,7 @@ pub fn command_line(work: Work, service: &str, exe: &Path, jobs_dir: &Path) -> S
     windows_command_line(&words)
 }
 
-/// The program and the jobs folder in the command line of an installed node service; `None` for one
+/// The program and the jobs folder in the own command line of an installed node service; `None` for one
 /// without jobs. The job service runs that program, not the one that makes it: this may be a user's
 /// own copy, in a folder the user can write.
 pub fn node_of(command_line: &str) -> Option<(PathBuf, PathBuf)> {
@@ -117,11 +124,12 @@ fn split_command_line(line: &str) -> Vec<String> {
 /// Whether an installed service does `work` for `service`, whose own program is `program`:
 /// exactly the command line [`command_line`] writes, with that program, and the virtual account. For
 /// a program in `current\bin` of an install folder, one of its name anywhere below that folder is
-/// ours too (an older version). Any other folder, the root of a drive or of a share may hold other
+/// ours too (an older version). The guard of update rollback before it, whose program is `rescue`
+/// (src/start_guard.rs), changes nothing. Any other folder, the root of a drive or of a share may hold other
 /// programs. Capitals make no difference to Windows, in a path or in a service's name. install.ps1
 /// (`Test-NodeJobService`) has the same rule; tests/job-service-cases.json holds the cases of both.
-pub fn is_ours(work: Work, service: &str, program: &str, line: &str, account: &str) -> bool {
-    let line = line.trim_start().to_lowercase();
+pub fn is_ours(work: Work, service: &str, program: &str, rescue: &str, line: &str, account: &str) -> bool {
+    let line = crate::start_guard::read(rescue, &work.name(service), line).own.trim_start().to_lowercase();
     let words = split_command_line(&line);
     let [exe, fixed @ .., _] = words.as_slice() else { return false };
     let own = work.name(service).to_lowercase();
@@ -146,6 +154,11 @@ pub fn foreign(work: Work, service: &str) -> String {
     format!("the service {} was not made by this node and is left as it is", work.name(service))
 }
 
+/// What is said when the name of the node's own service is another program's.
+pub fn foreign_node(service: &str) -> String {
+    format!("the service {service} was not made by `ragon server install`; nothing is made beside it")
+}
+
 /// Why a supervisor that is not the installed service does no such work on Windows.
 pub fn no_service(work: Work, service: &str) -> String {
     format!("{}: its model server was not started as the Windows service, so they would run as the account that holds the node's keys; {} makes the service", work.undone(), crate::cli::install_advice(service))
@@ -158,21 +171,9 @@ pub fn missing(work: Work, service: &str) -> String {
 
 /// Refuses every queued job with `note`. Returns how many.
 pub fn refuse_queued(store: &Store, note: &str) -> usize {
-    let mut refused = 0;
-    for record in store.records() {
-        if jobs::status_of(&record) != "queued" {
-            continue;
-        }
-        let _ = store.update(jobs::id_of(&record), |r| {
-            if jobs::status_of(r) == "queued" {
-                r.set("status", Value::str("refused"));
-                r.set("note", Value::str(note));
-                r.set("finished", Value::str(job_exec::now()));
-                refused += 1;
-            }
-        });
-    }
-    refused
+    let queued = |record: &&Value| jobs::status_of(record) == "queued";
+    let refuse = |record: &&Value| job_exec::refuse(store, jobs::id_of(record), note);
+    store.records().iter().filter(queued).filter(refuse).count()
 }
 
 /// The folders of the Night Shift queue that hold one task's own files: its `CODEX_HOME`, its logs and
@@ -200,6 +201,112 @@ pub fn refuse_all(jobs_dir: &Path, why: &str, stop: &AtomicBool, log: &dyn Fn(&s
     }
 }
 
+/// Why no job runs while the node is at `/airgapped on`.
+pub fn airgapped() -> String {
+    "this node runs no jobs: it is air-gapped, and it cannot cut a job's network yet".to_string()
+}
+
+/// Why one job does not start at `/airgapped on`: said by what would have started it.
+pub fn not_started() -> String {
+    "the job did not start: air-gapped execution is required and this job mode cannot cut its network".to_string()
+}
+
+/// Why a job with the network was ended.
+pub fn stopped_airgapped() -> String {
+    "the job was stopped: the node was set air-gapped while it ran with the network".to_string()
+}
+
+/// Why a job with the network was ended when nobody said the level any more.
+pub fn stopped_unknown(why: &str) -> String {
+    format!("the job was stopped: nobody says any more whether the node is air-gapped ({why})")
+}
+
+/// Whether the node is at `/airgapped on`, asked of what may read it. The error says why nothing answers.
+pub type NodeLevel = Box<dyn Fn() -> Result<bool, String> + Send>;
+
+/// How long a job goes without an answer to [`NodeLevel`] before it is refused or stopped: the
+/// service that gives it may be starting.
+pub const LEVEL_WAIT: Duration = Duration::from_secs(30);
+
+/// One job's permission to run with the network. Whoever starts something for the job asks it first,
+/// and asks again for as long as that runs.
+pub struct Permit {
+    level: Option<NodeLevel>,
+    pub wait: Duration,
+    /// Whether the host supports the network-denying Seatbelt profile. Execution also requires that mode.
+    pub can_cut: bool,
+    /// Since when nobody answers.
+    silent: Option<Instant>,
+}
+
+/// What a [`Permit`] says now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Now {
+    Off,
+    On,
+    /// Nobody answers, and the job still has time.
+    Silent,
+}
+
+impl Permit {
+    /// Without a `level` it is never given.
+    pub fn new(level: Option<NodeLevel>) -> Self {
+        Permit { level, wait: LEVEL_WAIT, can_cut: cfg!(target_os = "macos"), silent: None }
+    }
+
+    /// Asks.
+    ///
+    /// # Errors
+    /// Nobody can say it, or nobody did for [`Permit::wait`]; and why.
+    pub fn ask(&mut self) -> Result<Now, String> {
+        let Some(level) = &self.level else { return Err("nobody here reads it".to_string()) };
+        match level() {
+            Ok(on) => {
+                self.silent = None;
+                Ok(if on { Now::On } else { Now::Off })
+            }
+            Err(why) => {
+                let since = *self.silent.get_or_insert_with(Instant::now);
+                if since.elapsed() < self.wait { Ok(Now::Silent) } else { Err(why) }
+            }
+        }
+    }
+}
+
+/// Why a job is refused when nobody said which level the node is at.
+pub fn level_unknown(why: &str) -> String {
+    format!("this node ran no job: its service did not say whether it is air-gapped ({why})")
+}
+
+/// The pipe on which the node service `service` says its air-gap level, and nothing else: a job runs
+/// as the account that asks here, so this is not the pipe of the pairing.
+pub fn pipe(service: &str) -> String {
+    format!(r"\\.\pipe\ragon-{service}-level")
+}
+
+/// What the node's service answers on [`pipe`]; the level is read for each answer. `known`: the keeper
+/// can end the worker that asks ([`Manager::identified`]). "off" lets it begin something, so another one
+/// is not told it.
+pub fn level_answer(airgapped: Option<&AirgapReader>, known: bool) -> &'static str {
+    match airgapped.map(|on| on()) {
+        Some(true) => "on\n",
+        Some(false) if known => "off\n",
+        _ => "unknown\n",
+    }
+}
+
+/// Whether the node is at `on`, from its service's answer.
+///
+/// # Errors
+/// The answer is neither of the two levels.
+pub fn read_level_answer(answer: &str) -> Result<bool, String> {
+    match answer {
+        "on\n" => Ok(true),
+        "off\n" => Ok(false),
+        _ => Err("it does not know the level, or not yet this worker".to_string()),
+    }
+}
+
 /// What [`remove`] did.
 #[cfg(windows)]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -211,30 +318,165 @@ pub enum Removal {
     Foreign(String),
 }
 
+/// Keeps the job service running until `stop` is set, then stops it. A change is told to `log`.
+pub fn hold_with<M: Manager>(manager: &M, held: &mut Held<M::Service>, own: &str, store: &Store, airgapped: Option<&AirgapReader>, stop: &AtomicBool, log: &dyn Fn(&str)) {
+    hold_until(manager, held, own, store, airgapped, &|| stop.load(Ordering::SeqCst), &|| pause(stop), log);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hold_until<M: Manager>(manager: &M, held: &mut Held<M::Service>, own: &str, store: &Store, airgapped: Option<&AirgapReader>, ended: &dyn Fn() -> bool, pause: &dyn Fn(), log: &dyn Fn(&str)) {
+    let permit = || match airgapped.map(|on| on()) {
+        Some(false) => Ok(()),
+        Some(true) => Err(crate::beside::waits(self::airgapped())),
+        None => Err(crate::beside::waits(level_unknown("nobody here reads it"))),
+    }.inspect_err(|why| { refuse_queued(store, &why.to_string()); });
+    // A runner that was ended by its process, or crashed, recorded no end for its job.
+    let settle = |held: &mut Held<M::Service>| {
+        if held.orphaned(manager) {
+            store.settle_running(&crate::job_exec::now(), "the job was stopped without a result: the job service that ran it was ended");
+            if !store.records().iter().any(|record| jobs::status_of(record) == "running") {
+                held.settled();
+            }
+        }
+    };
+    let mut said = String::new();
+    while !ended() {
+        let started = match permit() {
+            Ok(()) => held.runs(manager, &permit, false).and_then(|runs| {
+                if runs { Ok(false) } else { held.start(manager, &permit, permit).map(|_| true) }
+            }),
+            Err(why) => held.stop(manager, &permit).and(Err(why)),
+        };
+        settle(held);
+        let line = match started {
+            Ok(true) => format!("job service {own}: started"),
+            Ok(false) => String::new(),
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::AlreadyExists) => {
+                let why = if e.kind() == io::ErrorKind::WouldBlock { e.to_string() } else { format!("{}: {e}", Work::Jobs.undone()) };
+                refuse_queued(store, &why);
+                why
+            }
+            Err(e) => format!("job service {own}: {e}"),
+        };
+        if !line.is_empty() && line != said {
+            log(&line);
+            said = line;
+        }
+        pause();
+    }
+    if let Err(e) = held.stop(manager, &permit) {
+        log(&format!("job service {own}: {e}"));
+    }
+    settle(held);
+}
+
 #[cfg(windows)]
-pub use windows::{ensure, ensure_for, hold, installed, program, remove, undone};
+pub use windows::{Installed, ensure, ensure_for, hold, node_level, program, remove, undone};
 
 #[cfg(windows)]
 mod windows {
+    use std::collections::BTreeMap;
     use std::io;
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
-    use super::{Removal, Work, command_line, foreign, is_ours, missing, name, node_of, pause, refuse_queued, split_command_line};
+    use super::{Removal, Work, hold_with, level_answer, missing, name, pipe, read_level_answer, split_command_line};
+    use crate::beside::{Beside, Done, Held, Manager, Registration};
+    use crate::cli::AirgapReader;
     use crate::jobs::Store;
     use crate::model_inbox::service_sid;
+    use crate::named_pipe::{self, Listener, access_list};
     use crate::night_inbox;
     use crate::night_service::refuse_link;
+    use crate::start_guard;
     use crate::windows_service as services;
 
-    /// How long a stop may take: the runner kills what runs and records it.
-    const STOP: Duration = Duration::from_secs(25);
+    /// The worker services that this process can end now ([`Manager::identified`]), for the level's pipe.
+    static KNOWN: Mutex<BTreeMap<String, (u32, u64)>> = Mutex::new(BTreeMap::new());
+
+    /// Whether the worker that runs as `service` now is the one that the keeper identified.
+    fn is_known(service: &str, caller: &named_pipe::Caller<'_>, manager: &impl Manager) -> bool {
+        let known = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(service).copied();
+        let Some((pid, created)) = known else { return false };
+        caller.process().is_ok_and(|client| client == pid)
+            && manager.process(service).is_ok_and(|now| now == Some(pid))
+            && Installed.created(pid).is_ok_and(|birth| birth == created)
+    }
+
+    /// The service manager of this machine.
+    pub struct Installed;
+
+    impl Manager for Installed {
+        type Service = services::Sc;
+
+        fn registration(&self, service: &str) -> io::Result<Option<Registration>> {
+            services::registration(service)
+        }
+
+        fn process(&self, service: &str) -> io::Result<Option<u32>> {
+            // Until a guarded one runs, its process is that of `ragon-rescue`.
+            Ok(services::query(service)?.and_then(|found| found.process()))
+        }
+
+        fn created(&self, pid: u32) -> io::Result<u64> {
+            services::worker_process(pid, None)
+        }
+
+        fn stop_worker(&self, pid: u32, created: u64) -> io::Result<()> {
+            services::worker_process(pid, Some(created)).map(|_| ())
+        }
+
+        fn identified(&self, service: &str, worker: Option<(u32, u64)>) {
+            let mut all = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match worker { Some(pid) => all.insert(service.to_lowercase(), pid), None => all.remove(&service.to_lowercase()) };
+        }
+
+        fn start(&self, service: &str) -> io::Result<()> {
+            services::start(service)
+        }
+
+        fn open(&self, service: &str) -> io::Result<Option<Self::Service>> {
+            services::opened(service)
+        }
+
+        fn make(&self, beside: &Beside) -> io::Result<()> {
+            let own = &beside.name;
+            let account = format!(r"NT SERVICE\{own}");
+            let node = node_sid(beside)?;
+            services::install_beside(beside.work, own, &account, &beside.line, &node)?;
+            let (sid, jobs_dir) = (service_sid(own), beside.jobs_dir);
+            let granted = match beside.work {
+                Work::Jobs => std::fs::create_dir_all(jobs_dir).and_then(|()| icacls(jobs_dir, &["/grant", &format!("*{sid}:(OI)(CI)M")])),
+                Work::Night => grant_night(jobs_dir, &sid, &node),
+            };
+            let id = jobs_dir.with_file_name("node-id");
+            let granted = granted.and_then(|()| if id.is_file() { icacls(&id, &["/grant", &format!("*{sid}:R")]) } else { Ok(()) });
+            granted.inspect_err(|_| {
+                let _ = services::uninstall(own);
+            })
+        }
+
+        fn remove(&self, service: &str) -> io::Result<()> {
+            services::uninstall(service)
+        }
+
+        /// Asks `ragon-rescue` itself: it alone writes what its guard, an update and its undo read.
+        fn guard(&self, service: &str) -> io::Result<()> {
+            let out = std::process::Command::new(start_guard::rescue()).arg(format!("--guard={service}")).output()?;
+            if out.status.success() {
+                return Ok(());
+            }
+            Err(io::Error::other(String::from_utf8_lossy(&out.stdout).trim().to_string()))
+        }
+    }
 
     /// The program of the installed node service `service`; this one when it is not installed (an
     /// uninstall that comes back after a half-done one). Asked before the node's service is removed.
     pub fn program(service: &str) -> String {
-        let installed = services::command_line(service).ok().flatten().and_then(|line| split_command_line(&line).into_iter().next());
+        let line = services::command_line(service).ok().flatten();
+        let installed = line.and_then(|line| split_command_line(start_guard::read(&start_guard::rescue(), service, &line).own).into_iter().next());
         installed.unwrap_or_else(|| {
             // The folder on PATH is a link to the install folder.
             let exe = std::env::current_exe().and_then(|exe| exe.canonicalize()).unwrap_or_default().display().to_string();
@@ -242,83 +484,50 @@ mod windows {
         })
     }
 
-    /// The command line of the installed service that does `work` for `service`, a node service that runs
-    /// `program`; `Ok(None)` when there is none.
+    /// [`crate::beside::ensure`] on this machine. `Ok(None)` when there was nothing to do; the text says
+    /// what was made.
     ///
     /// # Errors
-    /// `AlreadyExists`: a service of that name is not ours ([`is_ours`]). Else it could not be read.
-    pub fn installed(work: Work, service: &str, program: &str) -> io::Result<Option<String>> {
-        let own = work.name(service);
-        let account = services::account(&own)?.unwrap_or_default();
-        match services::command_line(&own)? {
-            Some(line) if !is_ours(work, service, program, &line, &account) => Err(io::Error::new(io::ErrorKind::AlreadyExists, foreign(work, service))),
-            line => Ok(line),
-        }
-    }
-
-    /// Makes the service that does `work` for the installed node service `service`, or sets one right that starts
-    /// something else; of one that is right, the folder of the Night Shift requests. `Ok(None)` when
-    /// there was nothing to do; the text says what was made.
-    ///
-    /// # Errors
-    /// It could not be made; needs an administrator. None is left behind half made. `AlreadyExists`:
-    /// another program's service has the name, and nothing was changed.
+    /// Those of [`crate::beside::ensure`].
     pub fn ensure(work: Work, service: &str) -> io::Result<Option<String>> {
         ensure_for(work, service, || night_inbox::account(night_inbox::JOB_ACCOUNT))
     }
 
-    /// [`ensure`], with the SID of the account that sends the requests from `lookup`: `Ok(None)` when there is no
-    /// such account.
-    ///
+    /// The sender lookup is completed before setup changes the service or inbox.
     /// # Errors
-    /// Those of [`ensure`]; when `lookup` fails, nothing was changed.
+    /// Those of [`ensure`], including when the sender could not be looked up.
     pub fn ensure_for(work: Work, service: &str, lookup: impl FnOnce() -> io::Result<Option<String>>) -> io::Result<Option<String>> {
-        let Some((exe, jobs_dir)) = services::command_line(service)?.as_deref().and_then(node_of) else { return Ok(None) };
         let own = work.name(service);
-        let wanted = command_line(work, service, &exe, &jobs_dir);
-        let account = format!(r"NT SERVICE\{own}");
-        let there = installed(work, service, &exe.display().to_string())?;
-        let right = there.as_ref().is_some_and(|line| line.to_lowercase() == wanted.to_lowercase());
-        if right && work == Work::Jobs {
-            return Ok(None);
-        }
-        // Before anything is changed: without an answer the folder would be closed to that account.
-        let job = if work == Work::Night { lookup().map_err(not_looked_up)? } else { None };
-        let node = services::account(service)?.unwrap_or_default();
-        let node = if node.eq_ignore_ascii_case(&format!(r"NT SERVICE\{service}")) {
-            service_sid(service)
+        let mut repaired = false;
+        let done = crate::beside::ensure_with(&Installed, &start_guard::rescue(), &crate::installed_node::own_program(), work, service, |beside| {
+            if work == Work::Night {
+                let job = lookup().map_err(not_looked_up)?;
+                let node = node_sid(beside)?;
+                repaired = close_inbox(beside.jobs_dir, &[&service_sid(&beside.name), &node], job.as_deref())?;
+            }
+            Ok(())
+        })?;
+        Ok(match (done, work) {
+            (Done::Nothing, _) if repaired => Some("Night Shift: the folder of the requests has its access list again".to_string()),
+            (Done::Nothing, _) => None,
+            (Done::Guarded, _) => Some(format!("service {own} starts through the update record")),
+            (Done::Made, Work::Jobs) => Some(format!(r"jobs: service {own} as NT SERVICE\{own}, which may change the jobs folder and nothing else of the node")),
+            (Done::Made, Work::Night) => Some(format!(r"Night Shift: service {own} as NT SERVICE\{own}, which may change the tasks' folders and nothing else of the node")),
+        })
+    }
+
+    fn node_sid(beside: &Beside) -> io::Result<String> {
+        if beside.node_account.eq_ignore_ascii_case(&format!(r"NT SERVICE\{}", beside.node)) {
+            Ok(service_sid(beside.node))
         } else {
-            crate::sidecar_run::account_sid(&crate::sidecar_run::service_account_name(&node)).map_err(io::Error::other)?
-        };
-        if right {
-            let repaired = close_inbox(&jobs_dir, &[&service_sid(&own), &node], job.as_deref())?;
-            return Ok(repaired.then(|| "Night Shift: the folder of the requests has its access list again".to_string()));
+            crate::sidecar_run::account_sid(&crate::sidecar_run::service_account_name(beside.node_account)).map_err(io::Error::other)
         }
-        if there.is_some() {
-            services::uninstall(&own)?;
-        }
-        services::install_beside(work, &own, &account, &wanted, &node)?;
-        let sid = service_sid(&own);
-        let granted = match work {
-            Work::Jobs => std::fs::create_dir_all(&jobs_dir).and_then(|()| icacls(&jobs_dir, &["/grant", &format!("*{sid}:(OI)(CI)M")])),
-            Work::Night => grant_night(&jobs_dir, &sid, &node, job.as_deref()),
-        };
-        let id = jobs_dir.with_file_name("node-id");
-        let granted = granted.and_then(|()| if id.is_file() { icacls(&id, &["/grant", &format!("*{sid}:R")]) } else { Ok(()) });
-        if let Err(e) = granted {
-            let _ = services::uninstall(&own);
-            return Err(e);
-        }
-        Ok(Some(match work {
-            Work::Jobs => format!("jobs: service {own} as {account}, which may change {} and nothing else of the node", jobs_dir.display()),
-            Work::Night => format!("Night Shift: service {own} as {account}, which may change the tasks' folders and nothing else of the node"),
-        }))
     }
 
     /// The folders of the Night Shift tasks for the account `sid`: the queue, with what one task
     /// keeps closed to every other account (an earlier version closed it to the node's own), and of
     /// the jobs folder the senders' repositories, their requests and the attempts' worktrees.
-    fn grant_night(jobs_dir: &Path, sid: &str, node: &str, job: Option<&str>) -> io::Result<()> {
+    fn grant_night(jobs_dir: &Path, sid: &str, node: &str) -> io::Result<()> {
         let queue = jobs_dir.with_file_name("night");
         folder(&queue)?;
         folder(jobs_dir)?;
@@ -335,8 +544,6 @@ mod windows {
             folder(&dir)?;
             icacls(&dir, &["/grant", &format!("*{sid}:(OI)(CI)M")])?;
         }
-        // The node's service keeps its right: a version before this one works the queue itself.
-        close_inbox(jobs_dir, &[sid, node], job)?;
         // The folder itself, for a path that is followed through it; not what is in it.
         icacls(jobs_dir, &["/grant", &format!("*{sid}:RX")])
     }
@@ -373,13 +580,13 @@ mod windows {
     /// Why [`ensure`] left `work` undone, for the one who starts the node.
     pub fn undone(work: Work, service: &str, error: &io::Error) -> String {
         // One that is there is not made by another start, and what keeps it from its work is the error.
-        let there = error.kind() == io::ErrorKind::AlreadyExists || installed(work, service, &program(service)).is_ok_and(|line| line.is_some());
+        let there = error.kind() == io::ErrorKind::AlreadyExists || crate::beside::installed(&Installed, &start_guard::rescue(), work, service, &program(service)).is_ok_and(|line| line.is_some());
         if there { format!("{}: {error}", work.undone()) } else { format!("{}: {error}", missing(work, service)) }
     }
 
     fn icacls(path: &Path, args: &[&str]) -> io::Result<()> {
         // `/L`: a link put in the folder's place meanwhile takes the change itself, not what it leads to.
-        let out = std::process::Command::new("icacls").arg(path).args(args).arg("/L").output()?;
+        let out = std::process::Command::new(ragon_safegit::programs::system("icacls.exe")).arg(path).args(args).arg("/L").output()?;
         if out.status.success() {
             return Ok(());
         }
@@ -392,51 +599,101 @@ mod windows {
     /// # Errors
     /// It is still there.
     pub fn remove(work: Work, service: &str, program: &str) -> io::Result<Removal> {
-        match installed(work, service, program) {
+        match crate::beside::installed(&Installed, &start_guard::rescue(), work, service, program) {
             Ok(None) => Ok(Removal::Absent),
-            Ok(Some(_)) => services::uninstall(&work.name(service)).map(|()| Removal::Removed),
+            Ok(Some(_)) => Installed.remove(&work.name(service)).map(|()| Removal::Removed),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(Removal::Foreign(e.to_string())),
             Err(e) => Err(e),
         }
     }
 
-    /// Keeps the job service running until `stop` is set, then stops it. A change is told to `log`.
-    pub fn hold(service: &str, jobs_dir: &Path, stop: &AtomicBool, log: &dyn Fn(&str)) {
-        let (own, program) = (name(service), program(service));
-        let store = Store::new(jobs_dir);
-        let mut said = String::new();
-        while !stop.load(Ordering::SeqCst) {
-            let line = match installed(Work::Jobs, service, &program).and_then(|line| line.map_or(Ok(None), |_| services::query(&own))) {
-                Ok(Some(found)) if found.state == "stopped" => match services::start(&own) {
-                    Ok(()) => format!("job service {own}: started"),
-                    Err(e) => format!("job service {own}: {e}"),
-                },
-                Ok(Some(_)) => String::new(),
-                Ok(None) => {
-                    let why = missing(Work::Jobs, service);
-                    refuse_queued(&store, &why);
-                    why
+    /// How long one question for the level may take; the runner asks again a second later.
+    const ANSWER: Duration = Duration::from_secs(1);
+
+    /// The level of the node whose job service is `own`, asked of the process that the service manager
+    /// runs as the node's service, before the question and after the answer.
+    ///
+    /// # Errors
+    /// There is no answer, and why.
+    pub fn node_level(own: &str) -> Result<bool, String> {
+        let service = own.strip_suffix("-jobs").or_else(|| own.strip_suffix("-night")).ok_or_else(|| format!("{own} is no worker service"))?;
+        let node = service.to_string();
+        let runs_it = move || {
+            let running = services::query(&node)?.filter(|found| found.state == "running" && found.pid != 0);
+            Ok(running.ok_or(io::ErrorKind::NotConnected)?.pid)
+        };
+        read_level_answer(&named_pipe::call(&pipe(service), runs_it, &format!("level {own}\n"), ANSWER).map_err(|e| e.to_string())?)
+    }
+
+    /// Answers [`node_level`] in a thread of its own, for as long as the process runs.
+    fn tell_level(service: &str, airgapped: Option<&AirgapReader>) -> io::Result<()> {
+        let list = access_list(&[service_sid(&name(service)), service_sid(&Work::Night.name(service))]).map_err(io::Error::other)?;
+        let listener = Listener::open(&pipe(service), &list)?;
+        let airgapped = airgapped.cloned();
+        let answer = move || {
+            loop {
+                let told = listener.serve_next(ANSWER, |caller| answer_level(caller, airgapped.as_ref(), &Installed));
+                if told.is_err() {
+                    std::thread::sleep(Duration::from_millis(50));
                 }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    let why = format!("this node runs no jobs: {e}");
-                    refuse_queued(&store, &why);
-                    why
-                }
-                Err(e) => format!("job service {own}: {e}"),
-            };
-            if !line.is_empty() && line != said {
-                log(&line);
-                said = line;
             }
-            pause(stop);
+        };
+        std::thread::Builder::new().name("node-level".into()).spawn(answer).map(|_| ())
+    }
+
+    fn answer_level(caller: &mut named_pipe::Caller<'_>, airgapped: Option<&AirgapReader>, manager: &impl Manager) -> io::Result<()> {
+        let mut line = [0; 1024];
+        let read = io::Read::read(caller, &mut line)?;
+        let line = String::from_utf8_lossy(&line[..read]).to_lowercase();
+        let asks = line.strip_prefix("level ").unwrap_or_default().trim_end();
+        let reply = level_answer(airgapped, is_known(asks, caller, manager));
+        io::Write::write_all(caller, reply.as_bytes())
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn the_level_pipe_checks_the_connected_process() {
+        use crate::beside::tests::Stand;
+        let pid = std::process::id();
+        let service = format!("level-test-{pid}");
+        let endpoint = pipe(&service);
+        let listener = Listener::open(&endpoint, &access_list(&["S-1-5-11".into()]).unwrap()).unwrap();
+        let created = Installed.created(pid).unwrap();
+        let off: AirgapReader = std::sync::Arc::new(|| false);
+        let stand = Stand::default();
+        for (worker, birth, expected) in [(pid, created, "off\n"), (pid, created ^ 1, "unknown\n"), (pid ^ 1, created, "unknown\n")] {
+            stand.running.borrow_mut().insert(service.clone(), worker);
+            Installed.identified(&service, Some((worker, birth)));
+            std::thread::scope(|scope| {
+                let client = scope.spawn(|| named_pipe::call(&endpoint, move || Ok(pid), &format!("level {service}\n"), ANSWER));
+                listener.serve_next(ANSWER, |caller| answer_level(caller, Some(&off), &stand)).unwrap();
+                assert_eq!(client.join().unwrap().unwrap(), expected);
+            });
         }
-        if let Ok(Some(_)) = installed(Work::Jobs, service, &program)
-            && let Ok(Some(found)) = services::query(&own)
-            && found.state != "stopped"
-            && let Err(e) = services::stop(&own, STOP)
-        {
-            log(&format!("job service {own}: {e}"));
+        Installed.identified(&service, None);
+    }
+
+    /// [`hold_with`] on the installed job service of `service`, which is told the level when it asks.
+    pub fn hold(
+        service: &str,
+        jobs_dir: &Path,
+        airgapped: Option<&AirgapReader>,
+        stop: &AtomicBool,
+        log: &dyn Fn(&str),
+    ) {
+        let mut held = Held::new(Work::Jobs, service, program(service), start_guard::rescue());
+        if let Err(e) = tell_level(service, airgapped) {
+            log(&super::level_unknown(&e.to_string()));
         }
+        hold_with(
+            &Installed,
+            &mut held,
+            &name(service),
+            &Store::new(jobs_dir),
+            airgapped,
+            stop,
+            log,
+        );
     }
 }
 
@@ -470,6 +727,7 @@ mod tests {
         let text = |case: &Value, key: &str| case.get(key).and_then(Value::as_str).map(str::to_string);
         let made = text(&cases[0], "line").unwrap();
         let program = r"C:\Program Files\Ragon\current\bin\ragon.exe";
+        let rescue = r"C:\Program Files\Ragon-Generations\ragon-rescue.exe";
         assert_eq!(made, command_line(Work::Jobs, "ragon-node", Path::new(program), Path::new(r"C:\ProgramData\Ragon\jobs")));
         let mut wrong = Vec::new();
         for case in cases {
@@ -479,15 +737,15 @@ mod tests {
             let line = text(case, "line").unwrap_or(made.clone());
             let account = text(case, "account").unwrap_or(r"NT SERVICE\ragon-node-jobs".into());
             let ours = case.get("ours").is_some_and(|ours| matches!(ours, Value::Bool(true)));
-            if is_ours(work, &service, &program, &line, &account) != ours {
+            if is_ours(work, &service, &program, rescue, &line, &account) != ours {
                 wrong.push(case.to_json());
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
         // A program outside an installed tree: its own folder.
         let line = command_line(Work::Jobs, "n", Path::new(r"C:\drill\ragon.exe"), Path::new("jobs"));
-        assert!(is_ours(Work::Jobs, "n", r"C:\drill\ragon.exe", &line, r"NT SERVICE\n-jobs"));
-        assert!(!is_ours(Work::Jobs, "n", r"C:\other\ragon.exe", &line, r"NT SERVICE\n-jobs"));
+        assert!(is_ours(Work::Jobs, "n", r"C:\drill\ragon.exe", rescue, &line, r"NT SERVICE\n-jobs"));
+        assert!(!is_ours(Work::Jobs, "n", r"C:\other\ragon.exe", rescue, &line, r"NT SERVICE\n-jobs"));
     }
 
     #[test]
@@ -528,5 +786,166 @@ mod tests {
         assert!(no_service(Work::Jobs, "ragon-node").contains("/install.ps1))) -Role node`"), "{}", no_service(Work::Jobs, "ragon-node"));
         assert!(no_service(Work::Jobs, "my-node").contains("`ragon server install --name my-node -- <engine> [args...]`"), "{}", no_service(Work::Jobs, "my-node"));
         assert!(!no_service(Work::Jobs, "ragon-node").contains("ragon server install"), "{}", no_service(Work::Jobs, "ragon-node"));
+    }
+
+    /// Trackers #1463 and #3882: also through the guard of update rollback, and never another program's.
+    #[test]
+    fn the_job_service_is_held_until_its_name_is_anothers() {
+        use crate::beside::tests::{Stand, State, held, set};
+        let root = std::env::temp_dir().join(format!("ragon-job-hold-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for state in [State::Plain, State::Guarded] {
+            let stand = Stand::default();
+            set(&stand, Work::Jobs, state);
+            let (stop, said) = (AtomicBool::new(false), std::cell::RefCell::new(Vec::new()));
+            hold_with(&stand, &mut held(Work::Jobs), "ragon-node-jobs", &Store::new(root.clone()), Some(&(std::sync::Arc::new(|| false) as AirgapReader)), &stop, &|line| {
+                said.borrow_mut().push(line.to_string());
+                match said.borrow().len() {
+                    1 => set(&stand, Work::Jobs, State::Foreign),
+                    _ => stop.store(true, Ordering::SeqCst),
+                }
+            });
+            assert_eq!(stand.take(), ["start ragon-node-jobs", "end process ragon-node-jobs"], "{state:?}");
+            let foreign = format!("{}: {}", Work::Jobs.undone(), foreign(Work::Jobs, "ragon-node"));
+            assert_eq!(said.take(), ["job service ragon-node-jobs: started".to_string(), foreign], "{state:?}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn permission_is_asked_again_at_an_ordinary_or_recovery_start() {
+        use crate::beside::tests::{Stand, State, held, set};
+        use std::sync::atomic::AtomicUsize;
+        let root = std::env::temp_dir().join(format!("ragon-keeper-start-level-{}", std::process::id()));
+        for mode in ["ordinary", "immediate", "deferred"] {
+            let stand = Stand::default();
+            let own = "ragon-node-jobs";
+            set(&stand, Work::Jobs, State::Guarded);
+            let mut worker = held(Work::Jobs);
+            if mode != "ordinary" {
+                worker.start(&stand, &|| Ok(()), || Ok(())).unwrap();
+                stand.take();
+                stand.replace_at_control.set(true);
+            }
+            if mode == "deferred" {
+                stand.no_stop.set(true);
+                assert!(worker.stop(&stand, &|| Ok(())).is_err());
+                assert_eq!(stand.take(), [format!("stop {own}")]);
+                stand.no_stop.set(false);
+                stand.running.borrow_mut().clear();
+            }
+            let reads = std::sync::Arc::new(AtomicUsize::new(0));
+            let count = reads.clone();
+            let level: AirgapReader = std::sync::Arc::new(move || {
+                let read = count.fetch_add(1, Ordering::SeqCst);
+                mode == "immediate" || read != 0
+            });
+            let ended = AtomicBool::new(false);
+            let store = Store::new(root.join(mode));
+            let id = "20261225-2000-001";
+            std::fs::create_dir_all(store.job_dir(id).unwrap()).unwrap();
+            store.write(&Value::Object(vec![("id".into(), Value::str(id)), ("status".into(), Value::str("queued"))])).unwrap();
+            hold_until(&stand, &mut worker, own, &store, Some(&level),
+                &|| ended.swap(true, Ordering::SeqCst), &|| {}, &|_| {});
+            assert!(reads.load(Ordering::SeqCst) >= 2, "{mode}");
+            assert_eq!(jobs::status_of(&store.read(id).unwrap()), "refused", "{mode}");
+            let expected = if mode == "immediate" { vec![format!("stop {own}")] } else { Vec::new() };
+            assert_eq!(stand.take(), expected, "{mode}");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_foreign_registration_never_receives_a_service_control_at_any_level() {
+        use crate::beside::tests::{Stand, State, held, set};
+        let root = std::env::temp_dir().join(format!("ragon-foreign-job-level-{}", std::process::id()));
+        for level in [Some(false), Some(true), None] {
+            for observed in [false, true] {
+                for shutdown in [false, true] {
+                    let stand = Stand::default();
+                    let mut worker = held(Work::Jobs);
+                    let own = "ragon-node-jobs";
+                    set(&stand, Work::Jobs, State::Plain);
+                    stand.run(own);
+                    if observed { assert!(worker.runs(&stand, &|| Ok(()), false).unwrap()); }
+                    set(&stand, Work::Jobs, State::Foreign);
+                    let reader = level.map(|on| -> AirgapReader { std::sync::Arc::new(move || on) });
+                    let ended = AtomicBool::new(shutdown);
+                    hold_until(&stand, &mut worker, own, &Store::new(root.clone()), reader.as_ref(),
+                        &|| ended.swap(true, Ordering::SeqCst), &|| {}, &|_| {});
+                    assert_eq!(stand.process(own).unwrap().is_none(), observed);
+                    let expected = if observed { vec![format!("end process {own}")] } else { Vec::new() };
+                    assert_eq!(stand.take(), expected);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// Tracker #3657: a job of this node has the network and the account that takes it may not read
+    /// what Admin set, so the node's service, which reads it, lets none run while the node is at `on`.
+    #[test]
+    fn an_air_gapped_node_runs_no_job_and_refuses_the_queued_ones() {
+        for (at, on, wanted, did) in [
+            ("stopped", Some(true), "refused", &[][..]),
+            ("running", Some(true), "refused", &["stop"]),
+            ("stopped", Some(false), "queued", &["start", "stop"]),
+            ("running", Some(false), "queued", &["stop"]),
+            // Nobody reads it: as at `on`.
+            ("stopped", None, "refused", &[]),
+            ("running", None, "refused", &["stop"]),
+        ] {
+            let root = std::env::temp_dir()
+                .join(format!("ragon-job-service-airgap-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let store = Store::new(root.clone());
+            let id = "20261225-2000-001";
+            std::fs::create_dir_all(store.job_dir(id).unwrap()).unwrap();
+            store
+                .write(&Value::Object(vec![
+                    ("id".into(), Value::str(id)),
+                    ("status".into(), Value::str("queued")),
+                ]))
+                .unwrap();
+            let stop = AtomicBool::new(false);
+            use crate::beside::tests::{Stand, State, held, set};
+            let stand = Stand::default();
+            set(&stand, Work::Jobs, State::Plain);
+            if at == "running" { stand.run("ragon-node-jobs"); }
+            let reader = on.map(|on| -> AirgapReader { std::sync::Arc::new(move || on) });
+            // Complete one keeper poll, then shut down.
+            hold_until(&stand, &mut held(Work::Jobs), "ragon-node-jobs", &store, reader.as_ref(), &|| stop.swap(true, Ordering::SeqCst), &|| {}, &|_| {});
+            let record = store.read(id).unwrap();
+            assert_eq!(jobs::status_of(&record), wanted, "{at}, air-gapped {on:?}");
+            assert_eq!(
+                stand.take().iter().map(|line| line.split_whitespace().next().unwrap()).collect::<Vec<_>>(),
+                did,
+                "{at}, air-gapped {on:?}"
+            );
+            let note = record
+                .get("note")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            assert_eq!(note.contains("air-gapped"), on != Some(false), "{note}");
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    /// Tracker #3657: the job service starts a job only on a plain "off" of the node's service.
+    #[test]
+    fn only_a_plain_off_lets_a_job_start() {
+        let at = |on: bool| -> AirgapReader { std::sync::Arc::new(move || on) };
+        assert_eq!(read_level_answer(level_answer(Some(&at(true)), true)), Ok(true));
+        assert_eq!(read_level_answer(level_answer(Some(&at(false)), true)), Ok(false));
+        // The keeper could not end this worker once its registration is lost (trackers #3699, #4391).
+        assert!(read_level_answer(level_answer(Some(&at(false)), false)).is_err());
+        assert_eq!(read_level_answer(level_answer(Some(&at(true)), false)), Ok(true));
+        assert!(read_level_answer(level_answer(None, true)).is_err(), "these hooks do not read it");
+        for cut in ["", "o", "of", "off", "OFF\n", "off\noff\n", "1 off\n"] {
+            assert!(read_level_answer(cut).is_err(), "{cut:?}");
+        }
+        // A job runs as the account that asks: the pairing's pipe stays closed to it.
+        assert_ne!(pipe("ragon-node"), crate::named_pipe::name("ragon-node"));
+        assert_ne!(pipe("ragon-node"), crate::named_pipe::name("ragon-node-jobs"));
     }
 }

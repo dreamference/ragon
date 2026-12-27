@@ -281,13 +281,18 @@ pub fn prepare(os: &str, ragon_home: &Path, node_id: &str, address: &str, bearer
 
 // -- the user's own trust store -------------------------------------------------------------------
 
+/// Windows' own program for its certificate stores.
+fn certutil() -> String {
+    ragon_safegit::programs::system("certutil.exe").display().to_string()
+}
+
 /// The command that adds `pem` to the current user's store, never the machine's. Linux has no
 /// user store the attach relies on (its installer fills the system store, A11), so it is refused
 /// here rather than done halfway.
 pub fn import_command(host: Host, home: &Path, pem: &Path) -> Result<Vec<String>, Refusal> {
     let pem = pem.to_string_lossy().into_owned();
     match host {
-        Host::Windows => Ok(vec!["certutil".into(), "-user".into(), "-f".into(), "-addstore".into(), "Root".into(), pem]),
+        Host::Windows => Ok(vec![certutil(), "-user".into(), "-f".into(), "-addstore".into(), "Root".into(), pem]),
         Host::MacOs => Ok(vec![
             "security".into(),
             "add-trusted-cert".into(),
@@ -304,7 +309,7 @@ pub fn import_command(host: Host, home: &Path, pem: &Path) -> Result<Vec<String>
 /// The command that lists the user's store, to read the import back.
 pub fn listing_command(host: Host, home: &Path) -> Result<Vec<String>, Refusal> {
     match host {
-        Host::Windows => Ok(vec!["certutil".into(), "-user".into(), "-store".into(), "Root".into()]),
+        Host::Windows => Ok(vec![certutil(), "-user".into(), "-store".into(), "Root".into()]),
         Host::MacOs => Ok(vec![
             "security".into(),
             "find-certificate".into(),
@@ -366,9 +371,9 @@ pub fn run_command(argv: &[String]) -> CommandResult {
     let Some((program, args)) = argv.split_first() else {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "empty command"));
     };
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     const MAX_LISTING: u64 = 4 << 20;
-    let mut child = Command::new(program).args(args).stdin(Stdio::null())
+    let mut child = ragon_safegit::programs::given(program)?.args(args).stdin(Stdio::null())
         .stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let mut output = Vec::new();
     let read = child.stdout.take().expect("piped stdout").take(MAX_LISTING + 1).read_to_end(&mut output);

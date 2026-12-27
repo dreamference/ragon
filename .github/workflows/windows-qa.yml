@@ -177,9 +177,10 @@ jobs:
                 echo "UNFINISHED tests/$file (exit $one)"
                 unfinished=$((unfinished + 1))
               fi
-              # 5: the file has no test to run here, which is green only when it said what it skipped:
-              # "no tests ran" is a file in which nothing ran at all.
-              if [[ -z "$last" || "$last" == "no tests ran"* || ( "$one" != 0 && "$one" != 5 ) ]]; then
+              # 5: the file has no test to run here, which is green only when it counted what it skipped:
+              # "no tests ran", or a count of warnings alone, is a file in which nothing ran at all.
+              if [[ -z "$last" || "$last" == "no tests ran"* || ( "$one" != 0 && "$one" != 5 ) ]] ||
+                [[ "$one" == 5 && ! "$last" =~ [0-9]\ skipped ]]; then
                 red=$((red + 1))
                 # A file can pass every test and still exit non-zero: name it, or the count has no file.
                 echo "RED tests/$file (exit $one)"

@@ -12995,6 +12995,7 @@ dependencies = [
  "codex-utils-home-dir",
  "libc",
  "ragon-airgapped",
+ "ragon-safegit",
  "rustix 1.1.4",
  "serde",
  "serde_json",
@@ -13019,6 +13020,7 @@ dependencies = [
  "ragon-airgapped",
  "ragon-log",
  "ragon-node-locator",
+ "ragon-safegit",
  "ragon-signal",
  "ragon-web-server",
  "rand 0.9.3",
@@ -13032,6 +13034,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "toml 0.9.11+spec-1.1.0",
+ "unicode-segmentation",
  "windows-sys 0.52.0",
 ]
 
@@ -13040,11 +13043,15 @@ name = "ragon-delegate"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "libc",
+ "ragon-airgapped",
  "ragon-safegit",
  "regex-lite",
  "serde",
  "serde_json",
  "toml 0.9.11+spec-1.1.0",
+ "unicode-normalization",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -13251,6 +13258,7 @@ dependencies = [
  "openssl",
  "ragon-log",
  "ragon-monitor",
+ "ragon-safegit",
  "rusqlite",
  "serde",
  "serde_json",
@@ -13345,6 +13353,7 @@ dependencies = [
  "qrcodegen",
  "ragon-log",
  "ragon-node-locator",
+ "ragon-safegit",
  "rand 0.9.3",
  "serde_json",
  "sha2 0.10.9",
@@ -13359,6 +13368,7 @@ dependencies = [
  "flate2",
  "junction",
  "libc",
+ "ragon-safegit",
  "serde_yaml",
  "sha2 0.10.9",
  "tar",
@@ -13370,7 +13380,9 @@ dependencies = [
 name = "ragon-supervisor"
 version = "0.1.0"
 dependencies = [
+ "ragon-airgapped",
  "ragon-log",
+ "ragon-safegit",
  "rustix 1.1.4",
  "sha1 0.10.6",
  "sha2 0.10.9",
@@ -13384,6 +13396,7 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "ragon-airgapped",
+ "ragon-safegit",
  "ragon-web-server",
  "reqwest 0.12.28",
  "serde",

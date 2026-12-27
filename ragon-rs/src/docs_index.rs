@@ -16,14 +16,14 @@
 
 use std::ffi::OsString;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// Where `ragon-admin codex build` (or a release install) puts `ragon-docs`: beside `ragon`, never
 /// looked up on PATH. Linux only: the index runs in systemd scopes inside bwrap, so no other
 /// system has it, and there this finds nothing.
 pub fn binary() -> Option<PathBuf> {
     let path = match std::env::var_os("RAGON_DOCS_BIN") {
-        Some(path) => PathBuf::from(path),
+        Some(path) => ragon_safegit::programs::chosen(&path, std::path::Path::new(".")).ok()?,
         None => ragon_node_locator::home_dir()?.join(".local/share/dreamference/ragon/bin/ragon-docs"),
     };
     path.is_file().then_some(path)
@@ -100,7 +100,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         eprintln!("The local file index (ragon-docs) is not installed: a release installs it on Linux, and `ragon-admin codex build` builds it.");
         return 1;
     };
-    match Command::new(&binary).args(args).status() {
+    match ragon_safegit::programs::given(&binary).and_then(|mut command| command.args(args).status()) {
         Ok(status) => status.code().unwrap_or(1),
         Err(error) => {
             eprintln!("cannot run {}: {error}", binary.display());
@@ -113,17 +113,16 @@ pub fn run_cli(args: &[String]) -> i32 {
 pub fn start_and_prompt_block(enabled: bool) -> String {
     let Some(binary) = binary().filter(|_| enabled) else { return String::new() };
     // Its own process group, so Ctrl-C in the TUI does not reach it; it exits with this process.
-    let mut command = Command::new(&binary);
+    let Ok(mut command) = ragon_safegit::programs::given(&binary) else { return String::new() };
     command
         .args(["session", "--parent-pid", &std::process::id().to_string()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
+    command.configure(|command| {
+        std::os::unix::process::CommandExt::process_group(command, 0);
+    });
     let _ = command.spawn();
     block_from(&binary)
 }
@@ -134,7 +133,9 @@ pub fn prompt_block(enabled: bool) -> String {
 }
 
 fn block_from(binary: &std::path::Path) -> String {
-    let Ok(output) = Command::new(binary).args(["prompt-block", "--tools"]).stdin(Stdio::null()).stderr(Stdio::null()).output() else {
+    let output = ragon_safegit::programs::given(binary)
+        .and_then(|mut command| command.args(["prompt-block", "--tools"]).stdin(Stdio::null()).stderr(Stdio::null()).output());
+    let Ok(output) = output else {
         return String::new();
     };
     let block = String::from_utf8_lossy(&output.stdout).trim().to_string();

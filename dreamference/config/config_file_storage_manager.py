@@ -19,6 +19,12 @@ from dreamference import toml_reader
 # A config file with this suffix is read and written as TOML.
 TOML_SUFFIX: Final[str] = ".toml"
 
+# The key of the access token; a file that holds it is readable by its owner only.
+TOKEN_KEY: Final[str] = "hf_token"
+
+# A file that is its owner's alone.
+PRIVATE_MODE: Final[int] = 0o600
+
 
 @functools.cache
 def optional_module(name: str) -> ModuleType | None:
@@ -92,7 +98,19 @@ class ConfigFileStorageManager:
         # `utf-8-sig`: an editor that saves a byte order mark (Notepad does) would otherwise make
         # TOML read the first key as "\ufeffkey", so that setting, often the air-gap level, was
         # silently ignored, and make JSON refuse the whole file.
-        text = path.read_text(encoding="utf-8-sig")
+        return cls.parse_config_text(path.read_text(encoding="utf-8-sig"), path)
+
+    @classmethod
+    def parse_config_text(cls, text: str, path: Path) -> dict[str, Any]:
+        """Parses the text of a configuration file, raising when it cannot.
+
+        Args:
+            text (str): The file's text, without a byte order mark.
+            path (Path): The file, whose suffix names the format.
+
+        Returns:
+            Dict[str, Any]: The text's settings.
+        """
         if path.suffix == TOML_SUFFIX:
             loaded = cls._load_toml(text)
         elif path.suffix in (".yaml", ".yml") and (yaml := optional_module("yaml")):
@@ -104,9 +122,30 @@ class ConfigFileStorageManager:
             raise ValueError("not a table of settings; ignoring it")
         return loaded
 
+    @staticmethod
+    def _owner_to_keep(path: Path, there: os.stat_result) -> tuple[int, int] | None:
+        """The owner and group that root gives back to another account's token file, else None.
+
+        Replaced, the file would be this account's, and closed to the one it belongs to.
+
+        Raises:
+            ValueError: The file belongs to another account and this one is not root.
+        """
+        if not hasattr(os, "geteuid") or there.st_uid == os.geteuid():
+            return None
+        if os.geteuid() != 0:
+            raise ValueError(
+                f"{path} holds the access token and belongs to another account, so nothing was "
+                "changed. Run this as its owner."
+            )
+        return there.st_uid, there.st_gid
+
     @classmethod
     def save_config_dict(cls, path: Path, data: dict[str, Any], owned: Iterable[str] = ()) -> Path:
         """Saves configuration key-value dictionary to YAML, JSON, or TOML file on disk.
+
+        A file that is to hold the access token is its owner's alone from before the token is in it.
+        What is written decides that, with what the file holds now, not an earlier look at the file.
 
         Args:
             path (Path): Target file path.
@@ -116,6 +155,10 @@ class ConfigFileStorageManager:
 
         Returns:
             Path: Path object pointing to written file.
+
+        Raises:
+            ValueError: The file cannot be read, or it is to hold the token and belongs to another
+                account.
         """
         path.parent.mkdir(parents=True, exist_ok=True)
         # Tables in the file (`[night]`) and the keys only the Rust launcher reads
@@ -141,13 +184,24 @@ class ConfigFileStorageManager:
         # link (a dotfiles folder) is followed, so it stays a link, and the file keeps its mode.
         target = path.resolve()
         staging = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-        mode = target.stat().st_mode & 0o7777 if target.is_file() else None
+        there = target.stat() if target.is_file() else None
+        mode = there.st_mode & 0o7777 if there else None
+        private = TOKEN_KEY in data
+        owner = cls._owner_to_keep(path, there) if private and there else None
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        if private:
+            mode = PRIVATE_MODE
+            # A leftover of the same name would keep its own rights, so it is not reused.
+            staging.unlink(missing_ok=True)
+            flags |= os.O_EXCL
         try:
             with open(  # noqa: PTH123 (a descriptor, not a path)
-                os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o666),
+                os.open(staging, flags, PRIVATE_MODE if private else 0o666),
                 "w",
                 encoding="utf-8",
             ) as f:
+                if owner:
+                    os.fchown(f.fileno(), *owner)
                 if mode is not None and hasattr(os, "fchmod"):
                     os.fchmod(f.fileno(), mode)
                 if path.suffix == TOML_SUFFIX and (toml := optional_module("toml")):

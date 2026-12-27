@@ -4235,7 +4235,7 @@
      "helpKey": "node.power-config.plug.plug"
     },
     "host": {
-     "kind": "pick:power.plugs",
+     "kind": "hostname",
      "optional": false,
      "pageOnly": false,
      "help": "Its host name here, such as shellyplug-aabbcc.local",
@@ -4308,7 +4308,7 @@
      "helpKey": "node.power-config.node.name"
     },
     "plug": {
-     "kind": "pick:power.plugs",
+     "kind": "id",
      "optional": false,
      "pageOnly": false,
      "help": "The plug's name",
@@ -12776,7 +12776,7 @@
      "kind": "pick:forge.local-repos",
      "optional": false,
      "pageOnly": false,
-     "help": "The git repository to learn from",
+     "help": "The git repository to learn from: a folder, or forge:OWNER/NAME on this node's Forge",
      "helpKey": "adapter.train.repo"
     },
     "language": {
@@ -16159,6 +16159,12 @@
    "action": "server.remove"
   },
   {
+   "path": "server guard",
+   "help": "Report a lost memory guard and how to check the container identity",
+   "options": [],
+   "action": null
+  },
+  {
    "path": "server logs",
    "help": "Tail the model server Docker container logs",
    "options": [
@@ -17731,6 +17737,23 @@
    "action": "node.sso.approve-link"
   },
   {
+   "path": "node sso lift-suspension",
+   "help": "Lift the suspension after the provider refused a person",
+   "options": [
+    {
+     "name": "name",
+     "dest": "name",
+     "help": "The account name"
+    },
+    {
+     "name": "--admin",
+     "dest": "admin",
+     "help": "Your admin account: second step"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "node sso recheck",
    "help": "The periodic re-check of linked people",
    "options": [],
@@ -18018,6 +18041,16 @@
      "name": "--no-forge",
      "dest": "no_forge",
      "help": "Do not set up the node's forge (Forgejo); `forge on` does it later"
+    },
+    {
+     "name": "--forge-record",
+     "dest": "forge_record",
+     "help": "The node id of the forge of record, or `unknown` (provisioning passes it)"
+    },
+    {
+     "name": "--forge-record-name",
+     "dest": "forge_record_name",
+     "help": "The forge of record's host name"
     }
    ],
    "action": "node.enable"
@@ -18601,8 +18634,36 @@
   {
    "path": "forge on",
    "help": "Turn the forge on (and set it up)",
-   "options": [],
+   "options": [
+    {
+     "name": "--record",
+     "dest": "record",
+     "help": "The node id of the forge of record, `here` for this node, or `unknown` (provisioning passes it)"
+    },
+    {
+     "name": "--record-name",
+     "dest": "record_name",
+     "help": "The forge of record's host name"
+    }
+   ],
    "action": "forge.on"
+  },
+  {
+   "path": "forge follow",
+   "help": "Take a provisioning node's word on who holds the forge of record; a forge that is off stays off",
+   "options": [
+    {
+     "name": "node",
+     "dest": "node",
+     "help": "The node id of the forge of record"
+    },
+    {
+     "name": "--name",
+     "dest": "name",
+     "help": "The forge of record's host name"
+    }
+   ],
+   "action": null
   },
   {
    "path": "forge off",
@@ -19109,7 +19170,7 @@
     {
      "name": "--repo",
      "dest": "repo",
-     "help": "The git repository to learn from"
+     "help": "The git repository to learn from: a folder, or forge:OWNER/NAME on this node's Forge"
     },
     {
      "name": "--test-cmd",

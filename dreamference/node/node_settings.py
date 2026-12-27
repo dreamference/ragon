@@ -29,6 +29,8 @@ NODE_ID_PATTERN: Final[re.Pattern[str]] = re.compile(
 )
 MAX_ROLE_JSON_DEPTH: Final[int] = 32
 DISPLAY_NAME_RECORD: Final[str] = "display-name"
+# The primary of a machine whose key of it holds no id.
+UNNAMED_PRIMARY: Final[str] = "the primary"
 DISPLAY_NAME_SEPARATORS: Final[str] = " -_"
 NODE_PAIRING_V2: Final[str] = "node_pairing_v2"
 # On a node: which of its pairings with the primary this is. The primary's record has the same id.
@@ -114,20 +116,23 @@ class NodeSettings:
         return data if isinstance(data, dict) else {}
 
     @classmethod
+    def retirement(cls) -> dict[str, Any] | None:
+        """Reads the pending retirement without treating an unreadable role as a finished switch."""
+        settings = cls._read_role_object(warn=False)
+        if settings is None:
+            raise OSError(f"Could not check the previous primary's retirement in {cls.path()}")
+        record = settings.get("retiring_primary")
+        if record is None:
+            return None
+        if not isinstance(record, dict):
+            raise OSError("The previous primary's retirement record cannot be read.")
+        return record
+
+    @classmethod
     def _write(cls, changes: dict[str, Any]) -> None:
         """Merges `changes` into the file (a None value drops the key) and replaces it atomically."""
         waited, followed = cls.unpaired(), cls.pinned_primary()
-        data = cls._raw()
-        for key, value in changes.items():
-            if value is None:
-                data.pop(key, None)
-            else:
-                data[key] = value
-        path = cls.path()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-        staging.write_text(json.dumps(data, indent=2) + "\n")
-        Path(staging).replace(path)
+        data = cls._replace(changes)
         if (ADVERTISED_SETTINGS | {UNPAIRED}) & changes.keys():
             cls.advertise()
             if data.get(UNPAIRED) is True:
@@ -139,6 +144,33 @@ class NodeSettings:
             from dreamference.node.node_advertiser import NodeAdvertiser
 
             NodeAdvertiser.restart_running_web()
+
+    @classmethod
+    def _replace(cls, changes: dict[str, Any]) -> dict[str, Any]:
+        """Commits the settings before callers reconcile the running services."""
+        from dreamference.config.file_lock import FileLock
+
+        path = cls.path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Another service can update the advertisement without owning the Admin pin lock.
+        # Serialize the merge as well as the rename so it cannot erase or resurrect a retirement.
+        with path.with_suffix(".lock").open("a+b") as lock:
+            FileLock.lock(lock)
+            try:
+                data = json.loads(path.read_text())
+            except FileNotFoundError:
+                data = {}
+            if not isinstance(data, dict):
+                raise ValueError(f"{path} does not contain node settings")
+            for key, value in changes.items():
+                if value is None:
+                    data.pop(key, None)
+                else:
+                    data[key] = value
+            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            staging.write_text(json.dumps(data, indent=2) + "\n")
+            staging.replace(path)
+            return data
 
     @classmethod
     def put_back(cls) -> None:
@@ -294,7 +326,9 @@ class NodeSettings:
 
     @classmethod
     def primary_name(cls, timeout: int = PRIMARY_BROWSE_TIMEOUT_S) -> str:
-        """Returns the pinned primary's advertised node name from a <=2 s browse, else its short id.
+        """Returns the primary's advertised node name from a <=2 s browse, else its short id.
+
+        That is the pinned primary, or the one that a machine without a role accepts alone.
 
         Args:
             timeout: Seconds for the mDNS browse, clamped to at most 2 s per spec §2.2.
@@ -302,9 +336,13 @@ class NodeSettings:
         Returns:
             str: The primary's explicitly advertised display name, or `node-<8 hex>`.
         """
-        pinned = cls.pinned_primary() or ""
-        clamped = max(0, min(timeout, PRIMARY_BROWSE_TIMEOUT_S))
         from dreamference.node.node_browser import NodeBrowser
+        from dreamference.node.node_primary_only import NodePrimaryOnly
+
+        pinned = cls.pinned_primary() or NodePrimaryOnly.primary()
+        if not pinned:
+            return UNNAMED_PRIMARY
+        clamped = max(0, min(timeout, PRIMARY_BROWSE_TIMEOUT_S))
 
         for entry in NodeBrowser.browse(timeout=clamped):
             if entry.get("node") == pinned:
@@ -334,9 +372,14 @@ class NodeSettings:
         cls._write({"auth": AUTH_PRIMARY, "primary": None, PAIRING_ID: None})
 
     @classmethod
-    def set_pinned_primary(cls, node_id: str) -> None:
+    def set_pinned_primary(cls, node_id: str, retiring: dict[str, Any] | None = None) -> None:
         """Makes this node a secondary of the primary with `node_id`."""
-        cls._write({"auth": None, "primary": node_id})
+        changes: dict[str, Any] = {"auth": None, "primary": node_id, "former_primary": None}
+        if retiring is not None:
+            # One rename commits the choice and ends the old pairing. Advertise after cleanup.
+            cls._replace({**changes, PAIRING_ID: None, "retiring_primary": retiring})
+        else:
+            cls._write(changes)
 
     @classmethod
     def pairing(cls) -> str:
@@ -350,9 +393,9 @@ class NodeSettings:
         cls.write_value(PAIRING_ID, pairing or None)
 
     @classmethod
-    def clear_pinned_primary(cls) -> None:
+    def clear_pinned_primary(cls, *, former: str | None = None) -> None:
         """Ends following a primary, without making this machine one: it is a node that is not paired."""
-        cls._write({"primary": None, UNPAIRED: True})
+        cls._write({"primary": None, UNPAIRED: True, "former_primary": former})
 
     @classmethod
     def features(cls) -> dict[str, bool]:

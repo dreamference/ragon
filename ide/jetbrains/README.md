@@ -23,6 +23,7 @@ Needs JDK 21. From `ide/jetbrains/`:
 
 ```
 ./gradlew :core:test            # no IDE: finder, session and start logic against a stand-in bridge
+./gradlew :plugin:test          # a headless IDE: the buttons of the diff windows, with a stand-in bridge (not on Windows)
 ./gradlew build                 # also compiles the plugin against the IDE (downloaded once)
 ./gradlew :plugin:buildPlugin   # plugin/build/distributions/plugin-<version>.zip
 ```
@@ -60,8 +61,9 @@ standard library is the IDE's. Build tooling: Gradle (Apache-2.0), the Kotlin Gr
 compiler (Apache-2.0), the IntelliJ Platform Gradle Plugin (Apache-2.0). The build downloads the
 IntelliJ IDEA 2025.3 distribution (the `idea` artifact, which the vendor ships as one product since
 2025.3) as the compile-time API only; none of it is copied into the plugin or redistributed.
-Test-only, never packaged: `kotlin-test-testng` (Apache-2.0) and TestNG (Apache-2.0); no JUnit
-(EPL-2.0) is declared, though Gradle's own test runner uses it internally.
+Test-only, never packaged: `kotlin-test-testng` (Apache-2.0), TestNG (Apache-2.0) and, for
+`:plugin:test`, the IntelliJ Platform test framework (Apache-2.0). That framework loads JUnit 4
+(EPL-1.0) when it runs, so JUnit is declared for the test run only; no test is written with it.
 
 ## Diffs, approvals and undo
 

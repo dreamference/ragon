@@ -10,7 +10,6 @@ use std::io::IsTerminal;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Command;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -108,7 +107,7 @@ fn account() -> String {
     if cfg!(windows) {
         return std::env::var("USERNAME").unwrap_or_default();
     }
-    let answer = Command::new("id").arg("-un").stdin(Stdio::null()).output();
+    let answer = ragon_safegit::programs::start("id").arg("-un").stdin(Stdio::null()).output();
     answer.map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string()).unwrap_or_default()
 }
 
@@ -188,7 +187,7 @@ impl ThisNode for Machine {
             return None; // The request ends here, before anything is sent.
         }
         // Asked of the running server: a key file alone says nothing about whether one listens.
-        let scan = Command::new("ssh-keyscan")
+        let scan = ragon_safegit::programs::start("ssh-keyscan")
             .args(["-T", "5", "-t", "ed25519", "127.0.0.1"])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -291,7 +290,7 @@ fn scanned_key(scan: &str) -> Option<String> {
 /// This node's own name on the overlay, when its management confirmed it (`held_overlay_name` in
 /// dreamference/remote/remote_settings.py).
 fn held_overlay_name(record: &str, node_id: &str) -> Option<String> {
-    let record: serde_json::Value = serde_json::from_str(record).ok()?;
+    let record = ragon_web_server::admin::wire_json::value(record.as_bytes())?;
     if record.get("node_peer") != Some(&serde_json::Value::Bool(true)) {
         return None;
     }
@@ -450,6 +449,15 @@ mod tests {
         assert_eq!(held_overlay_name(&record("false", &own), "node-b"), None);
         assert_eq!(held_overlay_name(&record("\"yes\"", &own), "node-b"), None);
         assert_eq!(held_overlay_name(&record("true", &own), "node-c"), None);
+        for n in include_str!("../remote-node/tests/fixtures/extension-numbers.txt").lines() {
+            let text = format!(r#"{{"node_peer":true,"overlay_name":"{own}","future":{n}}}"#);
+            let name = held_overlay_name(&text, "node-b");
+            assert_eq!(
+                name.as_deref(),
+                (n != "1e400").then_some(own.as_str()),
+                "{n}"
+            );
+        }
         assert_eq!(held_overlay_name("", "node-b"), None);
     }
 }

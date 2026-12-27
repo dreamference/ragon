@@ -791,7 +791,7 @@ impl Context {
         // `safe.directory`: the files may belong to another user (a SWE-bench image's root), and
         // an MCP server is not given the agent's git configuration.
         let pattern = format!("*.{extension}");
-        let output = std::process::Command::new("git")
+        let output = ragon_safegit::programs::start("git")
             .args(["-c", "safe.directory=*", "-C"])
             .arg(&self.repo.root)
             .args(ragon_safegit::hardened_args(
@@ -1878,6 +1878,12 @@ impl Context {
                 "universal: not built yet ({})",
                 build("ragon-code index")
             )),
+        }
+        if indexing {
+            lines.extend(crate::file_limit::too_many_files(
+                &self.repo,
+                &self.settings,
+            ));
         }
         if !self.changed.is_empty() || !self.deleted.is_empty() {
             let listed: Vec<String> = self

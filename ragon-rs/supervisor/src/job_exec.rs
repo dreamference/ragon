@@ -17,11 +17,18 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::job_service::{self, Now, Permit};
 use crate::jobs::{self, JOB_STOP_FILE, OUTPUT_LOG, Store, TREE_DIR};
 use crate::json::Value;
+
+/// The pause while a job waits for an answer to its [`Permit`].
+const LOOK: Duration = Duration::from_millis(250);
+
+/// How often a job with the network asks for its [`Permit`] again.
+const ASK_EVERY: Duration = Duration::from_secs(1);
 
 /// How a job's commands are contained beside the Job Object.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -96,10 +103,10 @@ impl Sandbox {
 pub fn shell(command: &str, script: &Path) -> io::Result<Vec<String>> {
     if cfg!(windows) {
         std::fs::write(script, format!("@echo off\r\n{command}\r\nexit /b %ERRORLEVEL%\r\n"))?;
-        Ok(vec!["cmd.exe".into(), "/d".into(), "/c".into(), path_str(script)])
+        Ok(vec![path_str(&ragon_safegit::programs::shell()), "/d".into(), "/c".into(), path_str(script)])
     } else {
         let _ = script;
-        Ok(vec!["bash".into(), "-c".into(), command.into()])
+        Ok(vec![path_str(&ragon_safegit::programs::find("bash")?), "-c".into(), command.into()])
     }
 }
 
@@ -123,9 +130,9 @@ pub struct Output {
 
 /// git with the node's own settings only: no hooks, no prompt, the job repository trusted
 /// explicitly (another account pushes to it, so its owner is not this account).
-pub fn git_command() -> Command {
+pub fn git_command() -> ragon_safegit::programs::Given {
     let hooks = if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" };
-    let mut command = Command::new("git");
+    let mut command = ragon_safegit::programs::start("git");
     command
         .args(["-c", hooks, "-c", "safe.directory=*", "-c", "core.fsmonitor=false"])
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -269,8 +276,14 @@ fn end(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: &str, stop_file: &Path) -> Ended {
-    let mut command = Command::new(&argv[0]);
+fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: &str, stop_file: &Path, network: &mut Network) -> Ended {
+    let mut command = match ragon_safegit::programs::given_in(&argv[0], tree, std::env::var_os("PATH").as_deref()) {
+        Ok(command) => command,
+        Err(e) => {
+            let _ = writeln!(&*log, "could not start {}: {e}", argv[0]);
+            return Ended::Exited(127);
+        }
+    };
     command
         .args(&argv[1..])
         .current_dir(tree)
@@ -290,13 +303,20 @@ fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: 
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        command.process_group(0);
+        command.configure(|command| {
+            command.process_group(0);
+        });
     }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         // Suspended until it is in its own Job Object (below).
-        command.creation_flags(crate::windows_job::ENGINE_CREATION_FLAGS);
+        command.configure(|command| {
+            command.creation_flags(crate::windows_job::ENGINE_CREATION_FLAGS);
+        });
+    }
+    if let Err(note) = before_a_command(network, stop_file) {
+        return Ended::Stopped(note);
     }
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -311,15 +331,24 @@ fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: 
     // tree that is removed afterwards.
     #[cfg(windows)]
     let step_job = match crate::windows_job::Job::new().and_then(|job| job.adopt_suspended(&child).map(|()| job)) {
-        Ok(job) => Some(job),
+        Ok(job) => job,
         Err(e) => {
-            let _ = writeln!(&*log, "--- note: the step has no Job Object of its own ({e}); a stop ends only its first process");
-            let _ = crate::windows_job::resume_threads(child.id());
-            None
+            end(&mut child);
+            return Ended::Stopped(format!("cannot contain the command: {e}"));
         }
     };
+    // At once, before it is looked whether the command ended: the level may have changed while it was
+    // being started.
+    let mut ask_at = Instant::now();
     loop {
+        let mut lost = None;
+        if Instant::now() >= ask_at {
+            lost = while_a_command_runs(network).err();
+            ask_at = Instant::now() + ASK_EVERY;
+        }
         match child.try_wait() {
+            // Ended by itself, but beside the change: what it leaves running is ended below.
+            Ok(Some(_)) if lost.is_some() => {}
             Ok(Some(status)) => {
                 // What the command left running ends with it, as the step's Job Object does on Windows.
                 #[cfg(unix)]
@@ -333,11 +362,9 @@ fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: 
             Ok(None) => {}
             Err(_) => return Ended::Exited(-1),
         }
-        if let Some(note) = stop_requested(stop_file) {
+        if let Some(note) = lost.or_else(|| stop_requested(stop_file)) {
             #[cfg(windows)]
-            if let Some(job) = &step_job {
-                let _ = job.terminate(1);
-            }
+            let _ = step_job.terminate(1);
             end(&mut child);
             return Ended::Stopped(note);
         }
@@ -359,10 +386,95 @@ pub fn now() -> String {
     crate::core::utc_timestamp(unix_now())
 }
 
+/// Refuses the job `id` with `why` if it is still queued; whether it was.
+pub fn refuse(store: &Store, id: &str, why: &str) -> bool {
+    let mut refused = false;
+    let _ = store.update(id, |r| {
+        if jobs::status_of(r) == "queued" {
+            r.set("status", Value::str("refused"));
+            r.set("note", Value::str(why));
+            r.set("finished", Value::str(now()));
+            refused = true;
+        }
+    });
+    refused
+}
+
+/// Asked before the process of a job does anything for it: at `on` the job starts without the network
+/// where that can be cut, and is refused elsewhere, whoever started this process and whatever the
+/// record says by then.
+///
+/// # Errors
+/// Why the job does not start.
+fn admit(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) -> Result<Value, String> {
+    let node_on = loop {
+        match permit.ask() {
+            Ok(Now::On) => break Ok(true),
+            Ok(Now::Off) => break Ok(false),
+            Err(why) => break Err(job_service::level_unknown(&why)),
+            Ok(Now::Silent) if store.read(id).is_none_or(|r| jobs::is_final(jobs::status_of(&r))) => {
+                return Err(format!("job {id} was cancelled before it started"));
+            }
+            Ok(Now::Silent) => std::thread::sleep(LOOK),
+        }
+    };
+    let mut decision = Ok(());
+    let record = store.update(id, |record| {
+        if !matches!(jobs::status_of(record), "queued" | "running") {
+            decision = Err(format!("job {id} is {}, not queued", jobs::status_of(record)));
+            return;
+        }
+        let why = match node_on {
+            Ok(false) if record.get("airgapped").and_then(Value::as_str) == Some("off") => return,
+            Ok(_) => {
+                record.set("airgapped", Value::str("on"));
+                if permit.can_cut && sandbox == &Sandbox::Seatbelt {
+                    return;
+                }
+                job_service::not_started()
+            }
+            Err(why) => why,
+        };
+        record.set("status", Value::str("refused"));
+        record.set("note", Value::str(&why));
+        record.set("finished", Value::str(now()));
+        decision = Err(why);
+    })?.ok_or_else(|| format!("no job {id}"))?;
+    decision.map(|()| record)
+}
+
+/// The permission of a job's commands: `None` for a job that has no network to lose.
+type Network<'a> = Option<&'a mut Permit>;
+
+/// Waits for an answer before a command starts.
+///
+/// # Errors
+/// Why it does not start.
+fn before_a_command(network: &mut Network, stop_file: &Path) -> Result<(), String> {
+    while while_a_command_runs(network)? == Now::Silent {
+        if let Some(note) = stop_requested(stop_file) {
+            return Err(note);
+        }
+        std::thread::sleep(LOOK);
+    }
+    Ok(())
+}
+
+/// # Errors
+/// Why it is ended.
+fn while_a_command_runs(network: &mut Network) -> Result<Now, String> {
+    let Some(permit) = network else { return Ok(Now::Off) };
+    match permit.ask() {
+        Ok(Now::On) => Err(job_service::stopped_airgapped()),
+        Err(why) => Err(job_service::stopped_unknown(&why)),
+        answer => answer,
+    }
+}
+
 /// Runs the job and returns its exit code (the test's when the command passed and the test failed;
 /// 1 when it could not run or was stopped).
-pub fn execute(store: &Store, id: &str, sandbox: &Sandbox) -> i32 {
-    let Some(mut record) = store.read(id) else {
+pub fn execute(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) -> i32 {
+    let Some(record) = store.read(id) else {
         eprintln!("no job {id}");
         return 1;
     };
@@ -370,6 +482,13 @@ pub fn execute(store: &Store, id: &str, sandbox: &Sandbox) -> i32 {
         eprintln!("job {id} is {}, not queued", jobs::status_of(&record));
         return 1;
     }
+    let mut record = match admit(store, id, sandbox, permit) {
+        Ok(record) => record,
+        Err(why) => {
+            eprintln!("{why}");
+            return 1;
+        }
+    };
     if let Err(reason) = jobs::recheck(&record) {
         let _ = store.update(id, |r| {
             r.set("status", Value::str("refused"));
@@ -415,13 +534,14 @@ pub fn execute(store: &Store, id: &str, sandbox: &Sandbox) -> i32 {
             return 1;
         }
     };
-    let code = steps(&mut record, &repo, &tree, &log, &stop_file, sandbox);
+    let cut = record.get("airgapped").and_then(Value::as_str) == Some("on");
+    let code = steps(&mut record, &repo, &tree, &log, &stop_file, sandbox, (!cut).then_some(permit));
     remove_tree(&repo, &tree);
     finish(store, id, &mut record, code, started);
     code
 }
 
-fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &Path, sandbox: &Sandbox) -> i32 {
+fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &Path, sandbox: &Sandbox, mut network: Network) -> i32 {
     let id = jobs::id_of(record).to_string();
     let commit_sha = record.get("commit").and_then(Value::as_str).unwrap_or_default().to_string();
     let added = git(&["--git-dir", &path_str(repo), "worktree", "add", "--detach", &path_str(tree), &commit_sha]);
@@ -463,11 +583,11 @@ fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &P
     } else {
         None
     };
-    let run_step = |label: &str, argv: Vec<String>| -> Result<i32, String> {
+    let mut run_step = |label: &str, argv: Vec<String>| -> Result<i32, String> {
         if !label.is_empty() {
             let _ = writeln!(&*log, "\n--- {label}");
         }
-        match run(&sandbox.wrap(tree, &argv), tree, job_tmp.as_deref(), log, &id, stop_file) {
+        match run(&sandbox.wrap(tree, &argv), tree, job_tmp.as_deref(), log, &id, stop_file, &mut network) {
             Ended::Exited(code) => Ok(code),
             Ended::Stopped(note) => Err(note),
         }
@@ -644,7 +764,7 @@ mod tests {
         let log = File::create(dir.join("log")).unwrap();
         let script = format!("sleep 300 & echo $! > {}", dir.join("pid").display());
         let argv = vec!["/bin/sh".to_string(), "-c".to_string(), script];
-        assert!(matches!(run(&argv, &dir, None, &log, "t", &dir.join("stop")), Ended::Exited(0)));
+        assert!(matches!(run(&argv, &dir, None, &log, "t", &dir.join("stop"), &mut None), Ended::Exited(0)));
         let pid: i32 = std::fs::read_to_string(dir.join("pid")).unwrap().trim().parse().unwrap();
         // Gone, or a zombie waiting for its new parent.
         let gone = || match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
@@ -656,9 +776,26 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let left = !gone();
-        let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+        let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!left, "process {pid} still runs after its step ended");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn containment_failure_stops_the_suspended_command() {
+        let dir = std::env::temp_dir().join(format!("ragon-step-start-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = File::create(dir.join("log")).unwrap();
+        let argv = ["cmd.exe", "/d", "/c", "echo step-started"].map(String::from);
+        crate::windows_job::fixture::REFUSE_CREATION.set(true);
+        let result = run(&argv, &dir, None, &log, "step", &dir.join("stop"), &mut None);
+        crate::windows_job::fixture::REFUSE_CREATION.set(false);
+        drop(log);
+        let output = std::fs::read_to_string(dir.join("log")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!output.lines().any(|line| line.trim() == "step-started"));
+        assert!(matches!(result, Ended::Stopped(_)));
     }
 
     #[test]

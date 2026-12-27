@@ -2,6 +2,7 @@
 // The whole window: <App /> against a fake desktop bridge.
 // Chat commands and shortcuts (trackers #3137, #3255, #3261, #3268, #3272) are driven the way a user drives
 // them, to what the user sees or the app-server is asked.
+import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -68,6 +69,7 @@ function fakeBridge({ stallFirstInitialize = false, target = { cwd: null }, list
   window.ragonWindowType = "electron";
   window.electronBridge = {
     sendMessageFromView: async (message: { type: string; message?: unknown }) => {
+      if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
       if (message.type === "work/target") return target;
       if (message.type === "prefs/read") return stored;

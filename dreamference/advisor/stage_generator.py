@@ -81,7 +81,9 @@ class StageGenerator:
                 if token == end:
                     break
             else:
-                raise GenerationError("incomplete advisor reasoning span")
+                raise GenerationError(
+                    "incomplete advisor reasoning span", reason="incomplete_reasoning"
+                )
         yield from ids
 
     def _command(self, prompts: Path, messages: list[dict], max_tokens: int) -> list[str]:

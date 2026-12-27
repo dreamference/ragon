@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // The slash commands /archive, /model, /skills, /apps and /mcp, typed into the composer of the whole window
 // (trackers #3277, #3282, #3293, #3316, #3309).
+import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -44,6 +45,7 @@ function fakeBridge({ stallFirstInitialize = false, answers: more = {}, main = {
   window.ragonWindowType = "electron";
   window.electronBridge = {
     sendMessageFromView: async (message: { type: string; message?: unknown }) => {
+      if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
       if (Object.prototype.hasOwnProperty.call(main, message.type)) return main[message.type];
       if (message.type === "work/target") return { cwd: null };

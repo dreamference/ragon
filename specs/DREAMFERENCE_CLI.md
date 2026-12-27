@@ -237,10 +237,12 @@ The container's memory limit is derived from the model's `gpu_memory_utilization
 ```bash
 ragon-admin server stop   [--port 8000] [--diffusion-port 8001]
 ragon-admin server remove [--port 8000] [--diffusion-port 8001]
+ragon-admin server guard
 ```
 
 - `stop` runs `docker stop` on both `dreamference-vllm-<port>` and `dreamference-diffusion-<diffusion-port>` (and stops/removes `dreamference-gate-<port>`).
 - `remove` runs `docker rm -f` on both (and `dreamference-gate-<port>`).
+- `guard` prints one line if the running model server lost its memory guard, as after an update from a version that kept no record of its container, with a read-only command to check container identities; nothing otherwise.
 
 Both are safe no-ops when the containers don't exist.
 

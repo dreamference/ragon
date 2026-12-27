@@ -55,6 +55,7 @@ from dreamference.vllm_server import (
     VLLMServerManager,
 )
 from dreamference.vllm_server.model_loading_monitor import create_model_loading_monitor
+from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 
 if TYPE_CHECKING:
     from rich.console import Console
@@ -218,11 +219,13 @@ _ARG_PROVISION: Final[str] = "provision"
 _ARG_REMOVE: Final[str] = "remove"
 _ARG_SEARXNG: Final[str] = "searxng"
 _ARG_ADVISOR: Final[str] = "advisor"
+_AGENT_CHOICES: Final = ["codex", "cline", "continue", "openhands"]
 _WINDOWS: Final = "win32"
 _ADVISOR_SETUP: Final[str] = "setup"
 _ADVISOR_REMOVE: Final[str] = "remove"
 _ADVISOR_TEXT_ONLY: Final[str] = "text-only"
 _ARG_SERVER: Final[str] = "server"
+_ARG_GUARD: Final[str] = "guard"
 _ARG_SERVE_JOB: Final[str] = "serve-job"
 _ARG_CERTIFICATES: Final[str] = "certificates"
 _ARG_DOOR: Final[str] = "door"
@@ -250,6 +253,34 @@ def _matrix_start_words(argv: list[str]) -> list[str]:
         if word == _ARG_MATRIX and argv[index + 1] == _ARG_START:
             return argv[index:]
     return []
+
+
+def _refuse_forge_record(args: argparse.Namespace) -> None:
+    """Ends `node enable` before it advertises anything when its `--forge-record` cannot be taken."""
+    if args.no_forge or args.forge_record is None:
+        return
+    from dreamference.forge.forge_service import ForgeService
+
+    refusal = ForgeService.record_refusal(args.forge_record)
+    if refusal:
+        sys.exit(f"❌ {refusal}")
+
+
+def _set_up_forge(args: argparse.Namespace) -> bool:
+    """Sets the node's forge up for `node enable`, with the record it was told of, if any.
+
+    Returns:
+        bool: False when the forge refused, to keep its role and data. One that waits for the
+        record, is off or did not start is reported and leaves the node enabled: it works without.
+    """
+    from dreamference.forge.forge_service import REFUSED, ForgeService
+
+    ForgeService.last_outcome = ""
+    if args.forge_record is not None:
+        ForgeService.setup(record=(args.forge_record, args.forge_record_name))
+    else:
+        ForgeService.setup()
+    return ForgeService.last_outcome != REFUSED
 
 
 def _start_node_monitor() -> None:
@@ -826,6 +857,8 @@ class DreamferenceCLIController:
             reason (str): Why the engine did not start; its first line is shown.
             raw_argv (list[str]): The command line `server start` was given.
         """
+        # A setup that stopped the engine is no failure of that engine, so nothing takes its place.
+        cls._refuse_on_an_advisor_machine()
         vllm_mgr.stop_server(port=args.port)
         vllm_mgr.remove_server(port=args.port)
         first_line = (reason.strip().splitlines() or ["no reason given"])[0][:200]
@@ -1929,6 +1962,8 @@ class DreamferenceCLIController:
         engine_row = cls._running_engine_status(config, vllm_status["healthy"])
         if engine_row:
             agent_table.add_row("Engine", engine_row)
+        if (lost_guard := PsiGuardUnit.notice()) is not None:
+            agent_table.add_row("Memory Guard", f"[yellow]{lost_guard}[/yellow]")
         agent_table.add_row(
             "Active Served Models",
             ", ".join(vllm_status["models"]) if vllm_status["models"] else "None (vLLM idle)",
@@ -2221,11 +2256,14 @@ class DreamferenceCLIController:
         return accounts <= {failure["account"] for failure in failures}
 
     @classmethod
-    def build_parser(cls, advisor_chain: bool = False) -> argparse.ArgumentParser:
+    def build_parser(
+        cls, advisor_chain: bool = False, advisor_later: bool = False
+    ) -> argparse.ArgumentParser:
         """Constructs ArgumentParser with subcommands for ragon-admin operations.
 
         Args:
             advisor_chain: `advisor setup` knows `--machines` (`[features] advisor_mac_chain`).
+            advisor_later: The help and the usage errors of `advisor` say when it comes to Windows.
 
         Returns:
             argparse.ArgumentParser: Configured argument parser object.
@@ -2237,24 +2275,8 @@ class DreamferenceCLIController:
                 "the Ragon agent, the web chat and the desktop app; also drives Cline, Continue and OpenHands"
             ),
         )
-        agent_choices = ["codex", "cline", "continue", "openhands"]
-
-        parser.add_argument(
-            "--config",
-            default=None,
-            help="Path to custom Ragon config file (.toml, .yaml or .json)",
-        )
-        parser.add_argument(
-            "--agent",
-            choices=agent_choices,
-            default=None,
-            help="Select primary AI agent runner (default: codex)",
-        )
-        parser.add_argument(
-            "--hf-token",
-            default=None,
-            help="HuggingFace API access token (or set via HF_TOKEN env var)",
-        )
+        cls._add_global_options(parser)
+        agent_choices = _AGENT_CHOICES
         subparsers = parser.add_subparsers(dest="command", help="Available subcommands")
 
         # Command: ragon-admin init
@@ -2606,6 +2628,12 @@ class DreamferenceCLIController:
             type=int,
             default=DEFAULT_DIFFUSION_PORT,
             help=diffusion_help("Port of the diffusion sidecar to remove"),
+        )
+
+        # Command: ragon-admin server guard
+        server_subparsers.add_parser(
+            _ARG_GUARD,
+            help="Report a lost memory guard and how to check the container identity",
         )
 
         # Command: ragon-admin server logs
@@ -3037,6 +3065,14 @@ class DreamferenceCLIController:
             "--no-forge",
             action="store_true",
             help="Do not set up the node's forge (Forgejo); `forge on` does it later",
+        )
+        node_enable_parser.add_argument(
+            "--forge-record",
+            metavar="NODE",
+            help="The node id of the forge of record, or `unknown` (provisioning passes it)",
+        )
+        node_enable_parser.add_argument(
+            "--forge-record-name", default="", help="The forge of record's host name"
         )
         node_subparsers.add_parser(
             "disable",
@@ -3531,6 +3567,8 @@ class DreamferenceCLIController:
             "advisor", help="Set up, check or remove the Advisor (two-box larger model)"
         )
         advisor_subparsers = advisor_parser.add_subparsers(dest="advisor_command")
+        # On Windows, and with the switch for three Macs on, AdvisorCommand checks the words itself.
+        advisor_strict = not advisor_chain and sys.platform != _WINDOWS
         advisor_setup_parser = advisor_subparsers.add_parser(
             "setup",
             help="Measure the link, download the model (every box keeps all its weight files), "
@@ -3541,11 +3579,11 @@ class DreamferenceCLIController:
             "--half",
             type=int,
             choices=(0, 1),
-            required=not advisor_chain,
+            required=advisor_strict,
             help="Which half of the model this box runs (0 or 1)",
         )
         advisor_setup_parser.add_argument(
-            "--peer", required=not advisor_chain, help="The other advisor box"
+            "--peer", required=advisor_strict, help="The other advisor box"
         )
         if advisor_chain:
             advisor_setup_parser.add_argument(
@@ -3934,7 +3972,30 @@ class DreamferenceCLIController:
                 diffusion_model_parser,
                 "diffusion_model_command",
             )
+        # The outer parser is the one that refuses an unknown option, also one of a subcommand.
+        advisor_parsers = [parser, advisor_parser, *advisor_subparsers.choices.values()]
+        cls._say_advisor_comes_later(advisor_parsers if advisor_later else [])
         return parser
+
+    @staticmethod
+    def _add_global_options(parser: argparse.ArgumentParser) -> None:
+        """Adds the options that come before the command."""
+        parser.add_argument(
+            "--config",
+            default=None,
+            help="Path to custom Ragon config file (.toml, .yaml or .json)",
+        )
+        parser.add_argument(
+            "--agent",
+            choices=_AGENT_CHOICES,
+            default=None,
+            help="Select primary AI agent runner (default: codex)",
+        )
+        parser.add_argument(
+            "--hf-token",
+            default=None,
+            help="HuggingFace API access token (or set via HF_TOKEN env var)",
+        )
 
     @staticmethod
     def _add_windows_advisor_commands(
@@ -3944,6 +4005,15 @@ class DreamferenceCLIController:
         if sys.platform == _WINDOWS:
             for verb in ("start", "stop", "restart"):
                 advisor_subparsers.add_parser(verb)
+
+    @staticmethod
+    def _say_advisor_comes_later(parsers: list[argparse.ArgumentParser]) -> None:
+        """Adds the release sentence to the usage, which argparse prints for `--help` and an error."""
+        from dreamference.advisor.native_node import WINDOWS_LATER
+
+        for each in parsers:
+            usage = each.format_usage().removeprefix("usage: ").strip()
+            each.usage = f"{usage}\n\n{WINDOWS_LATER}"
 
     @classmethod
     def _add_public_name_parser(
@@ -5183,8 +5253,6 @@ class DreamferenceCLIController:
     def _ensure_node_sidecars(cls, config: DreamferenceConfig, model: str) -> None:
         """Start the sidecars a node runs by default; a failure warns and never blocks the model.
 
-        An advisor machine runs none of them: what runs there is stopped.
-
         An air-gapped node gets none that goes online. What needs no download still starts.
 
         Args:
@@ -5196,10 +5264,8 @@ class DreamferenceCLIController:
         from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.node.node_identity import NodeIdentity
 
-        if AdvisorServeOnly.on():
-            AdvisorServeOnly().turn_off()
-            return
-        AdvisorServeOnly().turn_on_again()  # what the end of an advisor setup could not start
+        # What the end of an advisor setup could not start; this command starts the model server itself.
+        AdvisorServeOnly().turn_on_again(server=False)
         airgapped = bool(NodeIdentity.read()) and cls._is_airgapped()
         if airgapped:
             print(
@@ -5269,11 +5335,9 @@ class DreamferenceCLIController:
         # pre-flight reads current free memory, so a sidecar already resident is
         # accounted for — the reverse order lets a marginal KV check pass and then lose
         # the sidecar's memory mid-load. Its failure never blocks the main model.
-        from dreamference.advisor.serve_only import AdvisorServeOnly
-
         diffusion_mgr = None
-        if not ModelMatrixRegistry.diffusion_enabled() or AdvisorServeOnly.on():
-            # Switched off, or an advisor machine: a sidecar an older Ragon left running (it restarts at boot)
+        if not ModelMatrixRegistry.diffusion_enabled():
+            # Switched off: a sidecar an older Ragon left running (it restarts at boot)
             # goes before the pre-flight reads free memory, and nothing is said.
             DiffusionServerManager.remove_leftover(args.diffusion_port)
         elif not args.no_diffusion:
@@ -5544,6 +5608,17 @@ class DreamferenceCLIController:
             NodeAdvertiser.on_server_stopped()
             raise
 
+    @staticmethod
+    def _refuse_on_an_advisor_machine() -> None:
+        """Ends a start on a machine that holds a half of the advisor model.
+
+        Raises:
+            SystemExit: This machine holds a half, or nobody can tell.
+        """
+        from dreamference.advisor.serve_only import AdvisorServeOnly
+
+        AdvisorServeOnly().refuse_a_server()
+
     @classmethod
     def _refuse_scheduler_steps(cls, args: argparse.Namespace, config: DreamferenceConfig) -> None:
         """Refuse `--num-scheduler-steps`, and say the old config key is ignored.
@@ -5583,6 +5658,7 @@ class DreamferenceCLIController:
         VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
         cls._refuse_scheduler_steps(args, config)
         cls._refuse_during_night_run("server start")
+        cls._refuse_on_an_advisor_machine()
         cls.display_header()
         # An explicit --model wins; otherwise the configured main model serves, so
         # `main-model set` and `server start` can never disagree again.
@@ -5599,6 +5675,7 @@ class DreamferenceCLIController:
         )
         fallback_reason = None
         vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
+        from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.node import NodeAdvertiser
 
         diffusion_mgr, monitor = cls._prepare_model_load(vllm_mgr, args, config, engine)
@@ -5606,10 +5683,13 @@ class DreamferenceCLIController:
             print(
                 f"📊 Model Loading Monitor: Tracking initialization progress for '{args.model}'...\n"
             )
+            # Again: a setup may have begun since, and stops nothing that this start brings up later.
+            cls._refuse_on_an_advisor_machine()
             cls._launch_model_server(vllm_mgr, args, config, engine)
             cls._wait_for_model_server(monitor, vllm_mgr)
 
             if monitor.server_ready:
+                AdvisorServeOnly().server_answers(args.port)
                 cls._after_server_ready(vllm_mgr, monitor, args, engine, diffusion_mgr)
             elif monitor.fatal:
                 # The log showed a load that cannot succeed: stop it rather than wait.
@@ -5810,21 +5890,32 @@ class DreamferenceCLIController:
     @classmethod
     def _parser_for(cls, raw_argv: list[str]) -> argparse.ArgumentParser:
         """The parser of these words; `advisor` has more where the settings they name switch it on."""
-        chain = _ARG_ADVISOR in raw_argv and cls._advisor_chain(raw_argv)
-        return cls.build_parser(advisor_chain=True) if chain else cls.build_parser()
-
-    @staticmethod
-    def _advisor_chain(raw_argv: list[str]) -> bool:
-        """Whether the settings that these words name switch the advisor on three machines on."""
+        if _ARG_ADVISOR not in raw_argv:
+            return cls.build_parser()
         from dreamference.cli.advisor_command import AdvisorCommand
 
-        words = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
-        words.add_argument("--config", help="The settings file, as in the real parser")
+        words = argparse.ArgumentParser(add_help=False, exit_on_error=False)
+        cls._add_global_options(words)
+        words.add_argument("command", nargs=argparse.REMAINDER, help="The command and its words")
         try:
             known, _ = words.parse_known_args(raw_argv)
         except argparse.ArgumentError:
-            return False  # `--config` without a path: the real parser says so
-        return AdvisorCommand.chain_enabled(known.config)
+            return cls.build_parser()  # `--config` without a path: the real parser says so
+        if known.command[:1] != [_ARG_ADVISOR]:
+            return cls.build_parser()
+        return cls.build_parser(
+            advisor_chain=AdvisorCommand.chain_enabled(known.config),
+            advisor_later=AdvisorCommand.windows_later(known.config),
+        )
+
+    @staticmethod
+    def _leaves_no_trace(args: argparse.Namespace) -> bool:
+        """Whether these words are a clean-up of the advisor on a machine that has none of it."""
+        if args.command != _ARG_ADVISOR:
+            return False
+        from dreamference.cli.advisor_command import AdvisorCommand
+
+        return AdvisorCommand.leaves_no_trace(args.advisor_command, args.config)
 
     @classmethod
     def run_cli(
@@ -5874,7 +5965,7 @@ class DreamferenceCLIController:
                 if log_startup:
                     setup_logging("admin")
                 raise
-        if log_startup:
+        if log_startup and not cls._leaves_no_trace(args):
             setup_logging("admin")
         if args.command == _ARG_NODE and args.node_command == _ARG_FEATURES:
             import json
@@ -6319,7 +6410,10 @@ class DreamferenceCLIController:
                 cls.display_header()
                 vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
                 vllm_mgr.remove_server(port=args.port)
+                from dreamference.advisor.serve_only import AdvisorServeOnly
                 from dreamference.node import NodeAdvertiser
+
+                AdvisorServeOnly().forget_server(args.port)
 
                 NodeAdvertiser.on_server_stopped()
                 cls._end_node_sidecars(remove=True)
@@ -6329,6 +6423,8 @@ class DreamferenceCLIController:
                     ).remove_server(port=args.diffusion_port)
                 else:
                     DiffusionServerManager.remove_leftover(args.diffusion_port)
+            elif args.server_command == _ARG_GUARD:
+                PsiGuardUnit.tell()
             elif args.server_command == _ARG_LOGS:
                 cls.display_header()
                 vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
@@ -6375,20 +6471,17 @@ class DreamferenceCLIController:
                 sys.exit(AccountsEnterpriseAdmin.run(args))
 
             if args.node_command == _ARG_ENABLE:
+                _refuse_forge_record(args)
                 try:
                     enabled = NodeAdvertiser.enable(no_web=args.no_web, yes=args.yes)
                 except AirgapRefusalError as refusal:
                     sys.exit(str(refusal))
-                if enabled and not args.no_forge:
-                    # The forge is part of the node (FORGEJO O1); a node works without it, so its
-                    # failure is reported and does not fail the enable.
-                    from dreamference.forge.forge_service import ForgeService
-
-                    ForgeService.setup()
+                # The forge is part of the node (FORGEJO O1).
+                forge_done = not enabled or args.no_forge or _set_up_forge(args)
                 if enabled:
                     # On by default on every node (MONITORING O11); a failure does not fail the enable.
                     _start_node_monitor()
-                sys.exit(0 if enabled else 1)
+                sys.exit(0 if enabled and forge_done else 1)
             if args.node_command == _ARG_DISABLE:
                 disabled = NodeAdvertiser.disable()
                 if disabled:
@@ -6715,6 +6808,9 @@ class DreamferenceCLIController:
             cls._refuse_during_night_run("index")
             cls.display_header()
             target_dir = args.dir or str(pathlib.Path.cwd())
+            if not pathlib.Path(target_dir).is_dir():
+                console.print("❌ There is no such folder; nothing was indexed.")
+                sys.exit(1)
             from dreamference.context_engine import ContextEngine
 
             ctx_engine = ContextEngine(workspace_root=target_dir)

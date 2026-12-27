@@ -1,6 +1,7 @@
 """The gate's credential check (specs/DREAMFERENCE_AUTH.md §10): every row of the table, both modes."""
 
 import asyncio
+import gc
 import http.client
 import json
 import os
@@ -58,6 +59,7 @@ class Engine(BaseHTTPRequestHandler):
     targets: list[str] = []  # noqa: RUF012 - as sent; `path` has leading slashes folded
     scopes: list[str | None] = []  # noqa: RUF012
     release = threading.Event()
+    tail = b""  # sent after the two chunks: a test's `usage` event
 
     def log_message(self, *args):
         pass
@@ -74,7 +76,7 @@ class Engine(BaseHTTPRequestHandler):
         self.wfile.write(b"data: one\n\n")
         self.wfile.flush()
         Engine.release.wait(10)
-        self.wfile.write(b"data: two\n\n")
+        self.wfile.write(b"data: two\n\n" + Engine.tail)
 
     do_GET = do_POST  # noqa: N815 - the handler's own name
 
@@ -89,6 +91,7 @@ def live(tmp_path, monkeypatch):
     Engine.targets = []
     Engine.scopes = []
     Engine.release = threading.Event()
+    Engine.tail = b""
     engine = ThreadingHTTPServer(("127.0.0.1", 0), Engine)
     threading.Thread(target=engine.serve_forever, daemon=True).start()
     store = AccountsStore(tmp_path / "a" / "accounts.db", primary_name="box", audit_sink=[].append)
@@ -793,6 +796,55 @@ def assert_refused(start, path):
     assert staged_enforce(), "the gate's own copy no longer refuses"
 
 
+@pytest.fixture
+def no_collection():
+    """No finalizer runs inside the case (tracker #3740).
+
+    The deep config is parsed at the bottom of the stack. Garbage that earlier tests left would be
+    finalized there if the collector ran, and fail the case with their own `RecursionError`.
+    """
+    gc.collect()
+    gc.disable()
+    yield
+    gc.enable()
+
+
+@pytest.fixture
+def garbage_that_needs_room():
+    """What another test can leave behind: garbage whose finalizer needs some stack, again and again."""
+    planting = [True]
+
+    def deeper(left):
+        if left:
+            deeper(left - 1)
+
+    class Garbage:
+        def __init__(self):
+            self.cycle = self
+
+        def __del__(self):
+            if planting[0]:
+                Garbage()
+                deeper(100)
+
+    before = gc.get_threshold()
+    Garbage()
+    gc.set_threshold(10)
+    yield
+    planting[0] = False
+    gc.set_threshold(*before)
+    gc.collect()
+
+
+def test_garbage_of_an_earlier_test_is_not_finalized_inside_a_deep_parse(
+    garbage_that_needs_room, no_collection, node_config, monkeypatch
+):
+    test_a_config_that_cannot_be_read_never_turns_enforcement_off(
+        node_config, monkeypatch, UNREADABLE["20000 brackets"]
+    )
+
+
+@pytest.mark.usefixtures("no_collection")
 @pytest.mark.parametrize("text", UNREADABLE.values(), ids=UNREADABLE.keys())
 def test_a_config_that_cannot_be_read_never_turns_enforcement_off(node_config, monkeypatch, text):
     """ragon-tracker#2215: it read as an empty file, so the gate served without a credential."""
@@ -804,6 +856,7 @@ def test_a_config_that_cannot_be_read_never_turns_enforcement_off(node_config, m
     assert commands == [], "the gate that runs was touched"
 
 
+@pytest.mark.usefixtures("no_collection")
 @pytest.mark.parametrize("text", UNREADABLE.values(), ids=UNREADABLE.keys())
 def test_server_start_ends_before_docker_on_a_config_that_cannot_be_read(
     node_config, monkeypatch, text
@@ -952,3 +1005,24 @@ def test_oversized_accounts_reply_cannot_admit_or_cache_a_bearer(tmp_path, monke
     assert outcome["status"] == 401 and outcome["user"] is None
     assert not gate.cache
     writer.close.assert_called_once()
+
+
+def test_a_primary_without_nodes_counts_each_accounts_tokens(live):
+    """#2247: with no FrontDoor nothing wrote the counts Admin's usage adds up."""
+    from dreamference.node.group_endpoint.routing_log import RoutingLog
+
+    Engine.tail = b'data: {"usage":{"prompt_tokens":11,"completion_tokens":4}}\n\n'
+    (live["state"] / "runtime").mkdir()  # as the gate's start makes it
+    tokens = sign_in(live)
+    bearer = {"Authorization": f"Bearer {tokens['access_token']}"}
+    assert call(live, bearer)[0] == 200
+    assert call(live, bearer)[0] == 200
+    assert call(live)[0] == 200  # no account: counted for nobody
+    user_id = live["store"].user_by_name("t-alice")["user_id"]
+    day = time.strftime("%Y-%m-%d", time.gmtime())
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:  # a thread of its own writes the lines
+        if RoutingLog.tokens(live["state"], day, day)[(day, user_id)] == 30:
+            break
+        time.sleep(0.05)
+    assert dict(RoutingLog.tokens(live["state"], day, day)) == {(day, user_id): 30}

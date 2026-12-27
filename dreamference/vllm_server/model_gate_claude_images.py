@@ -15,6 +15,7 @@ import ipaddress
 import socket
 import ssl
 import urllib.parse
+from collections import Counter
 from typing import Any, Final
 
 try:
@@ -40,6 +41,7 @@ SHOWN: Final[int] = 200
 HTTPS: Final[str] = "https"
 PORTS: Final[dict[str, int]] = {"http": 80, HTTPS: 443}
 DATA_URL: Final[str] = "data:"
+SHORTEST_HEAD: Final[str] = f"{DATA_URL}image/png;base64,"
 GIF_DATA: Final[str] = f"{DATA_URL}{claude.GIF_TYPE};"
 END: Final[bytes] = b"\r\n"
 ASCII_END: Final[int] = 0x80
@@ -110,17 +112,27 @@ class ModelGateClaudeImages:
         if any(image["url"].startswith(GIF_DATA) for image in cls.shown(chat)):
             raise ClaudeError(claude.INVALID, NO_GIF)
 
-    async def fill(self, chat: dict[str, Any]) -> None:
+    async def fill(self, chat: dict[str, Any], fetched: dict[str, str]) -> None:
         """Puts the data of every image in place of its URL.
+
+        All images together, those sent as data too, may be as large as a request may be.
 
         Args:
             chat: The engine's request, complete but for these images. It is changed.
+            fetched: The data URL of each URL this request had fetched before. It is added to.
 
         Raises:
-            ClaudeError: The air gap is on, or an image cannot be fetched under the rules.
+            ClaudeError: The images are too large together, the air gap is on, or an image cannot
+                be fetched under the rules.
         """
-        images = [image for image in self.shown(chat) if not image["url"].startswith(DATA_URL)]
-        if not images:
+        images = self.shown(chat)
+        self.put(images, fetched)
+        urls = [image["url"] for image in images]
+        places = Counter(url for url in urls if not url.startswith(DATA_URL))
+        room = claude.BODY_LIMIT - sum(len(url) for url in urls if url not in places)
+        if room < 0:
+            raise self.too_large()
+        if not places:
             return
         level = await ClaudeAccess.level(self.auth)
         if level != claude_access.LEVEL_OFF:
@@ -129,32 +141,48 @@ class ModelGateClaudeImages:
             )
         try:
             async with asyncio.timeout(FETCH_TIMEOUT_S):
-                await self.fetch_all(images)
+                await self.fetch_all(places, room, fetched)
         except TimeoutError:
             raise ClaudeError(
                 claude.INVALID,
                 f"messages: the images given by URL took longer than {FETCH_TIMEOUT_S:.0f} s",
             ) from None
+        self.put(images, fetched)
 
-    async def fetch_all(self, images: list[dict[str, str]]) -> None:
-        """Fetches each different URL once; what the engine is sent counts for every place."""
-        fetched: dict[str, str] = {}
-        size = 0
+    @classmethod
+    def put(cls, images: list[dict[str, str]], fetched: dict[str, str]) -> None:
+        """Puts the data that is known in place of its URL."""
         for image in images:
-            url = image["url"]
-            if url not in fetched:
-                async with self.turns:
-                    data = await self.fetch(url)
-                    fetched[url] = (
-                        f"data:{self.kind(data)};base64,{base64.b64encode(data).decode()}"
-                    )
-            size += len(fetched[url])
-            if size > claude.BODY_LIMIT:
-                raise ClaudeError(claude.TOO_LARGE, "Request exceeds the maximum size")
-            image["url"] = fetched[url]
+            image["url"] = fetched.get(image["url"], image["url"])
 
-    async def fetch(self, url: str) -> bytes:
-        """One image's bytes, its redirects followed."""
+    @classmethod
+    def too_large(cls) -> Exception:
+        """The error for images that are more together than a request may be."""
+        return ClaudeError(claude.TOO_LARGE, "Request exceeds the maximum size")
+
+    async def fetch_all(self, places: Counter[str], room: int, fetched: dict[str, str]) -> None:
+        """Fetches each different URL once; what the engine is sent counts for every place.
+
+        Args:
+            places: In how many places each URL is.
+            room: How long the data URLs of all places may be together.
+            fetched: Gets the data URL of each URL.
+        """
+        for url, count in places.items():
+            # Base64 makes four characters of three bytes.
+            most = (room // count - len(SHORTEST_HEAD)) // 4 * 3
+            if most <= 0:
+                raise self.too_large()
+            async with self.turns:
+                data = await self.fetch(url, most)
+                shown = f"data:{self.kind(data)};base64,{base64.b64encode(data).decode()}"
+            room -= count * len(shown)
+            if room < 0:
+                raise self.too_large()
+            fetched[url] = shown
+
+    async def fetch(self, url: str, most: int) -> bytes:
+        """One image's bytes, its redirects followed; `most` is what the request has room for."""
         at, told = url, ""
         for _ in range(MOST_REDIRECTS + 1):
             try:
@@ -163,13 +191,15 @@ class ModelGateClaudeImages:
             except ValueError as error:
                 raise self.refusal(url, str(error)) from None
             try:
-                status, told, data = await self.ask(target)
+                status, told, data = await self.ask(target, min(most, IMAGE_LIMIT))
             except (OSError, ValueError, EOFError, asyncio.LimitOverrunError):
                 raise self.refusal(url, "its server did not give a usable answer") from None
             if status in REDIRECTS and told:
                 continue
             if status != HTTP_OK:
                 raise self.refusal(url, f"its server answered {status}")
+            if data is None and most < IMAGE_LIMIT:
+                raise self.too_large()
             if data is None:
                 raise self.refusal(url, f"it is larger than {IMAGE_LIMIT >> 20} MB")
             kind = self.kind(data)
@@ -213,6 +243,8 @@ class ModelGateClaudeImages:
         try:
             parts = urllib.parse.urlsplit(url)
             port = parts.port
+            if port == 0:  # No server has it, and it does not stand for the scheme's own.
+                raise ValueError
             host = (parts.hostname or "").encode("idna").decode("ascii")
         except ValueError:
             raise ValueError("it is not a valid URL") from None
@@ -280,7 +312,7 @@ class ModelGateClaudeImages:
         the same for every reason, so that nobody can map the node's network by asking.
         """
         host = target.hostname or ""
-        port = target.port or PORTS[target.scheme]
+        port = PORTS[target.scheme] if target.port is None else target.port
         addresses = await cls.resolve(host, port)
         if not all(map(cls.is_public, addresses)):
             raise OSError("not a public address")
@@ -297,7 +329,9 @@ class ModelGateClaudeImages:
     # -- the answer ----------------------------------------------------------------------------
 
     @classmethod
-    async def ask(cls, target: urllib.parse.SplitResult) -> tuple[int, str, bytes | None]:
+    async def ask(
+        cls, target: urllib.parse.SplitResult, limit: int
+    ) -> tuple[int, str, bytes | None]:
         """One GET: its status, its `Location` and its body; None for a body over the limit."""
         reader, writer = await cls.connect(target)
         try:
@@ -314,7 +348,7 @@ class ModelGateClaudeImages:
                 status, headers = await cls.head(reader)
             if status != HTTP_OK:
                 return status, headers.get("location", ""), b""
-            return status, "", await cls.body(reader, headers)
+            return status, "", await cls.body(reader, headers, limit)
         finally:
             writer.close()
 
@@ -329,26 +363,28 @@ class ModelGateClaudeImages:
         return int(status), {name.strip().lower(): value.strip() for name, _, value in pairs}
 
     @classmethod
-    async def body(cls, reader: asyncio.StreamReader, headers: dict[str, str]) -> bytes | None:
+    async def body(
+        cls, reader: asyncio.StreamReader, headers: dict[str, str], limit: int
+    ) -> bytes | None:
         """An answer's body, None when it is over the limit; raises when it breaks off."""
         if CHUNKED in headers.get("transfer-encoding", "").lower():
-            return await cls.chunks(reader)
+            return await cls.chunks(reader, limit)
         if LENGTH in headers:
             length = int(headers[LENGTH])
-            return await reader.readexactly(length) if length <= IMAGE_LIMIT else None
+            return await reader.readexactly(length) if length <= limit else None
         data = bytearray()
         while piece := await reader.read(HEAD_LIMIT):
             data += piece
-            if len(data) > IMAGE_LIMIT:
+            if len(data) > limit:
                 return None
         return bytes(data)
 
     @classmethod
-    async def chunks(cls, reader: asyncio.StreamReader) -> bytes | None:
-        """A chunked body."""
+    async def chunks(cls, reader: asyncio.StreamReader, limit: int) -> bytes | None:
+        """A chunked body, None when it is over the limit."""
         data = bytearray()
         while size := int((await reader.readuntil(END)).partition(b";")[0], 16):
-            if len(data) + size > IMAGE_LIMIT:
+            if len(data) + size > limit:
                 return None
             data += (await reader.readexactly(size + len(END)))[:size]
         return bytes(data)

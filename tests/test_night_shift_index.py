@@ -2,7 +2,7 @@
 
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 
 import pytest
@@ -101,3 +101,16 @@ def test_stop_kills_group_then_stops_slice() -> None:
         NightShiftIndex._stop(process)
     killpg.assert_called_once_with(42, module.signal.SIGTERM)
     assert run.call_args.args[0][-1] == module.INDEX_SLICE
+
+
+def test_stop_without_killpg_names_the_systems_taskkill(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delattr(module.os, "killpg", raising=False)
+    process = mock.Mock(pid=42)
+    with mock.patch.object(module.subprocess, "run") as run:
+        NightShiftIndex._stop(process)
+    program, *arguments = run.call_args.args[0]
+    # By its full path: Windows looks for a bare name in the working folder first.
+    assert PureWindowsPath(program).is_absolute()
+    assert PureWindowsPath(program).parts[-2:] == ("System32", "taskkill.exe")
+    assert arguments == ["/F", "/T", "/PID", "42"]
+    process.kill.assert_called_once_with()

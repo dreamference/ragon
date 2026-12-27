@@ -31,6 +31,17 @@ def workflow_files() -> list[Path]:
     return sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
 
 
+def test_no_test_that_lists_the_workflows_leaves_one_ending_out() -> None:
+    """GitHub runs `.yml` and `.yaml`: a check that lists one of them passes over the other (#3961)."""
+    one_sided = [
+        path.name
+        for path in sorted(Path(__file__).parent.rglob("test_*.py"))
+        if len(re.findall(r'glob\("\*\.yml"\)', text := path.read_text(encoding="utf-8")))
+        > len(re.findall(r'glob\("\*\.yaml"\)', text))
+    ]
+    assert one_sided == []
+
+
 def test_every_action_is_pinned_to_a_commit_with_its_tag_in_a_comment() -> None:
     unpinned = []
     for path in workflow_files():

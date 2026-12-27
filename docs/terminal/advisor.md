@@ -1,21 +1,25 @@
 # Advisor (preview)
 
-!!! warning "This release cannot set the advisor up yet"
-    Setup needs the advisor's engine program, `ragon-glm53-pair`, and releases do not include it yet. Without it, `ragon-admin advisor setup` says that the Advisor is not available on this box and changes nothing. There are no setup steps to follow until a release includes the program.
+!!! warning "DGX Spark setup awaits the engine program"
+    Setup on DGX Spark needs the advisor's engine program, `ragon-glm53-pair`, and releases do not include it yet. Without it, `ragon-admin advisor setup` says that the Advisor is not available on this box and changes nothing.
 
 The advisor is a second, larger model that you can ask for advice when a task is stuck. It is planned to run on two nodes of your own, with one half of the model on each. It is a preview, and nothing about your sessions changes while no advisor exists.
 
-## What it will need
+## Where it runs
+
+| Machines | In Ragon 0.9.12 |
+| --- | --- |
+| Two DGX Spark | This page describes it. |
+| Three Macs | Preview: see [Advisor on three Macs](advisor-three-macs.md). |
+| Windows | Not yet. The advisor for Windows comes in Ragon 0.9.13. Until then `ragon-admin advisor` on a Windows node says so and changes nothing. |
+
+## What it will need on DGX Spark
 
 - Two DGX Spark-class nodes on the same network, [paired with each other](../nodes/connect.md).
 - About 204 GB of free disk space on each node. Each node keeps all of the model's files, because every file holds parts of both halves.
 - A fast network link between the two nodes.
 
-Two native Windows nodes can be the pair instead, as a preview of its own: see [Two Windows nodes](#two-windows-nodes-preview). A Windows node and a DGX Spark cannot share one advisor.
-
-A larger set-up on three Macs has [a page of its own](advisor-three-macs.md).
-
-While an advisor is set up, it may use nearly all of each node's memory, and those two nodes serve the advisor only: search, image search, speech-to-text, mail, the code forge and the desktop session are off there until you remove the advisor.
+While an advisor is set up, it may use nearly all of each node's memory, and those machines serve the advisor only: the normal model server, search, image search, speech-to-text, mail, the code forge and the desktop session are off there until you remove the advisor.
 
 ## Ask for advice
 
@@ -57,35 +61,6 @@ For one session, set the environment variable `RAGON_ADVISOR_LEVEL` before you s
 | `off` | Never asks on its own. `ragon advise` still works. |
 
 A node that only announces an advisor on the network is never asked by a session, also when you have paired it. Of the two nodes, only the one that runs the first half (`--half 0`) has an address to ask on its own. Other machines ask through the primary of the cluster that both nodes belong to; they never connect to the advisor nodes. A session also does not ask on its own when you keep [hooks](hooks.md) in `~/.ragon/hooks.json`.
-
-## Two Windows nodes (preview)
-
-!!! warning "This release cannot set the pair up yet"
-    The engine program for Windows, `ragon-advisor-packed.exe`, and the packed model halves are not in a release yet. Setup names the missing program and starts nothing.
-
-Both computers need the native Ragon node, each paired with the other. The preview is off until you switch it on in `~/.config/dreamference/config.toml` on both:
-
-```toml
-[features]
-advisor_windows_pair = true
-```
-
-Each computer then runs its half as the Windows service `RagonAdvisor`, under an account of its own. The service starts only when you start it, also after a restart of the computer.
-
-`ragon-admin advisor status` has a line for each half, for example:
-
-```text
-Windows service: running.
-Stage 0 on this box: loaded, but without the other half (the link was lost).
-Stage 1 on SECOND: not connected.
-Sessions can continue without advice.
-```
-
-When the other computer is off, restarts or loses the network, the session goes on. It shows “The advisor did not answer. Continuing without advice.” each time it wanted to ask. The first half connects again by itself.
-
-With the switch off, nothing is installed, started or opened to the network, and the node refuses the other computer's requests. Switching the preview off does not stop a half that runs. To end a pair, run `ragon-admin advisor remove` on both computers. It deletes the service, its key, its firewall rule and what the node answered with. Uninstalling the node deletes the same on that computer, but not the pairing on the other one.
-
-An update of the node stops the advisor. Both halves have to run the same engine program, so update both computers and set both up again.
 
 ## What a consultation sends
 

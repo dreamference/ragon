@@ -301,7 +301,7 @@ pub fn control_sidecar(
     if !matches!(action, "start" | "stop") {
         return Err(format!("invalid sidecar action {action:?}"));
     }
-    let mut cmd = std::process::Command::new(ragon);
+    let mut cmd = ragon_safegit::programs::given(ragon).map_err(|error| error.to_string())?;
     cmd.args(["server", "sidecar", action, id]);
     if let Some(dir) = state_dir {
         cmd.arg("--state-dir").arg(dir);

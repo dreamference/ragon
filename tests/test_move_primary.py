@@ -1006,3 +1006,59 @@ def test_a_running_bridge_the_new_primary_has_not_set_up_stops_the_move_at_check
             move, {OLD: {"bridgesRunning": ["chat", "matrix"]}, NEW: {"bridgesSetUp": ["chat"]}}
         )
     assert refused.value.node == NEW and "matrix" in refused.value.reason
+
+
+@pytest.mark.parametrize("node,busy", [(MEMBER, False), (MEMBER, True), (NEW, True)])
+def test_move_checks_an_open_primary_retirement(group, monkeypatch, node, busy):
+    from dreamference.advisor.link_authorization import STATE_REL
+    from dreamference.advisor.link_binding import PEERS_NAME
+    from dreamference.advisor.process_engine import ProcessAdvisorEngine
+    from dreamference.advisor.state import AdvisorState
+    from dreamference.node.node_pairing import NodePairing
+    from dreamference.node.node_serve import NodeServe
+
+    # The member followed NEW before OLD. The move now asks it to follow NEW again.
+    former = NEW if node == MEMBER else OTHER
+    key = "ssh-ed25519 AAAA"
+    tag = NodeServe.key_tag(key)
+    with at(group.homes[node]):
+        path = NodeServe.authorized_keys()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = NodePairing.authorized_line(key, f"node serve-job --key {tag}", primary=former)
+        path.write_text(line + "\n")
+        root = Path.home() / STATE_REL
+        AdvisorState(installed=True, half=0, peer=former).write(root)
+        peer = root / PEERS_NAME
+        peer.write_text(key)
+        NodeSettings.set_pinned_primary(
+            OLD, retiring={"primary": former, "certified": True, "tags": [tag], "files": {}}
+        )
+
+    if busy:
+
+        def running(_engine):
+            raise OSError("stage still busy")
+
+        monkeypatch.setattr(ProcessAdvisorEngine, "unload", running)
+    else:
+        follow = MovePrimary.node_follow
+
+        def observe(inputs):
+            if Path.home() == group.homes[node]:
+                assert not peer.exists() and AdvisorState.read(root).half is None
+                assert tag not in NodeServe.paired_keys()
+                assert NodeSettings.retirement() is None
+            return follow(inputs)
+
+        monkeypatch.setattr(MovePrimary, "node_follow", staticmethod(observe))
+
+    answer = group.move()
+    if busy:
+        assert not answer["ok"]
+        assert all(word in answer["summary"] for word in (node, former, tag, f"node primary {OLD}"))
+        assert all(action == mp.CHECK for _, _, action in group.calls)
+        assert peer.exists() and tag in path.read_text()
+    else:
+        assert answer["ok"], answer
+        with at(group.homes[node]):
+            assert NodeSettings.pinned_primary() == NEW

@@ -6,7 +6,8 @@ machine with neither is a primary with no nodes, as it was. The network is asked
 whether another machine has the accounts, which must then keep the cluster's name for itself.
 
 `ragon-admin node upgrade` decides, before the installer opens the door. With `--notice` it says
-what changed, after it. Both may run again and change nothing then.
+what changed, after it, and whether the running model server lost its memory guard. Both may run
+again and change nothing then.
 """
 
 import socket
@@ -76,15 +77,32 @@ class ClusterUpgrade:
             from dreamference.node.old_way_nodes import OldWayNodes
 
             return OldWayNodes.pair(name)
-        return cls.tell() if notice else cls.decide()
+        if not notice:
+            return cls.decide()
+        from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
+
+        try:
+            return cls.tell()
+        finally:
+            PsiGuardUnit.tell()  # On every machine, whatever its role, and last.
 
     @classmethod
     def decide(cls) -> int:
         """Settles this machine's role; returns 0, or `NO_DOOR` when it is to open none."""
+        from dreamference.node.cluster_tls import PAIRED_FILE, ClusterTls
+        from dreamference.node.node_primary_only import CLOSED, NodePrimaryOnly
+
         if not NodeSettings.readable():
             sys.stderr.write(UNREADABLE.format(path=NodeSettings.path()))
             return NO_DOOR
         if cls._waits() or NodeSettings.pinned_primary():
+            return NO_DOOR
+        # One that an earlier build paired and left open is still the primary of its own people.
+        left_open = (
+            NodeSettings.read_value(CLOSED) is not True
+            and not (ClusterTls.directory() / PAIRED_FILE).is_file()
+        )
+        if NodePrimaryOnly.on() and not (left_open and cls._has_people()):
             return NO_DOOR
         if NodeSettings.primary_unchosen():
             if cls._has_people():
@@ -104,9 +122,13 @@ class ClusterUpgrade:
     @classmethod
     def tell(cls) -> int:
         """Says what this machine is now, and what is left to do; nothing when nothing is."""
+        from dreamference.node.node_primary_only import NodePrimaryOnly
+
         if cls._waits():
             return 0
-        if NodeSettings.pinned_primary():
+        # A node that an earlier build paired and left open closes here: its primary has the link.
+        NodePrimaryOnly.apply()
+        if NodeSettings.pinned_primary() or NodePrimaryOnly.on():
             cls._tell_node()
             return 0
         if NodeSettings.read_value(NOTICE_OWED) is True:

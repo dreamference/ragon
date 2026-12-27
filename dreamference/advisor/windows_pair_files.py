@@ -9,7 +9,8 @@ Advisor folder, where only administrators create anything, one folder for each r
     link    the pair's key and what the service starts: the service reads it, the paired login does not
     run     the engine's log, which the service writes and nothing reads back
 
-Who may open a folder is set before anything is written in it.
+Who may open a folder is set before anything is written in it. The service's account exists only while
+the service is registered, and Windows refuses a right for it before: only `offer` comes earlier.
 """
 
 import json
@@ -19,6 +20,7 @@ from typing import Final
 
 from dreamference.advisor.link_binding import KEY_NAME, PEERS_NAME
 from dreamference.advisor.state import AdvisorState
+from dreamference.advisor.windows_access_list import CHANGES, READS
 from dreamference.advisor.windows_service_manager import (
     LINK_FOLDER,
     PAIR_FOLDER,
@@ -30,9 +32,14 @@ PAIRED_ACCOUNT: Final = "RagonJob"  # install.ps1 `$NodeJobAccount`
 OFFER_NAME: Final = "offer.json"
 STATE_NAME: Final = "state.json"
 STAGE_NAME: Final = "stage.json"
-STATE_KEPT_S: Final = 10.0  # `STATE_KEPT` in advisor_answers.rs
+STATE_KEPT_MS: Final = 10_000  # `STATE_KEPT` in advisor_answers.rs
+READ_AGAIN_S: Final = 0.05  # as `fresh` there
+STARTING: Final = "starting"  # as the engine says it, and as long as it has said nothing
 STOPPED: Final = "stopped"
-SERVES: Final = {0: "up", 1: "listening"}
+UNKNOWN: Final = "unknown"
+# Half 0 answers once it is connected. Half 1 serves once it listens; from then on it says only whether
+# half 0 is connected (`record` in advisor_answers.rs).
+SERVES: Final = {0: ("up",), 1: ("listening", "up", "down")}
 NEEDS_NODE: Final = (
     f"The Advisor pair needs the native Ragon node of this box and its account {PAIRED_ACCOUNT}: "
     "install that first, and run this as an administrator."
@@ -58,29 +65,40 @@ class WindowsPairFiles:
             OSError: The folder is not this box's own, or could not be written.
         """
         try:
-            folder = self._manager.folder(PAIR_FOLDER, f"{PAIRED_ACCOUNT}:(OI)(CI)RX")
+            folder = self._manager.folder(PAIR_FOLDER, self._manager.sid_of(PAIRED_ACCOUNT), READS)
         except OSError as error:
             raise OSError(f"{error} {NEEDS_NODE}") from error
         path = folder / OFFER_NAME
         if peer is None:
-            peer = self._field(path, "peer")
+            peer = self._text(self._read(path) or {}, "peer")
         staging = path.with_suffix(".tmp")
         staging.write_text(json.dumps({"key": key, "peer": peer}), encoding="utf-8")
         staging.replace(path)
-        # The service may make no file here, so the one that it changes is made for it.
-        state = folder / STATE_NAME
-        state.touch()
-        self._manager.grant(state, "R,W")
+
+    def health_file(self) -> None:
+        """Makes the one file of the offer that the service changes, for it may make none there.
+
+        Raises:
+            OSError: There is no offer, the service is not registered, or its right could not be set.
+        """
+        path = self._manager.machine_path() / PAIR_FOLDER / STATE_NAME
+        path.touch()
+        self._manager.grant(path)
+
+    def offers(self, key: str) -> bool:
+        """Whether the box offers its half with this pairing key already."""
+        path = self._manager.machine_path() / PAIR_FOLDER / OFFER_NAME
+        return bool(key) and self._text(self._read(path) or {}, "key") == key
 
     def stage(self, state: AdvisorState, key: bytes, peer_key: str) -> None:
-        """Hands the service the pair's key and what it starts.
+        """Hands the service, which is registered by now, the pair's key and what it starts.
 
         Raises:
             OSError: A folder is not this box's own, or could not be written.
         """
-        account = self._manager.account()
-        folder = self._manager.folder(LINK_FOLDER, f"{account}:(OI)(CI)RX")
-        self._manager.folder(RUN_FOLDER, f"{account}:(OI)(CI)M")
+        sid = self._manager.sid()
+        folder = self._manager.folder(LINK_FOLDER, sid, READS)
+        self._manager.folder(RUN_FOLDER, sid, CHANGES)
         for name, content in self._handed(state, key, peer_key).items():
             (folder / name).write_bytes(content)
 
@@ -111,20 +129,63 @@ class WindowsPairFiles:
             STAGE_NAME: json.dumps(started).encode(),
         }
 
-    def health(self) -> tuple[str, str]:
-        """What the service last said of its stage and why; "" when it says nothing now."""
+    def health(self, state: AdvisorState, start: str) -> tuple[str, str]:
+        """What the running service last said of its stage, and why.
+
+        The file outlives the service and the setup that wrote it, so only what names this start of the
+        service and the half that is installed here counts, and only while the service renews it. A
+        service that runs is never called stopped for want of that.
+
+        Args:
+            state: This box's setup.
+            start: Which start of the service runs, from `running_start`.
+        """
+        hidden = start.endswith(" -")  # the system did not say when it began
         path = self._manager.machine_path() / PAIR_FOLDER / STATE_NAME
-        said, why = self._field(path, "state"), self._field(path, "why")
-        try:
-            kept = abs(time.time() - path.stat().st_mtime) < STATE_KEPT_S
-        except OSError:
-            return "", ""
-        return (said, why) if kept or said == STOPPED else ("", "")
+        said = None if hidden else self._read(path)
+        if said is None and not hidden:
+            # The service writes over the file, so one reading may meet it half written.
+            time.sleep(READ_AGAIN_S)
+            said = self._read(path)
+        if said is None:
+            # Hidden: no report is known to be this start's.
+            return UNKNOWN, (
+                "this account may not see when the service began"
+                if hidden
+                else "what it says of itself could not be read"
+            )
+        if said.get("start") != start:
+            return STARTING, ""
+        if type(said.get("state")) is not str or type(said.get("why")) is not str:
+            return UNKNOWN, "what it says of itself is not whole"
+        own = {
+            "half": state.half or 0,
+            "build": state.build,
+            "manifest": state.manifest,
+            "split": state.split,
+        }
+        # `true` equals 1 in Python, so the types are compared too.
+        if any(
+            type(said.get(name)) is not type(value) or said[name] != value
+            for name, value in own.items()
+        ):
+            return UNKNOWN, "it runs another half, program, model or split than setup recorded"
+        # Read after the file: the service may write between the two, and time only goes on.
+        at, now = said.get("at"), self._manager.since_boot()
+        if type(at) is not int or not 0 <= now - at <= STATE_KEPT_MS:
+            return UNKNOWN, f"it has said nothing for {STATE_KEPT_MS // 1000} seconds"
+        return self._text(said, "state"), self._text(said, "why")
 
     @staticmethod
-    def _field(path: Path, name: str) -> str:
+    def _read(path: Path) -> dict[str, object] | None:
+        """The object in the file, empty as long as nobody wrote one; None when it cannot be read."""
         try:
-            value = json.loads(path.read_text("utf-8"))[name]
-        except (OSError, ValueError, KeyError, TypeError):
-            return ""
+            value = json.loads(path.read_text("utf-8") or "{}")
+        except (OSError, ValueError):
+            return None
+        return value if isinstance(value, dict) else None
+
+    @staticmethod
+    def _text(said: dict[str, object], name: str) -> str:
+        value = said.get(name)
         return value if isinstance(value, str) else ""

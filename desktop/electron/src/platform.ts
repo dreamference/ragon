@@ -5,6 +5,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { bareNames, commandShell, FULL, hasEnding, isBatch, isExact, pathFolders, quoteForCmd } from "../../shared/programs";
 
 const windows = (platform: NodeJS.Platform) => platform === "win32";
 
@@ -31,48 +32,82 @@ export function pathKey(place: string, platform: NodeJS.Platform = process.platf
   return windows(platform) ? real.toLowerCase() : real;
 }
 
-/** One argument quoted for cmd.exe, for running a `.cmd`/`.bat` file (Node runs those only through a shell). */
-function quoteForCmd(arg: string): string {
-  if (/^[\w./:=@,+-]+$/.test(arg)) return arg;
-  return `"${arg.replace(/"/g, '""')}"`;
-}
-
 /**
  * How to start `file` with `args`: as it is, or on Windows, for a `.cmd`/`.bat`, through cmd.exe
  * with each argument quoted (Node refuses to start those files without a shell).
  */
 export function command(file: string, args: string[], platform: NodeJS.Platform = process.platform): { file: string; args: string[]; shell: boolean } {
-  if (windows(platform) && /\.(cmd|bat)$/i.test(file)) return { file: quoteForCmd(file), args: args.map(quoteForCmd), shell: true };
+  if (windows(platform) && isBatch(file)) return { file: quoteForCmd(file), args: args.map(quoteForCmd), shell: true };
   return { file, args, shell: false };
 }
 
+/** Where a program is looked for; tests replace both, to ask for another system's rules. */
+export interface Looking {
+  /** The folder a name that is not full is read in, as this process reads it. */
+  from?: string;
+  /** Whether a path is a file that can be run. */
+  isFile?: (file: string) => boolean;
+}
+
 /**
- * Where a program named without a folder is on PATH, as an absolute path, or null. Node on Windows
- * looks for such a name in the child's `cwd` before PATH (libuv's `search_path`), and a PATH entry
- * that is empty or relative is read against that `cwd` on every platform: a repository that ships
- * its own `git.exe` would be run by opening its review pane. Only absolute PATH entries count here,
- * and on Windows the name, then `.com` and `.exe` appended, as libuv tries them (execFile cannot
- * start a `.cmd` without a shell).
+ * `place` as a name that is read alike in every folder, or null where there is none. `\tools\git.exe` is
+ * absolute to Node, but it is on the drive of whoever reads it, and a program is started in other folders
+ * than this process's: a project on another drive would give its own file. So it is refused, wherever this
+ * process stands. Whoever looks at a file to start it takes this name first, looks at it, and starts it unchanged.
  */
-export function programOnPath(name: string, platform: NodeJS.Platform = process.platform, pathEnv: string = process.env.PATH ?? ""): string | null {
-  const win = windows(platform);
-  const join = win ? path.win32.join : path.posix.join;
-  const absolute = win ? path.win32.isAbsolute : path.posix.isAbsolute;
-  if (absolute(name)) return name;
-  const names = win ? [...(path.win32.extname(name) ? [name] : []), `${name}.com`, `${name}.exe`] : [name];
-  for (const dir of pathEnv.split(win ? ";" : ":")) {
-    const folder = win ? dir.trim().replace(/^"(.*)"$/, "$1") : dir;
-    // A drive-relative `C:bin` is not absolute either.
-    if (!folder || !absolute(folder) || (win && /^[A-Za-z]:(?![\\/])/.test(folder))) continue;
-    for (const candidate of names.map((entry) => join(folder, entry))) {
-      try {
-        if (!fs.statSync(candidate).isFile()) continue;
-        if (!win) fs.accessSync(candidate, fs.constants.X_OK);
-        return candidate;
-      } catch {
-        // Not here.
-      }
-    }
+export function fullName(place: string, platform: NodeJS.Platform = process.platform, from: string = process.cwd()): string | null {
+  if (!windows(platform)) return path.posix.isAbsolute(place) ? place : path.posix.resolve(from, place);
+  if (FULL.test(place)) return place;
+  if (!FULL.test(from) || /^[\\/]/.test(place)) return null;
+  const full = path.win32.resolve(from, place);
+  return FULL.test(full) ? full : null;
+}
+
+function runnable(file: string, platform: NodeJS.Platform): boolean {
+  try {
+    if (!fs.statSync(file).isFile()) return false;
+    if (!windows(platform)) fs.accessSync(file, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The full name of `place`, a program named with its folder, or null where there is no such file. Never a
+ * file beside it with another ending. On Windows a name without an ending is no program's, so there is no
+ * answer for one, nor for one that Windows reads as another (`isExact`).
+ */
+export function programFile(place: string, platform: NodeJS.Platform = process.platform, looking: Looking = {}): string | null {
+  const full = fullName(place, platform, looking.from);
+  if (full === null || (windows(platform) && !(hasEnding(full) && isExact(full)))) return null;
+  const isFile = looking.isFile ?? ((file) => runnable(file, platform));
+  return isFile(full) ? full : null;
+}
+
+/** The program a bare `name` stands for in `folder`, by its full name with its ending, or null. */
+export function programIn(folder: string, name: string, platform: NodeJS.Platform = process.platform, looking: Looking = {}): string | null {
+  const rules = windows(platform) ? path.win32 : path.posix;
+  for (const each of windows(platform) ? bareNames(name) : [name]) {
+    const found = programFile(rules.join(folder, each), platform, looking);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Where a program named without a folder is on PATH, by its full name (`programIn`), or null. Node on
+ * Windows looks for such a name in the child's `cwd` before PATH, and a PATH entry that is empty or
+ * relative is read against that `cwd` on every platform: a repository that ships its own `git.exe` would
+ * be run by opening its review pane. Only full PATH entries count here. An absolute `name` is the user's own
+ * choice: on Windows that file, where it says its drive, or none.
+ */
+export function programOnPath(name: string, platform: NodeJS.Platform = process.platform, pathEnv: string = process.env.PATH ?? "", looking: Looking = {}): string | null {
+  const rules = windows(platform) ? path.win32 : path.posix;
+  if (rules.isAbsolute(name)) return windows(platform) ? programFile(name, platform, looking) : name;
+  for (const folder of windows(platform) ? pathFolders(pathEnv) : pathEnv.split(rules.delimiter).filter(rules.isAbsolute)) {
+    const found = programIn(folder, name, platform, looking);
+    if (found) return found;
   }
   return null;
 }
@@ -100,7 +135,7 @@ export function withPathFirst(env: NodeJS.ProcessEnv, folder: string, platform: 
 
 /** The shell a project's task runs in, and how it is handed a script: the user's login shell, or cmd.exe on Windows. */
 export function taskShell(script: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): { file: string; args: string[] } {
-  if (windows(platform)) return { file: env.ComSpec || "cmd.exe", args: ["/d", "/s", "/c", script] };
+  if (windows(platform)) return { file: commandShell(env), args: ["/d", "/s", "/c", script] };
   return { file: env.SHELL || "/bin/bash", args: ["-l", "-c", script] };
 }
 

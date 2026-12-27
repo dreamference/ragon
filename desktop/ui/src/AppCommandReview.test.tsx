@@ -6,6 +6,7 @@
 // The second `describe` is the whole window's shortcuts over its tabs, panels and menus (tracker #3082,
 // #3154, #3123, #3099, #3146): a key pressed on the page, and what changes on screen and in the saved
 // preferences. The packaged app gets the same keys in desktop/electron/e2e/shortcuts.e2e.ts.
+import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -47,6 +48,7 @@ function fakeBridge() {
     window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload: { id, ...answer } } }));
   window.electronBridge = {
     sendMessageFromView: async (message: { type: string; message?: unknown }) => {
+      if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
       if (message.type === "work/target") return { cwd: FOLDER };
       if (message.type === "prefs/read") return { welcomed: true, commandReviewer: "user", commandApprovalPolicy: "on-request" };
@@ -135,6 +137,7 @@ function fakeDesktop() {
   };
   window.electronBridge = {
     sendMessageFromView: async (message: { type: string; message?: unknown; values?: unknown }) => {
+      if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
       if (message.type === "work/target") return { cwd: FOLDER };
       if (message.type === "prefs/read") return { welcomed: true };
@@ -411,6 +414,7 @@ describe("Slash commands typed in the composer", () => {
     window.electronBridge = {
       sendMessageFromView: async (message: { type: string; message?: unknown; values?: Record<string, unknown> }) => {
         if (message.type !== "work/send") sent.push({ type: message.type, values: message.values });
+        if (message.type === "account/state") return ACCOUNT_FREE_NODE;
         if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
         if (message.type === "work/target") return front === "chat" ? { cwd: FOLDER, thread: CHAT.id } : { cwd: FOLDER };
         if (message.type === "env/list") return { found: [], problems: [] };

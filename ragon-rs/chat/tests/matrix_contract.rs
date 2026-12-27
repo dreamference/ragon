@@ -464,13 +464,23 @@ async fn the_bridge_loop_handles_sync_events_without_a_refusal() {
 /// loopback accounts primary, saved as a Matrix binding and answered by a notice.
 #[tokio::test]
 async fn an_unbound_sender_pairs_through_the_primary_and_gets_a_notice() {
+    pairs_through_the_primary("pair", false).await;
+}
+
+/// The same for a sender whose pairing was revoked on the Account page (#3860).
+#[tokio::test]
+async fn a_revoked_sender_pairs_again_through_the_primary_and_gets_a_notice() {
+    pairs_through_the_primary("pair-again", true).await;
+}
+
+async fn pairs_through_the_primary(tag: &str, revoked: bool) {
     use axum::Json;
     use axum::routing::post;
     const BOB: &str = "@bob:node.tail.ts.net";
     const ROOM: &str = "!bob:node.tail.ts.net";
     let (strict, root) = strict_server().await;
     // The chat folder sits in `<home>/.ragon/chat`; the service key lives under `<home>/.config`.
-    let home = setup("pair", &root);
+    let home = setup(tag, &root);
     let dir = home.join(".ragon/chat");
     std::fs::create_dir_all(&dir).unwrap();
     let config = json!({ "homeserver": root, "server_name": "node.tail.ts.net", "user_id": BOT, "access_token": "bot-token", "allowed": [OWNER, BOB] });
@@ -493,7 +503,13 @@ async fn an_unbound_sender_pairs_through_the_primary_and_gets_a_notice() {
                 }
             }
         }),
-    );
+    )
+    .route("/ragon/v1/bindings", axum::routing::get(|| async { StatusCode::UNAUTHORIZED }));
+    if revoked {
+        let mut bindings = ragon_chat::bindings::Bindings::default();
+        bindings.bind("matrix", BOB, ragon_chat::bindings::Binding { username: "ada".into(), key: "sk-ragon-old".into(), chat: format!("matrix:{ROOM}") });
+        bindings.save(&dir).unwrap();
+    }
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let gate = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -514,7 +530,7 @@ async fn an_unbound_sender_pairs_through_the_primary_and_gets_a_notice() {
     let task = tokio::spawn(syncer.run());
     let mut done = false;
     for _ in 0..500 {
-        if ragon_chat::bindings::Bindings::load(&dir).get("matrix", BOB).is_some() && !strict.find("PUT", &format!("/rooms/{ROOM}/send/m.room.message/")).is_empty() {
+        if ragon_chat::bindings::Bindings::load(&dir).get("matrix", BOB).is_some_and(|b| b.key == "sk-ragon-matrix") && !strict.find("PUT", &format!("/rooms/{ROOM}/send/m.room.message/")).is_empty() {
             done = true;
             break;
         }

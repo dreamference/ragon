@@ -3,7 +3,6 @@
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use ragon_remote_node::control_plane::{self, CONTROL_PLANE_PORT, OVERLAY_DOMAIN};
@@ -281,7 +280,7 @@ fn status(dirs: &RemoteDirs, record: &Record) -> Result<(), Failure> {
     if !super::management_host(&format!("https://{dns}")).is_some_and(|host| host.eq_ignore_ascii_case(dns)) {
         return Err((1, "Invalid DNS name in remote.json.".into()));
     }
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let root = Some(ragon_safegit::programs::system_root());
     let ssh = tunnel::ssh_program(cfg!(windows), root.as_deref(), None);
     let units = box_deploy::unit_states(&ssh, record.ssh_to().unwrap_or(dns), &mut SystemSsh)
         .map(|all| all.into_iter().map(|(unit, state)| (unit.to_string(), state)).collect());
@@ -348,7 +347,8 @@ fn status(dirs: &RemoteDirs, record: &Record) -> Result<(), Failure> {
 /// The public certificate's daily renewal: the Windows scheduled task, or the systemd user timer.
 fn renewal_state() -> String {
     let run = |program: &Path, args: &[String]| {
-        std::process::Command::new(program)
+        ragon_safegit::programs::given(program)
+            .ok()?
             .args(args)
             .stdin(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -357,7 +357,7 @@ fn renewal_state() -> String {
     };
     if cfg!(windows) {
         use ragon_remote_node::public_cert_task::{query_args, schtasks, task_state};
-        let root = std::env::var_os("SystemRoot").map(PathBuf::from);
+        let root = Some(ragon_safegit::programs::system_root());
         match run(&schtasks(root.as_deref()), &query_args()) {
             Some(out) => task_state(out.status.code().unwrap_or(1), &String::from_utf8_lossy(&out.stdout)),
             None => "absent".into(),
@@ -446,7 +446,7 @@ fn tunnel(dirs: &RemoteDirs, name: &str) -> Result<(), String> {
             }
         }
         TunnelStart::Dial(args) => {
-            let root = std::env::var_os("SystemRoot").map(PathBuf::from);
+            let root = Some(ragon_safegit::programs::system_root());
             let ssh = ssh_program(cfg!(windows), root.as_deref(), None);
             let status = std::process::Command::new(ssh)
                 .args(args)
@@ -620,6 +620,15 @@ mod tests {
         .unwrap();
         assert_eq!(record.ssh_to(), Some("box-alias"));
         assert!(record.box_only && record.public_certificate());
+        for n in include_str!("../remote-node/tests/fixtures/extension-numbers.txt").lines() {
+            let text = format!(r#"{{"dns_name":"box.example.org","future":{n}}}"#);
+            assert_eq!(
+                serde_json::from_slice::<Record>(text.as_bytes())
+                    .unwrap()
+                    .dns_name,
+                "box.example.org"
+            );
+        }
         for off in [json!(null), json!(false), json!("")] {
             let record: Record =
                 serde_json::from_value(json!({"dns_name": "box.example.org", "ssh": "", "public_certificate": off})).unwrap();

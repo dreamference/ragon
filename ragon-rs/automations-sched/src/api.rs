@@ -196,9 +196,12 @@ impl Api {
         (self.needs_sandbox && !self.dispatch_available.load(Ordering::Relaxed)).then_some(NOT_RUN_HERE)
     }
 
-    /// 200 with `body`, which also says so when nothing here runs automations.
+    /// 200 with `body`, which also says so when nothing here runs automations. A reason already in
+    /// `body` stays: the list names an unreadable requirements file first, as the desktop's own does.
     fn done(&self, mut body: Value) -> ApiResponse {
-        if let Some(why) = self.not_run_here() {
+        if let Some(why) = self.not_run_here()
+            && body.get("not_run_here").is_none()
+        {
             body["not_run_here"] = json!(why);
         }
         reply(200, body)
@@ -424,7 +427,13 @@ impl Api {
         match self.store.list() {
             Ok(all) => {
                 let next_due = self.next_due();
-                self.done(json!({ "machine": self.machine, "automations": all.iter().map(|automation| self.view(automation, &next_due)).collect::<Vec<_>>() }))
+                let mut body = json!({ "machine": self.machine, "automations": all.iter().map(|automation| self.view(automation, &next_due)).collect::<Vec<_>>() });
+                // The page says it where it says why nothing runs: the scheduler fires nothing then.
+                let files = [self.store.codex_home().join("requirements.toml")].into_iter().chain(crate::host::system_requirements_path());
+                if let Some(fault) = crate::host::requirements_fault(files) {
+                    body["not_run_here"] = fault.into();
+                }
+                self.done(body)
             }
             Err(err) => from_store(&err),
         }
@@ -1797,7 +1806,7 @@ fn cap_diff_bytes(bytes: &[u8]) -> String {
 }
 
 fn git_long(dir: &Path, args: &[&str]) -> Result<Output, String> {
-    ragon_safegit::run(ragon_safegit::command(dir, args), GIT_LONG_TIMEOUT).map_err(|err| err.to_string())
+    ragon_safegit::command(dir, args).and_then(|cmd| ragon_safegit::run(cmd, GIT_LONG_TIMEOUT)).map_err(|err| err.to_string())
 }
 
 fn git_ok(dir: &Path, args: &[&str]) -> bool {
@@ -1859,7 +1868,7 @@ fn worktree_tree(wt: &Path) -> Result<(String, String, String), String> {
     let _guard = Guard(index_path.clone());
 
     let run_idx = |args: &[&str]| -> Result<Output, String> {
-        let mut cmd = ragon_safegit::command(wt, args);
+        let mut cmd = ragon_safegit::command(wt, args).map_err(|e| e.to_string())?;
         cmd.env("GIT_INDEX_FILE", &index_path);
         ragon_safegit::run(cmd, GIT_LONG_TIMEOUT).map_err(|e| e.to_string())
     };
@@ -1880,7 +1889,7 @@ fn worktree_tree(wt: &Path) -> Result<(String, String, String), String> {
 }
 
 fn git_commit_tree(wt: &Path, tree: &str, parent: &str, message: &str) -> Result<String, String> {
-    let mut cmd = ragon_safegit::command(wt, &["commit-tree", tree, "-p", parent, "-m", message]);
+    let mut cmd = ragon_safegit::command(wt, &["commit-tree", tree, "-p", parent, "-m", message]).map_err(|e| e.to_string())?;
     cmd.env("GIT_AUTHOR_NAME", "Ragon")
         .env("GIT_AUTHOR_EMAIL", "ragon@localhost")
         .env("GIT_COMMITTER_NAME", "Ragon")
@@ -1893,7 +1902,7 @@ fn git_commit_tree(wt: &Path, tree: &str, parent: &str, message: &str) -> Result
 }
 
 fn git_with_stdin(dir: &Path, args: &[&str], input: &[u8]) -> Result<Output, String> {
-    let mut cmd = ragon_safegit::command(dir, args);
+    let mut cmd = ragon_safegit::command(dir, args).map_err(|e| e.to_string())?;
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

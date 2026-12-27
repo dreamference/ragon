@@ -60,6 +60,13 @@ describe("running an undo", () => {
     expect(refresh).not.toHaveBeenCalled();
     expect(undoErrorWords(undefined)).toBe("Undo did not work.");
   });
+  it("does not say that an undo whose result was lost did not work, and shows the files as they are (#4178)", async () => {
+    const said = "It is not certain that the undo worked. This command started. Look at the files in the folder.";
+    const refresh = vi.fn(() => { throw new Error("gone"); });
+    const outcome = await runDeskUndo("change", "/f", api({ change: vi.fn(async () => { throw new Error(said); }) }), refresh);
+    expect(outcome).toEqual({ ok: false, message: said });
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
   it("still reports success when the refresh throws", async () => {
     const outcome = await runDeskUndo("change", "/f", api(), () => { throw new Error("gone"); });
     expect(outcome.ok).toBe(true);

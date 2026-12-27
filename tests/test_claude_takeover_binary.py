@@ -16,7 +16,10 @@ from test_automation_run_one_real_app_server import server as server
 
 pytestmark = [
     pytest.mark.installed_binary,
-    pytest.mark.skipif(sys.platform != "linux", reason="the fixture uses POSIX command hooks"),
+    # The fixture's hooks are `#!/bin/sh` scripts: Linux and macOS are POSIX, Windows is not.
+    pytest.mark.skipif(
+        sys.platform not in ("linux", "darwin"), reason="the fixture uses POSIX command hooks"
+    ),
 ]
 
 AGENTS = "fixture-native-instructions"

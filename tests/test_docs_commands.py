@@ -9,6 +9,7 @@ from typing import Final
 
 import pytest
 
+from dreamference.accounts.accounts_user_admin import NAMED_PATH
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
 from dreamference.vllm_server.model_gate_compat import SANITIZED_PATHS
@@ -189,6 +190,10 @@ def _accounts_section(heading: str) -> str:
     return " ".join(rest.partition("\n## ")[0].split())
 
 
+# The `/users` row's actions, as Markdown writes the pipes in a table.
+_USERS_ACTIONS_ROW: Final[str] = r"/users reset\|promote\|demote\|remove <name> <your password>"
+
+
 def test_accounts_guide_says_who_resets_a_forgotten_password() -> None:
     """A person who forgot the password learns who resets it, how, and who cannot (tracker #3018)."""
     section = _accounts_section("A forgotten password")
@@ -196,9 +201,14 @@ def test_accounts_guide_says_who_resets_a_forgotten_password() -> None:
     assert "`ragon-admin node user reset <name>`" in section
     assert "Dreamference and its support cannot reset it" in section
     assert "accounts exist only on your node" in section
-    # `/users reset` answers 404 (tracker #3634): no page may send an admin to it.
+    # `/users reset` once answered 404 (tracker #3634): the page names it only in the form the client
+    # takes, with the admin's password, and the client posts it to the service's route.
     page = (ROOT / "docs" / "nodes" / "accounts.md").read_text(encoding="utf-8")
-    assert "/users reset" not in page
+    assert page.count("/users reset") == page.count(_USERS_ACTIONS_ROW) == 1
+    client = (ROOT / "ragon-rs" / "src" / "auth" / "slash.rs").read_text(encoding="utf-8")
+    assert 'usage("/users [reset|promote|demote|remove <name> <your password>]")' in client
+    assert 'format!("/ragon/v1/users/named/{action}")' in client
+    assert NAMED_PATH == "/ragon/v1/users/named/"
     assert "ends every sign-in" in section
     assert "API keys and chat pairings stay" in section
     assert "shell access on the primary" in section
@@ -279,7 +289,7 @@ def test_accounts_guide_gives_each_account_command_its_real_form() -> None:
     assert "/password <current> <new>" in rows and "twice" not in rows["/password <current> <new>"]
     assert "`/sessions revoke <id>`" in rows["/sessions"]
     assert "`/sessions revoke --all`" in rows["/sessions"]
-    assert "everyone's sessions" not in rows["/users"] and "promote" not in rows["/users"]
+    assert "everyone's sessions" not in rows["/users"] and _USERS_ACTIONS_ROW in rows["/users"]
     assert "/delete-account <your username>" in rows
     # Signal reads neither command: it sends them to the model as a question.
     assert "In a chat (Signal" not in section
