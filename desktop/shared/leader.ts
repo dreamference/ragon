@@ -666,8 +666,9 @@ function order(file: string, args: readonly string[], options: LedOptions): stri
   if (identity === null) return null;
   const program = script ? systemProgram("cmd.exe") : named;
   const words = options.shell || !script ? args : args.map(quoteForCmd);
-  // The holder inserts its own pinned script name between these two pieces of the shell command.
-  const line = script ? `${quoteArgument(program)} /d /v:off /s /c "` : commandLine(named, file, args);
+  // The holder inserts its own pinned script name between these two pieces of the shell command. `/e:on`: the words
+  // `quoteForCmd` wrote are read with command extensions on only, and a computer may have them off (ragon-tracker#4174).
+  const line = script ? `${quoteArgument(program)} /d /e:on /v:off /s /c "` : commandLine(named, file, args);
   const tail = script ? (words.length ? " " + words.join(" ") : "") + '"' : "";
   const environment = `${[...block.keys()].sort().map((name) => block.get(name)).join("\0")}\0`;
   if ([line, tail, script, cwd, ...block.values()].some((text) => text.includes("\0"))) {

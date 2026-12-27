@@ -30,5 +30,12 @@ wait "$ui" || result=FAIL
 wait "$vscode" || result=FAIL
 for log in electron ui vscode; do echo "== $log"; cat "$logs/$log"; done
 
+# Windows: the one case that switches this user's command extensions off, and back. By itself, so no other test's
+# cmd.exe reads the setting meanwhile.
+case "$(uname -s)" in
+    MINGW*|MSYS*)
+        (cd desktop/electron && RAGON_TEST_CMD_SETTING=1 npx vitest run src/start.test.ts -t "command extensions switched off") || result=FAIL ;;
+esac
+
 echo "RUN-RESULT issue=4955 result=$result platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m) head=$(git rev-parse HEAD) needs=none"
 [ "$result" = PASS ]

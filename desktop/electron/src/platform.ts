@@ -34,7 +34,8 @@ export function pathKey(place: string, platform: NodeJS.Platform = process.platf
 
 /**
  * How to start `file` with `args`: as it is, or on Windows, for a `.cmd`/`.bat`, through cmd.exe
- * with each argument quoted (Node refuses to start those files without a shell).
+ * with each argument quoted (Node refuses to start those files without a shell). What this returns is for
+ * `execTimed` and `startProgram` only: their line switches on what the quoting needs, and Node's own shell cannot.
  */
 export function command(file: string, args: string[], platform: NodeJS.Platform = process.platform): { file: string; args: string[]; shell: boolean } {
   if (windows(platform) && isBatch(file)) return { file: quoteForCmd(file), args: args.map(quoteForCmd), shell: true };
