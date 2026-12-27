@@ -3378,6 +3378,22 @@ mod tests {
     }
 
     #[test]
+    fn air_gap_set_preserves_an_unreadable_or_malformed_config() {
+        for original in [b"other = 42\nbroken = [\n".as_slice(), b"other = '\xff'\n"] {
+            for level in ["on", "off"] {
+                let home = tempfile::tempdir().unwrap();
+                let path = user_config_path(home.path());
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, original).unwrap();
+
+                let answer = set_air_gap(home.path(), &json!({ "level": level }), |_| Ok(()), |_| Ok(()));
+                assert_eq!(answer["ok"], false, "{level}: {answer}");
+                assert_eq!(std::fs::read(path).unwrap(), original, "{level}");
+            }
+        }
+    }
+
+    #[test]
     fn the_air_gap_is_confirmed_only_after_the_telemetry_export_ended() {
         let home = tempfile::tempdir().unwrap();
         let policy = user_config_path(home.path());
