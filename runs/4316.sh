@@ -2,7 +2,7 @@
 # est_minutes=3
 # Supply the accepted Answer kit directory (kit/, runner/, check/, RUN.md).
 # Apply dispatch.patch with patch -p1 in a private copy for independent review.
-set -eu
+set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 source_dir=${1:-/mnt/ragon-store/work/rel12-eng-set-ans-8/seal}
 head=$(git -C "$root" rev-parse HEAD)
@@ -35,7 +35,7 @@ printf '%s  %s\n' \
 patch --batch --forward --fuzz=0 -p1 < "$root/runs/4316/dispatch.patch"
 (cd runner && sha256sum --quiet -c SUMS)
 cp "$source_dir/check/"{fixtures,test_booking_and_cli,test_review_day,test_answer10,test_restart13}.py check/
-cp "$root/runs/4316/test_handback.py" check/
+cp "$root/runs/4316/handback_checks.py" check/test_handback.py
 export PYTHONDONTWRITEBYTECODE=1
 python3 -B -m pytest -q -p no:cacheprovider \
     check/test_handback.py \
