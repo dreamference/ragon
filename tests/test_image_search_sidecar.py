@@ -146,16 +146,6 @@ def test_image_search_starts_on_the_sidecar_network_with_its_store_and_secret(mo
     if os.name != "nt":
         assert (store / "secret").stat().st_mode & 0o777 == 0o600
     assert (store / "service.py").is_file() and (store / "data" / "images").is_dir()
-    # As in the container: the service finds what is staged beside it, without Ragon's package.
-    script = "import sys; sys.path.insert(0, sys.argv[1]); import service; print(service.UnreadBodyHandler.__module__)"
-    bare = subprocess.run(
-        [sys.executable, "-I", "-S", "-c", script, str(store)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    assert bare.stdout.strip() == "unread_body", bare.stderr
     # A second start keeps the secret: the MCP server and a running session read the same file.
     assert ImageSearchSidecar.secret() == secret
 
@@ -1236,3 +1226,22 @@ def test_a_siglip_container_that_would_ask_at_every_start_is_replaced(monkeypatc
     assert ImageSearchSidecar.start_siglip()
 
     assert len(fake.runs(SIGLIP_CONTAINER_NAME)) == (0 if current else 1)
+
+
+def test_the_staged_service_runs_without_ragons_package(tmp_path, monkeypatch):
+    """As in the container: only the mounted folder and the standard library."""
+    monkeypatch.setattr(image_search_sidecar, "IMAGE_SEARCH_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(image_search_sidecar, "IMAGE_STORE_DIR", str(tmp_path / "data" / "images"))
+    assert ImageSearchSidecar.stage() is True
+    script = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import service; "
+        "print(service.UnreadBodyHandler.__module__)"
+    )
+    done = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", script, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.stdout.strip() == "unread_body", done.stderr

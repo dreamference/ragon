@@ -134,6 +134,8 @@ def test_a_request_without_a_body_is_closed_at_once(running, make):
 
 
 def test_an_image_search_that_never_sends_its_body_is_given_up(running, monkeypatch):
+    limit = image_search_service._Handler.timeout
+    assert limit is not None and 0 < limit <= 60
     monkeypatch.setattr(image_search_service._Handler, "timeout", 0.3)
     head = _request("POST", "/search", LOCAL, "X-Ragon-Image-Token: s", length=100)
     with socket.create_connection(running(_images()), timeout=20) as caller:
@@ -141,7 +143,6 @@ def test_an_image_search_that_never_sends_its_body_is_given_up(running, monkeypa
         caller.sendall(head)
         _all(caller)
         assert time.monotonic() - started < 5
-    assert 0 < type("H", (image_search_service._Handler,), {}).timeout <= 60
 
 
 def test_the_speech_server_serves_the_next_caller_while_it_drops_a_refused_upload(running):
