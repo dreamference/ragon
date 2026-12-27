@@ -125,3 +125,29 @@ def test_every_other_copy_of_crates_takes_their_dependencies(
         staged = set(re.findall(name, line.split("&& rm")[0]))
         missing = {need for crate in staged for need in needs(crate)} - staged
         assert not missing, f"{source}: copies {sorted(staged)} without {sorted(missing)}"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or not shutil.which("bash"), reason="runs the line under bash"
+)
+def test_the_advise_gate_clears_only_the_build_folders_it_staged(tmp_path: Path) -> None:
+    """A reused --work folder keeps the target folders this run did not copy in."""
+    script = (REPO / "scripts" / "advise_p1_gate.sh").read_text(encoding="utf-8")
+    line = re.search(r'^mkdir -p "\$WORK/ws" && cp -R .*$', script, re.M)
+    assert line, "the staging line moved"
+    staged = re.findall(r"\$SRC/ragon-rs/([\w-]+)", line.group())
+    src, work = tmp_path / "src", tmp_path / "work"
+    for crate in staged:
+        (src / "ragon-rs" / crate / "target").mkdir(parents=True)
+    mine = work / "ws" / "unrelated" / "target"
+    mine.mkdir(parents=True)
+    (mine / "marker").write_text("the caller's", encoding="utf-8")
+    subprocess.run(
+        ["bash", "-c", line.group()],
+        env={"PATH": "/usr/bin:/bin", "SRC": str(src), "WORK": str(work)},
+        check=True,
+        timeout=60,
+    )
+    assert (mine / "marker").is_file(), "removed a target folder this run did not stage"
+    left = [crate for crate in staged if (work / "ws" / crate / "target").exists()]
+    assert not left, f"copied build folders left in: {left}"
