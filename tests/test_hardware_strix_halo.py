@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from dreamference.hardware import gpu_platform
+from dreamference.hardware import get_model_launch_overrides, gpu_platform
 from dreamference.hardware.gpu_platform import (
     PLATFORM_ENV,
     PLATFORM_GB10,
@@ -27,6 +27,7 @@ from dreamference.hardware.gpu_platform import (
     strix_stuck_gpu_memory,
 )
 from dreamference.hardware.hardware_manager import HardwareManager
+from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS, ENGINE_RAGON
 from dreamference.vllm_server.host_safety_setup import HostSafetySetup
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
@@ -165,13 +166,19 @@ def test_the_64gb_entry_machine_passes_as_an_entry_node():
     assert strix_memory_verdict(_memory(34 * 1e9 / GIB, 16 * 1e9 / GIB))[0] == TIER_ENTRY
 
 
-@pytest.mark.parametrize("carve_out_gib", [36, 38, 40, 64])
-def test_qualified_strix_carve_out_fits_a_default_session(carve_out_gib):
+@pytest.mark.parametrize("carve_out_gib", [36, 37, 38, 39, 40, 64])
+def test_qualified_strix_carve_out_fits_a_default_session(monkeypatch, carve_out_gib):
     total_gib = 64 if carve_out_gib <= 40 else 128
     memory = _memory(carve_out_gib, total_gib - carve_out_gib)
+    monkeypatch.setenv(PLATFORM_ENV, PLATFORM_STRIX_HALO_LINUX)
+    monkeypatch.setattr(gpu_platform, "read_strix_memory", lambda: memory)
     tier, _ = strix_memory_verdict(memory)
-    sessions, _, _ = gpu_platform.strix_paged_plan(memory.vram_total / 1e9, 10, 32768, 196608)
-    assert (tier is not None) == (sessions >= 1)
+    assert tier == (TIER_ENTRY if total_gib == 64 else TIER_FULL)
+    recipe = get_model_launch_overrides(DEFAULT_MODEL_ALIAS, ENGINE_RAGON)
+    plan = VLLMServerManager.platform_plan_of(recipe)
+    assert plan is not None
+    sessions, pool_mb, context = plan
+    assert sessions >= 1 and pool_mb > 0 and context >= gpu_platform.STRIX_MIN_CONTEXT
 
 
 def test_a_big_carve_out_with_little_ram_left_is_an_entry_node_or_refused():
@@ -377,7 +384,7 @@ def test_the_amd_facts_are_read_with_a_named_encoding(tmp_path: Path) -> None:
     (tmp_path / "meminfo").write_text("MemTotal: 2 kB\n", encoding="utf-8")
     code = (
         "import pathlib, sys, warnings; "
-        "from dreamference.hardware import gpu_platform as g; "
+        "from dreamference.hardware import get_model_launch_overrides, gpu_platform as g; "
         "root = pathlib.Path(sys.argv[1]); "
         "g.KFD_NODES_DIR, g.DRM_ROOT, g.MEMINFO_PATH = root / 'kfd', root / 'drm', root / 'meminfo'; "
         "warnings.simplefilter('error', EncodingWarning); "
