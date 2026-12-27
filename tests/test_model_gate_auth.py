@@ -437,7 +437,7 @@ def test_primary_counts_each_engine_completion_through_replay_and_restart(live, 
         pytest.param(0, False, 300_000, id="large-reply"),
     ],
 )
-def test_primary_counts_only_complete_usage_when_client_disconnects_first(
+def test_primary_counts_a_reply_once_when_client_disconnects_first(
     live, tmp_path, extra_bytes, block_drain, output_size
 ):
     sign_in(live)
@@ -484,10 +484,7 @@ def test_primary_counts_only_complete_usage_when_client_disconnects_first(
                 gate, key, identity, reply_bytes=len(body), blocked=blocked
             )
             assert answer == reply
-            if extra_bytes != 1:
-                assert raw_usage_totals(state) == (1, 23, 0, 5)
-            else:
-                assert not (state / "runtime" / "raw-usage.sqlite3").exists()
+            assert raw_usage_totals(state) == (1, 23, 0, 5)  # also of one it left before its end
 
     asyncio.run(asyncio.wait_for(scenario(), 15))
 
