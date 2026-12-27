@@ -11,6 +11,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { bindThread, create } from "../../electron/src/worktree";
 import * as realGit from "../../electron/src/git";
 import { installMain, settled, sent } from "./desktopMain.testkit";
 
@@ -218,6 +219,22 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await archived(started[started.length - 1].id);
     await until(() => !fs.existsSync(path.join(second, "a.txt")), "the archived chat's managed worktree is removed");
     expect(fs.existsSync(path.join(permanent, "a.txt"))).toBe(true);
+  });
+
+  it("keeps a terminal worktree and its ignored files during automatic cleanup (#4774)", async () => {
+    const terminal = await create({ sourceCwd: repo, worktreeRoot: checkouts, base: null, withChanges: false });
+    await bindThread(terminal.root, "terminal-thread");
+    fs.appendFileSync(path.join(repo, ".git", "info", "exclude"), "\n.env\n");
+    const ignored = path.join(terminal.root, ".env");
+    fs.writeFileSync(ignored, "terminal fixture");
+    longAgo(terminal.root, 2019);
+
+    await open(1);
+    const first = await chat("Worktree", "first managed", repo);
+    await chat("Worktree", "second managed", repo);
+    await until(() => !fs.existsSync(first), "cleanup removed the older desktop checkout");
+    expect(checkedOut()).toContain(terminal.root);
+    expect(fs.readFileSync(ignored, "utf8")).toBe("terminal fixture");
   });
 
   it("with the keep count at two, the third worktree chat removes the oldest checkout and keeps the two newest (#3243)", async () => {
