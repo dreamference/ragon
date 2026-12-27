@@ -141,7 +141,7 @@ pub struct AutomationCreate {
 }
 
 /// A key that was sent, `null` included: `Some(None)` clears it, and only one that was not sent is `None`.
-fn sent<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<String>>, D::Error> {
+fn sent<'de, D: Deserializer<'de>>(value: D) -> std::result::Result<Option<Option<String>>, D::Error> {
     Option::<String>::deserialize(value).map(Some)
 }
 
