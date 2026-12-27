@@ -126,20 +126,42 @@ def test_the_switchs_second_name_survives_a_failed_off(world, capsys, failure): 
 
 
 @pytest.mark.parametrize("fails", [True, False])
-def test_off_asks_the_box_when_only_the_cleanup_record_has_the_name(world, fails):  # noqa: F811
+@pytest.mark.parametrize("active", [True, False])
+@pytest.mark.parametrize("switch", [_on(), {"enabled": False}, None])
+def test_off_asks_the_box_when_only_the_cleanup_record_has_the_name(
+    world,  # noqa: F811
+    capsys,
+    switch,
+    active,
+    fails,
+):
     assert RemoteHooks.on() == 0
     record = RemoteSettings.read()
     del record["hooks_name"]
+    record["hooks_cleanup"]["active"] = active
     RemoteSettings.write(record)
-    assert RemoteHooks.status() == 1
+    RemoteSettings.path(SWITCH).unlink()
+    if switch is not None:
+        _switch(switch)
+    says_open = active or switch == _on()
+    assert RemoteHooks.status() == (1 if says_open else 0)
+    assert ("hooks: off" in capsys.readouterr().out) is not says_open
     world.events.clear()
-    if fails:
+    if fails and says_open:
         world.fail.add("box")
-        assert RemoteHooks.off() == 1 and RemoteHooks.status() == 1
+        for _ in range(2):
+            assert RemoteHooks.off() == 1 and RemoteHooks.status() == 1
         world.fail.clear()
+        world.events.clear()
     assert RemoteHooks.off() == 0
-    assert "box:upload" in world.events and _held() == {"enabled": False}
-    assert "hooks_cleanup" not in RemoteSettings.read()
+    assert ("box:upload" in world.events) is says_open
+    assert "hooks_cleanup" not in RemoteSettings.read() and RemoteHooks.status() == 0
+
+
+def test_a_cleanup_record_that_says_open_without_a_name_is_not_off(world, capsys):  # noqa: F811
+    RemoteSettings.write({**RemoteSettings.read(), "hooks_cleanup": {"active": True}})
+    assert RemoteHooks.status() == 1 and "hooks: off" not in capsys.readouterr().out
+    assert RemoteHooks.off() == 1 and RemoteHooks.off() == 1
 
 
 def test_no_other_command_writes_over_the_switchs_name(world, capsys):  # noqa: F811
