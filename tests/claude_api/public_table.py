@@ -3,8 +3,16 @@
 `python tests/claude_api/public_table.py` rewrites the generated part of
 `docs/reference/claude-api.md` and the whole of `docs/reference/claude-api-fields.tsv`;
 `tests/test_docs_claude_api.py` is red while either differs from the case table and its rules.
+
+For a release, keep the approved native reports from that candidate in
+`tests/claude_api/node-runs/<platform>.json`. Produce each on the enrolled platform with
+`scripts/claude_conformance_node.py --platform <platform> --counts 100 --out <platform>.json`.
+Archive the gate head, engine build, model and switch-off control with each run. Regenerate
+the table after collecting the reports. Start each release with its own set of reports.
 """
 
+import hashlib
+import json
 import sys
 from collections.abc import Iterable
 from pathlib import Path
@@ -13,7 +21,7 @@ from typing import Final
 ROOT: Final = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tests" / name) for name in ("fixtures", "claude_api")]
 
-from conformance import Row, Rule, load_rows, load_rules  # noqa: E402
+from conformance import FIXTURES, RULES, Row, Rule, load_rows, load_rules  # noqa: E402
 
 PAGE: Final = ROOT / "docs" / "reference" / "claude-api.md"
 FIELDS: Final = ROOT / "docs" / "reference" / "claude-api-fields.tsv"
@@ -27,6 +35,10 @@ SERVED: Final = {
     "model": "GET /v1/models/{model_id}",
 }
 Key = tuple[str, str, str]
+
+
+PLATFORMS: Final = ("dgx-spark", "linux-amd", "linux-rtx", "windows-amd", "windows-rtx", "macos")
+NODE_RUNS: Final = Path(__file__).with_name("node-runs")
 
 
 def status(row: Row, rule: Rule) -> str:
@@ -45,6 +57,25 @@ def combined(found: set[str]) -> str:
     return PARTLY if found & {WORKS, PARTLY} else NOT_YET
 
 
+def field_key(row: Row) -> Key:
+    """Identify the published field that groups these case-table rows."""
+    if row.place == "route":
+        return row.scope.partition("?")[0], "route", "-"
+    where = SERVED.get(row.place, row.place)
+    return (where, "route", "-") if row.kind == "route" else (where, row.kind, row.plain)
+
+
+def inventory_digest() -> str:
+    """Identify the case inventory and rules a native run actually exercised."""
+    files = (FIXTURES / "cases.tsv", FIXTURES / "scopes.tsv", RULES)
+    digest = hashlib.sha256()
+    for path in files:
+        # Windows checkouts may use CRLF for the same Git contents.
+        data = path.read_text(encoding="utf-8").encode("utf-8")
+        digest.update(hashlib.sha256(data).digest())
+    return digest.hexdigest()
+
+
 def statuses(rows: Iterable[Row], rules: list[Rule]) -> dict[Key, str]:
     """Every endpoint and field: (where, kind, name) and its status.
 
@@ -54,20 +85,56 @@ def statuses(rows: Iterable[Row], rules: list[Rule]) -> dict[Key, str]:
     found: dict[Key, set[str]] = {}
     for row in rows:
         rule = next(rule for rule in rules if rule.match(row))
-        if row.place == "route":
-            key = (row.scope.partition("?")[0], "route", "-")
-        elif row.kind == "route":
-            key = (SERVED.get(row.place, row.place), "route", "-")
-        else:
-            key = (SERVED.get(row.place, row.place), row.kind, row.plain)
+        key = field_key(row)
         found.setdefault(key, set()).add(status(row, rule))
     return {key: combined(seen) for key, seen in sorted(found.items())}
 
 
-def fields_file(table: dict[Key, str]) -> str:
-    """The full list, one line an endpoint or field."""
-    lines = ["where\tkind\tname\tstatus"]
-    lines += ["\t".join((*key, value)) for key, value in table.items()]
+def native_proof(directory: Path = NODE_RUNS) -> dict[Key, list[str]]:
+    """Read the approved native reports for this release. An older aggregate cannot name fields."""
+    proven: dict[Key, list[str]] = {}
+    paths = sorted(directory.glob("*.json"))
+    if not paths:
+        return proven
+    row_count = len(load_rows())
+    fingerprint = inventory_digest()
+    for path in paths:
+        report = json.loads(path.read_text(encoding="utf-8"))
+        platform = report["platform"]
+        checks = report["checks"]
+        if (
+            platform not in PLATFORMS
+            or path.stem != platform
+            or report["inventory_sha256"] != fingerprint
+            or sum(report["rows"].values()) != row_count
+            or report["rows"].get("disagree", 0)
+            or not report["rows"].get("agree", 0)
+            or not report["observed_fields"]
+            or report["disagreements"]
+            or checks.keys()
+            != {
+                "a text answer",
+                "a forced tool gets a fitting input",
+                "the token limit is kept and reported",
+                "a stop sequence is reported",
+                "a thinking block verifies on its way back",
+                "the token count is the engine's (100 prompts)",
+            }
+            or any(checks.values())
+        ):
+            raise ValueError(
+                f"{path.name}: incomplete, failed or mismatched native conformance run"
+            )
+        for where, kind, name in report["observed_fields"]:
+            proven.setdefault((where, kind, name), []).append(platform)
+    return proven
+
+
+def fields_file(table: dict[Key, str], proof: dict[Key, list[str]]) -> str:
+    """The full list, with native coverage only for fields observed in every constituent case."""
+    lines = ["where\tkind\tname\tstatus\tproven"]
+    for key, value in table.items():
+        lines.append("\t".join((*key, value, ", ".join(proof.get(key, ())) or "-")))
     return "\n".join(lines) + "\n"
 
 
@@ -130,7 +197,7 @@ def rendered(page: str, table: dict[Key, str]) -> str:
 def main() -> None:
     """Rewrites both files."""
     table = statuses(load_rows(), load_rules())
-    FIELDS.write_text(fields_file(table), encoding="utf-8")
+    FIELDS.write_text(fields_file(table, native_proof()), encoding="utf-8")
     PAGE.write_text(rendered(PAGE.read_text(encoding="utf-8"), table), encoding="utf-8")
 
 

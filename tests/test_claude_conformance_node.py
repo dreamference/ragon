@@ -20,6 +20,7 @@ from test_model_gate_claude import KEY as SUITES_KEY  # noqa: E402
 from test_model_gate_claude import Gate  # noqa: E402
 
 import conformance  # noqa: E402
+import public_table  # noqa: E402
 from dreamference.vllm_server import model_gate_claude  # noqa: E402
 from dreamference.vllm_server.model_gate_claude_images import ModelGateClaudeImages  # noqa: E402
 from dreamference.vllm_server.model_gate_service import ModelGateService  # noqa: E402
@@ -97,9 +98,24 @@ def test_a_node_that_does_what_the_table_says_passes(gate, tmp_path, monkeypatch
 
     monkeypatch.setattr(ModelGateClaudeImages, "resolve", classmethod(resolve))
     before = sorted(path.name for path in gate.state.rglob("*"))
-    code, said = command(gate.port, "--out", str(tmp_path / "report.json"))
+    path = tmp_path / "macos.json"
+    code, said = command(gate.port, "--out", str(path), "--platform", "macos", "--counts", "100")
     assert code == 0, said
-    report = json.loads((tmp_path / "report.json").read_text())
+    report = json.loads(path.read_text())
+    observed = ("HTTP", "header", "x-api-key")
+    unseen = ("HTTP", "error-type", "overloaded_error")
+    fields = public_table.fields_file(
+        {observed: "Works", unseen: "Works"}, public_table.native_proof(tmp_path)
+    ).splitlines()
+    assert fields == [
+        "where\tkind\tname\tstatus\tproven",
+        "HTTP\theader\tx-api-key\tWorks\tmacos",
+        "HTTP\terror-type\toverloaded_error\tWorks\t-",
+    ]
+    for changed in ({"inventory_sha256": ""}, {"rows": {"disagree": 1}}, {"checks": {}}):
+        path.write_text(json.dumps(report | changed))
+        with pytest.raises(ValueError, match="native conformance run"):
+            public_table.native_proof(tmp_path)
     rows = report["rows"]
     assert sum(rows.values()) == len(conformance.load_rows())
     assert "disagree" not in rows and report["disagreements"] == []
