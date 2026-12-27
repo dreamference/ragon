@@ -2932,14 +2932,11 @@ async fn a_named_member_is_answered_in_the_group_and_may_stop_it_a_stranger_may_
     use ragon_chat::agent::{AgentCommand, AgentHandle};
     use ragon_chat::groups::{Change, Groups};
     use ragon_chat::hub::{Hub, HubConfig};
-    use ragon_chat::telegram::GroupTopics;
 
     let (stand, api) = stand_in(group_answer()).await;
     let (mut poller, mut inbound) = group_poller(api.clone(), "g-hub");
     let dir = poller.dir.clone();
-    let topics = GroupTopics::default();
-    poller = poller.with_group_topics(topics.clone());
-    let renderer = Renderer::new(api).with_dir(dir.clone()).with_group_topics(topics);
+    let renderer = Renderer::new(api).with_dir(dir.clone());
     let (agent, mut commands) = AgentHandle::channel();
     let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
     let log = calls.clone();
@@ -3064,7 +3061,7 @@ async fn a_button_in_a_group_reaches_the_hub_as_a_group_answer_only_with_groups_
     poller.handle(&press(77, "supergroup", "a:abc123:1", Some(41))).await;
     assert_eq!(
         inbound.try_recv().unwrap(),
-        Inbound::GroupAnswer { chat: format!("telegram:{GROUP}"), sender: "77".into(), approval: "abc123".into(), choice: 1 }
+        Inbound::GroupAnswer { chat: format!("telegram:{GROUP}/41"), sender: "77".into(), approval: "abc123".into(), choice: 1 }
     );
     assert_eq!(stand.bodies("answerCallbackQuery"), vec![json!({ "callback_query_id": "cb-g" })]);
 

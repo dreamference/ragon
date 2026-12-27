@@ -749,6 +749,7 @@
 /ragon-rs/src/docs_index.rs                      @dreamference/local-index
 
 # Messengers
+/runs/1181.sh                                   @dreamference/messengers
 /ragon-rs/chat/                                  @dreamference/messengers
 /ragon-rs/chat/deploy/ragon-kakao-relay.service      @dreamference/messengers
 /ragon-rs/chat/deploy/relay.conf.example             @dreamference/messengers

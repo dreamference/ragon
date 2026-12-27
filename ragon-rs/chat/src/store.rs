@@ -670,6 +670,17 @@ pub struct ChatThreads {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Threads {
     pub chats: BTreeMap<String, ChatThreads>,
+    /// The answers Telegram groups wait for, by thread: they outlive the bridge (#1181).
+    pub owed: BTreeMap<String, Owed>,
+}
+
+/// An answer a group waits for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Owed {
+    pub turn: String,
+    /// The chat key with the topic it was asked in.
+    pub to: String,
+    pub sender: String,
 }
 
 impl Threads {
@@ -709,7 +720,11 @@ impl Threads {
                     .collect()
             })
             .unwrap_or_default();
-        Threads { chats }
+        let owed = value.get("owed").and_then(Value::as_object).into_iter().flatten().filter_map(|(thread, owed)| {
+            let field = |name: &str| owed.get(name).and_then(Value::as_str).map(str::to_string);
+            Some((thread.clone(), Owed { turn: field("turn")?, to: field("to")?, sender: field("sender")? }))
+        });
+        Threads { chats, owed: owed.collect() }
     }
 
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
@@ -764,7 +779,11 @@ impl Threads {
                 (key.clone(), entry)
             })
             .collect();
-        write_private(&Self::path(dir), &serde_json::to_string_pretty(&json!({ "chats": chats })).unwrap_or_default())
+        let mut file = json!({ "chats": chats });
+        if !self.owed.is_empty() {
+            file["owed"] = self.owed.iter().map(|(thread, owed)| (thread.clone(), json!({ "turn": owed.turn, "to": owed.to, "sender": owed.sender }))).collect();
+        }
+        write_private(&Self::path(dir), &serde_json::to_string_pretty(&file).unwrap_or_default())
     }
 
     /// Records a new thread as the chat's current one, keeping the newest `keep`.

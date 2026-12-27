@@ -43,6 +43,7 @@ use crate::repo_notice::RepoNotice;
 use crate::repo_notice::RepoNoticeKind;
 use crate::groups::Groups;
 use crate::groups::Role;
+use crate::store::Owed;
 use crate::store::ThreadRef;
 use crate::store::Threads;
 
@@ -79,7 +80,8 @@ pub enum Inbound {
     Answer { chat: String, approval: String, choice: usize },
     /// A message in a group (MESSENGER_GROUPS): `sender` is the messenger's stable user id (the
     /// identity a pairing binds), `tagged` whether it mentions the bot or replies to it (GR-3). The
-    /// hub decides what the group is allowed and what role the turn has, the owner included.
+    /// hub decides what the group is allowed and what role the turn has, the owner included. In a
+    /// Telegram group `chat` carries the topic it was written in, here and in the two below.
     Group { chat: String, sender: String, tagged: bool, text: String },
     /// The stop control in a group: only the owner and named members may stop its turn.
     GroupStop { chat: String, sender: String },
@@ -260,6 +262,13 @@ pub fn topic_of(chat: &str) -> Option<&str> {
     rest.split_once('/').map(|(_, topic)| topic).filter(|topic| !topic.is_empty())
 }
 
+/// The group a message or a press came from, and where to answer it. A Telegram group is one
+/// conversation (GR-4) whatever its topics: every rule about it reads the group's own key, and only
+/// what is sent carries the topic, which stays with the turn (#1181).
+fn place(key: String) -> (String, String) {
+    (base_of(&key).to_string(), key)
+}
+
 /// A chat key without its topic.
 pub fn base_of(chat: &str) -> &str {
     match topic_of(chat) {
@@ -377,6 +386,8 @@ impl HubConfig {
 /// One turn the bridge started, until it completes.
 struct Turn {
     chat: String,
+    /// Where its output goes: `chat`, with the topic its question was asked in for a group (`place`).
+    to: String,
     /// The link it runs on. The server's questions for it are answered there and nowhere else.
     link: LinkId,
     id: Option<String>,
@@ -407,6 +418,8 @@ struct Turn {
     sender: Option<String>,
     /// A group task's file changes, for the group to see (GR-6).
     changes: Changes,
+    /// It was running when an earlier bridge stopped: how it ended is only what is read back.
+    taken_up: bool,
 }
 
 /// The file changes of a turn: those proposed, by item, so an approval names them (and a group's is
@@ -537,6 +550,31 @@ fn text_choice(text: &str, replies: usize) -> Option<usize> {
 }
 
 impl Turn {
+    fn new(chat: String, to: String, link: LinkId) -> Turn {
+        Turn {
+            chat,
+            to,
+            link,
+            id: None,
+            items: Vec::new(),
+            error: None,
+            dirty: false,
+            last_draft: Instant::now(),
+            watch: Watch::new(now_ms()),
+            limit_reason: None,
+            stopped: false,
+            recheck: None,
+            withheld: false,
+            sealed: Arc::default(),
+            level_asked: Instant::now(),
+            started_ms: now_ms(),
+            role: None,
+            sender: None,
+            changes: Changes::default(),
+            taken_up: false,
+        }
+    }
+
     fn draft(&self) -> String {
         self.items.iter().map(|(_, text, _)| text.trim()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n\n")
     }
@@ -914,6 +952,8 @@ fn browser_question(params: &Value) -> Option<(String, Vec<String>, Vec<Reply>)>
 
 struct Pending {
     chat: String,
+    /// Where it is shown and closed: `chat`, or the topic of its question in a group.
+    to: String,
     thread: String,
     request: Value,
     method: String,
@@ -997,10 +1037,10 @@ pub struct Hub {
     turns: HashMap<String, Turn>,
     /// Messages that arrived while a turn ran and could not steer it, as turn inputs.
     queued: HashMap<String, Vec<Value>>,
-    /// A group thread's messages that arrived during a turn, as (chat, sender, input): they never
+    /// A group thread's messages that arrived during a turn, as (chat, where it was asked, sender, input): they never
     /// steer the running turn nor merge with each other, and each takes its sender's role when it
     /// starts, not when it arrived (GR-10).
-    group_queue: HashMap<String, std::collections::VecDeque<(String, String, Value)>>,
+    group_queue: HashMap<String, std::collections::VecDeque<(String, String, String, Value)>>,
     /// Strangers' group messages of the last hour, so a flood cannot grow the records (GR-11).
     limiter: crate::grouplog::Limiter,
     retention: crate::grouplog::Retention,
@@ -1253,7 +1293,7 @@ impl Hub {
         let threads = Threads::load(&config.dir);
         let airgapped = airgap();
         let message_log = Arc::new(crate::msglog::Log::open(&config.dir));
-        Hub {
+        let mut hub = Hub {
             config,
             agent,
             answers: None,
@@ -1293,7 +1333,9 @@ impl Hub {
             airgapped,
             airgap_read: Instant::now(),
             accepted: None,
-        }
+        };
+        hub.take_up_owed();
+        hub
     }
 
     /// The answers-only link (GR-9): without it a stranger's tag starts nothing.
@@ -1491,7 +1533,7 @@ impl Hub {
     }
 
     /// An approval is over: the adapter shows the outcome, and its nonce is remembered as closed.
-    fn close(&mut self, chat: String, id: String, outcome: &str) {
+    fn close(&mut self, chat: String, to: String, id: String, outcome: &str) {
         self.refusal_told.retain(|(approval, _)| *approval != id);
         self.closed.push_back(id.clone());
         while self.closed.len() > 200 {
@@ -1499,8 +1541,8 @@ impl Hub {
         }
         self.by_name.remove(&id);
         self.cards.remove(&id);
-        self.late.insert(chat.clone());
-        self.send(Outbound::ApprovalClosed { chat, id, outcome: outcome.to_string() });
+        self.late.insert(chat);
+        self.send(Outbound::ApprovalClosed { chat: to, id, outcome: outcome.to_string() });
     }
 
     fn notice(&self, chat: &str, text: impl Into<String>) {
@@ -1626,8 +1668,8 @@ impl Hub {
                     return;
                 }
                 match input {
-                    WecomGroupInput::Text(text) => self.group_message(&chat, &sender, true, &text).await,
-                    WecomGroupInput::Stop if !self.airgapped => self.stop(&chat).await,
+                    WecomGroupInput::Text(text) => self.group_message(&chat, &chat, &sender, true, &text).await,
+                    WecomGroupInput::Stop if !self.airgapped => self.stop(&chat, &chat).await,
                     WecomGroupInput::Stop | WecomGroupInput::Answer { .. } => {}
                 }
             }
@@ -1652,29 +1694,32 @@ impl Hub {
                     self.message(&chat, text.trim()).await;
                 }
             }
-            Inbound::Stop { chat } => self.stop(&chat).await,
+            Inbound::Stop { chat } => self.stop(&chat, &chat).await,
             Inbound::Answer { chat, approval, choice } => self.answer(&chat, &approval, choice),
             Inbound::GroupStop { chat, sender } if self.config.messenger_groups => {
+                let (chat, to) = place(chat);
                 if !Groups::load(&self.config.dir).is_allowed(&chat) {
                     return;
                 }
                 self.confirm_owner(&chat, &sender).await;
                 if self.group_role(&chat, &sender) == Role::Member {
-                    self.stop(&chat).await;
+                    self.stop(&chat, &to).await;
                 } else {
                     self.refuse(&chat, &sender, "stop");
                 }
             }
             Inbound::GroupAnswer { chat, sender, approval, choice } if self.config.messenger_groups => {
+                let (chat, to) = place(chat);
                 self.confirm_owner(&chat, &sender).await;
-                self.group_answer(&chat, &sender, &approval, choice);
+                self.group_answer(&chat, &to, &sender, &approval, choice);
             }
             Inbound::Group { chat, sender, tagged, text } if self.config.messenger_groups => {
-                self.group_message(&chat, &sender, tagged, &text).await;
+                let (chat, to) = place(chat);
+                self.group_message(&chat, &to, &sender, tagged, &text).await;
             }
             Inbound::Group { .. } | Inbound::GroupAnswer { .. } | Inbound::GroupStop { .. } => {}
             Inbound::NotShown { chat, approval } => {
-                if self.approvals.get(&approval).is_some_and(|pending| pending.chat == chat) {
+                if self.approvals.get(&approval).is_some_and(|pending| pending.to == chat) {
                     self.resolve(&approval, Reply::Decline);
                     self.notice(&chat, NOT_SHOWN);
                 }
@@ -1712,11 +1757,11 @@ impl Hub {
     /// A group message (GR-1, GR-3, GR-4, GR-10). A group not allowed is told one line, once, and
     /// then ignored unstored; an untagged message is dropped; a tagged one becomes a turn in the
     /// group's one thread, with the role of its own sender read when the turn starts.
-    async fn group_message(&mut self, chat: &str, sender: &str, tagged: bool, text: &str) {
+    async fn group_message(&mut self, chat: &str, to: &str, sender: &str, tagged: bool, text: &str) {
         let groups = Groups::load(&self.config.dir);
         let Some(group) = groups.group(chat).cloned() else {
             if Groups::tell_unknown(&self.config.dir, chat) {
-                self.notice(chat, crate::groups::unknown_group(chat));
+                self.notice(to, crate::groups::unknown_group(chat));
             }
             return;
         };
@@ -1726,7 +1771,7 @@ impl Hub {
         }
         self.confirm_owner(chat, sender).await;
         // A typed yes or no while the group's task asks (GR-7).
-        if self.group_text_answer(chat, sender, text) {
+        if self.group_text_answer(chat, to, sender, text) {
             return;
         }
         // Size (GR-12): 8,000 characters reach the model.
@@ -1742,7 +1787,7 @@ impl Hub {
         }
         if role != Role::Member {
             if off_node(adapter_of(chat)) && self.airgapped {
-                self.notice(chat, airgap_pause(adapter_of(chat)));
+                self.notice(to, airgap_pause(adapter_of(chat)));
                 return;
             }
             // GR-11: counted per user and per group, and only here: a member's task is not.
@@ -1754,7 +1799,7 @@ impl Hub {
             };
             if kind.is_empty() {
                 // The count stays only when a turn started: a busy or unreachable backend costs nothing.
-                if self.answers_turn(chat, sender, &text).await {
+                if self.answers_turn(chat, to, sender, &text).await {
                     crate::grouplog::record(&self.config.dir, now, chat, sender, role.as_str(), crate::grouplog::Way::In, &text);
                 } else {
                     self.rate.refund_answers(chat, sender, now);
@@ -1764,7 +1809,7 @@ impl Hub {
                 // group is said once an hour.
                 self.refuse(chat, sender, kind);
                 if let Some(line) = line {
-                    self.notice(chat, line);
+                    self.notice(to, line);
                 }
             }
             return;
@@ -1772,45 +1817,45 @@ impl Hub {
         crate::grouplog::record(&self.config.dir, (self.clock)(), chat, sender, role.as_str(), crate::grouplog::Way::In, &text);
         // The air gap holds in a group as in a chat (CHAT §3).
         if off_node(adapter_of(chat)) && self.airgapped {
-            self.notice(chat, airgap_pause(adapter_of(chat)));
+            self.notice(to, airgap_pause(adapter_of(chat)));
             return;
         }
-        if !self.current_open_here(chat).await {
+        if !self.current_open_here(chat, to).await {
             return;
         }
         let folder = group.folder.as_ref().map(|folder| folder.path.as_str());
-        if self.group_command(chat, &text, folder).await {
+        if self.group_command(chat, to, &text, folder).await {
             return;
         }
         let thread = match self.ensure_group_thread(chat, &group.name, folder).await {
             Ok(thread) => thread,
             // `ragon web` starts work only in a checkout it made and still has.
             Err(err) if folder.is_some() && err.contains("chat-work") => {
-                self.notice(chat, "This group's folder is not there any more, so nothing was started. The owner sets it again on the primary with `ragon chat <messenger> group folder set <group> <organization>/<repository>`.");
+                self.notice(to, "This group's folder is not there any more, so nothing was started. The owner sets it again on the primary with `ragon chat <messenger> group folder set <group> <organization>/<repository>`.");
                 return;
             }
             Err(err) => {
-                self.notice(chat, format!("Ragon is not reachable right now: {err}"));
+                self.notice(to, format!("Ragon is not reachable right now: {err}"));
                 return;
             }
         };
         let input = text_input(&text);
         if self.turns.contains_key(&thread) {
             let waiting = self.group_queue.entry(thread).or_default();
-            if waiting.len() >= GROUP_QUEUE_PER_THREAD || waiting.iter().filter(|(_, from, _)| from == sender).count() >= GROUP_QUEUE_PER_SENDER {
-                self.notice(chat, "Too many messages are waiting here: ask again when the current answer is done.");
+            if waiting.len() >= GROUP_QUEUE_PER_THREAD || waiting.iter().filter(|(_, _, from, _)| from == sender).count() >= GROUP_QUEUE_PER_SENDER {
+                self.notice(to, "Too many messages are waiting here: ask again when the current answer is done.");
                 return;
             }
-            waiting.push_back((chat.to_string(), sender.to_string(), input));
-            self.notice(chat, "Noted: this goes in as soon as the current answer is done.");
+            waiting.push_back((chat.to_string(), to.to_string(), sender.to_string(), input));
+            self.notice(to, "Noted: this goes in as soon as the current answer is done.");
             return;
         }
-        self.start_group_turn(chat, &thread, role, sender, input).await;
+        self.start_group_turn(chat, to, &thread, role, sender, input).await;
     }
 
     /// `/night add` and `/auto pause|resume|run` of a member (GR-8), only for the group's own folder and
     /// only once a member confirmed. False when `text` is neither command.
-    async fn group_command(&mut self, chat: &str, text: &str, folder: Option<&str>) -> bool {
+    async fn group_command(&mut self, chat: &str, to: &str, text: &str, folder: Option<&str>) -> bool {
         let (word, rest) = text.split_once(char::is_whitespace).map_or((text, ""), |(word, rest)| (word, rest.trim()));
         // The word may carry the bot's name in a group (`/night@Bot`).
         let command = word.split('@').next().unwrap_or_default().to_ascii_lowercase();
@@ -1818,41 +1863,41 @@ impl Hub {
             return false;
         }
         let Some(folder) = folder else {
-            self.notice(chat, "This group has no folder, so nothing can be queued or run from here. The owner sets one on the primary with `ragon chat <messenger> group folder set <group> <organization>/<repository>`.");
+            self.notice(to, "This group has no folder, so nothing can be queued or run from here. The owner sets one on the primary with `ragon chat <messenger> group folder set <group> <organization>/<repository>`.");
             return true;
         };
         if command == "/night" {
             match rest.split_once(char::is_whitespace) {
-                Some(("add", task)) if !task.trim().is_empty() => self.group_night_add(chat, folder, task.trim()).await,
-                _ => self.notice(chat, "/night add <task> queues a task for Night Shift tonight, in this group's folder."),
+                Some(("add", task)) if !task.trim().is_empty() => self.group_night_add(chat, to, folder, task.trim()).await,
+                _ => self.notice(to, "/night add <task> queues a task for Night Shift tonight, in this group's folder."),
             }
             return true;
         }
         match parse_auto_op(rest) {
-            Ok(AutoOp::List | AutoOp::Show(_)) => self.notice(chat, "Here you can pause, resume or run an automation of this group's folder. See the list in Ragon."),
-            Ok(op) => self.group_auto(chat, folder, op).await,
-            Err(help) => self.notice(chat, help),
+            Ok(AutoOp::List | AutoOp::Show(_)) => self.notice(to, "Here you can pause, resume or run an automation of this group's folder. See the list in Ragon."),
+            Ok(op) => self.group_auto(chat, to, folder, op).await,
+            Err(help) => self.notice(to, help),
         }
         true
     }
 
-    async fn group_night_add(&mut self, chat: &str, folder: &str, task: &str) {
+    async fn group_night_add(&mut self, chat: &str, to: &str, folder: &str, task: &str) {
         let open = match self.agent_for(chat).web("/api/night/repos", None).await {
             Ok(value) => value.get("repos").and_then(Value::as_array).is_some_and(|repos| repos.iter().any(|repo| repo["path"].as_str() == Some(folder))),
             Err(err) => {
-                self.notice(chat, format!("Night Shift's repositories could not be read: {err}"));
+                self.notice(to, format!("Night Shift's repositories could not be read: {err}"));
                 return;
             }
         };
         if !open {
-            self.notice(chat, "Night Shift does not work in this group's folder. The owner adds the folder to `night_repos` under `[chat]` in the node's configuration.");
+            self.notice(to, "Night Shift does not work in this group's folder. The owner adds the folder to `night_repos` under `[chat]` in the node's configuration.");
             return;
         }
         let text = format!("Queue this for Night Shift tonight, in this group's folder?\n\n{}\n\nOnly the owner or a named member can answer this.", night_task(task));
-        self.group_confirm(chat, folder, Local::NightAdd { task: task.to_string() }, text, "Queue it", Reply::Answer(folder.to_string()));
+        self.group_confirm((chat, to), folder, Local::NightAdd { task: task.to_string() }, text, "Queue it", Reply::Answer(folder.to_string()));
     }
 
-    async fn group_auto(&mut self, chat: &str, folder: &str, op: AutoOp) {
+    async fn group_auto(&mut self, chat: &str, to: &str, folder: &str, op: AutoOp) {
         let (verb, id) = match &op {
             AutoOp::Pause(id) => ("Pause", id),
             AutoOp::Resume(id) => ("Resume", id),
@@ -1862,17 +1907,17 @@ impl Hub {
         match self.agent_for(chat).web("/api/automations", None).await {
             Ok(listed) if automation_in_folder(&listed, id, folder) => {
                 let text = format!("{verb} the automation {}?\n\nOnly the owner or a named member can answer this.", named(id));
-                self.group_confirm(chat, folder, Local::AutoOp { op }, text, "Yes", Reply::Approve);
+                self.group_confirm((chat, to), folder, Local::AutoOp { op }, text, "Yes", Reply::Approve);
             }
-            Ok(_) => self.notice(chat, format!("No automation \"{id}\" belongs to this group's folder.")),
-            Err(err) => self.notice(chat, format!("Scheduled automations could not be read: {err}")),
+            Ok(_) => self.notice(to, format!("No automation \"{id}\" belongs to this group's folder.")),
+            Err(err) => self.notice(to, format!("Scheduled automations could not be read: {err}")),
         }
     }
 
     /// The bridge's own question to a group, answered as its task's approvals are (GR-7).
-    fn group_confirm(&mut self, chat: &str, folder: &str, local: Local, text: String, yes: &str, reply: Reply) {
+    fn group_confirm(&mut self, (chat, to): (&str, &str), folder: &str, local: Local, text: String, yes: &str, reply: Reply) {
         if !fits(adapter_of(chat), &text) {
-            self.notice(chat, TOO_LONG_TO_APPROVE);
+            self.notice(to, TOO_LONG_TO_APPROVE);
             return;
         }
         self.next_approval += 1;
@@ -1882,6 +1927,7 @@ impl Hub {
             id,
             Pending {
                 chat: chat.to_string(),
+                to: to.to_string(),
                 thread,
                 request: Value::Null,
                 method: "local/group".to_string(),
@@ -1926,36 +1972,65 @@ impl Hub {
         Groups::load(&self.config.dir).role(chat, sender, self.is_owner(chat, sender))
     }
 
-    async fn start_group_turn(&mut self, chat: &str, thread: &str, role: Role, sender: &str, input: Value) {
-        self.start_turn(chat, thread, input).await;
+    async fn start_group_turn(&mut self, chat: &str, to: &str, thread: &str, role: Role, sender: &str, input: Value) {
+        self.start_turn(chat, to, thread, input).await;
         if let Some(turn) = self.turns.get_mut(thread) {
             turn.role = Some(role);
             turn.sender = Some(sender.to_string());
+        }
+        self.owe(thread);
+    }
+
+    /// Writes down that a Telegram group is owed the answer of the turn running on `thread`, so a
+    /// bridge that restarts meanwhile gives it where it was asked. Not knowing of it, it would start
+    /// the next question on the running turn, which the agent takes as more words for that one: both
+    /// answers would go to the topic of the second (#1181).
+    fn owe(&mut self, thread: &str) {
+        let Some(turn) = self.turns.get(thread).filter(|turn| turn.role == Some(Role::Member) && adapter_of(&turn.chat) == "telegram") else { return };
+        let (Some(id), Some(sender)) = (turn.id.clone(), turn.sender.clone()) else { return };
+        self.threads.owed.insert(thread.to_string(), Owed { turn: id, to: turn.to.clone(), sender });
+        self.save_threads(None);
+    }
+
+    /// The turns whose answers the bridge owed when it stopped, for groups still allowed. They are
+    /// read back at the first connection, as after a lost one.
+    fn take_up_owed(&mut self) {
+        let groups = Groups::load(&self.config.dir);
+        let link = self.agent.id();
+        for (thread, owed) in self.threads.owed.clone() {
+            let (chat, to) = place(owed.to);
+            if !self.config.messenger_groups || !groups.is_allowed(&chat) {
+                self.threads.owed.remove(&thread);
+                continue;
+            }
+            let mut turn = Turn::new(chat, to, link.clone());
+            (turn.id, turn.role, turn.sender, turn.taken_up) = (Some(owed.turn), Some(Role::Member), Some(owed.sender), true);
+            self.turns.insert(thread, turn);
         }
     }
 
     /// A stranger's tag (GR-9): a thread of its own on the answers-only link, so it shares nothing
     /// with the group's thread, the owner's threads or another stranger's tag (GR-10), and a
     /// request of its own is never run with a member's tools. Capped, so a flood is told to wait.
-    async fn answers_turn(&mut self, chat: &str, sender: &str, text: &str) -> bool {
+    async fn answers_turn(&mut self, chat: &str, to: &str, sender: &str, text: &str) -> bool {
         let Some(link) = self.answers.clone() else { return false };
         if self.answers_threads.len() >= ANSWERS_RUNNING_MAX {
             // A refusal for capacity is a refusal too (GR-15): audited, though the allowance is refunded.
             self.refuse(chat, sender, "refused-capacity");
-            self.notice(chat, "Too many questions are being answered right now: ask again in a minute.");
+            self.notice(to, "Too many questions are being answered right now: ask again in a minute.");
             return false;
         }
         let started = match link.request("thread/start", json!({ "prompt": "ask" })).await {
             Ok(started) => started,
             Err(err) => {
-                self.notice(chat, format!("Ragon is not reachable right now: {err}"));
+                self.notice(to, format!("Ragon is not reachable right now: {err}"));
                 return false;
             }
         };
         let Some(thread) = started.pointer("/thread/id").and_then(Value::as_str).map(str::to_string) else { return false };
         self.subscribed.insert(thread.clone());
         self.answers_threads.insert(thread.clone());
-        self.start_turn(chat, &thread, text_input(text)).await;
+        self.start_turn(chat, to, &thread, text_input(text)).await;
         if let Some(turn) = self.turns.get_mut(&thread) {
             turn.sender = Some(sender.to_string());
             true
@@ -2027,7 +2102,7 @@ impl Hub {
                 self.save_threads(Some(chat));
                 self.notice(chat, "The next message starts a new thread.");
             }
-            "/stop" => self.stop(chat).await,
+            "/stop" => self.stop(chat, chat).await,
             "/threads" | "/use" if topic_of(chat).is_some() => {
                 // Each topic is one thread: the list is the topics, and switching is tapping one.
                 let base = base_of(chat);
@@ -2232,15 +2307,15 @@ impl Hub {
         self.notice(chat, "This chat is already paired.");
     }
 
-    async fn stop(&mut self, chat: &str) {
+    async fn stop(&mut self, chat: &str, to: &str) {
         let Some(thread) = self.current(chat) else { return };
         let Some(turn) = self.turns.get(&thread).and_then(|t| t.id.clone()) else {
-            self.notice(chat, "Nothing is running.");
+            self.notice(to, "Nothing is running.");
             return;
         };
         self.queued.remove(&thread);
         if let Err(err) = self.agent_for(chat).request("turn/interrupt", json!({ "threadId": thread, "turnId": turn })).await {
-            self.notice(chat, format!("Could not stop it: {err}"));
+            self.notice(to, format!("Could not stop it: {err}"));
         } else if let Some(turn) = self.turns.get_mut(&thread) {
             turn.stopped = true;
         }
@@ -2317,9 +2392,9 @@ impl Hub {
     fn withhold(&mut self, thread: &str) {
         let Some(turn) = self.turns.get_mut(thread).filter(|turn| !turn.withheld) else { return };
         turn.withheld = true;
-        let chat = turn.chat.clone();
-        self.send(Outbound::TurnEnded { chat: chat.clone() });
-        self.notice(&chat, airgap_withheld(adapter_of(&chat)));
+        let to = turn.to.clone();
+        self.send(Outbound::TurnEnded { chat: to.clone() });
+        self.notice(&to, airgap_withheld(adapter_of(&to)));
     }
 
     /// At every tick with an off-node answer running: the user's level, and every
@@ -2358,16 +2433,16 @@ impl Hub {
         if turn.withheld {
             return true;
         }
-        let chat = turn.chat.clone();
+        let to = turn.to.clone();
         self.airgapped = (self.airgap)();
         let level = if self.airgapped { Some(true) } else { self.thread_sealed(thread).await };
         match level {
             Some(false) => return false,
             Some(true) => self.withhold(thread),
             None => {
-                self.send(Outbound::TurnEnded { chat: chat.clone() });
-                let name = messenger_name(adapter_of(&chat));
-                self.notice(&chat, format!("Ragon's web server did not say whether this thread is air-gapped, so its answer was not sent to {name}. It is in the thread in Ragon, on your machine."));
+                self.send(Outbound::TurnEnded { chat: to.clone() });
+                let name = messenger_name(adapter_of(&to));
+                self.notice(&to, format!("Ragon's web server did not say whether this thread is air-gapped, so its answer was not sent to {name}. It is in the thread in Ragon, on your machine."));
             }
         }
         true
@@ -2377,14 +2452,14 @@ impl Hub {
     /// own level are read again, not as they were when it waited: an off-node messenger starts
     /// nothing at `/airgapped on`, and nothing when the web server does not say (SIGNAL §11, fail
     /// closed). The chat is told when it may not.
-    async fn waiting_may_start(&mut self, chat: &str, thread: &str) -> bool {
+    async fn waiting_may_start(&mut self, chat: &str, to: &str, thread: &str) -> bool {
         let adapter = adapter_of(chat);
         if !off_node(adapter) {
             return true;
         }
         self.airgapped = (self.airgap)();
         if self.airgapped {
-            self.notice(chat, airgap_pause(adapter));
+            self.notice(to, airgap_pause(adapter));
             return false;
         }
         match self.thread_sealed(thread).await {
@@ -2395,11 +2470,11 @@ impl Hub {
                 }
                 self.save_threads(Some(chat));
                 let name = messenger_name(adapter);
-                self.notice(chat, format!("This thread is air-gapped (/airgapped on in Ragon), so it isn't used from {name}; a waiting message was not sent. The next one starts a new thread."));
+                self.notice(to, format!("This thread is air-gapped (/airgapped on in Ragon), so it isn't used from {name}; a waiting message was not sent. The next one starts a new thread."));
                 false
             }
             None => {
-                self.notice(chat, "Ragon's web server did not say whether this thread is air-gapped, so a waiting message was not sent.");
+                self.notice(to, "Ragon's web server did not say whether this thread is air-gapped, so a waiting message was not sent.");
                 false
             }
         }
@@ -2409,7 +2484,7 @@ impl Hub {
     /// messenger does not use a thread at `/airgapped on`, and leaves it, so the next message
     /// starts a new one; without an answer nothing is sent and the thread is kept. Matrix stays
     /// on this machine and is not asked, as at the user's `/airgapped on`.
-    async fn current_open_here(&mut self, chat: &str) -> bool {
+    async fn current_open_here(&mut self, chat: &str, to: &str) -> bool {
         let adapter = adapter_of(chat);
         let Some(thread) = self.current(chat).filter(|_| off_node(adapter)) else { return true };
         match self.thread_sealed(&thread).await {
@@ -2421,13 +2496,13 @@ impl Hub {
                 self.save_threads(Some(chat));
                 let name = messenger_name(adapter);
                 self.notice(
-                    chat,
+                    to,
                     format!("This thread is air-gapped (/airgapped on in Ragon), so it isn't used from {name}; nothing was sent. Your next message starts a new thread."),
                 );
                 false
             }
             None => {
-                self.notice(chat, "Ragon's web server did not say whether this thread is air-gapped, so nothing was sent. Try again in a moment.");
+                self.notice(to, "Ragon's web server did not say whether this thread is air-gapped, so nothing was sent. Try again in a moment.");
                 false
             }
         }
@@ -2439,7 +2514,7 @@ impl Hub {
             return;
         }
         self.fresh_after_silence(chat);
-        if !self.current_open_here(chat).await {
+        if !self.current_open_here(chat, chat).await {
             return;
         }
         let thread = match self.ensure_thread(chat, text).await {
@@ -2501,7 +2576,7 @@ impl Hub {
             return;
         }
         self.fresh_after_silence(chat);
-        if !self.current_open_here(chat).await {
+        if !self.current_open_here(chat, chat).await {
             return;
         }
         let started = self.agent_for(chat).request("thread/start", json!({ "prompt": "desk-work" })).await;
@@ -2563,7 +2638,7 @@ impl Hub {
         let text = text.as_str();
         let first = if text.trim().is_empty() { "(image)" } else { text.trim() };
         self.fresh_after_silence(chat);
-        if !self.current_open_here(chat).await {
+        if !self.current_open_here(chat, chat).await {
             return;
         }
         let thread = match self.ensure_thread(chat, first).await {
@@ -2612,7 +2687,7 @@ impl Hub {
             }
             return;
         }
-        self.start_turn(chat, thread, input).await;
+        self.start_turn(chat, chat, thread, input).await;
     }
 
     /// The folder of the browser marks, when phone turns may browse.
@@ -2649,34 +2724,14 @@ impl Hub {
         }
     }
 
-    async fn start_turn(&mut self, chat: &str, thread: &str, input: Value) {
+    async fn start_turn(&mut self, chat: &str, to: &str, thread: &str, input: Value) {
         let agent = self.link_for_turn(chat, thread);
         let strangers = self.answers_threads.contains(thread);
         self.mark_browser(chat, thread);
-        self.turns.insert(
-            thread.to_string(),
-            Turn {
-                chat: chat.to_string(),
-                link: agent.id(),
-                id: None,
-                items: Vec::new(),
-                error: None,
-                dirty: false,
-                last_draft: Instant::now(),
-                watch: Watch::new(now_ms()),
-                limit_reason: None,
-                stopped: false,
-                recheck: None,
-                withheld: false,
-                sealed: Arc::default(),
-                level_asked: Instant::now(),
-                started_ms: now_ms(),
-                role: strangers.then_some(Role::AnswersOnly),
-                sender: None,
-                changes: Changes::default(),
-            },
-        );
-        self.send(Outbound::Draft { chat: chat.to_string(), text: String::new() });
+        let mut turn = Turn::new(chat.to_string(), to.to_string(), agent.id());
+        turn.role = strangers.then_some(Role::AnswersOnly);
+        self.turns.insert(thread.to_string(), turn);
+        self.send(Outbound::Draft { chat: to.to_string(), text: String::new() });
         // A message that waited for another answer is timed from here, where its turn starts.
         let component = if adapter_of(chat) == "matrix" { "matrix" } else { "chat" };
         let accepted = Accepted { component, at: self.accepted.take().unwrap_or_else(Instant::now) };
@@ -2689,11 +2744,11 @@ impl Hub {
             Err(err) => {
                 self.turns.remove(thread);
                 self.unmark_browser(thread);
-                self.send(Outbound::TurnEnded { chat: chat.to_string() });
+                self.send(Outbound::TurnEnded { chat: to.to_string() });
                 if err.contains(crate::agent::FORBIDDEN_ERROR) {
-                    self.other_account(chat);
+                    self.other_account(to);
                 } else {
-                    self.notice(chat, format!("Could not start the answer: {err}"));
+                    self.notice(to, format!("Could not start the answer: {err}"));
                 }
             }
         }
@@ -2781,7 +2836,7 @@ impl Hub {
                         } else {
                             "Answered elsewhere."
                         };
-                        self.close(pending.chat, id, outcome);
+                        self.close(pending.chat, pending.to, id, outcome);
                     }
                 }
             }
@@ -2799,7 +2854,8 @@ impl Hub {
                 turn.completed_item(item);
             }
         }
-        let chat = turn.chat.clone();
+        let (chat, to) = (turn.chat.clone(), turn.to.clone());
+        self.threads.owed.remove(thread);
         self.threads.chats.entry(chat.clone()).or_default().last_ms = Some((self.silence_clock)());
         self.save_threads(Some(&chat));
         if withheld {
@@ -2818,51 +2874,52 @@ impl Hub {
             if !turn.watch.final_turn {
                 // What it wrote so far is kept as a message, not left in a draft that vanishes (D9).
                 if !answer.is_empty() {
-                    self.send(Outbound::TurnEnded { chat: chat.clone() });
-                    self.send(Outbound::Message { chat: chat.clone(), markdown: format!("{answer}\n\n_(cut off: {reason})_") });
+                    self.send(Outbound::TurnEnded { chat: to.clone() });
+                    self.send(Outbound::Message { chat: to.clone(), markdown: format!("{answer}\n\n_(cut off: {reason})_") });
                 }
-                self.start_turn(&chat, thread, text_input(&limits::final_text(&reason))).await;
+                self.start_turn(&chat, &to, thread, text_input(&limits::final_text(&reason))).await;
                 if let Some(next) = self.turns.get_mut(thread) {
                     next.watch = Watch::final_turn(now_ms());
                     (next.role, next.sender) = (turn.role, turn.sender.clone());
                     next.changes = turn.changes;
+                    self.owe(thread);
                 } else {
-                    self.show_changes(&chat, thread, &turn.changes);
+                    self.show_changes(&chat, &to, thread, &turn.changes);
                     // The final turn could not start: nothing will end, so what waited starts now.
                     self.after_turn(&chat, thread).await;
                 }
                 return;
             }
-            self.send(Outbound::TurnEnded { chat: chat.clone() });
+            self.send(Outbound::TurnEnded { chat: to.clone() });
             if !answer.is_empty() {
-                self.send(Outbound::Message { chat: chat.clone(), markdown: answer });
+                self.send(Outbound::Message { chat: to.clone(), markdown: answer });
             }
-            self.show_changes(&chat, thread, &turn.changes);
-            self.notice(&chat, limits::GAVE_UP);
+            self.show_changes(&chat, &to, thread, &turn.changes);
+            self.notice(&to, limits::GAVE_UP);
             self.after_turn(&chat, thread).await;
             return;
         }
-        self.send(Outbound::TurnEnded { chat: chat.clone() });
+        self.send(Outbound::TurnEnded { chat: to.clone() });
         let wrote = !answer.is_empty();
         match status {
             // Stopped (the stop button, /stop): what it wrote so far is kept, marked (MOONSHOT D9).
-            "interrupted" if wrote => self.send(Outbound::Message { chat: chat.clone(), markdown: format!("{answer}\n\n_(stopped)_") }),
-            _ if wrote => self.send(Outbound::Message { chat: chat.clone(), markdown: answer.clone() }),
+            "interrupted" if wrote => self.send(Outbound::Message { chat: to.clone(), markdown: format!("{answer}\n\n_(stopped)_") }),
+            _ if wrote => self.send(Outbound::Message { chat: to.clone(), markdown: answer.clone() }),
             _ => {}
         }
         match status {
             "interrupted" if wrote => {}
-            "interrupted" => self.notice(&chat, "Stopped."),
+            "interrupted" => self.notice(&to, "Stopped."),
             "failed" => {
                 let error = turn
                     .error
                     .or_else(|| turn_value.pointer("/error/message").and_then(Value::as_str).map(str::to_string))
                     .unwrap_or_else(|| "no reason given".to_string());
-                self.notice(&chat, format!("The answer failed: {error}"));
+                self.notice(&to, format!("The answer failed: {error}"));
             }
             _ => {}
         }
-        self.show_changes(&chat, thread, &turn.changes);
+        self.show_changes(&chat, &to, thread, &turn.changes);
         // Everyone in a group reads it: a file is never offered there, its changes are shown instead.
         if status == "completed" && wrote && turn.role.is_none() {
             self.offer_files(&chat, thread, turn.started_ms, &answer).await;
@@ -2871,13 +2928,13 @@ impl Hub {
     }
 
     /// Shows a group what its task changed, while the group still has the folder it ran in (GR-6).
-    fn show_changes(&self, chat: &str, thread: &str, changes: &Changes) {
+    fn show_changes(&self, chat: &str, to: &str, thread: &str, changes: &Changes) {
         let Some(folder) = self.thread_folder(chat, thread) else { return };
         if Groups::load(&self.config.dir).folder(chat) == Some(folder)
             && !(off_node(adapter_of(chat)) && self.airgapped)
             && let Some(markdown) = changes.shown(folder)
         {
-            self.send(Outbound::Message { chat: chat.to_string(), markdown });
+            self.send(Outbound::Message { chat: to.to_string(), markdown });
         }
     }
 
@@ -2919,6 +2976,7 @@ impl Hub {
                 Pending {
                     local: Some(Local::SendFile { thread: thread.to_string(), name: file.name.clone() }),
                     chat: chat.to_string(),
+                    to: chat.to_string(),
                     thread: thread.to_string(),
                     request: Value::Null,
                     method: "local/sendFile".to_string(),
@@ -3027,6 +3085,7 @@ impl Hub {
             Pending {
                 local: Some(Local::NightAdd { task }),
                 chat: chat.to_string(),
+                to: chat.to_string(),
                 thread,
                 request: Value::Null,
                 method: "local/nightAdd".to_string(),
@@ -3098,10 +3157,10 @@ async fn last_exchange(agent: AgentHandle, thread: Option<String>) -> Option<(St
 
 impl Hub {
     /// Does what a group confirmed, unless the automation works elsewhere by now.
-    fn group_auto_confirmed(&self, chat: &str, folder: &str, op: AutoOp) {
+    fn group_auto_confirmed(&self, chat: &str, to: &str, folder: &str, op: AutoOp) {
         let (AutoOp::Pause(id) | AutoOp::Resume(id) | AutoOp::Run(id)) = &op else { return };
         let Some(adapter) = self.adapters.get(adapter_of(chat)).cloned() else { return };
-        let (agent, chat, id, folder) = (self.agent_for(chat).clone(), chat.to_string(), id.clone(), folder.to_string());
+        let (agent, chat, id, folder) = (self.agent_for(chat).clone(), to.to_string(), id.clone(), folder.to_string());
         tokio::spawn(async move {
             let text = match agent.web("/api/automations", None).await {
                 Ok(listed) if automation_in_folder(&listed, &id, &folder) => auto_write(&agent, &op).await,
@@ -3113,9 +3172,9 @@ impl Hub {
     }
 
     /// Queues a confirmed task through `ragon web` and says what Night Shift said.
-    fn night_queue(&self, chat: &str, repo: &str, task: &str) {
+    fn night_queue(&self, chat: &str, to: &str, repo: &str, task: &str) {
         let Some(adapter) = self.adapters.get(adapter_of(chat)).cloned() else { return };
-        let (agent, chat, body) = (self.agent_for(chat).clone(), chat.to_string(), json!({ "repo": repo, "task": task }));
+        let (agent, chat, body) = (self.agent_for(chat).clone(), to.to_string(), json!({ "repo": repo, "task": task }));
         tokio::spawn(async move {
             let text = match agent.web("/api/night/add", Some(body)).await {
                 Ok(value) => {
@@ -3420,6 +3479,7 @@ impl Hub {
             Pending {
                 local: Some(Local::RepoConfirm { action, thread: thread.to_string(), confirm: confirm.to_string(), repo, notified }),
                 chat: chat.to_string(),
+                to: chat.to_string(),
                 thread: String::new(),
                 request: Value::Null,
                 method: "local/repoConfirm".to_string(),
@@ -3563,7 +3623,7 @@ impl Hub {
             self.node_pair_prompts.remove(nonce);
             "Node pairing could not be approved. Check the pending requests on the primary."
         };
-        self.close(chat.to_string(), nonce.to_string(), outcome);
+        self.close(chat.to_string(), chat.to_string(), nonce.to_string(), outcome);
         self.answered(chat);
     }
 
@@ -3591,7 +3651,7 @@ impl Hub {
             .collect();
         for nonce in stale {
             if let Some(pending) = self.approvals.remove(&nonce) {
-                self.close(pending.chat, nonce, "Declined.");
+                self.close(pending.chat, pending.to, nonce, "Declined.");
             }
         }
         for entry in list {
@@ -3622,7 +3682,7 @@ impl Hub {
                 .collect();
             for nonce in prior {
                 if let Some(pending) = self.approvals.remove(&nonce) {
-                    self.close(pending.chat, nonce, "Declined.");
+                    self.close(pending.chat, pending.to, nonce, "Declined.");
                 }
             }
             self.next_approval += 1;
@@ -3631,6 +3691,7 @@ impl Hub {
                 nonce,
                 Pending {
                     local: Some(Local::LaunchPair { id: id.to_string() }),
+                    to: chat.clone(),
                     chat,
                     thread: String::new(),
                     request: Value::Null,
@@ -3694,16 +3755,16 @@ impl Hub {
             let Some(turn_id) = turn.id.clone() else { continue };
             let limits = Limits { answer_ms: adapter_answer_ms(&self.config, adapter_of(&turn.chat), limits.answer_ms), ..limits };
             match turn.watch.check(now, &limits) {
-                Some(Verdict::Steer(text)) => actions.push((turn.chat.clone(), thread.clone(), turn_id, Some(text), None)),
+                Some(Verdict::Steer(text)) => actions.push((turn.chat.clone(), turn.to.clone(), thread.clone(), turn_id, Some(text), None)),
                 Some(Verdict::Interrupt(reason)) => {
                     turn.limit_reason = Some(reason.clone());
                     let notice = (!turn.watch.final_turn && !turn.withheld).then(|| limits::interrupted_notice(&reason));
-                    actions.push((turn.chat.clone(), thread.clone(), turn_id, None, notice));
+                    actions.push((turn.chat.clone(), turn.to.clone(), thread.clone(), turn_id, None, notice));
                 }
                 None => {}
             }
         }
-        for (chat, thread, turn_id, steer, notice) in actions {
+        for (chat, to, thread, turn_id, steer, notice) in actions {
             let agent = self.agent_for(&chat);
             match steer {
                 Some(text) => {
@@ -3713,7 +3774,7 @@ impl Hub {
                 }
                 None => {
                     if let Some(line) = notice {
-                        self.notice(&chat, line);
+                        self.notice(&to, line);
                     }
                     tokio::spawn(async move {
                         let _ = agent.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn_id })).await;
@@ -3731,12 +3792,12 @@ impl Hub {
         let stale: Vec<String> = self.approvals.iter().filter(|(_, p)| p.local.is_none() && p.thread == thread).map(|(id, _)| id.clone()).collect();
         for id in stale {
             if let Some(pending) = self.approvals.remove(&id) {
-                self.close(pending.chat, id, "The turn ended.");
+                self.close(pending.chat, pending.to, id, "The turn ended.");
             }
         }
         // The next waiting group message starts its own turn, as its sender is now; one the group
         // no longer allows is dropped, and a turn that fails to start does not strand the rest.
-        while let Some((group, sender, input)) = self.group_queue.get_mut(thread).and_then(std::collections::VecDeque::pop_front) {
+        while let Some((group, to, sender, input)) = self.group_queue.get_mut(thread).and_then(std::collections::VecDeque::pop_front) {
             if !Groups::load(&self.config.dir).is_allowed(&group) {
                 continue;
             }
@@ -3747,22 +3808,22 @@ impl Hub {
             }
             // It waited for a task in a folder the group has no longer: it is not run there.
             if Groups::load(&self.config.dir).folder(&group) != self.thread_folder(&group, thread) {
-                self.notice(&group, "This group's folder changed, so a waiting message was not sent. Send it again.");
+                self.notice(&to, "This group's folder changed, so a waiting message was not sent. Send it again.");
                 continue;
             }
-            if !self.waiting_may_start(&group, thread).await {
+            if !self.waiting_may_start(&group, &to, thread).await {
                 continue;
             }
-            self.start_group_turn(&group, thread, role, &sender, input).await;
+            self.start_group_turn(&group, &to, thread, role, &sender, input).await;
             if self.turns.contains_key(thread) {
                 return;
             }
         }
         if let Some(queued) = self.queued.remove(thread)
             && !queued.is_empty()
-            && self.waiting_may_start(&chat, thread).await
+            && self.waiting_may_start(&chat, &chat, thread).await
         {
-            self.start_turn(&chat, thread, merged(queued)).await;
+            self.start_turn(&chat, &chat, thread, merged(queued)).await;
         }
     }
 
@@ -3773,8 +3834,8 @@ impl Hub {
         // A stranger's turn does not outlive its connection: its link cannot resume or read a thread back.
         for thread in std::mem::take(&mut self.answers_threads) {
             if let Some(turn) = self.turns.remove(&thread) {
-                self.send(Outbound::TurnEnded { chat: turn.chat.clone() });
-                self.notice(&turn.chat, "That answer was cut off; ask again.");
+                self.send(Outbound::TurnEnded { chat: turn.to.clone() });
+                self.notice(&turn.to, "That answer was cut off; ask again.");
             }
         }
         let running: Vec<String> = self.turns.keys().cloned().collect();
@@ -3800,7 +3861,19 @@ impl Hub {
         let listed = agent.request("thread/turns/list", json!({ "threadId": thread, "limit": 1, "sortDirection": "desc" })).await;
         let Some(turn) = self.turns.get_mut(thread) else { return };
         turn.recheck = None;
-        let Some(last) = listed.ok().and_then(|listed| listed.pointer("/data/0").cloned()) else { return };
+        let last = listed.ok().and_then(|listed| listed.pointer("/data/0").cloned());
+        // Taken up from an earlier bridge: another turn's text is no answer to this question, and
+        // one that cannot be read must not keep the group waiting.
+        if turn.taken_up && last.as_ref().and_then(|last| last.get("id")).and_then(Value::as_str) != turn.id.as_deref() {
+            let (chat, to) = (turn.chat.clone(), turn.to.clone());
+            self.turns.remove(thread);
+            self.threads.owed.remove(thread);
+            self.save_threads(None);
+            self.notice(&to, "That answer was cut off; ask again.");
+            self.after_turn(&chat, thread).await;
+            return;
+        }
+        let Some(last) = last else { return };
         match last.get("status").and_then(Value::as_str) {
             None | Some("inProgress") => {}
             Some("interrupted") if again > 0 && !turn.stopped && turn.limit_reason.is_none() => {
@@ -3821,7 +3894,7 @@ impl Hub {
     /// Asks `text` with `options` in the chat of `pending` and keeps it open. While another question is
     /// open there, or closed without an answer, a plain yes does not say which one it is for.
     fn offer(&mut self, id: String, pending: Pending, text: String, options: Vec<String>) {
-        let chat = pending.chat.clone();
+        let (chat, to) = (pending.chat.clone(), pending.to.clone());
         let pairs = |p: &Pending| matches!(p.local, Some(Local::LaunchPair { .. }));
         let beside = |p: &Pending| p.chat == chat || ((pairs(p) || pairs(&pending)) && base_of(&p.chat) == base_of(&chat));
         let others: Vec<String> = self.approvals.iter().filter(|(_, p)| beside(p)).map(|(id, _)| id.clone()).collect();
@@ -3832,7 +3905,7 @@ impl Hub {
         self.by_name.extend(others);
         self.cards.insert(id.clone(), (text.clone(), options.clone()));
         self.approvals.insert(id.clone(), pending);
-        self.send(Outbound::Approval { chat, id, text, options });
+        self.send(Outbound::Approval { chat: to, id, text, options });
     }
 
     /// Somebody answered a question here, so they are up to date: with one question left, a plain
@@ -3864,7 +3937,7 @@ impl Hub {
     fn server_request(&mut self, id: Value, method: &str, mut params: Value) {
         let thread = params.get("threadId").and_then(Value::as_str).unwrap_or_default().to_string();
         // Only the threads this bridge is answering on; another client answers the rest.
-        let Some(chat) = self.turns.get(&thread).map(|t| t.chat.clone()) else { return };
+        let Some((chat, to)) = self.turns.get(&thread).map(|t| (t.chat.clone(), t.to.clone())) else { return };
         // A stranger's turn asks no one and answers nothing: its link refuses every answer, so the
         // turn is interrupted instead of left waiting.
         if self.answers_threads.contains(&thread) {
@@ -3959,7 +4032,7 @@ impl Hub {
                 let known = params["itemId"].as_str().and_then(|item| self.turns.get(&thread)?.changes.proposed.get(item));
                 let Some(known) = known else {
                     agent.respond(id, json!({ "decision": "decline" }));
-                    self.notice(&chat, FILES_NOT_KNOWN);
+                    self.notice(&to, FILES_NOT_KNOWN);
                     return;
                 };
                 files = known.iter().map(|file| file.lines(place)).collect();
@@ -4010,13 +4083,13 @@ impl Hub {
                 };
                 let Some(labels) = labels else {
                     agent.respond(id, json!({ "answers": {} }));
-                    self.notice(&chat, TOO_MANY_CHOICES);
+                    self.notice(&to, TOO_MANY_CHOICES);
                     return;
                 };
                 if labels.is_empty() && adapter_of(&chat) == "discord" {
                     // Discord cannot collect a typed approval response.
                     agent.respond(id, json!({ "answers": {} }));
-                    self.notice(&chat, "Ragon asked a question that needs a typed answer; answer it at a computer.");
+                    self.notice(&to, "Ragon asked a question that needs a typed answer; answer it at a computer.");
                     return;
                 }
                 if labels.is_empty() {
@@ -4029,7 +4102,7 @@ impl Hub {
                     options.extend(refusal.map(str::to_string));
                     if refusal.is_none() || options.len() > 50 || !offer::can_be_offered(adapter_of(&chat), &options) {
                         agent.respond(id, json!({ "answers": {} }));
-                        self.notice(&chat, TOO_MANY_CHOICES);
+                        self.notice(&to, TOO_MANY_CHOICES);
                         return;
                     }
                     let mut replies: Vec<Reply> = labels.into_iter().map(Reply::Answer).collect();
@@ -4083,12 +4156,12 @@ impl Hub {
                     .map(|expires_at| expires_at.saturating_sub(now_ms()));
                 let Some(remaining) = remaining else {
                     agent.respond(id, json!({ "action": "decline" }));
-                    self.notice(&chat, "Ragon's browser did not provide an approval deadline, so the question was refused.");
+                    self.notice(&to, "Ragon's browser did not provide an approval deadline, so the question was refused.");
                     return;
                 };
                 if remaining == 0 {
                     agent.respond(id, json!({ "action": "decline" }));
-                    self.notice(&chat, "Ragon's browser question expired before it could be shown.");
+                    self.notice(&to, "Ragon's browser question expired before it could be shown.");
                     return;
                 }
                 deadline = deadline.min(now + Duration::from_millis(remaining).min(self.config.approval_timeout));
@@ -4099,7 +4172,7 @@ impl Hub {
                     }
                     _ => {
                         agent.respond(id, json!({ "action": "decline" }));
-                        self.notice(&chat, "Ragon's browser asked something that cannot be answered here, so it was refused.");
+                        self.notice(&to, "Ragon's browser asked something that cannot be answered here, so it was refused.");
                         return;
                     }
                 }
@@ -4126,6 +4199,7 @@ impl Hub {
         let pending = Pending {
             local: None,
             chat: chat.clone(),
+            to: to.clone(),
             thread,
             request: id,
             method: method.to_string(),
@@ -4140,7 +4214,7 @@ impl Hub {
         // Nobody approves what they were not shown.
         let Some(text) = card else {
             Self::respond(&pending, Self::payload(&pending, &Reply::Decline));
-            self.notice(&chat, TOO_LONG_TO_APPROVE);
+            self.notice(&to, TOO_LONG_TO_APPROVE);
             return;
         };
         self.offer(approval, pending, text, options);
@@ -4202,7 +4276,7 @@ impl Hub {
         Ok(())
     }
 
-    fn group_reply(&mut self, chat: &str, sender: &str, approval: &str, reply: Reply) {
+    fn group_reply(&mut self, chat: &str, to: &str, sender: &str, approval: &str, reply: Reply) {
         let Err(line) = self.may_answer(chat, sender, approval) else {
             self.resolve(approval, reply);
             self.answered(chat);
@@ -4212,15 +4286,15 @@ impl Hub {
         let told = (approval.to_string(), sender.to_string());
         if !self.refusal_told.contains(&told) && self.refuse(chat, sender, "approval") {
             self.refusal_told.insert(told);
-            self.notice(chat, line);
+            self.notice(to, line);
         }
     }
 
     /// A button pressed on an approval in a group.
-    fn group_answer(&mut self, chat: &str, sender: &str, approval: &str, choice: usize) {
+    fn group_answer(&mut self, chat: &str, to: &str, sender: &str, approval: &str, choice: usize) {
         let Some(pending) = self.approvals.get(approval) else {
             if self.group_role(chat, sender) == Role::Member && self.closed.iter().any(|closed| closed == approval) {
-                self.notice(chat, "That request is no longer open.");
+                self.notice(to, "That request is no longer open.");
             }
             return;
         };
@@ -4228,12 +4302,12 @@ impl Hub {
             return;
         }
         let Some(reply) = pending.replies.get(choice).cloned() else { return };
-        self.group_reply(chat, sender, approval, reply);
+        self.group_reply(chat, to, sender, approval, reply);
     }
 
     /// A typed `yes`, `no` or number in a group while its task asks. True when it was an answer,
     /// counted or refused.
-    fn group_text_answer(&mut self, chat: &str, sender: &str, text: &str) -> bool {
+    fn group_text_answer(&mut self, chat: &str, to: &str, sender: &str, text: &str) -> bool {
         let mut open: Vec<(&String, &Pending)> = self.approvals.iter().filter(|(_, p)| p.chat == chat && p.group.is_some()).collect();
         open.sort_by_key(|(_, p)| p.seq);
         let several = open.len() > 1;
@@ -4241,14 +4315,14 @@ impl Hub {
         let Some(choice) = text_choice(text, pending.replies.len()) else { return false };
         let (approval, reply) = (approval.clone(), pending.replies[choice].clone());
         if several && !matches!(reply, Reply::Decline) && self.may_answer(chat, sender, &approval).is_ok() {
-            self.notice(chat, "Several requests are open here: press the button of the one you mean.");
+            self.notice(to, "Several requests are open here: press the button of the one you mean.");
             return true;
         }
         if self.by_name.contains(&approval) && !several && self.may_answer(chat, sender, &approval).is_ok() {
-            self.notice(chat, "Another request was open here before this one, so nothing was answered: use the button, the reaction or the code of the one you mean.");
+            self.notice(to, "Another request was open here before this one, so nothing was answered: use the button, the reaction or the code of the one you mean.");
             return true;
         }
-        self.group_reply(chat, sender, &approval, reply);
+        self.group_reply(chat, to, sender, &approval, reply);
         true
     }
 
@@ -4295,7 +4369,7 @@ impl Hub {
                     "Not sent: the air gap is on."
                 }
                 (Local::NightAdd { task }, Reply::Answer(repo)) => {
-                    self.night_queue(&pending.chat, repo, task);
+                    self.night_queue(&pending.chat, &pending.to, repo, task);
                     "Queueing it."
                 }
                 (Local::NightAdd { .. }, _) => "Not queued.",
@@ -4304,7 +4378,7 @@ impl Hub {
                 }
                 (Local::AutoOp { op }, Reply::Approve) => {
                     if let Some(ask) = &pending.group {
-                        self.group_auto_confirmed(&pending.chat, &ask.folder, op.clone());
+                        self.group_auto_confirmed(&pending.chat, &pending.to, &ask.folder, op.clone());
                     }
                     "Doing it."
                 }
@@ -4330,7 +4404,7 @@ impl Hub {
                 }
                 (Local::RepoConfirm { .. }, _) => "Cancelled.",
             };
-            self.close(pending.chat, approval.to_string(), outcome);
+            self.close(pending.chat, pending.to, approval.to_string(), outcome);
             return;
         }
         // Looking up the chat's link drops one it no longer uses; the one that asked still gets its answer.
@@ -4346,7 +4420,7 @@ impl Hub {
         };
         if let Some(outcome) = refused.filter(|_| !matches!(reply, Reply::Decline)) {
             Self::respond(&pending, Self::payload(&pending, &Reply::Decline));
-            self.close(pending.chat, approval.to_string(), outcome);
+            self.close(pending.chat, pending.to, approval.to_string(), outcome);
             return;
         }
         if off_node(adapter_of(&pending.chat)) && self.airgapped {
@@ -4356,7 +4430,7 @@ impl Hub {
                 Self::payload(&pending, &Reply::Decline)
             };
             Self::respond(&pending, declined);
-            self.close(pending.chat, approval.to_string(), "Not sent: the air gap is on.");
+            self.close(pending.chat, pending.to, approval.to_string(), "Not sent: the air gap is on.");
             return;
         }
         if pending.method == "item/tool/call" {
@@ -4376,11 +4450,11 @@ impl Hub {
                     };
                     agent.respond(req_id, result);
                 });
-                self.close(pending.chat, approval.to_string(), "Approved.");
+                self.close(pending.chat, pending.to, approval.to_string(), "Approved.");
                 return;
             }
             Self::respond(&pending, Self::payload(&pending, &Reply::Decline));
-            self.close(pending.chat, approval.to_string(), "Declined.");
+            self.close(pending.chat, pending.to, approval.to_string(), "Declined.");
             return;
         }
         let payload = Self::payload(&pending, &reply);
@@ -4390,7 +4464,7 @@ impl Hub {
             Reply::Decline => "Declined.".to_string(),
             Reply::Answer(answer) => format!("Answered: {}", cut(&field(answer), 100)),
         };
-        self.close(pending.chat, approval.to_string(), &outcome);
+        self.close(pending.chat, pending.to, approval.to_string(), &outcome);
     }
 
     fn answer(&mut self, chat: &str, approval: &str, choice: usize) {
@@ -4598,7 +4672,7 @@ impl Hub {
             if (turn.dirty && since >= self.config.draft_interval) || since >= self.config.draft_refresh {
                 turn.dirty = false;
                 turn.last_draft = now;
-                drafts.push(Outbound::Draft { chat: turn.chat.clone(), text: turn.draft() });
+                drafts.push(Outbound::Draft { chat: turn.to.clone(), text: turn.draft() });
             }
         }
         for draft in drafts {
@@ -4622,12 +4696,12 @@ impl Hub {
                         }
                         Local::RepoConfirm { .. } => "No answer in time; nothing was sent.",
                     };
-                    self.close(pending.chat, approval, outcome);
+                    self.close(pending.chat, pending.to, approval, outcome);
                     continue;
                 }
                 Self::respond(&pending, Self::payload(&pending, &Reply::Decline));
                 let outcome = if pending.deadline <= now { "Declined: no answer in time." } else { "Declined: this group's folder changed." };
-                self.close(pending.chat, approval, outcome);
+                self.close(pending.chat, pending.to, approval, outcome);
             }
         }
     }
@@ -4650,6 +4724,8 @@ mod tests {
     fn turn(items: &[(&str, &str, Option<&str>)]) -> Turn {
         Turn {
             chat: "telegram:1".to_string(),
+            to: "telegram:1".to_string(),
+            taken_up: false,
             link: crate::agent::AgentHandle::channel().0.id(),
             id: None,
             items: items.iter().map(|(id, text, phase)| (id.to_string(), text.to_string(), phase.map(str::to_string))).collect(),
@@ -4673,6 +4749,7 @@ mod tests {
     fn pending(method: &str, params: Value) -> Pending {
         Pending {
             chat: "telegram:1".to_string(),
+            to: "telegram:1".to_string(),
             thread: "t1".to_string(),
             request: Value::Null,
             method: method.to_string(),

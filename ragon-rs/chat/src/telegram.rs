@@ -274,8 +274,8 @@ fn chat_key(chat_id: i64) -> String {
     format!("telegram:{chat_id}")
 }
 
-/// A chat's key, with the topic when the message is in one (MOONSHOT §3.1): each topic is its own
-/// conversation in the hub, with its own thread.
+/// A chat's key, with the topic when the message is in one (MOONSHOT §3.1): each topic of a private
+/// chat is its own conversation in the hub, with its own thread; a group's only says where to answer.
 pub fn topic_key(chat_id: i64, topic: Option<i64>) -> String {
     match topic {
         Some(topic) => format!("telegram:{chat_id}/{topic}"),
@@ -296,9 +296,6 @@ pub fn target(key: &str) -> Option<(i64, Option<i64>)> {
 fn topic_of_message(message: &Value) -> Option<i64> {
     (message.get("is_topic_message") == Some(&Value::Bool(true))).then(|| message.get("message_thread_id").and_then(Value::as_i64)).flatten()
 }
-
-/// The topic each allowed group last tagged the bot in, shared by the poller and the renderer.
-pub type GroupTopics = Arc<std::sync::Mutex<HashMap<i64, Option<i64>>>>;
 
 /// The bot's own id and username, to read tags in a group.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -328,7 +325,8 @@ fn group_press(query: &Value) -> Option<Inbound> {
     if crate::hub::is_node_pair_nonce(&approval) {
         return None;
     }
-    Some(Inbound::GroupAnswer { chat: chat_key(chat_id), sender: user.to_string(), approval, choice })
+    let topic = query.get("message").and_then(topic_of_message);
+    Some(Inbound::GroupAnswer { chat: topic_key(chat_id, topic), sender: user.to_string(), approval, choice })
 }
 
 /// A group message's own words without the bot's name, and whether its entities address the bot: a
@@ -365,7 +363,7 @@ fn without_bot_mentions(message: &Value, bot: &BotIdentity) -> (String, bool) {
 /// and anything sent by a bot, by an anonymous admin or in a channel's name.
 fn group_inbound(message: &Value, bot: &BotIdentity) -> Option<Inbound> {
     let present = |field: &str| message.get(field).is_some_and(|v| !v.is_null());
-    let chat = chat_key(message.pointer("/chat/id").and_then(Value::as_i64)?);
+    let chat = topic_key(message.pointer("/chat/id").and_then(Value::as_i64)?, topic_of_message(message));
     let user = message.pointer("/from/id").and_then(Value::as_i64)?;
     if user <= 0 || user == bot.id || message.pointer("/from/is_bot") != Some(&Value::Bool(false)) {
         return None;
@@ -520,7 +518,6 @@ pub struct Poller {
     groups: bool,
     /// Asked with `getMe` at the first group message; until it answers nothing in a group is a tag.
     bot: Option<BotIdentity>,
-    group_topics: GroupTopics,
     supervised: bool,
     node_roots: Vec<PathBuf>,
     home: Option<PathBuf>,
@@ -546,7 +543,6 @@ impl Poller {
             unpaired_replied: HashMap::new(),
             groups: false,
             bot: None,
-            group_topics: GroupTopics::default(),
             supervised: false,
             node_roots: Vec::new(),
             home: None,
@@ -579,13 +575,6 @@ impl Poller {
     #[must_use]
     pub fn with_groups(mut self, groups: bool) -> Poller {
         self.groups = groups;
-        self
-    }
-
-    /// The topics the renderer answers groups in.
-    #[must_use]
-    pub fn with_group_topics(mut self, topics: GroupTopics) -> Poller {
-        self.group_topics = topics;
         self
     }
 
@@ -779,7 +768,7 @@ impl Poller {
             let Some(chat_id) = message.pointer("/chat/id").and_then(Value::as_i64) else { return };
             let chat_type = message.pointer("/chat/type").and_then(Value::as_str);
             if self.groups && is_group(chat_type) {
-                self.group_message(chat_id, message).await;
+                self.group_message(message).await;
                 return;
             }
             if chat_type != Some("private") {
@@ -898,16 +887,13 @@ impl Poller {
         }
     }
 
-    async fn group_message(&mut self, chat_id: i64, message: &Value) {
+    async fn group_message(&mut self, message: &Value) {
         if self.bot.is_none() {
             self.bot = self.api.call("getMe", json!({})).await.ok().and_then(|me| {
                 Some(BotIdentity { id: me.get("id").and_then(Value::as_i64)?, username: me.get("username").and_then(Value::as_str)?.to_string() })
             });
         }
         let Some(inbound) = self.bot.as_ref().and_then(|bot| group_inbound(message, bot)) else { return };
-        if matches!(inbound, Inbound::Group { .. }) && crate::groups::Groups::load(&self.dir).is_allowed(&chat_key(chat_id)) {
-            self.group_topics.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(chat_id, topic_of_message(message));
-        }
         let _ = self.hub.send(inbound);
     }
 
@@ -1040,7 +1026,6 @@ pub struct Renderer {
     pub dir: Option<PathBuf>,
     pub topics: bool,
     pub mini_app_url: Option<String>,
-    group_topics: GroupTopics,
     airgapped: Arc<dyn Fn() -> bool + Send + Sync>,
     unshown: crate::hub::Unshown,
     state: Arc<Mutex<RenderState>>,
@@ -1096,7 +1081,6 @@ impl Renderer {
             dir: None,
             topics: false,
             mini_app_url: None,
-            group_topics: GroupTopics::default(),
             airgapped: Arc::new(|| false),
             unshown: crate::hub::Unshown::default(),
             state: Arc::default(),
@@ -1117,11 +1101,6 @@ impl Renderer {
     /// Reads the user's air gap level: with it on, no part of a conversation is sent.
     pub fn with_airgapped(mut self, airgapped: Arc<dyn Fn() -> bool + Send + Sync>) -> Renderer {
         self.airgapped = airgapped;
-        self
-    }
-
-    pub fn with_group_topics(mut self, topics: GroupTopics) -> Renderer {
-        self.group_topics = topics;
         self
     }
 
@@ -1277,8 +1256,6 @@ impl Renderer {
         let out = out.as_node_pair_button();
         let key = out.chat().to_string();
         let Some((chat_id, topic)) = target(&key) else { return };
-        // A group is one conversation and its key names no topic: the answer goes where it was last asked.
-        let topic = topic.or_else(|| self.group_topics.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&chat_id).copied().flatten());
         if !(self.airgapped)() {
             self.state.lock().await.gap_told.clear();
         }
@@ -1456,18 +1433,16 @@ pub async fn start(
     }
     let has_topics = me.as_ref().is_ok_and(|me| me.get("has_topics_enabled") == Some(&Value::Bool(true)));
     let use_topics = has_topics && options.topics;
-    let group_topics = GroupTopics::default();
     tokio::spawn(
         Renderer::styled(api.clone(), Style { rich: options.rich })
             .with_dir(dir.clone())
             .with_topics(use_topics)
-            .with_group_topics(group_topics.clone())
             .with_mini_app_url(options.mini_app_url.clone())
             .with_airgapped(airgapped)
             .with_hub(&hub)
             .run(outbound),
     );
-    let mut poller = Poller::new(api, dir, hub).with_accounts(options.accounts).with_groups(options.groups).with_group_topics(group_topics);
+    let mut poller = Poller::new(api, dir, hub).with_accounts(options.accounts).with_groups(options.groups);
     poller.topics = use_topics;
     poller.mini_app_url = options.mini_app_url.clone();
     tokio::spawn(poller.run());
@@ -1516,10 +1491,8 @@ pub async fn start_supervised(
     let (stop_tx, mut stop_rx_render) = watch::channel(false);
     let stop_rx_poll = stop_tx.subscribe();
     let (status_tx, status_rx) = watch::channel(initial_state);
-    let group_topics = GroupTopics::default();
     let renderer = Renderer::styled(api.clone(), Style { rich: options.rich })
         .with_hub(&hub)
-        .with_group_topics(group_topics.clone())
         .with_dir(dir.clone())
         .with_topics(use_topics)
         .with_mini_app_url(options.mini_app_url.clone())
@@ -1533,7 +1506,6 @@ pub async fn start_supervised(
     let mut poller = Poller::new(api, dir, hub)
         .with_accounts(options.accounts)
         .with_groups(options.groups)
-        .with_group_topics(group_topics)
         .with_supervised(node_roots, home)
         .with_secret_roots(secret_roots)
         .with_airgapped(airgapped)
