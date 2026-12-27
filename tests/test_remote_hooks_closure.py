@@ -276,7 +276,7 @@ def test_a_name_that_is_off_in_both_files_is_off(world, capsys, switch):  # noqa
         _switch(switch)
     assert RemoteHooks.status() == 0 and "hooks: off" in capsys.readouterr().out
     assert RemoteHooks.off() == 0 and world.events == []
-    assert RemoteHooks.off_if_on(RemoteSettings.read()) == 0 and world.events == []
+    assert RemoteHooks.off_if_on() == 0 and world.events == []
 
 
 def test_an_open_name_closes_in_one_run_as_before(world):  # noqa: F811

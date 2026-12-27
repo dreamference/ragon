@@ -449,7 +449,8 @@ def test_off_when_it_was_never_on_changes_nothing(world):
 
 def test_remove_closes_the_hooks_name_before_the_box_goes(world, monkeypatch):
     seen = []
-    monkeypatch.setattr(RemoteHooks, "off", classmethod(lambda cls: seen.append("hooks-off") or 0))
+    # The step without the lock, which `remove` holds itself.
+    monkeypatch.setattr(RemoteHooks, "_off", classmethod(lambda cls: seen.append("hooks-off") or 0))
     monkeypatch.setattr(
         RemoteBox, "remove", classmethod(lambda cls, *a, **k: seen.append("box") or True)
     )

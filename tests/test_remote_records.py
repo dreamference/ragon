@@ -6,12 +6,22 @@ Every reader is given each way a file can be unusable. The stand-ins for Cloudfl
 
 import json
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
 
+from dreamference.config.file_lock import FileLock
 from dreamference.node.node_settings import NodeSettings
-from dreamference.remote import RemoteAccess, RemoteHooks, RemoteSettings
+from dreamference.remote import (
+    RemoteAccess,
+    RemoteBox,
+    RemoteControlPlane,
+    RemoteHooks,
+    RemoteNodePeer,
+    RemoteSettings,
+    RemoteTunnel,
+)
 from dreamference.remote.remote_public_setup import RemotePublicSetup
 from tests.test_remote_hooks import BOX, HOOKS, setup_world, world  # noqa: F401 - fixtures
 
@@ -282,3 +292,116 @@ def test_a_record_keeps_the_spelling_of_its_numbers():
     assert "[1e400,1.2300e+02,-0]" in _held(RemoteSettings.path("remote.json")).decode().replace(
         " ", ""
     ).replace("\n", "")
+
+
+# -- remote remove (tracker #3718, #2877) ---------------------------------------------------------------
+
+
+@pytest.fixture
+def removable(world, monkeypatch):  # noqa: F811
+    """`world` whose container, timer, overlay peer and advert answer; `calls` says what was asked."""
+    calls: list[str] = []
+
+    def patch(owner, name, answer=None):
+        monkeypatch.setattr(
+            owner, name, classmethod(lambda cls, *_a, **_k: calls.append(name) or answer)
+        )
+
+    patch(RemoteControlPlane, "stop", True)
+    patch(RemoteControlPlane, "remove_proxy")
+    patch(RemoteNodePeer, "leave", True)
+    patch(RemoteAccess, "_advertise")
+    patch(RemoteAccess, "_refresh_gate_leaf", True)
+    monkeypatch.setattr(
+        RemoteBox, "remove", classmethod(lambda cls, *_a, **_k: calls.append("box") or True)
+    )
+    world.calls = calls
+    return world
+
+
+def test_a_purge_reports_the_files_it_could_not_delete(removable, monkeypatch, capsys):
+    """The control plane's container writes as root: its data may refuse to go."""
+    stuck = RemoteSettings.write_private("server/data/store.db", "enrolments")
+    unlink = os.unlink
+
+    def refusing(path, *args, **kwargs):
+        if os.fspath(path).endswith("store.db"):
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", refusing)
+    assert RemoteAccess.remove(purge=True, yes=True) == 1
+    said = capsys.readouterr().out
+    assert stuck.is_file() and "✅" not in said
+    assert "Not removed" in said and str(RemoteSettings.path("server")) in said
+    monkeypatch.setattr(os, "unlink", unlink)
+    assert RemoteAccess.remove(purge=True, yes=True) == 0
+    assert "✅" in capsys.readouterr().out and not RemoteSettings.folder().exists()
+
+
+def test_a_hooks_name_opened_while_remove_asked_is_closed(removable, monkeypatch):
+    def answer(cls, question):
+        assert RemoteHooks.on() == 0
+        return True
+
+    monkeypatch.setattr(RemoteAccess, "_confirm", classmethod(answer))
+    assert RemoteAccess.remove() == 0
+    assert [r for r in removable.records if r["name"] == HOOKS] == [], "its DNS records are gone"
+    assert removable.unit_hooks[-1] is False and "hooks_name" not in RemoteSettings.read()
+
+
+def test_remove_holds_the_lock_while_it_takes_the_box_down(removable, monkeypatch):
+    held = []
+
+    def remove(cls, *_args, **_kwargs):
+        with RemoteSettings.path("hooks.lock").open("r+b") as handle:
+            try:
+                FileLock.lock(handle, wait=False)
+            except BlockingIOError:
+                held.append(True)
+        return True
+
+    monkeypatch.setattr(RemoteBox, "remove", classmethod(remove))
+    assert RemoteAccess.remove(yes=True) == 0
+    assert held == [True], "no hooks command or setup runs beside it"
+
+
+def test_a_tunnel_that_does_not_stop_is_not_reported_removed(removable, monkeypatch, capsys):
+    unit = RemoteTunnel.unit_path()
+    unit.write_text("[Service]", encoding="utf-8")
+
+    def failing(cls, argv):
+        return subprocess.CompletedProcess(argv, 1 if "disable" in argv else 0, "active", "busy")
+
+    monkeypatch.setattr(RemoteTunnel, "_run", classmethod(failing))
+    assert RemoteAccess.remove(yes=True) == 1
+    said = capsys.readouterr().out
+    assert "tunnel" in said and "✅" not in said and unit.is_file()
+
+
+@pytest.mark.parametrize("purge", [False, True])
+@pytest.mark.parametrize("case", CASES)
+def test_remote_access_can_be_switched_off_over_an_unusable_record(removable, capsys, case, purge):
+    """This machine's side closes; the box is not known, so that is said, and the record stays."""
+    assert RemoteHooks.on() == 0
+    unit = RemoteTunnel.unit_path()
+    unit.write_text("[Service]", encoding="utf-8")
+    RemoteSettings.write_private("store-key", "k")
+    _break("remote.json", case)
+    before = _files()["remote.json"]
+    capsys.readouterr()
+    assert RemoteAccess.remove(purge=purge, yes=True) == 1
+    said = capsys.readouterr().out
+    assert _names_it(said, "remote.json", case) and "✅" not in said and "Not removed" in said
+    assert not unit.exists(), "the tunnel is gone"
+    assert _files()["remote.json"] == before and "box" not in removable.calls
+    if purge:
+        assert {"stop", "leave"} <= set(removable.calls)
+        assert set(_files()) == {"remote.json"}
+        # Restored, the same command finishes what was left on the box.
+        RemoteSettings.write({"dns_name": BOX, "ssh": "the-box"})
+        assert RemoteAccess.remove(purge=True, yes=True) == 0
+        assert "box" in removable.calls and not RemoteSettings.folder().exists()
+    else:
+        switch = json.loads(RemoteSettings.path("hooks.json").read_text(encoding="utf-8"))
+        assert switch["enabled"] is None and RemoteSettings.path("store-key").is_file()
