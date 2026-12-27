@@ -1117,6 +1117,13 @@ export function vetOutgoing(message: unknown, pending: Set<string>, prompts: Pro
       }
       object.params = params;
     }
+    // The picked permissions for the turns a thread's waiting messages start, and nothing else: every other
+    // setting is chosen with a turn. A thread with a pinned sandbox keeps it, as its `turn/start` does.
+    if (method === "thread/settings/update" && isObject(object.params)) {
+      const { threadId, permissions } = object.params;
+      const pinned = prompts.isBridge() || (typeof threadId === "string" && (prompts.repoThreadCwd(threadId) !== null || prompts.scratchFolderOf(threadId) !== null));
+      object.params = { threadId, ...(permissions === undefined || pinned ? {} : { permissions }) };
+    }
     if (method === policy.importRequest) {
       object.params = vetImportParams(policy, isObject(object.params) ? object.params : {}, prompts.airgappedOn(null));
     }

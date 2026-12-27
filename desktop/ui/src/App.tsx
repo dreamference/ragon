@@ -186,7 +186,7 @@ import { ACROSS_REPOS_KEY, carry, defaultCheckout, projectFolder, sourceFolder, 
 import { clicked, deleteQuestion, forgetThreads, NO_CHOICE, present, type Choice } from "./selection";
 import { SelectionBar } from "./SelectionBar";
 import { AppSendQueue, SendQueue, type Refused, type Sends, type Turn as SendTurn } from "./sendQueue";
-import { clientMessageId, commitMessage, dropQueued, forkAt, forkThread, interruptTurn, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, takeBack, updateQueued, type Listen, type SendOptions } from "./turns";
+import { clientMessageId, commitMessage, dropQueued, forkAt, forkThread, interruptTurn, listQueue, movedQueue, reorderQueued, sendMessage, setPermissions, steerQueued, takeBack, updateQueued, type Listen, type SendOptions } from "./turns";
 
 /** When a thread that came back from a pause is read again: the router answers once its held input is delivered. */
 const REREAD_DELAYS_MS = [1000, 3000, 8000, 20000];
@@ -4633,7 +4633,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           }
           return togglePlan();
         case "permissions":
-          return setInfo({ title: desktopText("permissions"), body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { setProfile(id); setInfo(null); }} /> });
+          return setInfo({ title: desktopText("permissions"), body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { chooseProfile(id); setInfo(null); }} /> });
         case "status": {
           const chosen = choices.find((choice) => choice.id === profile);
           return setInfo({ title: desktopText("status"), body: <StatusInfo model={chosenModel ?? servedModel} effort={effort} hasEffort={hasEffortLevels(models.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? models[0] ?? null)} advisor={advisorLine(advisor, advising || Object.values(state.advisorRuns).includes(threadId ?? ""), desktopText)} profile={chosen ? permissionText(chosen, desktopText).label : profile} cwd={selected?.thread.cwd ?? composeRoot} airgap={airgap} usage={contextUse(selected?.usage ?? null)} threadId={threadId} followUp={prefs.followUp} /> });
@@ -5257,6 +5257,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** Summaries of finished chats (DESKTOP §16 B43): shown while Settings has them on. */
   const summaryShown = (thread: Thread) => (prefs.summarizeThreads ? summaryOf(prefs.threadSummaries, thread) : null);
   const queue: QueuedSubmission[] = selected ? state.queues[selected.thread.id] ?? [] : [];
+  /** The picked permissions; messages waiting in the open chat take them too (#1048). */
+  const chooseProfile = (id: string) => {
+    setProfile(id);
+    if (selected && queue.length > 0) setPermissions(client, selected.thread.id, id).catch((error: unknown) => notice(error instanceof Error ? error.message : String(error)));
+  };
   // The served model may read text only (`inputModalities`): an image chip says it will not be seen (B13).
   const servedEntry = pickerModels.find((entry) => entry.id === (chosenModel ?? servedModel)) ?? pickerModels[0] ?? null;
   const textOnly = servedEntry !== null && !(servedEntry.inputModalities ?? []).includes("image");
@@ -6152,8 +6157,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
               event.target.value = "";
             }} />
             {view === "ask" ? null : (
-              <PermissionPicker choices={choices} value={profile} onChange={setProfile}
-                onLearn={() => setInfo({ title: desktopText("permissions"), body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { setProfile(id); setInfo(null); }} /> })} />
+              <PermissionPicker choices={choices} value={profile} onChange={chooseProfile}
+                onLearn={() => setInfo({ title: desktopText("permissions"), body: <PermissionsInfo choices={choices} profile={profile} onChoose={(id) => { chooseProfile(id); setInfo(null); }} /> })} />
             )}
             </>}
             incognito={view === "ask" && !selected && bridge.incognito.available() ? { on: incognitoOn, toggle: switchIncognito } : null}

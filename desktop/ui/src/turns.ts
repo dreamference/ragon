@@ -63,11 +63,18 @@ export function clientMessageId(): string {
   return random;
 }
 
+/** Sets the permissions of the turns that follow: a message already waiting takes them (tracker #1048). */
+export async function setPermissions(client: RpcClient, threadId: string, permissions: string): Promise<void> {
+  await client.request("thread/settings/update", { threadId, permissions });
+}
+
 export async function sendMessage(client: RpcClient, options: SendOptions): Promise<Sent> {
   const { threadId, activeTurnId, input } = options;
   const own = options.messageId ? { clientUserMessageId: options.messageId } : {};
   if (activeTurnId) {
     if (options.followUp === "queue") {
+      // A queued message runs under the thread's settings of that moment, so the picked ones go first.
+      if (options.permissions) await setPermissions(client, threadId, options.permissions);
       await client.request("thread/queue/add", { threadId, input, clientUserMessageId: options.messageId ?? clientMessageId() });
       return "queued";
     }
