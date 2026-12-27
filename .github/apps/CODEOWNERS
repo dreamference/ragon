@@ -1867,3 +1867,4 @@
 /tests/test_web_wire_json_visitors.py @dreamference/security
 /desktop/ui/src/AppCommandFailure.test.tsx            @dreamference/desktop
 /tests/test_forge_restore.py                     @dreamference/quality
+/tests/test_forge_backup_target.py               @dreamference/quality
