@@ -1174,7 +1174,7 @@ class AdminRunner:
             try:
                 catalogue.vet_action_inputs(action, inputs, picker_lists, section)
             except AdminRefusalError as error:
-                return cls._refused(str(error), refused="inputs")
+                return cls._refused_inputs(action, effective_platform, closed, error)
             if op == OP_SHOW:
                 return cls._show(action, inputs)
             blocked = (
@@ -1587,7 +1587,7 @@ class AdminRunner:
         try:
             catalogue.vet_action_inputs(action, inputs, picker_lists, section)
         except AdminRefusalError as error:
-            return cls._refused(str(error), refused="inputs")
+            return cls._refused_inputs(action, platform, closed, error)
         blocked = (
             cls._diag_bundle_node_gate(action, inputs)
             or NodeServe.admin_platform_answer(action, job=True, platform=platform)
@@ -2206,6 +2206,18 @@ class AdminRunner:
             if option is None or option.choices is None:
                 return cls._refused(cls._text("no_list", field=field), refused="inputs")
         return None
+
+    @classmethod
+    def _refused_inputs(
+        cls, action: str, platform: str | None, closed: bool, error: AdminRefusalError
+    ) -> dict[str, Any]:
+        """The refusal of an action's inputs, or why the action is closed here altogether.
+
+        No list is read for a closed action, so a picked value there cannot be told from a wrong
+        one: the answer is what closes it.
+        """
+        grey = cls._accounts_gate(action) or cls.platform_answer(action, platform)
+        return grey if closed and grey else cls._refused(str(error), refused="inputs")
 
     @classmethod
     def _closed_here(cls, action: str, section: Mapping[str, Any], platform: str | None) -> bool:
