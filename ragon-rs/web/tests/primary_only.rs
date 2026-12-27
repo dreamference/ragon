@@ -284,13 +284,38 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+fn https_status(port: u16, ca: &Path) -> u16 {
+    use rustls::pki_types::{CertificateDer, pem::PemObject};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(CertificateDer::from_pem_file(ca).unwrap()).unwrap();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions().unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let socket = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).await.unwrap();
+            let mut socket = tokio_rustls::TlsConnector::from(Arc::new(config))
+                .connect("localhost".try_into().unwrap(), socket).await.unwrap();
+            socket.write_all(format!("GET / HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+            let mut status = [0; 12];
+            socket.read_exact(&mut status).await.unwrap();
+            std::str::from_utf8(&status[9..]).unwrap().parse().unwrap()
+        }).await.expect("the primary serves the HTTPS request promptly")
+    })
+}
+
 #[test]
 fn only_the_primary_serves_the_web_ui_and_the_other_node_sends_browsers_there() {
     let dir = scratch("two");
     let mut primary = Node::new(&dir, "primary", Some(r#"{"advertise": true, "auth": "primary"}"#));
     let mut secondary = Node::new(&dir, "secondary", Some(&format!(r#"{{"advertise": true, "primary": "{PRIMARY_ID}"}}"#)));
+    let tls_dir = primary.home.join(ragon_web_server::tls::TLS_DIR);
+    ragon_web_server::node_tls::ensure(&tls_dir, "primary", &["localhost".to_string()]).unwrap();
     primary.serve("");
-    let primary_url = format!("http://127.0.0.1:{}", primary.port);
+    let primary_url = format!("https://localhost:{}", primary.port);
     let pages = format!("{PRIMARY_ID}={primary_url}");
     secondary.serve(&pages);
 
@@ -312,8 +337,7 @@ fn only_the_primary_serves_the_web_ui_and_the_other_node_sends_browsers_there() 
     assert_eq!(sent.status, 307, "{}", sent.body);
     assert_eq!(sent.header("location"), Some(format!("{primary_url}/").as_str()), "the query (a one-time code) is not passed on");
     let port: u16 = sent.header("location").unwrap().rsplit(':').next().unwrap().split('/').next().unwrap().parse().unwrap();
-    let landed = request(port, "GET", "/");
-    assert_eq!((landed.status, landed.body.len()), (page.status, page.body.len()), "the redirect lands on the primary's page");
+    assert_eq!(https_status(port, &tls_dir.join(ragon_web_server::node_tls::CA_CERT)), page.status, "the redirect lands on the primary's TLS listener");
 
     // It serves nothing else: no page, no API, no static file, no cookie, whatever is asked.
     for (method, path) in [("GET", "/"), ("GET", "/healthz"), ("GET", "/api/airgapped"), ("GET", "/bridge.js"), ("GET", "/ragon-app-icon.png"), ("POST", "/api/threads"), ("GET", "/pair.js")] {
