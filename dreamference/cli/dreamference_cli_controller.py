@@ -1982,6 +1982,8 @@ class DreamferenceCLIController:
         if vllm_status["healthy"]:
             online = "Online, busy" if vllm_status.get("busy") else "Online"
             vllm_str = f"[green]{online} ({config.vllm_host})[/green]"
+        elif vllm_status.get("stalled"):
+            vllm_str = f"[red]Not answering ({config.vllm_host})[/red]"
         elif vllm_status.get("loading_status"):
             vllm_str = f"[yellow]Starting ({vllm_status['loading_status']})[/yellow]"
         else:
@@ -5426,22 +5428,28 @@ class DreamferenceCLIController:
     def _start_draft_model(args: argparse.Namespace, config: DreamferenceConfig) -> str | None:
         """Return the drafter `server start` asks for: the flag's, else the configured one.
 
-        The configured drafter belongs to the configured model; another model starts without it.
+        A configured drafter belongs to the model of its own source, the file's to the file's and
+        the environment's to the one in force there; another model starts without it.
 
         Args:
             args: The parsed `server start` command line, its model already resolved.
             config: Active DreamferenceConfig.
         """
-        if args.draft_model or not config.draft_model or getattr(args, "no_draft", False):
+        if args.draft_model or getattr(args, "no_draft", False):
             return args.draft_model
         from dreamference.hardware import resolve_model_hf_repo
 
-        if resolve_model_hf_repo(args.model) == resolve_model_hf_repo(config.configured_model):
-            return config.draft_model
-        print(
-            f"The configured draft model '{config.draft_model}' is for {config.configured_model}; "
-            f"{args.model} starts without it. Name one with --draft-model to use it."
-        )
+        started = resolve_model_hf_repo(args.model)
+        for drafter, model in config.configured_drafters:
+            if resolve_model_hf_repo(model) == started:
+                return drafter or None
+        for drafter, model in config.configured_drafters:
+            if drafter:
+                print(
+                    f"The configured draft model '{drafter}' is for {model}; {args.model} starts "
+                    "without it. Name one with --draft-model to use it."
+                )
+                break
         return None
 
     @classmethod

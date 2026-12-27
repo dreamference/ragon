@@ -204,12 +204,9 @@ class DreamferenceConfig:
         )
         # Assigned to the backing field rather than through the property: resolution is not a
         # choice, and going through the setter here would mark every config as pinned.
-        # `configured_model` is what the environment or the file names, whatever this command asks
-        # for: the configured drafter was chosen for that model.
-        self.configured_model: str = os.getenv(
-            "DREAMFERENCE_MODEL", str(self.file_data.get("model", DEFAULT_MODEL))
-        )
-        self._model: str = model if model is not None else self.configured_model
+        file_model = str(self.file_data.get("model", DEFAULT_MODEL))
+        configured_model = os.getenv("DREAMFERENCE_MODEL", file_model)
+        self._model: str = model if model is not None else configured_model
 
         # 2b. Diffusion model served in parallel with the main model. Every configuration names
         # one, exactly as it names a main model, and the pinning rules are the same for the same
@@ -235,6 +232,16 @@ class DreamferenceConfig:
             if draft_model is not None
             else os.getenv("DREAMFERENCE_DRAFT_MODEL", self.file_data.get("draft_model", None))
         )
+        # A drafter was chosen for the model its own source names or found in force: each (drafter,
+        # model) pair that is configured, the strongest source first. An empty drafter is "none".
+        pairs = (
+            (draft_model, self._model),
+            (os.getenv("DREAMFERENCE_DRAFT_MODEL"), configured_model),
+            (self.file_data.get("draft_model"), file_model),
+        )
+        self.configured_drafters: list[tuple[str, str]] = [
+            (str(drafter), target) for drafter, target in pairs if drafter is not None
+        ]
 
         # 4. Number of speculative draft tokens to propose per step
         env_spec_tokens = os.getenv("DREAMFERENCE_SPECULATIVE_TOKENS")
