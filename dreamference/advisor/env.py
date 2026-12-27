@@ -40,6 +40,7 @@ class AdvisorEnv:
     # `[features] advisor_drafts` and `advisor_8bit_weights`; None: the settings file does not name it.
     drafts: bool | None = False
     eight_bit: bool | None = False
+    mac: bool = False  # neither exists there, whichever layout a setup has
 
     @property
     def draft(self) -> int:
@@ -52,4 +53,4 @@ class AdvisorEnv:
         return self.layout.weights if self._on(self.eight_bit) else ""
 
     def _on(self, switch: bool | None) -> bool:
-        return (FAST_PAIR if switch is None else switch) and not self.windows
+        return (FAST_PAIR if switch is None else switch) and not (self.windows or self.mac)

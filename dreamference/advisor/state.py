@@ -185,7 +185,7 @@ class AdvisorState:
         )
 
     def write(self, root: Path) -> None:
-        """Writes the file atomically."""
+        """Writes the file atomically; 16-bit weights are not named, as in one from before there was a choice."""
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         tmp = root / f".state.{os.getpid()}.tmp"
         tmp.unlink(missing_ok=True)
@@ -193,5 +193,8 @@ class AdvisorState:
             tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600
         )
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(asdict(self)))
+            fields = asdict(self)
+            if not self.weights:
+                del fields["weights"]
+            handle.write(json.dumps(fields))
         tmp.replace(self._path(root))

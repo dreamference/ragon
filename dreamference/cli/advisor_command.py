@@ -36,6 +36,7 @@ from dreamference.config.config_path_resolver import ConfigPathResolver
 
 _WINDOWS: Final = "win32"
 _LINUX: Final = "linux"
+_MAC: Final = "darwin"
 _STOP: Final = "stop"
 _REMOVE: Final = "remove"
 USAGE: Final[str] = (
@@ -156,6 +157,7 @@ class AdvisorCommand:
             eight_bit=cls._switch("advisor_8bit_weights", config_path),
             out_of_preview=sys.platform == _LINUX
             and cls._enabled("advisor_out_of_preview", config_path, default=True),
+            mac=sys.platform == _MAC,
         )
         chain = replace(
             env,
