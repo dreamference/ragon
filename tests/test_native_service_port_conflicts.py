@@ -444,25 +444,26 @@ def test_watchdog_with_occupied_status_port(tmp_path, built_example):
             stderr=subprocess.STDOUT,
             text=True,
         ) as child:
-            try:
-                output, _ = child.communicate(timeout=DEADLINE)
-            except subprocess.TimeoutExpired:
-                holder.close()
-                limit = time.monotonic() + DEADLINE
-                try:
-                    while time.monotonic() < limit and child.poll() is None:
-                        if accepting(3197):
-                            raise StillServingError(
-                                "watchdog retried status port 3197 after the holder left"
-                            )
-                        time.sleep(0.1)
-                    pytest.fail(
-                        "watchdog stayed alive but did not serve its status port after release"
-                    )
-                finally:
-                    if child.poll() is None:
-                        child.kill()
-                    child.communicate(timeout=DEADLINE)
+            output = watchdog_exit(child, holder)
         assert child.returncode > 0 and "in use" in output.lower(), output
         assert not list(tmp_path.rglob("*.pid")) and not list(tmp_path.rglob("*.sock"))
         advice(output, 3197)
+
+
+def watchdog_exit(child, holder):
+    try:
+        output, _ = child.communicate(timeout=DEADLINE)
+        return output
+    except subprocess.TimeoutExpired:
+        holder.close()
+    try:
+        limit = time.monotonic() + DEADLINE
+        while time.monotonic() < limit and child.poll() is None:
+            if accepting(3197):
+                raise StillServingError("watchdog retried status port 3197 after the holder left")
+            time.sleep(0.1)
+        pytest.fail("watchdog stayed alive but did not serve its status port after release")
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.communicate(timeout=DEADLINE)
