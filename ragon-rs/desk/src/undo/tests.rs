@@ -60,6 +60,27 @@ impl Fixture {
     }
 }
 
+/// A link to a directory: a symbolic link, or on Windows a junction, which every user may make.
+pub(super) fn link_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let line = format!("/d /c mklink /J \"{}\" \"{}\"", link.display(), target.display());
+        let out = Command::new("cmd.exe").raw_arg(line).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+/// Removes what [`link_dir`] made, not what it leads to.
+pub(super) fn unlink_dir(link: &Path) {
+    #[cfg(unix)]
+    fs::remove_file(link).unwrap();
+    #[cfg(windows)]
+    fs::remove_dir(link).unwrap();
+}
+
 fn is_confinement_refusal(err: &UndoError) -> bool {
     matches!(err, UndoError::UnsafeFolder(message)
         if message == "this system cannot confine the required undo move to the selected folder")
@@ -1207,11 +1228,10 @@ fn task_provenance_fails_closed_on_evicted_baseline_and_dotdot_traversals() {
     assert!(store.is_made_in_task("task-cap", Path::new("realdir/../draft.docx")).unwrap());
     assert!(!store.is_made_in_task("task-cap", Path::new("draft.docx/../draft.docx")).unwrap());
 
-    #[cfg(unix)]
     {
         let outside = fx.user_home.join("outside_dir");
         fs::create_dir_all(&outside).unwrap();
-        std::os::unix::fs::symlink(&outside, fx.folder.join("symdir")).unwrap();
+        link_dir(&outside, &fx.folder.join("symdir"));
         assert!(!store.is_made_in_task("task-cap", Path::new("symdir/../draft.docx")).unwrap());
         assert!(
             !store
@@ -1220,7 +1240,7 @@ fn task_provenance_fails_closed_on_evicted_baseline_and_dotdot_traversals() {
         );
 
         let sym_home = fx.user_home.join(".ragon-sym-root");
-        std::os::unix::fs::symlink(&outside, &sym_home).unwrap();
+        link_dir(&outside, &sym_home);
         let sym_res = SnapshotStore::open_with_home_check(
             &sym_home,
             &fx.folder,
@@ -1276,12 +1296,14 @@ fn oversized_replacement_is_refused_before_any_cleanup() {
                 fs::create_dir_all(doc.join("nested")).unwrap();
                 fs::write(doc.join("nested/large"), b"omitted document").unwrap();
             }
-            "link" => std::os::unix::fs::symlink("old", &doc).unwrap(),
+            "link" => link_dir(&fx.user_home, &doc),
             _ => fs::write(&doc, b"old").unwrap(),
         }
         let target = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot.id;
         if matches!(old_kind, "directory" | "omission-only") {
             fs::remove_dir_all(&doc).unwrap();
+        } else if old_kind == "link" {
+            unlink_dir(&doc);
         } else {
             fs::remove_file(&doc).unwrap();
         }
@@ -1313,13 +1335,13 @@ fn recovery_barrier_failure_preserves_metadata_and_live_documents() {
     let metadata = store.store_dir().join(METADATA_FILE);
     let initial = fs::read(&metadata).unwrap();
     let unexpected = store.store_dir().join("objects/pack/unexpected");
-    std::os::unix::fs::symlink("missing", &unexpected).unwrap();
+    link_dir(&fx.user_home, &unexpected);
     assert!(matches!(store.undo_at(UndoTarget::Change(target), 2), Err(UndoError::UnsafeStore(_))));
     assert!(git_store::tree_exists(store.store_dir(), target + 1));
     assert_eq!(fs::read(&metadata).unwrap(), initial);
     assert_eq!(fs::read(&doc).unwrap(), b"present");
 
-    fs::remove_file(unexpected).unwrap();
+    unlink_dir(&unexpected);
     let recovery = store.undo_at(UndoTarget::Change(target), 3).unwrap().saved_present;
     assert_eq!(recovery.id, target + 1);
     fx.store().undo_at(UndoTarget::Change(recovery.id), 4).unwrap();
@@ -1382,6 +1404,7 @@ fn a_failed_scoped_undo_is_not_recorded_as_a_step_back() {
     assert_eq!(recovery.stepped_to, None, "the window would offer to bring back what was never undone");
 }
 
+#[cfg(unix)]
 #[test]
 fn unavailable_directory_move_is_detected_before_other_cleanup() {
     use std::os::unix::fs::PermissionsExt;
@@ -1456,6 +1479,7 @@ fn unavailable_directory_move_is_detected_before_other_cleanup() {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn cross_filesystem_store_stages_beside_selected_folder_and_restores_nested_tree() {
     use std::os::unix::fs::MetadataExt;
@@ -1546,6 +1570,7 @@ fn surplus_hardlinks_are_removed_without_losing_surviving_document_bytes() {
     assert!(!section.exists());
     assert!(!second.exists());
     assert_eq!(fs::read(&doc).unwrap(), b"keep");
+    #[cfg(unix)]
     assert_eq!(std::os::unix::fs::MetadataExt::nlink(&fs::metadata(doc).unwrap()), 1);
 }
 
@@ -1596,7 +1621,7 @@ fn provenance_requires_a_matching_task_creation_receipt_and_live_identity() {
     let reopened = fx.store();
     assert!(reopened.is_made_in_task("a", Path::new("draft")).unwrap());
     let alias = fx.user_home.join("desk-alias");
-    std::os::unix::fs::symlink(&fx.folder, &alias).unwrap();
+    link_dir(&fx.folder, &alias);
     assert!(!reopened.is_made_in_task("a", &alias.join("draft")).unwrap());
     for name in ["user-added", "other-task", "budget.xlsx", "Budget.xlsx"] {
         assert!(!reopened.is_made_in_task("a", Path::new(name)).unwrap());
@@ -1634,6 +1659,7 @@ fn provenance_requires_a_matching_task_creation_receipt_and_live_identity() {
     assert!(!reopened.is_made_in_task("a", Path::new("draft")).unwrap());
 }
 
+#[cfg(unix)]
 #[test]
 fn changed_and_recreated_documents_keep_private_permissions() {
     use std::os::unix::fs::PermissionsExt;

@@ -146,19 +146,14 @@ enum Attempt {
     /// Not a desk folder, not a write tool, or nothing changed since the last snapshot.
     Skipped,
     Taken(SnapshotOutcome),
-    /// A desk folder whose snapshot could not be kept (no verified private store on this
-    /// platform, or the store failed): the guarantee of Undo does not hold for this call.
+    /// A desk folder whose snapshot could not be kept, because the store failed: the guarantee of
+    /// Undo does not hold for this call.
     Unavailable(String),
 }
 
-/// The sentence the hook says when the snapshot is not kept.
-fn unavailable_reason(error: &undo::UndoError) -> String {
-    match error {
-        // Only the platform's own refusal is quoted; any other store error can carry a path.
-        #[cfg(not(unix))]
-        undo::UndoError::UnsafeStore(reason) => reason.clone(),
-        _ => "The folder's snapshot store could not be used.".to_string(),
-    }
+/// The sentence the hook says when the snapshot is not kept. The store's own error can carry a path.
+fn unavailable_reason(_: &undo::UndoError) -> String {
+    "The folder's snapshot store could not be used.".to_string()
 }
 
 fn attempt(
@@ -723,22 +718,6 @@ mod tests {
         let (code, out) = run_bash_hook(&project, &home, &broken_home);
         assert_eq!(code, 0);
         assert!(out.is_empty());
-    }
-
-    /// Where no verified private store exists (every non-Unix target) the refusal reaches the user
-    /// with its reason even though the codex home is fine.
-    #[cfg(not(unix))]
-    #[test]
-    fn where_the_private_store_is_unsupported_the_hook_names_the_refusal() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("home");
-        let desk = home.join("Documents/Ragon");
-        fs::create_dir_all(&desk).unwrap();
-        let codex_home = root.path().join("codex");
-        fs::create_dir_all(&codex_home).unwrap();
-        let (code, out) = run_bash_hook(&desk, &home, &codex_home);
-        assert_eq!(code, 0);
-        assert!(out.contains("Undo is not available on Windows yet"), "{out}");
     }
 
     #[cfg(unix)]

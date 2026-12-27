@@ -1,32 +1,26 @@
 //! All workspace I/O is relative to an open directory, with single-component, no-follow lookups.
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rustix::fs::{
-    self as at, AtFlags, Dir, FileType, Mode, OFlags, Stat, fstat, mkdirat, openat, readlinkat,
-    statat, symlinkat, unlinkat,
-};
 use serde::{Deserialize, Serialize};
 
 mod mutation;
-#[cfg(test)]
-use mutation::move_exclusive;
+#[cfg_attr(unix, path = "workspace/os_unix.rs")]
+#[cfg_attr(windows, path = "workspace/os_windows.rs")]
+pub(super) mod os;
 use mutation::{Mutation, PrivateStage};
+#[cfg(test)]
+use os::move_exclusive;
+use os::{FileType, directory, entry_mount, mount_id, open_root};
 
 use super::git_store::{self, RelPath, TreeEntry};
 use super::{OversizedFile, SnapshotKind, SnapshotRecord, UndoError};
-
-impl From<rustix::io::Errno> for UndoError {
-    fn from(err: rustix::io::Errno) -> Self {
-        Self::Io(io::Error::from(err))
-    }
-}
 
 fn changed() -> UndoError {
     UndoError::UnsafeFolder(
@@ -38,70 +32,10 @@ fn mount_error() -> UndoError {
     UndoError::UnsafeFolder("cannot verify a single mount for the Desk operation".into())
 }
 
-#[cfg(target_os = "linux")]
-fn linux_mount(dir: &File, name: &OsStr, flags: AtFlags) -> Result<u64, UndoError> {
-    let mask = at::StatxFlags::MNT_ID;
-    let st = at::statx(dir, name, flags, mask)?;
-    (st.stx_mask & mask.bits() != 0)
-        .then_some(st.stx_mnt_id)
-        .ok_or_else(mount_error)
-}
-
-fn mount_id(file: &File) -> Result<u64, UndoError> {
-    #[cfg(target_os = "linux")]
-    return linux_mount(file, OsStr::new(""), AtFlags::EMPTY_PATH);
-    #[cfg(target_vendor = "apple")]
-    {
-        let fsid = at::fstatfs(file)?.f_fsid;
-        // SAFETY: Darwin's fsid_t contains exactly two initialized 32-bit integers.
-        Ok(unsafe { std::mem::transmute::<libc::fsid_t, u64>(fsid) })
-    }
-    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
-    {
-        let _ = file;
-        Err(mount_error())
-    }
-}
-
-fn entry_mount(dir: &File, name: &OsStr) -> Result<u64, UndoError> {
-    #[cfg(target_os = "linux")]
-    return linux_mount(dir, name, AtFlags::SYMLINK_NOFOLLOW);
-    #[cfg(target_vendor = "apple")]
-    {
-        // O_SYMLINK opens the link itself. O_EVTONLY avoids data access.
-        // Both come from libc: rustix 1.1.4 (the launcher's lockfile) has no symlink open flag.
-        let flags = OFlags::from_bits_retain((libc::O_EVTONLY | libc::O_SYMLINK) as _)
-            | OFlags::NONBLOCK
-            | OFlags::CLOEXEC;
-        mount_id(&File::from(openat(dir, name, flags, Mode::empty())?))
-    }
-    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
-    {
-        let _ = (dir, name);
-        Err(mount_error())
-    }
-}
-
-fn directory(parent: &File, name: &OsStr) -> Result<File, UndoError> {
-    Ok(openat(
-        parent,
-        name,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?
-    .into())
-}
-
-fn open_root(path: &Path) -> Result<File, UndoError> {
-    let mut dir = File::open("/")?;
-    for component in path.components() {
-        match component {
-            Component::RootDir => (),
-            Component::Normal(name) => dir = directory(&dir, name)?,
-            _ => return Err(changed()),
-        }
-    }
-    Ok(dir)
+fn unavailable_stage() -> UndoError {
+    UndoError::UnsafeFolder(
+        "undo requires private staging on the selected folder's filesystem".into(),
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -113,7 +47,7 @@ pub(super) struct Workspace {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Stamp {
     dev: u64,
-    ino: u64,
+    ino: os::Ino,
     mode: u32,
     links: u64,
     size: u64,
@@ -125,25 +59,19 @@ pub(super) struct Stamp {
     modified_nanos: i64,
 }
 
-impl From<Stat> for Stamp {
-    fn from(s: Stat) -> Self {
-        Self {
-            dev: s.st_dev as u64,
-            ino: s.st_ino as u64,
-            mode: s.st_mode as u32,
-            links: s.st_nlink as u64,
-            size: s.st_size as u64,
-            changed: s.st_ctime as i64,
-            nanos: s.st_ctime_nsec as i64,
-            modified: s.st_mtime as i64,
-            modified_nanos: s.st_mtime_nsec as i64,
-        }
-    }
-}
-
 impl Stamp {
     fn kind(self) -> FileType {
         FileType::from_raw_mode(self.mode as _)
+    }
+
+    /// Whether a folder above an open one is still what it was. Where a move cannot be excluded its
+    /// times tell of one. On Windows the pin of the folder excludes it, and NTFS may write the times late.
+    fn same_ancestor(self, other: Self) -> bool {
+        if cfg!(windows) {
+            self.same_dir(other)
+        } else {
+            self == other
+        }
     }
 
     fn same_dir(self, other: Self) -> bool {
@@ -154,7 +82,7 @@ impl Stamp {
     }
 
     pub(super) fn for_file(file: &File) -> Result<Self, UndoError> {
-        Ok(fstat(file)?.into())
+        Ok(os::stat(file)?)
     }
 
     pub(super) fn single_regular(self) -> bool {
@@ -194,9 +122,9 @@ impl Scan {
 }
 
 fn stamp(dir: &File, name: &OsStr) -> Result<Option<Stamp>, UndoError> {
-    match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(s) => Ok(Some(s.into())),
-        Err(rustix::io::Errno::NOENT) => Ok(None),
+    match os::stat_at(dir, name) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
@@ -245,10 +173,12 @@ impl Workspace {
     ) -> Result<Scan, UndoError> {
         self.verify_root()?;
         let mut scan = Scan {
-            pinned_dirs: (kind == SnapshotKind::BeforeUndo).then(Vec::new),
+            // Windows moves no directory that has an open one in it, and NTFS and ReFS give a number
+            // only once.
+            pinned_dirs: (cfg!(unix) && kind == SnapshotKind::BeforeUndo).then(Vec::new),
             ..Scan::default()
         };
-        Self::visit(store, &self.root, None, max, &mut scan)?;
+        Self::visit(store, &self.root, None, true, max, &mut scan)?;
         self.verify_root()?;
         scan.empty_dirs.sort();
         scan.oversized.sort_by(|a, b| a.path.cmp(&b.path));
@@ -259,18 +189,14 @@ impl Workspace {
         store: &Path,
         dir: &File,
         prefix: Option<&RelPath>,
+        folder_rights: bool,
         max: u64,
         scan: &mut Scan,
     ) -> Result<(), UndoError> {
         let start = Stamp::for_file(dir)?;
         let mount = mount_id(dir)?;
         let mut empty = true;
-        for entry in Dir::read_from(dir)? {
-            let entry = entry?;
-            let bytes = entry.file_name().to_bytes();
-            if matches!(bytes, b"." | b"..") {
-                continue;
-            }
+        for bytes in &os::names(dir)? {
             empty = false;
             if git_store::is_git_reserved_name(bytes) {
                 if let Some(p) = prefix {
@@ -279,7 +205,7 @@ impl Workspace {
                 }
                 continue;
             }
-            let name = OsStr::from_bytes(bytes);
+            let name = &*os::name(bytes);
             let rel = match prefix {
                 Some(p) => p.child(bytes)?,
                 None => RelPath::root_child(bytes)?,
@@ -299,7 +225,8 @@ impl Workspace {
                     if mount_id(&child)? != mount || !current.same_dir(Stamp::for_file(&child)?) {
                         return Err(changed());
                     }
-                    Self::visit(store, &child, Some(&rel), max, scan)?;
+                    let rights = folder_rights && os::has_folder_rights(dir, &child)?;
+                    Self::visit(store, &child, Some(&rel), rights, max, scan)?;
                     if let Some(pins) = &mut scan.pinned_dirs {
                         pins.push(child);
                     }
@@ -315,31 +242,18 @@ impl Workspace {
                     continue;
                 }
                 FileType::RegularFile => {
-                    let file: File = openat(
-                        dir,
-                        name,
-                        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
-                        Mode::empty(),
-                    )?
-                    .into();
+                    let file = os::open_file(dir, name)?;
                     if mount_id(&file)? != mount || Stamp::for_file(&file)? != current {
                         return Err(changed());
                     }
-                    let oid = git_store::hash_blob(store, file.take(current.size))?;
-                    (
-                        if current.mode & 0o100 != 0 {
-                            "100755"
-                        } else {
-                            "100644"
-                        },
-                        oid,
-                    )
+                    let mode = os::stored_mode(current, dir, &file, folder_rights)?;
+                    (mode, git_store::hash_blob(store, file.take(current.size))?)
                 }
                 FileType::Symlink => {
-                    let target = readlinkat(dir, name, Vec::new())?;
+                    let target = os::read_link(dir, name)?;
                     (
                         "120000",
-                        git_store::hash_blob(store, io::Cursor::new(target.into_bytes()))?,
+                        git_store::hash_blob(store, io::Cursor::new(target))?,
                     )
                 }
                 _ => continue,
@@ -367,7 +281,7 @@ impl Workspace {
         self.verify_root()?;
         let mut dir = self.root.try_clone()?;
         for ancestor in rel.ancestors() {
-            let child = directory(&dir, leaf(&ancestor))?;
+            let child = directory(&dir, &leaf(&ancestor))?;
             if mount_id(&child)? != mount_id(&self.root)?
                 || !scan
                     .seen
@@ -390,21 +304,39 @@ impl Workspace {
     ) -> Result<VerifiedParent, UndoError> {
         self.verify_root()?;
         let ancestors = rel.ancestors();
+        #[cfg(unix)]
+        let root = self.root.try_clone()?;
+        // From here to the drop of the answer no folder from the selected one down to the parent can
+        // be moved, renamed or replaced: each is opened in the pinned one above it.
+        #[cfg(windows)]
+        let root = {
+            let root = os::pin_root(&self.name)?;
+            if !Stamp::for_file(&root)?.same_dir(Stamp::for_file(&self.root)?) {
+                return Err(changed());
+            }
+            root
+        };
         if ancestors.is_empty() {
-            let dir = self.root.try_clone()?;
             #[cfg(target_vendor = "apple")]
-            verify_apple_containment(&self.root, &dir)?;
+            verify_apple_containment(&self.root, &root)?;
             return Ok(VerifiedParent {
-                dir,
+                dir: root,
                 rel: rel.clone(),
                 strict_ancestors: Vec::new(),
+                #[cfg(windows)]
+                _pins: Vec::new(),
             });
         }
+        #[cfg(windows)]
+        let mut pins = Vec::with_capacity(ancestors.len());
         let mut strict_ancestors = Vec::with_capacity(ancestors.len());
         strict_ancestors.push(Stamp::for_file(&self.root)?);
-        let mut dir = self.root.try_clone()?;
+        let mut dir = root;
         for (idx, ancestor) in ancestors.iter().enumerate() {
-            let child = directory(&dir, leaf(ancestor))?;
+            #[cfg(unix)]
+            let child = directory(&dir, &leaf(ancestor))?;
+            #[cfg(windows)]
+            let child = os::pin_directory(&dir, &leaf(ancestor))?;
             let child_stamp = Stamp::for_file(&child)?;
             if mount_id(&child)? != mount_id(&self.root)?
                 || !scan
@@ -417,7 +349,12 @@ impl Workspace {
             if idx + 1 < ancestors.len() {
                 strict_ancestors.push(child_stamp);
             }
-            dir = child;
+            #[cfg(unix)]
+            {
+                dir = child;
+            }
+            #[cfg(windows)]
+            pins.push(std::mem::replace(&mut dir, child));
         }
         #[cfg(target_vendor = "apple")]
         verify_apple_containment(&self.root, &dir)?;
@@ -425,6 +362,8 @@ impl Workspace {
             dir,
             rel: rel.clone(),
             strict_ancestors,
+            #[cfg(windows)]
+            _pins: pins,
         })
     }
 
@@ -435,15 +374,15 @@ impl Workspace {
         self.verify_root()?;
         let ancestors = vp.rel.ancestors();
         if !ancestors.is_empty() {
-            if Stamp::for_file(&self.root)? != vp.strict_ancestors[0] {
+            if !Stamp::for_file(&self.root)?.same_ancestor(vp.strict_ancestors[0]) {
                 return Err(changed());
             }
             let mut dir = self.root.try_clone()?;
             for (idx, ancestor) in ancestors.iter().enumerate() {
-                let child = directory(&dir, leaf(ancestor))?;
+                let child = directory(&dir, &leaf(ancestor))?;
                 let child_stamp = Stamp::for_file(&child)?;
                 if idx + 1 < ancestors.len() {
-                    if child_stamp != vp.strict_ancestors[idx + 1] {
+                    if !child_stamp.same_ancestor(vp.strict_ancestors[idx + 1]) {
                         return Err(changed());
                     }
                 } else if !child_stamp.same_dir(Stamp::for_file(&vp.dir)?) {
@@ -470,7 +409,7 @@ impl Workspace {
         let mut dir = self.root.try_clone()?;
         let mut pins = Vec::new();
         for ancestor in rel.ancestors() {
-            dir = directory(&dir, leaf(&ancestor))?;
+            dir = directory(&dir, &leaf(&ancestor))?;
             let id = Stamp::for_file(&dir)?;
             if mount_id(&dir)? != mount || id.dev != dev {
                 return Err(mount_error());
@@ -478,7 +417,7 @@ impl Workspace {
             scan.seen.insert(ancestor, id);
             pins.push(dir.try_clone()?);
         }
-        verify(&dir, leaf(rel), None)?;
+        verify(&dir, &leaf(rel), None)?;
         let private = PrivateStage::new(store, &self.name, &self.root)?;
         let result = (|| {
             let (temp, file) = Temporary::prepare_draft(&private.dir, write)?;
@@ -488,7 +427,7 @@ impl Workspace {
                         let mutation = Mutation::new(&private, &self.root)?;
                         mutation.require_parent(rel)?;
                         let vp = self.verified_parent(rel, &scan)?;
-                        verify(&vp.dir, leaf(rel), None)?;
+                        verify(&vp.dir, &leaf(rel), None)?;
                         mutation.probe(&private, &self.root)?;
                         let vp = self.verified_parent(rel, &scan)?;
                         temp.install_verified(&mutation, self, &vp)?;
@@ -511,17 +450,10 @@ impl Workspace {
         let mut dir = self.root.try_clone()?;
         let mut parts = rel.as_bytes().split(|b| *b == b'/').peekable();
         while let Some(part) = parts.next() {
-            let mut found = false;
-            for entry in Dir::read_from(&dir)? {
-                if entry?.file_name().to_bytes() == part {
-                    found = true;
-                    break;
-                }
-            }
-            if !found {
+            if !os::names(&dir)?.iter().any(|name| name == part) {
                 return Ok(None);
             }
-            let name = OsStr::from_bytes(part);
+            let name = &*os::name(part);
             if parts.peek().is_none() {
                 return Ok(stamp(&dir, name)?.filter(|s| s.single_regular()));
             }
@@ -535,10 +467,10 @@ impl Workspace {
         let root_dev = Stamp::for_file(&self.root)?.dev;
         for (rel, expected) in &scan.seen {
             let parent = self.parent(rel, scan)?;
-            verify(&parent, leaf(rel), Some(*expected))?;
+            verify(&parent, &leaf(rel), Some(*expected))?;
             if expected.dev != root_dev
                 || mount_id(&parent)? != mount
-                || entry_mount(&parent, leaf(rel))? != mount
+                || entry_mount(&parent, &leaf(rel))? != mount
             {
                 return Err(mount_error());
             }
@@ -644,8 +576,8 @@ impl Workspace {
             }) {
                 let parent = self.parent(rel, &scan)?;
                 if let Some(expected) = scan.seen.get(rel).copied() {
-                    verify(&parent, leaf(rel), Some(expected))?;
-                } else if let Some(actual) = stamp(&parent, leaf(rel))? {
+                    verify(&parent, &leaf(rel), Some(expected))?;
+                } else if let Some(actual) = stamp(&parent, &leaf(rel))? {
                     let mut matched = false;
                     for (sib_rel, sib_stamp) in &scan.seen {
                         if (*sib_stamp == actual || sib_stamp.same_dir(actual))
@@ -674,20 +606,34 @@ impl Workspace {
         }
         // Recheck every captured name, including children claimed with a surplus directory.
         self.preflight_mounts(&scan)?;
-        // A cross-parent directory move may require write access to change "..".
         // Refuse the whole plan before removing any unrelated document.
-        for rel in &remove {
-            if scan.seen[rel].kind() == FileType::Directory {
+        let replaced = files.iter().filter_map(|(rel, entry)| {
+            (scan.entries.get(rel) != Some(entry) && scan.seen.contains_key(rel)).then_some(rel)
+        });
+        for rel in remove.iter().chain(replaced) {
+            let kind = scan.seen[rel].kind();
+            if os::asks_before_move(kind) {
                 let parent = self.parent(rel, &scan)?;
-                let dir = directory(&parent, leaf(rel))?;
-                if let Err(err) = at::accessat(&dir, ".", at::Access::WRITE_OK, AtFlags::EACCESS) {
+                if let Err(err) = os::check_movable(&parent, &leaf(rel)) {
+                    let what = if kind == FileType::Directory {
+                        "directory "
+                    } else {
+                        ""
+                    };
                     return Err(UndoError::UnsafeFolder(format!(
-                        "cannot safely move directory {} into private undo storage ({err})",
+                        "cannot safely move {what}{} into private undo storage ({err})",
                         rel.display_lossy()
                     )));
                 }
             }
         }
+        // A folder that held a file with only its folder's rights had no others itself.
+        #[cfg(windows)]
+        let shared_dirs: BTreeSet<RelPath> = files
+            .iter()
+            .filter(|(_, entry)| entry.mode == "100755")
+            .flat_map(|(rel, _)| rel.ancestors())
+            .collect();
         let roots: Vec<_> = remove
             .iter()
             .filter(|rel| !rel.ancestors().iter().any(|a| remove.contains(a)))
@@ -722,15 +668,33 @@ impl Workspace {
                         mutation.require_parent(rel)?;
                     }
                     mutation.probe(&private, &self.root)?;
+                    // An account may not be allowed to make a link. Find out before the first change.
+                    #[cfg(windows)]
+                    for (rel, entry) in &files {
+                        if entry.mode == "120000" && scan.entries.get(rel) != Some(entry) {
+                            Temporary::create(&mutation.stage, &leaf(rel), store, entry, None, max)
+                                .map_err(|err| {
+                                    UndoError::UnsafeFolder(format!(
+                                        "cannot make the link {} again ({err})",
+                                        rel.display_lossy()
+                                    ))
+                                })?;
+                        }
+                    }
                     for rel in roots {
                         let vp = self.verified_parent(&rel, &scan)?;
                         mutation.remove_from_workspace(self, &vp, &rel, &mut scan, &remove)?;
                     }
                     for rel in dirs {
                         let vp = self.verified_parent(&rel, &scan)?;
-                        verify(&vp.dir, leaf(&rel), scan.seen.get(&rel).copied())?;
+                        verify(&vp.dir, &leaf(&rel), scan.seen.get(&rel).copied())?;
                         if !scan.seen.contains_key(&rel) {
                             let child = mutation.install_directory(self, &vp)?;
+                            #[cfg(windows)]
+                            if shared_dirs.contains(&rel) {
+                                let made = Stamp::for_file(&child)?;
+                                os::take_folder_rights(&vp.dir, &leaf(&rel), made)?;
+                            }
                             scan.seen.insert(rel, Stamp::for_file(&child)?);
                             if let Some(pins) = &mut scan.pinned_dirs {
                                 pins.push(child);
@@ -740,13 +704,13 @@ impl Workspace {
                     for (rel, entry) in files {
                         let dir = self.parent(&rel, &scan)?;
                         let expected = mutation.expected(&scan, &rel);
-                        verify(&dir, leaf(&rel), expected)?;
+                        verify(&dir, &leaf(&rel), expected)?;
                         if scan.entries.get(&rel) == Some(&entry) {
                             continue;
                         }
                         let temp = Temporary::create(
                             &mutation.stage,
-                            leaf(&rel),
+                            &leaf(&rel),
                             store,
                             &entry,
                             expected,
@@ -755,11 +719,11 @@ impl Workspace {
                         // Finish reading and setting permissions in private storage before publishing.
                         if expected.is_some() {
                             let vp = self.verified_parent(&rel, &scan)?;
-                            verify(&vp.dir, leaf(&rel), expected)?;
+                            verify(&vp.dir, &leaf(&rel), expected)?;
                             mutation.remove_from_workspace(self, &vp, &rel, &mut scan, &remove)?;
                         }
                         let vp = self.verified_parent(&rel, &scan)?;
-                        verify(&vp.dir, leaf(&rel), None)?;
+                        verify(&vp.dir, &leaf(&rel), None)?;
                         temp.install_verified(&mutation, self, &vp)?;
                     }
                     Ok::<_, UndoError>(true)
@@ -777,12 +741,14 @@ pub(super) struct VerifiedParent {
     pub(super) dir: File,
     rel: RelPath,
     strict_ancestors: Vec<Stamp>,
+    #[cfg(windows)]
+    _pins: Vec<File>,
 }
 
 #[cfg(target_vendor = "apple")]
 fn verify_apple_containment(root: &File, parent: &File) -> Result<(), UndoError> {
-    let root_path = at::getpath(root)?;
-    let parent_path = at::getpath(parent)?;
+    let root_path = rustix::fs::getpath(root).map_err(io::Error::from)?;
+    let parent_path = rustix::fs::getpath(parent).map_err(io::Error::from)?;
     let r = root_path.as_bytes();
     let p = parent_path.as_bytes();
     if p == r || (p.starts_with(r) && p.get(r.len()) == Some(&b'/')) {
@@ -792,8 +758,8 @@ fn verify_apple_containment(root: &File, parent: &File) -> Result<(), UndoError>
     }
 }
 
-fn leaf(rel: &RelPath) -> &OsStr {
-    OsStr::from_bytes(
+fn leaf(rel: &RelPath) -> Cow<'_, OsStr> {
+    os::name(
         rel.as_bytes()
             .rsplit(|b| *b == b'/')
             .next()
@@ -808,6 +774,8 @@ struct Temporary {
     dir: File,
     name: String,
     id: Stamp,
+    /// Whether the file gets the rights of the folder it is published in.
+    folder_rights: bool,
 }
 
 impl Temporary {
@@ -815,17 +783,9 @@ impl Temporary {
         dir: &File,
         write: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> Result<(Self, File), UndoError> {
-        let create =
-            OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let mode = Mode::RUSR | Mode::WUSR;
-        let mut writer = File::from(openat(dir, "input", create, mode)?);
-        let input = File::from(openat(
-            dir,
-            "input",
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?);
-        unlinkat(dir, "input", AtFlags::empty())?;
+        let mut writer = os::create_file(dir, "input".as_ref())?;
+        let input = os::open_file(dir, "input".as_ref())?;
+        os::unlink(dir, "input".as_ref())?;
         write(&mut writer)?;
         drop(writer);
 
@@ -833,11 +793,13 @@ impl Temporary {
         // writer can only modify the unlinked private input, wherever the draft is later moved.
         let prepared = Stamp::for_file(&input)?;
         let name = "draft";
-        let mut file = File::from(openat(dir, name, create, mode)?);
+        let mut file = os::create_file(dir, name.as_ref())?;
+        os::set_private(&file)?;
         let temp = Self {
             dir: dir.try_clone()?,
             name: name.into(),
             id: Stamp::for_file(&file)?,
+            folder_rights: false,
         };
         let copied = io::copy(&mut (&input).take(prepared.size), &mut file)?;
         if copied != prepared.size || Stamp::for_file(&input)? != prepared {
@@ -860,7 +822,7 @@ impl Temporary {
             let length = std::str::from_utf8(&size)
                 .ok()
                 .and_then(|s| s.trim().parse::<usize>().ok());
-            if !length.is_some_and(|n| n > 0 && n <= libc::PATH_MAX as usize) {
+            if !length.is_some_and(|n| n > 0 && n <= os::MAX_LINK) {
                 return Err(UndoError::InvalidPath(
                     "invalid stored symbolic link length".into(),
                 ));
@@ -883,24 +845,12 @@ impl Temporary {
                 continue;
             }
             let created = match &link {
-                Some(bytes) => {
-                    symlinkat(OsStr::from_bytes(bytes), dir, name.as_str()).map(|()| None)
-                }
-                None => openat(
-                    dir,
-                    name.as_str(),
-                    OFlags::WRONLY
-                        | OFlags::CREATE
-                        | OFlags::EXCL
-                        | OFlags::CLOEXEC
-                        | OFlags::NOFOLLOW,
-                    Mode::RUSR | Mode::WUSR,
-                )
-                .map(|fd| Some(File::from(fd))),
+                Some(bytes) => os::make_link(dir, name.as_ref(), bytes).map(|()| None),
+                None => os::create_file(dir, name.as_ref()).map(Some),
             };
             let file = match created {
                 Ok(f) => f,
-                Err(rustix::io::Errno::EXIST) => continue,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e.into()),
             };
             let id = match &file {
@@ -911,8 +861,12 @@ impl Temporary {
                 dir: dir.try_clone()?,
                 name,
                 id,
+                folder_rights: entry.mode == "100755",
             };
             if let Some(file) = file {
+                if !temp.folder_rights {
+                    os::set_private(&file)?;
+                }
                 git_store::stream_blob(store, &entry.oid, file.try_clone()?, max)?;
                 // A new inode cannot inherit the destination's ACL safely. Restore at most
                 // the owner's old access, with private defaults for absent destinations.
@@ -920,7 +874,7 @@ impl Temporary {
                     .filter(|s| s.kind() == FileType::RegularFile)
                     .map_or(0o600, |s| s.mode & 0o600);
                 let exec = if entry.mode == "100755" { 0o100 } else { 0 };
-                at::fchmod(&file, Mode::from_raw_mode((access | exec) as _))?;
+                os::set_mode(&file, access | exec)?;
             }
             return Ok(temp);
         }
@@ -954,7 +908,11 @@ impl Temporary {
         if !self.still_owned() {
             return Err(changed());
         }
-        mutation.publish(ws, vp, &self.name)
+        mutation.publish(ws, vp, &self.name)?;
+        if self.folder_rights {
+            os::take_folder_rights(&vp.dir, &leaf(&vp.rel), self.id)?;
+        }
+        Ok(())
     }
 }
 
@@ -965,7 +923,7 @@ impl Drop for Temporary {
             Ok(None)
         ) && self.still_owned()
         {
-            let _ = unlinkat(&self.dir, self.name.as_str(), AtFlags::empty());
+            let _ = os::unlink(&self.dir, self.name.as_ref());
         }
     }
 }
