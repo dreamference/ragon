@@ -49,7 +49,7 @@ NAMES = {
     "Git",
     "PowerShell",
     "AGPL",
-    "GNU AGPL v3",
+    "GNU AGPL-3.0-or-later",
     "MIT",
     "Linux",
     "Mac",
