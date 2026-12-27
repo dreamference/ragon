@@ -44,4 +44,4 @@ class InstalledStage:
             or self.build() != state.build
         ):
             return None
-        return StageRecord(state.half, state.build, state.manifest, state.split)
+        return StageRecord(state.half, state.build, state.manifest, state.split, state.draft)

@@ -117,6 +117,16 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
 4. Half 1 stays loaded. Half 0 loads its layers for each question and frees them after the answer. While the Advisor is set up the two
    boxes serve it only; a command switches them back.
 
+## Drafts (`advisor_drafts`)
+
+`[features] advisor_drafts = true` in the Dreamference config lets the pair of two DGX Spark guess three tokens a step with the model's own draft layer and check them together. It is off by default until its batch review (the switch `advisor-drafts`). On the real pair it gave 16.74 against 9.28 tokens a second, with 120 of 120 answers equal.
+
+- Set it on both boxes, then run `ragon-admin advisor setup` again on both. Setup writes the count (`StageLayout.drafts`) into the state file, and every start of a stage reads it there. So a pair that runs, an update and a setup that is undone keep the drafts they had, whatever the switch says meanwhile; `status` says when the two differ. Nothing starts a stage by itself after a restart of the box: that takes a setup, which reads the switch.
+- Each half's record names its drafts, so a pair with drafts on one half only is not healthy, and `status` on either box says which half has them. The engine itself would accept such a pair and answer without drafts. A half without drafts sends the same record as before.
+- Setup refuses, before it changes anything, an engine program whose `--help` does not name `--draft`, and before it starts anything a model without the draft layer (the layer behind the last one).
+- The engine program judges the memory: it refuses before it loads anything, and drafts leave its floor of 8,192 MiB as it is. They take about 6,000 MiB more on half 1 and 250 MiB on half 0. Half 1 is refused in setup, which then puts an earlier setup back. Half 0 loads for each question, so there the question is refused, with status 503. Both say how to go on without drafts; nothing is tried again without them.
+- Three Macs and Windows have no drafts. With the switch on, setup and `status` say so there.
+
 ## Three Macs (`advisor_mac_chain`)
 
 `[features] advisor_mac_chain = true` lets three paired machines hold one model, one stage each. It is off by default. While it is off, `setup` does not know `--machines`, no hook is registered for a recorded chain, and `status` asks no other machine; `remove` always works.

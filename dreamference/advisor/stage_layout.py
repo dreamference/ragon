@@ -23,6 +23,7 @@ class StageLayout:
     manifest: str | None
     environment: tuple[tuple[str, str], ...] = ()
     text_only: bool = True  # whether setup switches the machine's desktop off
+    drafts: int = 0  # tokens a step with `[features] advisor_drafts` on; 0: this setup cannot draft
 
     @property
     def stages(self) -> int:
@@ -38,6 +39,11 @@ class StageLayout:
     def firsts(self) -> tuple[int, ...]:
         """The first layer of each stage."""
         return tuple(int(LAYERS_RE.fullmatch(each)[1]) for each in self.layers)  # type: ignore[index]
+
+    @property
+    def draft_layer(self) -> int:
+        """The layer behind the last one, which a checkpoint may have for drafts."""
+        return int(LAYERS_RE.fullmatch(self.layers[-1])[2]) + 1  # type: ignore[index]
 
     def stage_of(self, layer: int) -> int:
         """The stage that runs `layer`; a layer behind the last one counts as the last stage's."""
@@ -60,6 +66,7 @@ PAIR = StageLayout(
     repo="nvidia/GLM-5.3-Flash-NVFP4",
     revision="1d00738646cbb0c6d0a9eb403dac5f366f1473a7",
     manifest="93cef40c71a66910ca1ad1bb547b1a922941eaf52bf10336811e33ca9a6dc984",
+    drafts=3,  # 16.74 tokens a second against 9.28 without, with the same 120 of 120 answers
 )
 # Three Macs with 64 GB each, behind `[features] advisor_mac_chain`.
 MAC_CHAIN = StageLayout(
