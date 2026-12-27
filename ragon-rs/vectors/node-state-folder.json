@@ -1,0 +1,20 @@
+{
+  "about": "The state folder of this machine's node, whatever its name (tracker #4320, #4392). `named` is RAGON_NODE_STATE_DIR; `supervised`: a supervisor with its data in `root` started the program; a service without a line is closed to this account; a folder of null: it is not known. Read by ragon-rs/supervisor/src/node_state_folder.rs and tests/test_node_state_folder.py.",
+  "root": "/srv/Ragon",
+  "rescue": "/srv/Ragon-Generations/ragon-rescue.exe",
+  "cases": [
+    {"name": "no service: the usual folder", "named": null, "supervised": false, "services": [], "folder": "/srv/Ragon/node"},
+    {"name": "the supervisor names it", "named": "/srv/Ragon/two", "supervised": true, "services": [["one", "/x/ragon.exe server run --service --name one --state-dir /srv/Ragon/one -- e"]], "folder": "/srv/Ragon/two"},
+    {"name": "an empty name is none", "named": "", "supervised": false, "services": [], "folder": "/srv/Ragon/node"},
+    {"name": "the installed service's", "named": null, "supervised": false, "services": [["Spooler", "/x/spoolsv.exe"], ["one", "/x/ragon.exe server run --service --name one --state-dir /srv/Ragon/one -- e"]], "folder": "/srv/Ragon/one"},
+    {"name": "quoted, with a blank", "named": null, "supervised": false, "services": [["one", "\"/x y/ragon.exe\" server run --service --name one --state-dir \"/srv/Ragon/my node\" -- e"]], "folder": "/srv/Ragon/my node"},
+    {"name": "behind the guard of update rollback", "named": null, "supervised": false, "services": [["one", "\"/srv/Ragon-Generations/ragon-rescue.exe\" --start=one -- \"/x/ragon.exe\" server run --service --name one --state-dir /srv/Ragon/one -- e"]], "folder": "/srv/Ragon/one"},
+    {"name": "the engine's own words are not the service's", "named": null, "supervised": false, "services": [["one", "/x/ragon.exe server run --service --name one --state-dir /srv/Ragon/one -- e --state-dir /srv/Ragon/engine"]], "folder": "/srv/Ragon/one"},
+    {"name": "elsewhere, for a person", "named": null, "supervised": false, "services": [["one", "/x/ragon.exe server run --service --name one --state-dir /elsewhere/one -- e"]], "folder": "/elsewhere/one"},
+    {"name": "elsewhere, not the one that started this", "named": null, "supervised": true, "services": [["one", "/x/ragon.exe server run --service --name one --state-dir /elsewhere/one -- e"]], "folder": "/srv/Ragon/node"},
+    {"name": "two, one of them here", "named": null, "supervised": true, "services": [["one", "/x/ragon.exe server run --service --name one --state-dir /srv/Ragon/one -- e"], ["two", "/x/ragon.exe server run --service --name two --state-dir /elsewhere/two -- e"]], "folder": "/srv/Ragon/one"},
+    {"name": "two here", "named": null, "supervised": true, "services": [["one", "/x/ragon.exe server run --service --name one --state-dir /srv/Ragon/one -- e"], ["two", "/x/ragon.exe server run --service --name two --state-dir /srv/Ragon/two -- e"]], "folder": null},
+    {"name": "one is closed", "named": null, "supervised": false, "services": [["one", "/x/ragon.exe server run --service --name one --state-dir /srv/Ragon/one -- e"], ["other", null]], "folder": null},
+    {"name": "one does not say where", "named": null, "supervised": false, "services": [["one", "/x/ragon.exe server run --service --name one --state-dir"]], "folder": null}
+  ]
+}
