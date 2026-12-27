@@ -3,6 +3,7 @@
 Where the hub cannot be ragon-serve's library, every start fills a folder of its own, a generation:
 `adapter-library/<token>` in the gate's state folder. One rule holds for all of them:
 
+- **Every start with adapters holds a lease**, also one that has the hub as its library.
 - **The start that made a generation owns it** until its engine's container exists: it holds the
   generation's lease, a lock the system frees when the process ends, however it ends. From then on
   the container owns it, by a label that names the token, until the container is removed.
@@ -19,10 +20,10 @@ Where the hub cannot be ragon-serve's library, every start fills a folder of its
 Three locks, taken in this order and never the other way round:
 
 1. `adapter-library.lock` (all gates of this folder): the library's folder. Filling and sweeping.
-2. `.locks/ragon-adapters.lock` in the hub (every gate of that hub): the names `lora.*` there. A
-   name that leads to an existing snapshot is never changed or removed, so what one gate serves
-   stays under another gate's start; a start that needs the name for something else takes a
-   generation of its own.
+2. `.locks/ragon-adapters.lock` in the hub (every gate of that hub): the names `lora.*` there. Only
+   a name on record as made here (`library-links.json`) is ever changed or removed, and one that
+   leads to an existing snapshot only while no other gate's list names it and no other start holds a
+   lease. A start that needs a taken name for something else takes a generation of its own.
 3. `adapters-<port>.json.lock` (one gate): its list. Held for one read and one write, never for a copy.
 
 `engine.key.lock` (all gates of this folder) covers the first start's making of the engine's key and
@@ -132,11 +133,11 @@ class AdapterGenerations:
 
     @classmethod
     def lease(cls, gate_dir: Path, token: str) -> IO[str]:
-        """Marks a generation as this start's, for as long as it keeps the answer open.
+        """Marks a generation, or the hub's names, as a start's while it keeps the answer open.
 
         Args:
             gate_dir: The gate's state folder.
-            token: The generation's name.
+            token: The generation's name; any new one for a start that has the hub as its library.
 
         Returns:
             IO[str]: The lease; `release` ends it, and so does the end of the process.
@@ -181,6 +182,25 @@ class AdapterGenerations:
         except OSError:
             return True
         return False
+
+    @classmethod
+    def starting(cls, gate_dir: Path) -> bool:
+        """Whether a start that still runs holds a lease; also when that cannot be told.
+
+        Args:
+            gate_dir: The gate's state folder.
+
+        Returns:
+            bool: False only when every lease is known to have ended.
+        """
+        cls._drop_dead_leases(gate_dir)
+        try:
+            names = [path.name for path in cls.own_folder(gate_dir, LEASES_DIR).iterdir()]
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return any(cls.leased(gate_dir, name) for name in names)
 
     @classmethod
     def in_containers(cls) -> set[str] | None:

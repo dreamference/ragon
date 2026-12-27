@@ -306,22 +306,26 @@ class AdapterServing:
         return f"{LIBRARY_PREFIX}{entry['name']}"
 
     @classmethod
-    def link_library(cls, adapters: list[dict[str, object]]) -> str | None:
+    def link_library(
+        cls, adapters: list[dict[str, object]], in_use: frozenset[str] | None = frozenset()
+    ) -> str | None:
         """Links each adapter's snapshot into the hub under its library name.
 
         ragon-serve takes one name per adapter and loads only what resolves inside
         `--lora-library`. A snapshot sits two folders down and its files link to `blobs` beside
         them, so the library has to be the hub and each adapter needs a name at its top. The links
         are relative, so they resolve in the container as they do here. Only links on record as made
-        here are removed or replaced. A link that already is the one this start would make is kept
-        and recorded: older versions made them without a record. Under the hub's lock only.
+        here are removed or replaced, and of those only what no peer reads. A link that already is
+        the one this start would make is kept and recorded: older versions made them without a
+        record. Under the hub's lock only.
 
         Args:
             adapters: The adapters this start serves.
+            in_use: The names other gates or starts may read; None when any may be.
 
         Returns:
             str | None: The host hub where these aliases were prepared; None when a name is taken
-            by something that is not on record. That stays, and the hub is not this start's library.
+            by something else that has to stay. The hub is then not this start's library.
 
         Raises:
             OSError: A link or the ownership record cannot be used, or a snapshot is outside the
@@ -332,8 +336,8 @@ class AdapterServing:
         hub_key = str(hub)
         records = cls._read_links()
         owned = records[hub_key] if hub_key in records else cls._listed_links(hub_key)
-        kept = cls._sweep_library(hub, planned, owned)
-        records[hub_key] = dict(kept)
+        kept, others = cls._sweep_library(hub, planned, owned, in_use)
+        records[hub_key] = {**others, **kept}
         cls._write_links(records)
         missing = {name: target for name, target in planned.items() if name not in kept}
         if any(os.path.lexists(hub / name) for name in missing):
@@ -365,10 +369,26 @@ class AdapterServing:
 
     @classmethod
     def _sweep_library(
-        cls, hub: Path, planned: dict[str, str], owned: dict[str, str]
-    ) -> dict[str, str]:
-        """Unlinks the owned symlinks in `hub` that are stale and returns those already right."""
+        cls,
+        hub: Path,
+        planned: dict[str, str],
+        owned: dict[str, str],
+        in_use: frozenset[str] | None,
+    ) -> tuple[dict[str, str], dict[str, str]]:
+        """Unlinks the owned symlinks in `hub` that are stale and that no peer reads.
+
+        Args:
+            hub: The hub.
+            planned: The links this start needs.
+            owned: The links on record as made here.
+            in_use: The names other gates or starts may read; None when any may be.
+
+        Returns:
+            tuple[dict[str, str], dict[str, str]]: The links that are already right, and the owned
+            ones that stay for a peer.
+        """
         kept: dict[str, str] = {}
+        others: dict[str, str] = {}
         for existing in hub.glob(f"{LIBRARY_PREFIX}*"):
             if not existing.is_symlink():
                 continue
@@ -379,8 +399,38 @@ class AdapterServing:
             if target == planned.get(existing.name):
                 kept[existing.name] = target
             elif target == owned.get(existing.name):
-                existing.unlink()
-        return kept
+                read = in_use is None or existing.name in in_use
+                if read and not AdapterGenerations.missing(existing):
+                    others[existing.name] = target
+                else:
+                    existing.unlink()
+        return kept, others
+
+    @classmethod
+    def _names_in_use(cls, port: int) -> frozenset[str] | None:
+        """The names in the hub that a start on this port must leave to its peers.
+
+        Args:
+            port: The model server's public port; its own list is about to be replaced.
+
+        Returns:
+            frozenset[str] | None: The names the other gates' lists give out; None, for all of
+            them, while another start runs or a list cannot be read.
+        """
+        if AdapterGenerations.starting(cls.gate_dir()):
+            return None
+        try:
+            lists = AdapterLists.every(cls.gate_dir())
+        except UnknownListError:
+            return None
+        own = cls.list_path(port)
+        return frozenset(
+            str(item[LIBRARY_NAME_FIELD])
+            for path, record in lists.items()
+            if path != own and LIBRARY_FIELD not in record
+            for item in record["adapters"].values()
+            if isinstance(item, dict) and item.get(LIBRARY_NAME_FIELD)
+        )
 
     @classmethod
     def _listed_links(cls, hub_key: str) -> dict[str, str]:
@@ -541,7 +591,7 @@ class AdapterServing:
 
     @classmethod
     def release(cls, prepared: object) -> None:
-        """Ends this start's hold on its library, once its engine's container is there or never will.
+        """Ends this start's hold on what it serves: its container is there, or never will be.
 
         Args:
             prepared: `prepare()`'s answer.
@@ -855,17 +905,23 @@ class AdapterServing:
         Raises:
             OSError: They cannot be served; nothing was published.
         """
-        if cls._links_refused() or (hub_key := cls._linked_in_hub(adapters)) is None:
+        if cls._links_refused() or (hub_key := cls._linked_in_hub(adapters, port)) is None:
             return cls._fill_own_library(model_key, adapters, port)
-        record = cls._publish_ragon(model_key, adapters, port, library_hub=hub_key)
-        return AdapterStart(tuple(adapters), record=record)
+        # Until its engine runs, no other start may take away the names this one was given.
+        lease = AdapterGenerations.lease(cls.gate_dir(), secrets.token_hex(8))
+        try:
+            record = cls._publish_ragon(model_key, adapters, port, library_hub=hub_key)
+        except BaseException:
+            AdapterGenerations.release(lease)
+            raise
+        return AdapterStart(tuple(adapters), record=record, lease=lease)
 
     @classmethod
-    def _linked_in_hub(cls, adapters: list[dict[str, object]]) -> str | None:
+    def _linked_in_hub(cls, adapters: list[dict[str, object]], port: int) -> str | None:
         """`link_library()` under the hub's lock, which every gate that uses this hub takes."""
         lock = ModelDownloader.get_hf_cache_dir().joinpath(*HUB_LOCK)
         with AdapterGenerations.held(lock, HUB_WAIT_S):
-            return cls.link_library(adapters)
+            return cls.link_library(adapters, cls._names_in_use(port))
 
     @classmethod
     def _publish_ragon(
@@ -879,7 +935,8 @@ class AdapterServing:
         """Writes the gate's list for ragon-serve, and answers with it."""
         lora = ModelMatrixRegistry.get_lora_recipe(model_key) or {}
         base_id = ModelMatrixRegistry.resolve_hf_repo(model_key)
-        return cls.publish(base_id, adapters, lora, ENGINE_RAGON, library, library_hub, port=port)
+        place = {LIBRARY_FIELD: library, LIBRARY_HUB_FIELD: library_hub}
+        return cls.publish(base_id, adapters, lora, ENGINE_RAGON, place, port=port)
 
     @classmethod
     def publish(
@@ -888,8 +945,7 @@ class AdapterServing:
         adapters: list[dict[str, object]],
         lora: dict[str, Any],
         engine: str | None = None,
-        library: str | None = None,
-        library_hub: str | None = None,
+        place: dict[str, str | None] | None = None,
         *,
         port: int,
     ) -> dict[str, Any]:
@@ -900,8 +956,8 @@ class AdapterServing:
             adapters: The verified adapters.
             lora: The recipe's `lora` key.
             engine: `ragon` when ragon-serve serves them (its ids are not rewritten); None for SGLang.
-            library: The folder of `adapter-library` this list's adapters are in, if not the hub.
-            library_hub: The host hub returned when its library links were prepared.
+            place: Where ragon-serve finds them: `library`, the folder of `adapter-library`, or
+                `library_hub`, the host hub `link_library()` returned.
             port: The gate's public port, which names its list.
 
         Returns:
@@ -912,9 +968,8 @@ class AdapterServing:
         """
         record = {
             "base": base_id,
-            **({LIBRARY_FIELD: library} if library else {}),
+            **{key: value for key, value in (place or {}).items() if value},
             **({ENGINE_FIELD: engine} if engine else {}),
-            **({LIBRARY_HUB_FIELD: library_hub} if library_hub is not None else {}),
             "max_loaded": int(lora.get("max_loaded_loras", DEFAULT_MAX_LOADED)),
             "adapters": {
                 str(entry["name"]): {

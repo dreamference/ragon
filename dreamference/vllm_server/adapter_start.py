@@ -18,7 +18,8 @@ class AdapterStart:
         key: The engine's key, which the gate reads from its file.
         record: The list published for the gate; None when there is none.
         refused: Whether adapters were to be served and could not be prepared.
-        lease: The start's hold on its library, open until `AdapterServing.release()`.
+        lease: The start's hold on its library, or on its names in the hub, open until
+            `AdapterServing.release()`.
     """
 
     adapters: tuple[dict[str, object], ...] = ()

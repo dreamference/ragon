@@ -3029,8 +3029,6 @@ class VLLMServerManager:
         Returns:
             subprocess.Popen[str] | None: The log stream in the background, else None.
         """
-        from dreamference.vllm_server.adapter_serving import AdapterServing
-
         cmd = HostMountSources.ensure(
             self.build_launch_command(**launch, gate=gate, serve_adapters=serve_adapters)
         )
