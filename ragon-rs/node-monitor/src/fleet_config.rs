@@ -528,14 +528,15 @@ pub fn fleet_enabled(config_toml: &str) -> bool {
     false
 }
 
-/// The switch of the health snapshot and its pull: `[features] node_health = true` in `config.toml`.
-/// Off when the key is absent, is not a boolean, or the file is not TOML.
+/// The switch of the health snapshot and its pull: `[features] node_health` in `config.toml`. On
+/// after an install or update (owner ruling 4, tracker #163): off when it is set to anything but
+/// `true`, or when the file is not TOML.
 pub fn node_health_enabled(config_toml: &str) -> bool {
-    config_toml
-        .parse::<toml::Table>()
-        .ok()
-        .and_then(|config| config.get("features")?.get("node_health")?.as_bool())
-        .unwrap_or(false)
+    let Ok(config) = config_toml.parse::<toml::Table>() else {
+        return false;
+    };
+    let set = config.get("features").and_then(|features| features.get("node_health"));
+    set.is_none_or(|value| value.as_bool() == Some(true))
 }
 
 #[cfg(test)]
@@ -653,16 +654,16 @@ mod tests {
     }
 
     #[test]
-    fn node_health_is_off_unless_set_and_apart_from_the_fleet_switch() {
+    fn node_health_is_on_unless_set_off_and_apart_from_the_fleet_switch() {
         for off in [
-            "",
-            "[monitor.fleet]\nenabled = true\n",
             "[features]\nnode_health = false\n",
             "[features]\nnode_health = \"true\"\n",
-            "node_health = true\n",
             "[features]\nnode_health = true\n[broken",
         ] {
             assert!(!node_health_enabled(off), "{off}");
+        }
+        for on in ["", "[monitor.fleet]\nenabled = true\n", "node_health = false\n"] {
+            assert!(node_health_enabled(on), "{on}");
         }
         assert!(node_health_enabled("[features]\nnode_health = true # on\n"));
         assert!(!fleet_enabled("[features]\nnode_health = true\n"));

@@ -268,7 +268,7 @@ class NodeMonitorStatus:
 
     @classmethod
     def _health_enabled(cls, base: Path) -> bool:
-        """Read `[features] node_health` as the reporter does: on only when it is plainly true.
+        """Read `[features] node_health` as the reporter does: on unless set to anything but true.
 
         The bytes are parsed as they are: a text read would mend line ends that the reporter refuses.
         The user's file may be a link, but anything other than a regular file is not waited for.
@@ -278,9 +278,13 @@ class NodeMonitorStatus:
             fd = os.open(path, cls._file_read_flags() & ~getattr(os, "O_NOFOLLOW", 0))
             raw = cls._read_bounded_regular_file(fd, MAX_STATUS_BYTES, CONFIG_FILE)
             features = toml_reader.loads(raw.decode("utf-8")).get(FEATURES_TABLE)
+        except FileNotFoundError:
+            return True
         except (OSError, ValueError):
             return False
-        return isinstance(features, dict) and features.get(HEALTH_SWITCH) is True
+        if not isinstance(features, dict):
+            return True
+        return features.get(HEALTH_SWITCH, True) is True
 
     @classmethod
     def serve(

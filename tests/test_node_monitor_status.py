@@ -230,13 +230,9 @@ def test_the_versioned_health_snapshot_passes_the_forced_command_unchanged(ident
 @pytest.mark.parametrize(
     "config",
     [
-        None,
-        "",
         "[features]\nnode_health = false\n",
         '[features]\nnode_health = "true"\n',
         "[features]\nnode_health = 1\n",
-        "node_health = true\n",
-        "features = true\n",
         "[features]\nnode_health = true\n[broken",
         "[features]\rnode_health = true\r",
     ],
@@ -245,8 +241,7 @@ def test_a_health_snapshot_left_behind_is_not_served_once_reporting_is_off(confi
     fixture = Path(__file__).parents[1] / "ragon-rs/node-monitor/tests/fixtures/health-v1.json"
     text = fixture.read_text(encoding="utf-8")
     status = _write_status(payload=text)
-    if config is not None:
-        _write_config(config)
+    _write_config(config)
     # Exit 1 without output is what the primary reads as "no report", as for a missing file.
     assert NodeServe.serve("monitor-status") == 1
     captured = capsys.readouterr()
@@ -257,6 +252,18 @@ def test_a_health_snapshot_left_behind_is_not_served_once_reporting_is_off(confi
     _write_status()
     assert NodeServe.serve("monitor-status") == 0
     assert json.loads(capsys.readouterr().out) == SAMPLE_STATUS
+
+
+@REQUIRES_POSIX
+@pytest.mark.parametrize("config", [None, "", "node_health = false\n", "[features]\nother = 1\n"])
+def test_an_install_that_never_set_the_switch_reports_health(config, capsys):
+    fixture = Path(__file__).parents[1] / "ragon-rs/node-monitor/tests/fixtures/health-v1.json"
+    text = fixture.read_text(encoding="utf-8").strip()
+    _write_status().write_text(text, encoding="utf-8")
+    if config is not None:
+        _write_config(config)
+    assert NodeServe.serve("monitor-status") == 0
+    assert capsys.readouterr().out == text + "\n"
 
 
 @REQUIRES_POSIX

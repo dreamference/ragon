@@ -92,12 +92,13 @@ fn document(
 
 /// `[features] node_health` of this node, read each time so that it applies without a restart.
 pub fn enabled_on(host: &dyn Host) -> bool {
-    host.home()
-        .and_then(|home| {
-            host.read_file(&format!("{home}/.config/dreamference/config.toml"))
-                .ok()
-        })
-        .is_some_and(|config| node_health_enabled(&config))
+    host.home().is_some_and(|home| {
+        match host.read_file(&format!("{home}/.config/dreamference/config.toml")) {
+            Ok(config) => node_health_enabled(&config),
+            // An install that never wrote a setting has the default.
+            Err(error) => error.kind() == io::ErrorKind::NotFound,
+        }
+    })
 }
 
 /// Writes the snapshot of this node while `[features] node_health` is on.

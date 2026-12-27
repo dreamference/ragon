@@ -170,7 +170,12 @@ pub(crate) fn health_inventory(host: &dyn Host) -> Option<HealthInventory> {
 /// The settings folder and the text of `config.toml` in it.
 fn user_config(host: &dyn Host) -> Option<(String, String)> {
     let config_dir = format!("{}/.config/dreamference", host.home()?);
-    let config = host.read_file(&format!("{config_dir}/config.toml")).ok()?;
+    let config = match host.read_file(&format!("{config_dir}/config.toml")) {
+        Ok(config) => config,
+        // No file is every setting at its default.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(_) => return None,
+    };
     Some((config_dir, config))
 }
 
