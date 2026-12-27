@@ -16,7 +16,7 @@ rc=1
 test=git_for_a_job_repository_inherits_no_repository_location
 # A filter that matches no test succeeds, so the test must be seen to pass.
 if mkdir "$fixture/src" &&
-    cp -R ragon-rs/supervisor ragon-rs/node-package ragon-rs/log ragon-rs/vectors "$fixture/src/" &&
+    cp -R ragon-rs/{supervisor,airgapped,safegit,node-package,log,vectors} "$fixture/src/" &&
     CARGO_TARGET_DIR="$fixture/target" cargo test --manifest-path "$fixture/src/supervisor/Cargo.toml" \
         --lib "$test" >"$fixture/log" 2>&1 &&
     grep -q "$test \.\.\. ok" "$fixture/log"; then
