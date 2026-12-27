@@ -1580,8 +1580,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       const kept = protectedOwners(running, state.selected, prefsRef.current.pinnedThreads);
       // Terminal checkouts share this root. Only a matching desktop link establishes
       // ownership; neither an old directory timestamp nor a missing owner means idle.
-      const desktopEntries = listed.filter((entry) =>
-        entry.owner && prefsRef.current.worktreeThreads[entry.owner]?.checkout === entry.root);
+      const desktopEntries = [];
+      for (const entry of listed) {
+        if (!entry.owner) continue;
+        const checkout = prefsRef.current.worktreeThreads[entry.owner]?.checkout;
+        if (!checkout) continue;
+        if (checkout !== entry.root && !(await bridge.sameFolders(checkout, [entry.root]).catch(() => [])).length) continue;
+        if (checkout === spare || prefsRef.current.permanentWorktrees.includes(checkout)) kept.add(entry.owner);
+        desktopEntries.push(entry);
+      }
       const victims = cleanupVictims(desktopEntries.map((entry) => ({ root: entry.root, owner: entry.owner ?? null, modified: entry.modified ?? 0, permanent: entry.permanent })), wtSettings.keep, kept, prefsRef.current.permanentWorktrees, spare);
       for (const checkout of victims) {
         const owner = listed.find((entry) => entry.root === checkout)?.owner ?? null;
