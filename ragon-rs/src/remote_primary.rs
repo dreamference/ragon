@@ -834,6 +834,38 @@ mod tests {
         assert!(squatter_lines(&peers, &record(false, ".corp.example."), node).is_empty());
     }
 
+    /// Tracker #4320: the status asked the folder `node` for the tunnel and the control plane of a service
+    /// that has another state folder, and called both not installed.
+    #[test]
+    fn the_status_reads_the_sidecars_in_the_state_folder_that_the_supervisor_names() {
+        use ragon_remote_node::status;
+        const CHILD: &str = "RAGON_TEST_NAMED_STATE_REMOTE";
+        if std::env::var_os(CHILD).is_some() {
+            let _ = execute(Command::Status); // Not healthy: the box's name never resolves.
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (dirs, state) = (RemoteDirs::unix(root.path()), root.path().join("two"));
+        std::fs::create_dir_all(dirs.record().parent().unwrap()).unwrap();
+        std::fs::write(dirs.record(), r#"{"dns_name": "box.invalid"}"#).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        let card = |id: &str| format!(r#"{{"id": "{id}", "enabled": true, "running": true, "state": "running", "line": ""}}"#);
+        let cards = format!("[{}, {}]", card(status::TUNNEL_SIDECAR), card(ragon_remote_node::paths::SERVER_SIDECAR));
+        std::fs::write(state.join(status::STATE_FILE), cards).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "remote_join::primary::tests::the_status_reads_the_sidecars_in_the_state_folder_that_the_supervisor_names", "--nocapture"])
+            .env(CHILD, "1")
+            .env("HOME", root.path())
+            .env("XDG_STATE_HOME", root.path().join("state"))
+            .env("RAGON_NODE_STATE_DIR", &state)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stdout);
+        for line in ["Tunnel:     running", "Control:    running"] {
+            assert!(said.contains(line), "{said}{}", String::from_utf8_lossy(&child.stderr));
+        }
+    }
+
     /// A machine of this test's own; the box's name never resolves.
     fn machine() -> (tempfile::TempDir, RemoteDirs) {
         let home = tempfile::tempdir().unwrap();
