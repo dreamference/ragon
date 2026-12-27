@@ -48,6 +48,13 @@ impl Writer {
         Self::with_limits(enabled, dir, Limits::default())
     }
 
+    /// As [`Writer::start`], for a switch that may go off while a slow disk holds the start: `wanted` is
+    /// asked before each endpoint is made, when the store is open. `Ok(None)` once it says no; the store
+    /// stays and no endpoint does.
+    pub fn start_while(wanted: impl Fn() -> bool, dir: &Path) -> Result<Option<Writer>, String> {
+        Self::open(&wanted, dir, Limits::default())
+    }
+
     pub fn with_limits(
         enabled: bool,
         dir: &Path,
@@ -56,6 +63,14 @@ impl Writer {
         if !enabled {
             return Ok(None);
         }
+        Self::open(&|| true, dir, limits)
+    }
+
+    fn open(
+        wanted: &dyn Fn() -> bool,
+        dir: &Path,
+        limits: Limits,
+    ) -> Result<Option<Writer>, String> {
         let failed = |e: io::Error| format!("telemetry in {}: {e}", dir.display());
         ipc::private_dir(dir).map_err(failed)?;
         let lock = OpenOptions::new()
@@ -75,9 +90,15 @@ impl Writer {
             }
             Err(TryLockError::Error(e)) => return Err(failed(e)),
         }
+        // Before the store and the endpoints, so it is freed after them on every way out.
+        let lock = WriterLock(lock);
         let store = Store::open(dir, limits, now_ms()).map_err(failed)?;
         let mut endpoints = Vec::new();
         for component in components() {
+            // Each one is made on the disk, so each may have waited for it.
+            if !wanted() {
+                return Ok(None);
+            }
             let listener = ipc::Listener::bind(dir, component)
                 .map_err(|e| failed(io::Error::new(e.kind(), format!("{component}: {e}"))))?;
             endpoints.push(Endpoint {
@@ -93,7 +114,7 @@ impl Writer {
             unavailable: 0,
             exhausted: 0,
             follower: Follower::default(),
-            _lock: WriterLock(lock),
+            _lock: lock,
         };
         let theirs = stop.clone();
         let follower = serving.follower.clone();
@@ -423,6 +444,34 @@ mod tests {
                 "{component}"
             );
         }
+    }
+
+    #[test]
+    fn a_start_that_is_no_longer_wanted_leaves_no_endpoint_and_frees_the_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("telemetry");
+        for made in 0..components().len() {
+            let endpoints = || {
+                let paths = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
+                paths
+                    .filter(|p| p.extension() == Some("sock".as_ref()))
+                    .count()
+            };
+            let asked = std::cell::Cell::new(0);
+            let wanted = || {
+                assert!(
+                    dir.join("traces").is_dir(),
+                    "asked before the store is open"
+                );
+                #[cfg(unix)]
+                assert_eq!(endpoints(), asked.get());
+                asked.set(asked.get() + 1);
+                asked.get() <= made
+            };
+            assert!(Writer::start_while(wanted, &dir).unwrap().is_none());
+            assert_eq!((asked.get(), endpoints()), (made + 1, 0));
+        }
+        assert!(Writer::start_while(|| true, &dir).unwrap().is_some());
     }
 
     /// The Rust, the Python and the desktop producer are held to the `totals` of the same file.
