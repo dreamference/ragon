@@ -94,9 +94,13 @@ fn permission_choices(policy: &crate::policy::Policy, message: &serde_json::Valu
     match rpc["method"].as_str() {
         Some(method) if method == "turn/start" || policy.thread_openers.contains(method) => (
             params["permissions"] == ":danger-full-access"
+                || params["permissionProfile"] == ":danger-full-access"
                 || params["sandbox"] == "danger-full-access"
                 || params["sandboxPolicy"]["type"] == "dangerFullAccess",
-            params["approvalPolicy"] == "never",
+            // A read-only request that never asks is the page's own side chat, not a person's choice.
+            params["approvalPolicy"] == "never"
+                && params["sandbox"] != "read-only"
+                && params["sandboxPolicy"]["type"] != "readOnly",
         ),
         Some("config/value/write") => edit(params),
         Some("config/batchWrite") => params["edits"]
