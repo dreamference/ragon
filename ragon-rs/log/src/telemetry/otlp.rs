@@ -35,6 +35,9 @@ const EVENT: [&str; 8] = [
     "duration_ns",
     "exportable",
 ];
+/// The integers of OTLP have a sign. A reader drops the whole line that holds a larger one, so a larger one
+/// is written as this, and refused when it is read.
+const NUMBER_MAX: u64 = i64::MAX as u64;
 const DELTA: u64 = 1;
 const CUMULATIVE: u64 = 2;
 
@@ -152,7 +155,7 @@ fn attribute(key: &str, value: &Value) -> Value {
         Value::String(word) => json!({"stringValue": word}),
         Value::Bool(yes) => json!({"boolValue": yes}),
         // OTLP writes 64-bit integers as text.
-        number => json!({"intValue": number.to_string()}),
+        number => json!({"intValue": number.as_u64().unwrap_or(0).min(NUMBER_MAX).to_string()}),
     };
     json!({"key": key, "value": value})
 }
@@ -218,7 +221,7 @@ fn report(producer: Option<&str>, totals: &Drops, cumulative: bool) -> Value {
     let points: Vec<Value> = totals
         .iter()
         .map(|(why, n)| {
-            json!({"attributes": [attribute("ragon.reason", &(*why).into())], "asInt": n.to_string()})
+            json!({"attributes": [attribute("ragon.reason", &(*why).into())], "asInt": (*n).min(NUMBER_MAX).to_string()})
         })
         .collect();
     json!({"resourceMetrics": [{
