@@ -669,6 +669,49 @@ fn an_update_with_nothing_due_leaves_version_to_a_newer_release_that_got_in_firs
     assert_eq!((version_of(&bin).as_str(), named.as_str()), ("0.9.11", "v0.9.11\n"));
 }
 
+/// Release [`OLD`] with `ragon-delegate`, or without it.
+#[cfg(target_os = "linux")]
+fn serve_delegate(signer: &SigningKey, carried: bool) -> Served {
+    let asset = format!("{DELEGATE_COMMAND}-{}.gz", target().unwrap());
+    let archive = gz(&program("delegate from the release"));
+    let line = format!("{}  {asset}\n", hex_sha256(&archive));
+    let (more, first) = if carried { (vec![(asset, archive)], line.as_str()) } else { (Vec::new(), "") };
+    serve_listed(&format!("v{OLD}"), false, signer, None, more, first)
+}
+
+/// Tracker #1905: an updater that did not know `ragon-delegate` left the current release without it, or beside
+/// the one of an earlier release. `ragon update` on that release brings the right one, once.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_update_with_nothing_due_brings_a_delegate_that_is_missing_or_was_left_behind() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let with = serve_delegate(&key, true);
+    let without = serve_delegate(&key, false);
+    for left_behind in [false, true] {
+        let (_root, bin) = installed_old();
+        let (ragon, delegate) = (bin.join("ragon"), bin.join(DELEGATE_COMMAND));
+        if left_behind {
+            std::fs::write(&delegate, program("delegate of an earlier release")).unwrap();
+            std::fs::set_permissions(&delegate, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let day_before = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 3600);
+            std::fs::File::options().write(true).open(&delegate).unwrap().set_modified(day_before).unwrap();
+        }
+        let inode = || std::fs::metadata(&ragon).unwrap().ino();
+        // A release that has none changes nothing.
+        let before = (inode(), std::fs::read(&delegate).ok());
+        update(&without, &bin, &key, false).expect("nothing is due");
+        assert_eq!((inode(), std::fs::read(&delegate).ok()), before, "left behind: {left_behind}");
+
+        update(&with, &bin, &key, false).expect("the delegate is due");
+        let now = std::fs::read_to_string(&delegate).expect("the delegate came");
+        assert!(now.contains("delegate from the release"), "left behind: {left_behind}: {now}");
+        let installed = inode();
+        update(&with, &bin, &key, false).expect("nothing is due any more");
+        assert_eq!(inode(), installed, "the second run installed again");
+    }
+}
+
 /// Tracker #2037: an older updater left `VERSION` behind; `ragon update` on the current release mends it.
 #[test]
 fn an_update_with_nothing_due_mends_a_version_file_left_behind() {

@@ -4476,6 +4476,37 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Tracker #1905: a delegate that the signed lists name and the release lacks, or that they name differently,
+    /// ends the update before anything is written.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_delegate_that_the_lists_and_the_release_do_not_agree_on_ends_the_update() {
+        let dir = install_scratch("missing-listed-delegate");
+        std::fs::write(dir.join("ragon"), b"old ragon").unwrap();
+        let (ragon, host) = (gz(b"new ragon"), gz(b"new host"));
+        let sums = sums_of(&[
+            ("ragon-x.gz", &ragon),
+            ("codex-code-mode-host-x.gz", &host),
+            ("ragon-delegate-x.gz", &gz(b"new delegate")),
+        ]);
+        let served = HashMap::from([("ragon-x.gz".to_string(), ragon), ("codex-code-mode-host-x.gz".to_string(), host)]);
+        let (result, asked) = install_from(&served, &sums, &dir, &["ragon-x.gz", "codex-code-mode-host-x.gz"]);
+        let error = format!("{:#}", result.expect_err("the listed delegate is not in the release"));
+        assert!(error.contains("missing ragon-delegate-x.gz") && error.contains("nothing was installed"), "{error}");
+        assert_eq!(asked, 0);
+        assert_eq!(std::fs::read(dir.join("ragon")).unwrap(), b"old ragon");
+
+        let list = |sum: &str| HashMap::from([("ragon-delegate-x.gz".to_string(), sum.to_string())]);
+        for of_target in [HashMap::new(), list("bb")] {
+            let error = check_manifest_runner_consistency(&of_target, &list("aa"), "ragon-x.sha256sums", "x")
+                .expect_err("the two lists differ")
+                .to_string();
+            assert!(error.contains("ragon-delegate-x.gz") && error.contains("nothing was installed"), "{error}");
+        }
+        check_manifest_runner_consistency(&list("aa"), &list("aa"), "ragon-x.sha256sums", "x").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn omitting_the_monitor_archive_listed_in_target_sums_fails_closed_without_partial_install() {
