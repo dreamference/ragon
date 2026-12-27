@@ -1,18 +1,13 @@
 #!/usr/bin/env bash
-# est_minutes=1
-set -u
-cd "$(dirname "$0")/.." || exit 1
-head=$(git rev-parse HEAD) || exit 1
-result=FAIL
-status=1
-python=python3
-if [[ -x .venv/bin/python ]]; then
-    python=.venv/bin/python
-fi
-if "$python" -m pytest -q tests/test_night_shift.py::test_overlapping_runs_preserve_both_morning_reports; then
-    result=PASS
-    status=0
-fi
-printf 'RUN-RESULT issue=4836 result=%s platform=%s head=%s needs=none\n' \
-    "$result" "${RUN_PLATFORM:-$(uname -s)}" "$head"
-exit "$status"
+# est_minutes=1 needs=none platform=linux scope=shared kit=none
+# covers: two runs writing the morning report at once each keep their own complete report.
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 4836 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+
+copy_source contracts dreamference scripts tests install.sh
+cd "$fixture/source"
+PYTHONPATH="$PWD" python3 -m pytest -q -p no:cacheprovider --basetemp="$fixture/pytest" \
+    tests/test_night_shift.py::test_overlapping_runs_preserve_both_morning_reports 2>&1 | tee "$RUN_EVIDENCE/pytest.log"
+grep -Eq '^2 passed(, [0-9]+ warnings?)? in ' "$RUN_EVIDENCE/pytest.log" || exit 1
+finish_run
