@@ -23,6 +23,8 @@ from dreamference.remote import (
     RemoteTunnel,
 )
 from dreamference.remote.remote_public_setup import RemotePublicSetup
+from dreamference.remote.remote_record_error import RemoteRecordError
+from tests.test_remote_access import seams  # noqa: F401 - fixture
 from tests.test_remote_hooks import BOX, HOOKS, setup_world, world  # noqa: F401 - fixtures
 
 NODE_ID = "0123456789abcdef"
@@ -74,7 +76,7 @@ def _held(path: Path) -> bytes:
 def _files() -> dict[str, tuple[int, int]]:
     """Every file of remote access with its size and time of change; the lock file is no record."""
     folder = RemoteSettings.folder()
-    found = {str(path.relative_to(folder)): path.stat() for path in folder.rglob("*")}
+    found = {str(path.relative_to(folder)): path.lstat() for path in folder.rglob("*")}
     return {n: (s.st_size, s.st_mtime_ns) for n, s in found.items() if n != "hooks.lock"}
 
 
@@ -405,3 +407,50 @@ def test_remote_access_can_be_switched_off_over_an_unusable_record(removable, ca
     else:
         switch = json.loads(RemoteSettings.path("hooks.json").read_text(encoding="utf-8"))
         assert switch["enabled"] is None and RemoteSettings.path("store-key").is_file()
+
+
+# -- the secrets: only an absent one is made (tracker #4201) -------------------------------------------
+
+SECRETS = ("store-key", "relay-secret", "admin-token")
+
+
+def _spoil(path: Path, case: str) -> None:
+    """Makes a file that is there unusable as a secret."""
+    if case == "no-right":
+        path.chmod(0)
+    elif case == "broken-link":
+        path.unlink()
+        path.symlink_to(path.with_name("nowhere"))
+    else:
+        path.write_bytes({"empty": b"", "blank": b" \n", "not-text": b"\xff\xfe\x00"}[case])
+
+
+@pytest.mark.parametrize("case", ["empty", "blank", "not-text", "broken-link", UNREADABLE])
+@pytest.mark.parametrize("name", SECRETS)
+def test_setup_never_makes_a_secret_anew_that_is_there(seams, monkeypatch, capsys, name, case):  # noqa: F811
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    monkeypatch.setattr(RemoteControlPlane, "wait_ready", classmethod(lambda cls, *_a, **_k: False))
+    monkeypatch.setattr(
+        RemoteControlPlane, "renew_token", classmethod(lambda cls, _d, token: token)
+    )
+    assert RemoteAccess.setup(BOX, yes=True) == 0, "a rerun over usable secrets works"
+    path = RemoteSettings.path(name)
+    _spoil(path, case)
+    before = _files()
+    seams.clear()
+    capsys.readouterr()
+    assert RemoteAccess.setup(BOX, yes=True) == 1
+    assert str(path) in capsys.readouterr().out
+    assert seams == [] and _files() == before, "nothing changed before it was said"
+
+
+@pytest.mark.parametrize("name", ["store-key", "relay-secret"])
+def test_the_control_planes_configuration_is_not_written_without_a_usable_secret(name):
+    for secret in ("store-key", "relay-secret"):
+        RemoteSettings.write_private(secret, "kept\n")
+    assert RemoteControlPlane.rewrite_config(BOX)
+    before = _files()["server/config.yaml"]
+    _spoil(RemoteSettings.path(name), "empty")
+    with pytest.raises(RemoteRecordError, match=name):
+        RemoteControlPlane.rewrite_config(BOX)
+    assert _files()["server/config.yaml"] == before
