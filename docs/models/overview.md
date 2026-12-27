@@ -59,7 +59,7 @@ Capabilities per node backend:
 | **NVIDIA DGX Spark and compatible machines** (128 GB) | `ragon-serve` (CUDA) & SGLang | Yes | Yes |
 | **Apple silicon Mac** (M5 Max & M5 Pro, 64 GB / 128 GB) | `ragon-serve` (Metal) | Off by default | Not supported yet; image requests are refused with an HTTP 400 error (`"images are not supported on the Metal backend"`) |
 | **Windows 11 on AMD Ryzen AI Max+ 395** (64 GB / 128 GB) | `ragon-serve.exe` (native HIP) | Built in | Refused with an HTTP 400 error (`"images are not supported on the HIP backend"`) |
-| **Linux on AMD Ryzen AI Max+ 395** (64 GB / 128 GB) | `ragon-serve-hip` (HIP container) | Built in | Refused with an HTTP 400 error (`"images are not supported on the HIP backend"`) |
+| **Linux on AMD Ryzen AI Max+ 395** (128 GB) | `ragon-serve-hip` (HIP container) | Built in | Refused with an HTTP 400 error (`"images are not supported on the HIP backend"`) |
 
 When SGLang is still used on DGX Spark:
 
