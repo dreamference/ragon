@@ -109,7 +109,7 @@ def test_a_pair_with_drafts_on_one_half_only_does_not_answer_and_says_why(boxes,
     for box in boxes:
         said = box.run("status").stdout
         here, there = ("on", "off") if box.half == on else ("off", "on")
-        assert f"Drafts are {here} here and {there} on" in said
+        assert f"has drafts {here} and {NODES[1 - box.half]} has them {there}, so" in said
         assert SWITCH in said and "setup again on both" in said
     switch(boxes[1 - on], True)
     assert set_up(boxes[1 - on])[0] == 0
