@@ -550,6 +550,24 @@ pub(super) fn create_file(dir: &File, name: &OsStr) -> Result<File> {
 /// The type every stream here has, behind its name.
 const DATA: &str = ":$DATA";
 
+/// Ask the volume containing this open entry, including when the entry is a reparse point.
+fn volume_has_named_streams(file: &File) -> Result<bool> {
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+    use windows_sys::Win32::System::SystemServices::FILE_NAMED_STREAMS;
+
+    let mut flags = 0;
+    // SAFETY: file owns the handle, flags is writable, and all unused outputs are null.
+    let read = unsafe {
+        GetVolumeInformationByHandleW(
+            raw(file), null_mut(), 0, null_mut(), null_mut(), &mut flags, null_mut(), 0,
+        )
+    };
+    if read == 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(flags & FILE_NAMED_STREAMS != 0)
+}
+
 fn query_stream_info(file: &File, buffer: &mut [u64]) -> Result<()> {
     #[cfg(test)]
     if let Some(code) = crate::snapshot::STREAM_QUERY_ERROR.get() {
@@ -571,20 +589,17 @@ pub(super) fn streams(file: &File) -> Result<Vec<(Vec<u8>, u64)>> {
             Ok(()) => break,
             Err(error) => error,
         };
-        let is = |codes: &[u32]| codes.iter().any(|code| is_error(&e, *code));
-        if is(&[ERROR_MORE_DATA]) {
+        if is_error(&e, ERROR_MORE_DATA) {
             buffer = vec![0; buffer.len() * 2];
-        } else if is(&[
-            // No stream at all, as on most folders, or a file system that has none.
-            ERROR_HANDLE_EOF,
-            ERROR_INVALID_PARAMETER,
-            ERROR_INVALID_FUNCTION,
-            ERROR_NOT_SUPPORTED,
-        ]) {
-            return Ok(Vec::new());
-        } else {
-            return Err(e);
+            continue;
         }
+        let unsupported = [ERROR_INVALID_PARAMETER, ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED]
+            .iter()
+            .any(|code| is_error(&e, *code));
+        if is_error(&e, ERROR_HANDLE_EOF) || (unsupported && !volume_has_named_streams(file)?) {
+            return Ok(Vec::new());
+        }
+        return Err(e);
     }
     let mut found = Vec::new();
     let mut at = buffer.as_ptr().cast::<u8>();
