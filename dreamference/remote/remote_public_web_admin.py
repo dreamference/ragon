@@ -182,8 +182,8 @@ class PublicWebAdmin:
     def status(self) -> int:
         """Prints the lines of the page's certificate, "expired" first, then the setting and the timer."""
         if self.switch.close_if_airgapped():
+            self._show_counts()
             return EXIT_OK
-        self._show_counts()
         current = self._current()
         if current is None:
             if self.switch.tunnel.enabled():
@@ -194,6 +194,7 @@ class PublicWebAdmin:
             if self.switch.closed_marker.is_file():
                 print("`/airgapped on` closed the public page.")
             print("The public page is off. `ragon-admin web public enable` turns it on.")
+            self._show_counts()
             return EXIT_OK
         name, staging = current
         report = self.certificate.report(name, staging=staging)
@@ -204,6 +205,7 @@ class PublicWebAdmin:
         print(f"route tunnel: {self.switch.tunnel.state()}")
         if PublicWebLaunchd.here():
             print(f"note: {SLEEP_NOTE}")
+        self._show_counts()
         return EXIT_OK
 
     def deny(self, user: str, store: PublicWebStore | None = None) -> int:
