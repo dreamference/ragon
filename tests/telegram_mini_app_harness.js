@@ -45,6 +45,8 @@ const window = {
     hash,
     pathname: "/",
     search: optionsRaw.search || "",
+    href: "https://node.example.ts.net/",
+    origin: "https://node.example.ts.net",
     protocol: "https:",
     host: "node.example.ts.net",
     ...(optionsRaw.reloadable ? { reload() { record.reloads++; } } : {}),
@@ -84,7 +86,12 @@ const window = {
     if (e.data && e.data.channel === "telegramBack") record.telegramBack++;
   },
   fetch(url, init) {
+    if (url === "/auth/csrf") {
+      return Promise.resolve(new Response(JSON.stringify({ csrf: "fixture-value" }), { status: optionsRaw.publicPage ? 200 : 404 }));
+    }
     const entry = { url };
+    const csrf = new Headers(init?.headers).get("x-ragon-csrf");
+    if (csrf) entry.csrf = csrf;
     if (init && init.body) entry.body = JSON.parse(init.body);
     if (init && init.headers && init.headers["X-Telegram-Init-Data"]) {
       entry.headers = init.headers;
@@ -95,7 +102,7 @@ const window = {
     return Promise.resolve({ status, json: () => Promise.resolve(nextAnswer) });
   },
 };
-class WebSocket { constructor() { record.sockets++; this.readyState = 0; } addEventListener() {} send() {} }
+class WebSocket { constructor(_url, protocols) { record.protocols = protocols; record.sockets++; this.readyState = 0; } addEventListener() {} send() {} }
 WebSocket.OPEN = 1;
 const document = {
   documentElement,
@@ -108,7 +115,7 @@ const context = {
   window,
   document,
   WebSocket,
-  URLSearchParams,
+  URLSearchParams, URL, Headers, Request, Response,
   JSON,
   Promise,
   setTimeout,
