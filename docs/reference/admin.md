@@ -1346,13 +1346,10 @@ Set up the forge on the primary.
 
 | Option | Description |
 |---|---|
-| `--backup-dir` | Existing dedicated backup folder. |
-| `--backup-node` | One paired node to receive the nightly backup. |
-
-| Option | Description |
-|---|---|
 | `--record` | The node id of the forge of record, `here` for this node, or `unknown` (provisioning passes it) |
 | `--record-name` | The forge of record's host name. |
+| `--backup-dir` | Existing dedicated backup folder. |
+| `--backup-node` | One paired node to receive the nightly backup. |
 
 #### `ragon-admin forge follow`
 
