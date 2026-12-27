@@ -11,7 +11,8 @@ import os
 import socket
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import IO
@@ -144,6 +145,33 @@ else:
                 print(token, flush=True)
             out.write(json.dumps(row) + "\\n")
 """
+
+
+@contextmanager
+def held_ports() -> Iterator[dict[str, int]]:
+    """The ports of a pair, kept from every other program until the test ends.
+
+    A pair with drafts has its stage link on the port after `link`. Linux gives that one to outgoing
+    connections (`bind` to port 0 gets the odd ports, `connect` the even ones), and a connection that is
+    over still keeps a listener off its port for 60 s. So all three are bound here and never listened on:
+    a server that sets SO_REUSEADDR, as every one of a box does, may still listen there.
+    """
+    with ExitStack() as held:
+
+        def hold(port: int) -> int:
+            kept = held.enter_context(socket.socket())
+            kept.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            kept.bind(("127.0.0.1", port))
+            return kept.getsockname()[1]
+
+        while True:
+            link = hold(0)
+            try:
+                hold(link + 1)
+                break
+            except (OSError, OverflowError):  # taken, or behind the last port
+                continue
+        yield {"link": link, "front": hold(0)}
 
 
 class AdvisorBox:
