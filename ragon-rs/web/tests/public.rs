@@ -254,6 +254,23 @@ async fn the_handler_cannot_replace_the_security_headers() {
     run.stop().await;
 }
 
+#[tokio::test]
+async fn the_public_guard_retains_the_document_sandbox() {
+    use axum::body::Body;
+    use axum::http::{Request, header};
+    use tower::ServiceExt;
+
+    let policy = "sandbox; default-src 'none'";
+    let documents = Router::new().route("/document", get(move || async move {
+        ([(header::CONTENT_SECURITY_POLICY, policy)], "fixture")
+    }));
+    let app = public::public_router(PublicConfig::new(NAME, false).unwrap(), documents);
+    let response = app.oneshot(Request::get("/document").header(header::HOST, NAME).body(Body::empty()).unwrap()).await.unwrap();
+    assert!(response.status().is_success());
+    let policies = response.headers().get_all(header::CONTENT_SECURITY_POLICY);
+    assert!(policies.iter().any(|value| value.to_str().unwrap().split(';').any(|directive| directive.trim() == "sandbox")));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn tls_1_2_and_1_3_both_work_and_a_wildcard_bind_is_refused() {
     let f = fixture();
