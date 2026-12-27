@@ -315,9 +315,10 @@ class AdapterServing:
         `--lora-library`. A snapshot sits two folders down and its files link to `blobs` beside
         them, so the library has to be the hub and each adapter needs a name at its top. The links
         are relative, so they resolve in the container as they do here. Only links on record as made
-        here are removed or replaced, and of those only what no peer reads. A link that already is
-        the one this start would make is kept and recorded: older versions made them without a
-        record. Under the hub's lock only.
+        here are removed, replaced or served from, and of those only what no peer reads is changed.
+        A link without a record is somebody else's, also when it leads where this start wants it:
+        the user's, another home's, or one of a version that kept no record. It stays as it is.
+        Under the hub's lock only.
 
         Args:
             adapters: The adapters this start serves.
@@ -325,7 +326,7 @@ class AdapterServing:
 
         Returns:
             str | None: The host hub where these aliases were prepared; None when a name is taken
-            by something else that has to stay. The hub is then not this start's library.
+            by something that has to stay. The hub is then not this start's library.
 
         Raises:
             OSError: A link or the ownership record cannot be used, or a snapshot is outside the
@@ -384,8 +385,8 @@ class AdapterServing:
             in_use: The names other gates or starts may read; None when any may be.
 
         Returns:
-            tuple[dict[str, str], dict[str, str]]: The links that are already right, and the owned
-            ones that stay for a peer.
+            tuple[dict[str, str], dict[str, str]]: The owned links that are already right, and the
+            owned ones that stay for a peer.
         """
         kept: dict[str, str] = {}
         others: dict[str, str] = {}
@@ -396,14 +397,15 @@ class AdapterServing:
                 target = str(existing.readlink())
             except OSError:
                 continue
+            if target != owned.get(existing.name):
+                continue
+            read = in_use is None or existing.name in in_use
             if target == planned.get(existing.name):
                 kept[existing.name] = target
-            elif target == owned.get(existing.name):
-                read = in_use is None or existing.name in in_use
-                if read and not AdapterGenerations.missing(existing):
-                    others[existing.name] = target
-                else:
-                    existing.unlink()
+            elif read and not AdapterGenerations.missing(existing):
+                others[existing.name] = target
+            else:
+                existing.unlink()
         return kept, others
 
     @classmethod
