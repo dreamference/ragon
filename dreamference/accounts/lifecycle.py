@@ -29,6 +29,7 @@ from typing import Any, Final
 
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_store import KEY_STORE_UNAVAILABLE, AccountsStore
+from dreamference.accounts.accounts_thread_move import DATABASES, INDEX_FILES
 
 KEEP_SECONDS: Final[int] = 30 * 24 * 3600
 EXPORT_SECONDS: Final[int] = 24 * 3600
@@ -324,23 +325,22 @@ class AccountLifecycle:
         marker = home / "web/served-account.json"
         if marker.resolve() != roots.resolve() / user_id / "web/served-account.json":
             raise AccountsError("Cannot verify the account data directory.")
-        # Keep the ownership marker until everything else is gone. A retry after
-        # unlinking the marker may finish removing empty directories only.
-        if marker.exists():
-            if json.loads(marker.read_text(encoding="utf-8")) != {"user_id": user_id}:
-                raise AccountsError("The data directory belongs to another account.")
-            for folder, keep in ((home, marker.parent), (marker.parent, marker)):
-                for entry in folder.iterdir():
-                    if entry == keep:
-                        continue
-                    if entry.is_symlink() or not entry.is_dir():
-                        entry.unlink()
-                    else:
-                        shutil.rmtree(entry)
-            marker.unlink()
-        if marker.parent.exists():
-            marker.parent.rmdir()
-        home.rmdir()
+        owner = json.loads(marker.read_text(encoding="utf-8"))
+        if not isinstance(owner, dict) or owner.get("user_id") != user_id:
+            raise AccountsError("The data directory belongs to another account.")
+        # These are the data locations written by the bridge and thread migration.
+        # Jobs, repositories and other unrelated contents of the home stay in place.
+        paths = ["ask", "sessions", "archived_sessions", "shell_snapshots", "chat"]
+        paths.extend(name for name, _ in INDEX_FILES)
+        paths.extend(
+            name + suffix for name in DATABASES for suffix in ("", "-wal", "-shm", "-journal")
+        )
+        for name in paths:
+            entry = home / name
+            if entry.is_symlink() or entry.is_file():
+                entry.unlink()
+            elif entry.is_dir():
+                shutil.rmtree(entry)
 
     def _erase(self, user_id: str, username: str) -> None:
         db = self.store.db
