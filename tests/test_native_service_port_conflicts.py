@@ -337,3 +337,62 @@ def test_supervisor_refuses_occupied_sidecar_port(descriptor, port_name, tmp_pat
         assert card["id"] == service["id"] and not card["running"], card
         assert card["state"] == "stopped" and card["pid"] is None, card
         assert str(port) in card["reason"] and "refused" in card["reason"], card
+
+
+def configure_public_web(home, name):
+    from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+    config = home / ".config/dreamference"
+    credential = config / "remote/public/route-secret"
+    credential.parent.mkdir(parents=True)
+    credential.write_bytes(os.urandom(32).hex().encode())
+    credential.chmod(0o600)
+    settings = config / "web-public.toml"
+    settings.write_text(f'enabled = true\nname = "{name}"\nstaging = true\n')
+    permit = settings.with_suffix(".resume")
+    permit.write_text("1")
+    for path in (settings, permit):
+        path.chmod(0o600)
+    tls = ModelGateTls.ensure(home / "tls", [name])
+    serving = config / "web-public/staging" / name / "serving.pem"
+    serving.parent.mkdir(parents=True)
+    serving.write_bytes((tls / "server.key").read_bytes() + (tls / "server.pem").read_bytes())
+    serving.chmod(0o600)
+
+
+@pytest.mark.parametrize("held", ["tls", "http"])
+def test_public_web_port_conflict(held, tmp_path, built_example):
+    binary = executable("RAGON_WEB_SIDECAR_EXAMPLE", built_example)
+    configure_public_web(tmp_path, "page.example.test")
+    with pair(1) as (tls, http):
+        first, second = tls.getsockname()[1], http.getsockname()[1]
+        holder, companion = (tls, http) if held == "tls" else (http, tls)
+        occupied, free = holder.getsockname()[1], companion.getsockname()[1]
+        companion.close()
+        cmd = [binary, "public-ports", f"{LOCAL}:{first}", f"{LOCAL}:{second}"]
+        advice(result(cmd, occupied, tmp_path, free), occupied)
+
+
+def test_native_accounts_forwarder_port_conflict(tmp_path, built_example):
+    binary = executable("RAGON_WEB_SIDECAR_EXAMPLE", built_example)
+    certificate(tmp_path)
+    config = tmp_path / ".config/dreamference"
+    config.mkdir(parents=True)
+    (config / "node-advertise.json").write_text(
+        json.dumps(
+            {
+                "advertise": True,
+                "web": True,
+                "primary": "node-p1",
+                "primary_url": "https://primary.example.test:8000",
+            }
+        )
+    )
+    pin = tmp_path / "profile/nodes/node-p1"
+    pin.mkdir(parents=True)
+    shutil.copyfile(tmp_path / "tls/ca.pem", pin / "ca.pem")
+    with socket.socket() as holder:
+        holder.bind((LOCAL, 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        advice(result([binary, "accounts-forward", f"{LOCAL}:{port}"], port, tmp_path), port)
