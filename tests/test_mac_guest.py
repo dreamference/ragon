@@ -46,6 +46,7 @@ echo "zsh -c ps -ax | grep com.apple.Virtualization.VirtualMachine.xpc/Contents/
 HOLD = """#!/bin/bash
 echo "$*" >> "$FAKE/hold.log"
 [ "$1" = hold ] && [ -e "$FAKE/timing" ] && exit 75
+[ "$1" = hold ] && echo "$3-id$(wc -l < "$FAKE/hold.log" | tr -d ' ')"
 exit 0
 """
 # The preset's password works until the golden guest is closed (the script sent over stdin), unless the test says
@@ -170,6 +171,18 @@ def test_a_timing_hold_refuses_a_guest(mac):
     assert mac("start", "one").returncode == 75
     assert mac.running() == []
     assert not (mac.state / "vms" / "one").exists()
+
+
+def test_the_hold_lives_as_long_as_the_guest(mac):
+    """A hold that ended by the clock would let a speed measurement start beside a living guest."""
+    mac.golden()
+    before = len(mac.log("hold"))
+    assert mac("start", "one").returncode == 0
+    pid = (mac.state / "guests" / "one" / "pid").read_text().splitlines()[0]
+    first, second, release = mac.log("hold")[before:]
+    assert first.startswith("hold shared mac-guest-one ")
+    assert f"--pid {pid} " in second
+    assert release == f"release mac-guest-one-id{before + 1}"
 
 
 def test_a_mac_without_mac_hold_is_refused(mac):

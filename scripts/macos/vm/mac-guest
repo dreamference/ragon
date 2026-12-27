@@ -27,11 +27,11 @@
 # image comes from Apple's own server. The guest's one account is Lume's preset, `lume` with the password
 # `lume`: it protects nothing, and signs in by itself so that a desktop session exists.
 #
-# A guest runs under a shared mac-hold, so a speed measurement refuses it, and it refuses a speed measurement.
+# A guest runs under a shared mac-hold that lives as long as the guest's own process, so a speed measurement refuses it, and it refuses a speed measurement.
 # Exit codes: 0 ok, 1 failed, 2 usage, 75 refused or busy.
 #
-# Settings: MAC_GUEST_DIR (state, default ~/.mac-guest), MAC_GUEST_MINUTES (the hold, default 120),
-# MAC_GUEST_CPU (4), MAC_GUEST_MEMORY (8GB), MAC_GUEST_DISK (60GB), MAC_GUEST_WAIT (seconds until sign-in, 300).
+# Settings: MAC_GUEST_DIR (state, default ~/.mac-guest), MAC_GUEST_CPU (4), MAC_GUEST_MEMORY (8GB), MAC_GUEST_DISK
+# (60GB), MAC_GUEST_WAIT (seconds until sign-in, 300).
 # For tests: MAC_GUEST_LOCK, MAC_GUEST_HOLD_BIN.
 set -u
 
@@ -43,7 +43,6 @@ D=${MAC_GUEST_DIR:-$HOME/.mac-guest}
 VMS=$D/vms
 LOCK=${MAC_GUEST_LOCK:-/tmp/mac-guest.lock}
 HOLD=${MAC_GUEST_HOLD_BIN:-$HOME/bin/mac-hold}
-MINUTES=${MAC_GUEST_MINUTES:-120}
 WAIT=${MAC_GUEST_WAIT:-300}
 KEY=$D/ssh/id
 SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
@@ -85,9 +84,11 @@ own_pid() {
 address() { lume get "$1" --format json --storage "$VMS" 2>/dev/null |
   sed -n 's/.*"ipAddress"[ ]*:[ ]*"\([0-9.]*\)".*/\1/p' | head -1; }
 
+# take_hold NAME PID: a shared hold that ends with PID. The minutes (a week) are only its upper bound: a hold that
+# ran out beside a living guest would let a speed measurement start. Prints the hold's id.
 take_hold() {
   [ -x "$HOLD" ] || die "$HOLD is missing: a guest runs only on a Mac whose lanes share it with mac-hold"
-  "$HOLD" hold shared "mac-guest-$1" "$MINUTES" --note "macOS test guest" >/dev/null ||
+  "$HOLD" hold shared "mac-guest-$1" 10080 --pid "$2" --note "macOS test guest" ||
     refuse "this Mac is held for a measurement (mac-hold status)"
 }
 drop_hold() { "$HOLD" release "mac-guest-$1" >/dev/null 2>&1; }
@@ -220,7 +221,7 @@ create_locked() {
   count=$(count_guests) || die "cannot read the process list, so nothing is started"
   [ "$count" -eq 0 ] || refuse "$count guests run on this Mac; the golden guest is made alone"
   mkdir -p "$VMS" "$D/guests" "$D/ssh" && chmod 700 "$D" "$D/ssh" || die "cannot write to $D"
-  take_hold golden
+  take_hold golden $$ >/dev/null
   trap 'drop_golden' EXIT
   install_tool
   [ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -C mac-guest -f "$KEY" || die "cannot make the guests' key"
@@ -254,12 +255,12 @@ drop_golden() {
 }
 
 start_locked() {
-  local name=$1 count made=
+  local name=$1 count made= first
   [ -d "$VMS/golden" ] || die "no golden guest on this Mac (mac-guest create)"
   [ -z "$(own_pid "$name")" ] || die "$name runs already"
   count=$(count_guests) || die "cannot read the process list, so nothing is started"
   [ "$count" -lt "$LIMIT" ] || refuse "$count guests run on this Mac and $LIMIT is the limit; $name was not started"
-  take_hold "$name"
+  first=$(take_hold "$name" $$) || exit $?
   if [ ! -d "$VMS/$name" ]; then
     made=1
     mkdir -p "$D/guests/$name"
@@ -270,6 +271,9 @@ start_locked() {
     if [ -n "$made" ]; then remove "$name"; else drop_hold "$name"; fi
     die "$name did not start"
   fi
+  # From here the hold is the guest's: it ends when the guest does, however that happens.
+  take_hold "$name" "$(own_pid "$name")" >/dev/null
+  "$HOLD" release "$first" >/dev/null 2>&1
 }
 
 remove() {

@@ -161,7 +161,7 @@ A new ignored test of the join's proofs is added to the list there; `tests/test_
 
 `scripts/macos/vm/mac-guest` keeps throwaway macOS guests on our own Macs, for install, update and uninstall runs during development, so these runs need no whole Mac. `create` makes one golden guest per Mac, `start NAME` clones it, `ssh`, `put` and `get` reach it, and `wipe NAME` deletes it. `scripts/macos/vm/clean-install-cycle.sh KIT NODE` is one whole client run.
 
-- The script refuses a third running guest on a Mac with exit 75, whoever started the other two, and any guest beside a timing hold of `mac-hold`. A guest is reached from its own Mac only. These limits are the owner's: do not go round the script.
+- The script refuses a third running guest on a Mac with exit 75, whoever started the other two, and any guest beside a timing hold of `mac-hold`. A guest is reached from its own Mac only; the one exception is `create`, while Lume's VNC server with a random password is open to the Mac's network. These limits are the owner's: do not go round the script.
 - Put no secret and no Apple account into a guest.
 - A guest has no node's GPU engine and sees no node announcements: name the node by its address.
 
