@@ -65,12 +65,16 @@ impl Queue {
     }
 
     /// Like [`Queue::new`], with the batch limits given instead of 60 KiB and 64 records.
+    ///
+    /// # Panics
+    /// If a batch limit is zero: every batch would be empty.
     pub fn with_batch_limits(
         max_bytes: usize,
         max_records: usize,
         batch_max_bytes: usize,
         batch_max_records: usize,
     ) -> Queue {
+        assert!(batch_max_bytes > 0 && batch_max_records > 0);
         Queue {
             max_bytes,
             max_records,
@@ -111,7 +115,7 @@ impl Queue {
         loop {
             let due = {
                 let mut state = self.state();
-                let due = state.waiting.front().map(|w| w.since + BATCH_WINDOW);
+                let due = state.waiting.front().map(Waiting::due);
                 let (records, whole) = self.first_batch(&state);
                 if whole || state.closed || due.is_some_and(|due| due <= Instant::now()) {
                     return state.take(records);
@@ -132,13 +136,16 @@ impl Queue {
         self.changed.notify_one();
     }
 
-    /// How many of the waiting records make the next batch, and whether no other can join them. A record
-    /// that is over the limit by itself is a batch of its own.
+    /// How many of the waiting records make the next batch, and whether no other can join them. A batch
+    /// ends with the second of its first record, however late it is taken. A record that is over the byte
+    /// limit by itself is a batch of its own.
     fn first_batch(&self, state: &State) -> (usize, bool) {
         let mut bytes = 0;
         for (records, next) in state.waiting.iter().enumerate() {
             bytes += next.bytes;
-            if records == self.batch_max_records || (records > 0 && bytes > self.batch_max_bytes) {
+            let late = next.since >= state.waiting[0].due();
+            let heavy = records > 0 && bytes > self.batch_max_bytes;
+            if records == self.batch_max_records || heavy || late {
                 return (records, true);
             }
         }
@@ -149,6 +156,13 @@ impl Queue {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Waiting {
+    /// When the batch that begins with this record ends.
+    fn due(&self) -> Instant {
+        self.since + BATCH_WINDOW
     }
 }
 
