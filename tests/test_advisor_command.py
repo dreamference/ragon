@@ -2342,6 +2342,9 @@ def test_the_help_of_the_advisor_is_otherwise_as_it_was(
 ):
     settings = tmp_path / "ragon.toml"
     settings.write_text("[features]\n", encoding="utf-8")
+    if system == "another system":  # also when the tests run on Windows
+        for module in (advisor_command, dreamference_cli_controller):
+            monkeypatch.setattr(module, "_WINDOWS", "not this one")
     if system == "Windows with the switch":
         settings.write_text("[features]\nadvisor_windows_pair = true\n", encoding="utf-8")
         for module in (advisor_command, dreamference_cli_controller):
@@ -7618,6 +7621,8 @@ def native_stage(env, request, monkeypatch, tmp_path, _no_real_advisor_machine_f
     from dreamference.advisor import native_model_server
 
     platform = request.param
+    if platform == "darwin" and sys.platform == "win32":
+        pytest.skip("the hold of a Mac is a link, which Windows reads back in another form")
     scm = None
     if platform == "win32":
         scm = request.getfixturevalue("windows_scm")
