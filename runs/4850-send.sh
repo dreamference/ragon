@@ -50,6 +50,8 @@ packages() {
     [ -z "${RAGON_RUN_PYTHON:-}" ] || return 0
     python3 -m venv "$work/venv" && "$work/venv/bin/pip" install -q -e '.[dev,sdk]' pytest
 }
+# The tests refuse a program from the folder that Ragon is installed to, where a link to npm may lie too.
+PATH="$(dirname "$(readlink -f "$(command -v node)")"):$PATH"
 # They share nothing, so they run side by side.
 rust > "$work/rust.log" 2>&1 & rust=$!
 desktop > "$work/desktop.log" 2>&1 & desktop=$!
