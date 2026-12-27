@@ -248,12 +248,29 @@ pub fn monitor_missing_beside(install_dir: &Path) -> bool {
     sibling_missing_beside(install_dir, MONITOR_COMMAND)
 }
 
-/// Whether any Linux sibling the release carries beside `ragon` (the automations runner and CLI,
-/// the node monitor) is absent: a node on the current version is then not "latest".
+/// How much older than `ragon` a sibling is that an update did not bring: installs and updates put them in
+/// place within seconds of each other.
+const LEFT_BEHIND: Duration = Duration::from_secs(300);
+
+/// Whether `ragon-delegate` is absent or not executable beside `ragon`, or of an earlier release: an updater
+/// that did not know it left the one that was there (tracker #1905). It has no `--version`, so its age says so;
+/// the update that this makes due puts both in place, and ends it.
+pub fn delegate_due_beside(install_dir: &Path) -> bool {
+    let changed = |name| std::fs::metadata(install_dir.join(installed_name(name))).and_then(|meta| meta.modified()).ok();
+    let left_behind = || {
+        let ages = changed(DELEGATE_COMMAND).zip(changed("ragon"));
+        ages.is_some_and(|(delegate, ragon)| ragon.duration_since(delegate).is_ok_and(|older| older > LEFT_BEHIND))
+    };
+    sibling_missing_beside(install_dir, DELEGATE_COMMAND) || sibling_built_here(DELEGATE_COMMAND) && left_behind()
+}
+
+/// Whether any sibling the release carries beside `ragon` (the automations runner and CLI, the node
+/// monitor, the delegate) is absent or left behind: a node on the current version is then not "latest".
 pub fn any_binary_sibling_missing_beside(install_dir: &Path) -> bool {
     runner_missing_beside(install_dir)
         || automations_cli_missing_beside(install_dir)
         || monitor_missing_beside(install_dir)
+        || delegate_due_beside(install_dir)
 }
 
 /// Whether releases for this system carry `command`, one of [`optional_commands`].
@@ -1529,9 +1546,6 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     let mac = installed_mac().filter(|mac| mac_node_due(mac, tag));
     let has_node = |node: &Option<crate::node_update::NodeInstall>| node.is_some() || mac.is_some();
 
-    let runner_missing = runner_missing_beside(install_dir);
-    let cli_missing = automations_cli_missing_beside(install_dir);
-    let monitor_missing = monitor_missing_beside(install_dir);
     // A ragon updated to this release by an updater without the mirror step (0.9.10 and
     // earlier) is current but has no plugin mirror: the next `ragon update` adds it.
     let mirror_missing = plugin_mirror_missing_beside(install_dir);
@@ -1649,35 +1663,17 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         && assets.contains_key(PLUGIN_MIRROR_ASSET)
         && parse_sums(&String::from_utf8_lossy(&all_sums)).contains_key(PLUGIN_MIRROR_ASSET);
     if version_decision == Decision::UpToDate && sibling_missing {
-        let missing_command = if runner_missing
-            && release_carries_sibling(
-                AUTOMATIONS_RUNNER_COMMAND,
-                &sums,
-                &signed_sums,
-                &assets,
-                &target,
-            ) {
-            Some(AUTOMATIONS_RUNNER_COMMAND)
-        } else if cli_missing
-            && release_carries_sibling(
-                AUTOMATIONS_CLI_COMMAND,
-                &sums,
-                &signed_sums,
-                &assets,
-                &target,
-            )
-        {
-            Some(AUTOMATIONS_CLI_COMMAND)
-        } else if monitor_missing
-            && release_carries_sibling(MONITOR_COMMAND, &sums, &signed_sums, &assets, &target)
-        {
-            Some(MONITOR_COMMAND)
-        } else {
-            None
-        };
-        if let Some(missing_command) = missing_command {
+        let missing_command = [
+            (AUTOMATIONS_RUNNER_COMMAND, runner_missing_beside(install_dir)),
+            (AUTOMATIONS_CLI_COMMAND, automations_cli_missing_beside(install_dir)),
+            (MONITOR_COMMAND, monitor_missing_beside(install_dir)),
+            (DELEGATE_COMMAND, delegate_due_beside(install_dir)),
+        ]
+        .into_iter()
+        .find(|(command, due)| *due && release_carries_sibling(command, &sums, &signed_sums, &assets, &target));
+        if let Some((missing_command, _)) = missing_command {
             println!(
-                "⬆️  Ragon {latest} is missing {missing_command}; installing release {tag}"
+                "⬆️  Ragon {latest} is without its own {missing_command}; installing release {tag}"
             );
             binaries_due = true;
         } else if app.is_none() && !has_node(&node) && !mirror_wanted && !copy_due {
@@ -2040,7 +2036,11 @@ where
             wanted.push((asset, installed_name(name)));
         } else if matches!(
             name,
-            AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND | MONITOR_COMMAND | EXPORT_COMMAND
+            AUTOMATIONS_RUNNER_COMMAND
+                | AUTOMATIONS_CLI_COMMAND
+                | MONITOR_COMMAND
+                | DELEGATE_COMMAND
+                | EXPORT_COMMAND
         ) && sums.contains_key(&asset)
         {
             bail!(
@@ -2229,7 +2229,7 @@ fn release_carries_sibling(
 }
 
 /// Ensures the release-wide `SHA256SUMS` and the per-target `.sha256sums` agree when either lists
-/// `ragon-automation-run-one-$target.gz`, `ragon-automations-$target.gz` or `ragon-node-monitor-$target.gz`, where this system has them,
+/// `ragon-automation-run-one-$target.gz`, `ragon-automations-$target.gz`, `ragon-node-monitor-$target.gz` or `ragon-delegate-$target.gz`, where this system has them,
 /// or `ragon-telemetry-export-$target.gz`, which only targets that have it are listed with.
 pub fn check_manifest_runner_consistency(
     sums: &HashMap<String, String>,
@@ -2241,6 +2241,7 @@ pub fn check_manifest_runner_consistency(
         AUTOMATIONS_RUNNER_COMMAND,
         AUTOMATIONS_CLI_COMMAND,
         MONITOR_COMMAND,
+        DELEGATE_COMMAND,
     ]
     .into_iter()
     .filter(|command| sibling_built_here(command));
