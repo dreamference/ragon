@@ -221,3 +221,10 @@ def test_the_status_says_plainly_that_a_disk_failure_loses_the_backup(tmp_path):
     code, said = ForgeBackup.destination_warning()
     assert code == "same_disk" and "does not protect against a disk failure" in said
     assert any("does not protect" in line for line in ForgeCommand.record_lines())
+
+
+def test_the_admin_page_knows_a_backup_that_did_not_arrive(fleet):
+    fleet.nodes = nodes("b-plain")
+    fleet.down = {"b-plain"}
+    assert ForgeBackup.run() == 1
+    assert AdminRunner._forge_backup_fields("record")["errorCode"] == "incomplete_copies"
