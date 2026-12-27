@@ -210,3 +210,31 @@ def test_documented_script_line_runs_and_knows_its_flags(tmp_path, page, line, s
         assert flag in usage, (
             f"{page}: `{line}` uses {flag}, which {script} {' '.join(sub)} does not list"
         )
+
+
+def test_the_script_line_checks_read_utf8_help_under_a_non_utf8_locale():
+    # Bug #3726: a Windows runner reads pipes as cp1252, the scripts write UTF-8.
+    env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+    env.pop("PYTHONIOENCODING", None)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            __file__,
+            "-q",
+            "-k",
+            "test_documented_script_line_runs_and_knows_its_flags",
+            "-p",
+            "no:cacheprovider",
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=600,
+        cwd=ROOT,
+        env=env,
+        stdin=subprocess.DEVNULL,
+    )
+    assert proc.returncode == 0, proc.stdout[-1500:]
