@@ -11,18 +11,18 @@ and `ragon-rs/src/log_vectors.rs` check the shape of every file and every case a
 `content-free.json` holds the lines while `[features] telemetry` is on: `fields`, cases as above without `env`, and
 `lines`, each `allowed` or not. `tests/test_log_content_free.py` and `ragon-rs/log/tests/content_free.rs` run them.
 
-`drop-reports.json` holds what a telemetry producer tells the writer about the records it lost. `totals` are whole
-reports: the Python producer (`tests/test_telemetry_producer.py`), the Rust one (`ragon-rs/log/src/telemetry/producer.rs`)
-and the desktop app's (`desktop/electron/src/telemetry.test.ts`) must each send exactly these. The writer
-(`ragon-rs/log/src/telemetry/writer.rs`) counts them, and the `new` ones, which name no producer; each of `refused` is
-one invalid record.
+`drop-reports.json` holds what a telemetry producer before the OTLP form tells the writer about the records it lost.
+`totals` are whole reports. The writer (`ragon-rs/log/src/telemetry/writer.rs`) counts them, and the `new` ones, which name
+no producer; each of `refused` is one invalid record.
 
 `telemetry-otlp-v1.json` holds the telemetry records as OTLP JSON. `records` and `dropped` are whole messages of a sender,
 beside the record in the form it had before and the numbers of the report; a sender writes exactly these, a receiver reads
 them in any order of keys, attributes and points and refuses each of `refused` (a payload that is text is sent as it
 stands). `clamped` are records with a number over 2^63 - 1, the largest of OTLP, and the
 message that a sender writes for them: that number is there instead. `lines` are lines of a stored file, a batch each.
-Reader: `ragon-rs/log/tests/telemetry_otlp.rs`.
+Readers: `ragon-rs/log/tests/telemetry_otlp.rs`, and what each sender puts on its socket: the Rust producer
+(`ragon-rs/log/tests/telemetry.rs`), the Python one (`tests/test_telemetry_producer.py`) and the desktop app's
+(`desktop/electron/src/telemetry.test.ts`).
 
 ## Open: cases the writers do not yet agree with
 

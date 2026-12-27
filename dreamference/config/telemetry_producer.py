@@ -1,9 +1,10 @@
 """The Python side of the local telemetry writer (specs/DREAMFERENCE_OBSERVABILITY.md O1-O4, §2.1).
 
 A producer queues finished spans and one thread sends them to the writer's Unix socket, each as a
-length and a JSON object, as `ragon-rs/log/src/telemetry/producer.rs` does. Nothing here waits for the
-writer: a full queue or a missing writer drops the record and counts it. A span takes registered names,
-generated IDs, times, sizes and words of closed lists, and has no parameter for any other text.
+length and an OTLP JSON object, in the form of `ragon-rs/log/src/telemetry/otlp.rs`. Nothing here
+waits for the writer: a full queue or a missing writer drops the record and counts it. A span takes
+registered names, generated IDs, times and words of closed lists, and has no parameter for any other
+text.
 
 Imported only while `[features] telemetry` is on. The model gate carries a copy into its container and
 runs it there without the package, so this file uses the standard library only.
@@ -18,9 +19,10 @@ import time
 from collections import Counter, deque
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
-SCHEMA_VERSION: Final[int] = 1
+# The version of an OTLP scope is that of the records' schema.
+SCHEMA_VERSION: Final[str] = "1"
 OPERATIONS: Final[dict[str, frozenset[str]]] = {
     "gate": frozenset({"gate.request", "gate.route", "gate.forward"}),
     "admin": frozenset({"admin.command"}),
@@ -33,6 +35,8 @@ REFUSED: Final[str] = "refused"
 OUTCOMES: Final[frozenset[str]] = frozenset(
     {OK, ERROR, CANCELLED, DISCONNECTED, REFUSED, "timeout"}
 )
+# OTLP has no word for a span that was cancelled, which is no error; every other end is one.
+STATUS: Final[dict[str, dict[str, int]]] = {OK: {"code": 1}, CANCELLED: {}}
 INVALID_REQUEST: Final[str] = "invalid_request"
 NOT_AUTHORIZED: Final[str] = "not_authorized"
 UNAVAILABLE: Final[str] = "unavailable"
@@ -42,6 +46,9 @@ INTERNAL: Final[str] = "internal"
 ERROR_KINDS: Final[frozenset[str]] = frozenset(
     {INVALID_REQUEST, NOT_AUTHORIZED, UNAVAILABLE, RESOURCE_EXHAUSTED, UPSTREAM_ERROR, INTERNAL}
 )
+# The integers of OTLP have a sign: a reader drops the whole message that holds a larger one.
+NUMBER_MAX: Final[int] = (1 << 63) - 1
+CUMULATIVE: Final[int] = 2
 # The limits of ragon-rs/log/src/telemetry/mod.rs.
 QUEUE_MAX_RECORDS: Final[int] = 256
 QUEUE_MAX_BYTES: Final[int] = 64 * 1024
@@ -126,21 +133,25 @@ class TelemetryProducer:
         known = operation in self.operations and outcome in OUTCOMES
         if not known or (kind is not None and (kind not in ERROR_KINDS or outcome == OK)):
             return False
-        record: dict[str, str | int] = {
-            "schema_version": SCHEMA_VERSION,
-            "ts": start,
-            "component": self.component,
-            "operation": operation,
-            "trace_id": own[0],
-            "span_id": own[1],
+        attributes = [self._attribute("ragon.outcome", outcome)]
+        if kind is not None:
+            attributes.append(self._attribute("ragon.error_kind", kind))
+        record: dict[str, Any] = {
+            "traceId": own[0],
+            "spanId": own[1],
+            "name": operation,
+            "kind": 1,
+            "startTimeUnixNano": str(start),
+            "endTimeUnixNano": str(start + elapsed),
+            "attributes": attributes,
+            "status": STATUS.get(outcome, {"code": 2}),
         }
         if parent is not None:
-            record["parent_span_id"] = parent[1]
-        record["outcome"] = outcome
-        if kind is not None:
-            record["error_kind"] = kind
-        record["duration_ns"] = elapsed
-        frame = self._frame(record)
+            record["parentSpanId"] = parent[1]
+        scoped = {"scope": self._scope(f"ragon.{self.component}"), "spans": [record]}
+        frame = self._frame(
+            {"resourceSpans": [{"resource": self._resource(), "scopeSpans": [scoped]}]}
+        )
         with self.changed:
             full = (
                 len(self.queue) >= QUEUE_MAX_RECORDS or self.queued + len(frame) > QUEUE_MAX_BYTES
@@ -166,8 +177,42 @@ class TelemetryProducer:
             return self.changed.wait_for(lambda: not self.queue and not self.sending, timeout)
 
     @classmethod
-    def _frame(cls, record: Mapping[str, str | int | dict[str, int]]) -> bytes:
-        payload = json.dumps(record, separators=(",", ":")).encode("ascii")
+    def _attribute(cls, key: str, word: str) -> dict[str, Any]:
+        return {"key": key, "value": {"stringValue": word}}
+
+    @classmethod
+    def _scope(cls, name: str) -> dict[str, str]:
+        return {"name": name, "version": SCHEMA_VERSION}
+
+    @classmethod
+    def _resource(cls, *more: dict[str, Any]) -> dict[str, Any]:
+        return {"attributes": [cls._attribute("service.name", "ragon"), *more]}
+
+    def _report(self, dropped: Mapping[str, int]) -> bytes:
+        """The frame of the totals since the start, a cumulative sum under this producer's name."""
+        points = [
+            {
+                "attributes": [self._attribute("ragon.reason", reason)],
+                "asInt": str(min(count, NUMBER_MAX)),
+            }
+            for reason, count in dropped.items()
+        ]
+        metric = {
+            "name": "ragon.telemetry.dropped",
+            "unit": "{record}",
+            "sum": {
+                "dataPoints": points,
+                "aggregationTemporality": CUMULATIVE,
+                "isMonotonic": True,
+            },
+        }
+        resource = self._resource(self._attribute("ragon.producer", self.producer))
+        scoped = {"scope": self._scope("ragon"), "metrics": [metric]}
+        return self._frame({"resourceMetrics": [{"resource": resource, "scopeMetrics": [scoped]}]})
+
+    @classmethod
+    def _frame(cls, message: Mapping[str, Any]) -> bytes:
+        payload = json.dumps(message, separators=(",", ":")).encode("ascii")
         return len(payload).to_bytes(4, "big") + payload
 
     def _send(self) -> None:
@@ -218,7 +263,7 @@ class TelemetryProducer:
             dropped = dict(self.dropped) if self.untold else {}
             self.untold = False
         if dropped:
-            wire.sendall(self._frame({"producer": self.producer, "dropped": dropped}))
+            wire.sendall(self._report(dropped))
 
     def _connect(self) -> None:
         # A Windows Python has no Unix sockets; there every record is dropped as `unavailable`.

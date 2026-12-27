@@ -2,6 +2,7 @@
 //! lock that is never held over I/O, and returns; a full queue or an absent writer drops and counts.
 
 use super::context::producer_id;
+use super::otlp::{Message, encode};
 use super::record::Record;
 use super::{Drops, PRODUCER_QUEUE_MAX_BYTES, PRODUCER_QUEUE_MAX_RECORDS, frame, ipc, reason};
 use std::collections::VecDeque;
@@ -83,7 +84,7 @@ impl Producer {
         let Some(shared) = &self.shared else {
             return false;
         };
-        let framed = frame(record.to_json().as_bytes());
+        let framed = frame(encode(&Message::Record(record.clone())).as_bytes());
         let mut state = shared.state();
         let refused = match &framed {
             _ if record.component() != self.component => Some(reason::NOT_AUTHORIZED),
@@ -151,16 +152,17 @@ type Wire = Option<Box<dyn Write + Send>>;
 /// of its own, so that they can be told to each connection again: whether the last one was read, or
 /// died with them in its buffer, cannot be seen from here (tracker #1577).
 fn report(producer: &str, drops: &Drops) -> Option<Vec<u8>> {
-    let known = drops.iter().filter(|(r, _)| reason::PRODUCER.contains(r));
-    let counts: serde_json::Map<_, _> = known.map(|(r, n)| (r.to_string(), (*n).into())).collect();
-    if counts.is_empty() {
+    let mut totals = drops.clone();
+    totals.retain(|reason, _| reason::PRODUCER.contains(reason));
+    if totals.is_empty() {
         return None;
     }
-    frame(
-        serde_json::json!({ "producer": producer, "dropped": counts })
-            .to_string()
-            .as_bytes(),
-    )
+    let report = Message::Dropped {
+        producer: Some(producer.to_owned()),
+        totals,
+        cumulative: true,
+    };
+    frame(encode(&report).as_bytes())
 }
 
 /// The connection of the sending thread.
@@ -257,16 +259,18 @@ mod tests {
     use serde_json::Value;
     use std::io::Read;
 
-    /// The writer, the Python producer and the desktop app read the same file.
+    /// The store, the Python producer and the desktop app read the same file.
     #[test]
     fn a_connection_is_told_the_shared_drop_reports() {
         let vectors: Value =
-            serde_json::from_str(include_str!("../../../vectors/logging/drop-reports.json"))
+            serde_json::from_str(include_str!("../../../vectors/logging/telemetry-otlp-v1.json"))
                 .unwrap();
-        let totals = vectors["totals"].as_array().unwrap();
-        assert!(!totals.is_empty());
-        for wanted in totals {
-            let count = |reason: &'static str| Some((reason, wanted["dropped"][reason].as_u64()?));
+        let mut reports = vectors["dropped"].as_array().unwrap().clone();
+        // A producer tells its totals only, never what is new since a report.
+        reports.retain(|report| report["cumulative"] == true);
+        assert!(!reports.is_empty());
+        for wanted in reports {
+            let count = |reason: &'static str| Some((reason, wanted["totals"][reason].as_u64()?));
             let shared = Shared::default();
             shared.state().dropped = reason::PRODUCER.into_iter().filter_map(count).collect();
             shared.state().untold = true;
@@ -285,7 +289,10 @@ mod tests {
             told.read_to_end(&mut bytes).unwrap();
             let (length, payload) = bytes.split_first_chunk().unwrap();
             assert_eq!(u32::from_be_bytes(*length) as usize, payload.len());
-            assert_eq!(serde_json::from_slice::<Value>(payload).unwrap(), *wanted);
+            assert_eq!(
+                serde_json::from_slice::<Value>(payload).unwrap(),
+                wanted["payload"]
+            );
         }
     }
 }
