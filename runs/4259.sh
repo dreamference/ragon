@@ -6,6 +6,7 @@ set -euo pipefail
 source "$RUN_REPO/runs/common.bash" || exit 1
 start_run 4259 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 require_linux || exit 1
+printf '%s\n' 'Not shown: a live listener, relay and DNS name (#5016).'
 copy_source dreamference tests conftest.py pyproject.toml ragon-rs/remote-node/tests/fixtures
 cd "$fixture/source"
 run_pytest 3 \

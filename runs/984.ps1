@@ -1,10 +1,14 @@
 # est_minutes=12 needs=screen,two-nodes,model platform=windows scope=platform-specific
 # covers: W19 packaged node-pieces against a serving Windows node with a disposable gate account.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
-Invoke-IssueRun '984' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=screen,two-nodes,model' {
-    foreach ($key in @('RAGON_GATE_E7_DIR', 'RAGON_GATE_NODE', 'RAGON_GATE_NODE_MODEL', 'RAGON_GATE_VERSION', 'RAGON_RUN_PAIRED_HOME')) {
-        if (![Environment]::GetEnvironmentVariable($key)) { throw "Missing $key" }
+# Without the serving node, its paired client and the account there is nothing to judge: no receipt.
+foreach ($key in @('RAGON_GATE_E7_DIR', 'RAGON_GATE_NODE', 'RAGON_GATE_NODE_MODEL', 'RAGON_GATE_VERSION', 'RAGON_RUN_PAIRED_HOME')) {
+    if (![Environment]::GetEnvironmentVariable($key)) {
+        Write-Output "No verdict: the fixture gives no $key"
+        exit 75
     }
+}
+Invoke-IssueRun '984' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=screen,two-nodes,model' {
     Open-RunProtocol
     Use-PackagedApp
     $checkout = Copy-RunSource @('desktop/electron')
