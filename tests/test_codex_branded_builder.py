@@ -660,8 +660,8 @@ def test_the_patches_stay_small():
     # `apply_patch` replaces or deletes it. Its allowance is its own size.
     assert sizes.pop("0066-move-to-the-same-file.patch") <= 7_813
     # Tracker #1371: 0067 gives the terminal app the key that skips an advisor's wait (two hooks
-    # into ragon-rs/src/advise.rs). Its allowance is its own size.
-    assert sizes.pop("0067-advisor-skip-key.patch") <= 1_218
+    # into ragon-rs/src/advise.rs); #4751 hands over the thread. Its allowance is its own size.
+    assert sizes.pop("0067-advisor-skip-key.patch") <= 1_234
     # Tracker #2009: 0068 keeps the settings of ragon-rs/home_settings.rs out of Codex's warning about
     # ignored settings. Its allowance is its own size and gives the rest no extra room.
     assert sizes.pop("0068-ragon-home-settings.patch") <= 360
