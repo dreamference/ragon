@@ -142,8 +142,8 @@ class Engine:
         return None
 
 
-# Keeps each port of `_free_port` from the tests that run beside this one.
-RESERVED = []
+# Keeps each port of `_free_port` from the tests that run beside this one, until `release`.
+RESERVED = {}
 
 
 def _free_port():
@@ -151,12 +151,20 @@ def _free_port():
     kept = socket.socket()
     if sys.platform == "linux":  # a server that sets SO_REUSEADDR too may still listen there
         kept.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        RESERVED.append(kept)
     kept.bind(("127.0.0.1", 0))
     port = kept.getsockname()[1]
-    if sys.platform != "linux":
+    if sys.platform == "linux":
+        RESERVED[port] = kept
+    else:
         kept.close()
     return port
+
+
+def release(*ports):
+    """Gives ports of `_free_port` back: each one held is an open file of the whole run."""
+    for port in ports:
+        if port in RESERVED:
+            RESERVED.pop(port).close()
 
 
 def end_process(process, wait_s=10):
@@ -237,6 +245,7 @@ class Rig:
         try:
             self.stop()
         finally:
+            release(self.port, self.link)
             self.engine.stop()
 
     def until(self, done):
