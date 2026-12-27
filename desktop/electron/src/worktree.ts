@@ -292,19 +292,46 @@ export async function checkManaged(sourceCwd: string, checkout: unknown, worktre
   return match.sourceRoot;
 }
 
+/** A parent Git tree cannot store the files or object database of a repository inside it. */
+async function checkNestedRepositories(checkout: string): Promise<void> {
+  const directories = [checkout];
+  while (directories.length) {
+    const directory = directories.pop()!;
+    const entries = await userFs.readdir(directory);
+    const hasGitMarker = entries.some((entry) => entry.name.toLowerCase() === ".git");
+    const looksBare = entries.some((entry) => entry.name === "HEAD" && entry.isFile())
+      && entries.some((entry) => entry.name === "objects" && entry.isDirectory())
+      && entries.some((entry) => entry.name === "refs" && entry.isDirectory());
+    if (directory !== checkout && (hasGitMarker || looksBare)) {
+      throw new GitError(`The worktree contains a nested Git repository at ${directory}. Move or back it up and remove it before removing this worktree.`);
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory() && entry.name.toLowerCase() !== ".git") directories.push(path.join(directory, entry.name));
+    }
+  }
+}
+
 /**
  * Removes a managed worktree of `sourceCwd` after a snapshot of its work (null when it had none);
  * `name` names the snapshot. Anything that is not one of the source's managed worktrees is refused, and so is a permanent one.
  */
-export async function remove(sourceCwd: string, checkout: string, worktreeRoot: string, name: string | null): Promise<string | null> {
+export async function remove(sourceCwd: string, checkout: string, worktreeRoot: string, name: string | null, checkOnly = false): Promise<string | null> {
+  // Clean-up may already have removed this thread's checkout.
+  if (checkOnly && typeof checkout === "string" && isManaged(checkWorktreeRoot(worktreeRoot), checkout) && (await userFs.present(checkout)) === false) return null;
   const sourceRoot = await checkManaged(sourceCwd, checkout, worktreeRoot);
   const permanent = await isPermanent(checkout);
   if (permanent === "unknown") throw new GitError(`cannot tell whether ${checkout} is a permanent worktree: it is not removed`);
+  if (checkOnly && permanent) return null;
   if (permanent) throw new GitError(`${checkout} is a permanent worktree: it is not removed`);
+  if (checkOnly) {
+    await checkNestedRepositories(checkout);
+    return null;
+  }
   return removeChecked(sourceRoot, checkout, name);
 }
 
 async function removeChecked(sourceRoot: string, checkout: string, name: string | null): Promise<string | null> {
+  await checkNestedRepositories(checkout);
   let saved: string | null = null;
   // A snapshot that fails keeps the worktree: removing it then would lose the work it was to save.
   if (name && (await userFs.exists(checkout))) saved = await snapshot(checkout, name);

@@ -180,6 +180,20 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(titled("button", windowsPath)).toBe(button);
   });
 
+  it("keeps the chat and its nested repository when Archive is refused (#4773)", async () => {
+    await open(15);
+    const checkout = await chat("Worktree", "nested work", repo);
+    const nested = path.join(checkout, "lib");
+    run(checkout, "init", "-q", nested);
+    fs.writeFileSync(path.join(nested, "work.txt"), "keep me");
+    const id = started[0].id;
+    const row = [...host.querySelectorAll(".row-actions")].find((entry) => entry.parentElement?.textContent?.includes(id));
+    await click(row?.querySelector('button[aria-label="Archive"]'));
+    await until(() => host.textContent?.includes("nested Git repository"), "the window explains the refusal");
+    expect(requests.some((request) => request.method === "thread/archive")).toBe(false);
+    expect(fs.readFileSync(path.join(nested, "work.txt"), "utf8")).toBe("keep me");
+  });
+
   it("the project's New permanent worktree button makes a checkout that archiving and the clean-up leave alone (#3411)", async () => {
     await open(1);
     await click(host.querySelector(".project h2"));

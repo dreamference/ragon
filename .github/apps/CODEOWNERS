@@ -1854,3 +1854,4 @@
 /scripts/qa/windows_drafter_artifact.py @dreamference/quality
 /scripts/qa/windows_drafter_trial.sh @dreamference/quality
 /tests/test_windows_drafter_artifact.py @dreamference/quality
+/runs/4773.sh                                    @dreamference/desktop
