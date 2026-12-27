@@ -122,7 +122,8 @@ def test_only_advisor_machines_leave_the_backup_here_and_nothing_is_chosen(fleet
 def single(monkeypatch, tmp_path, capsys):
     """A first node alone, with a person at its terminal; `answers` are typed in order.
 
-    `capsys` comes first: it replaces the stdout that this fixture makes a terminal.
+    `capsys` puts a new stdout in place for each phase of a test, so the class of its stdout is
+    made a terminal, not the one object this fixture sees.
     """
     from dreamference.cli import dreamference_cli_controller as controller
     from dreamference.node.node_advertiser import NodeAdvertiser
@@ -137,7 +138,7 @@ def single(monkeypatch, tmp_path, capsys):
     NodeIdentity.ensure()
     tty = SimpleNamespace(isatty=lambda: state.terminal)
     monkeypatch.setattr(sys, "stdin", tty)
-    monkeypatch.setattr(sys.stdout, "isatty", lambda: state.terminal, raising=False)
+    monkeypatch.setattr(type(sys.stdout), "isatty", lambda self: state.terminal)
     monkeypatch.delenv("SSH_ORIGINAL_COMMAND", raising=False)
     monkeypatch.setattr("builtins.input", answer)
     monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: state.paired))
