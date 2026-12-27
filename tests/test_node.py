@@ -393,7 +393,7 @@ def test_searxng_is_published_where_the_settings_say():
     assert "0.0.0.0:8888:8080" in SearxngSidecar.run_command()
 
 
-def test_searxng_is_recreated_when_its_address_no_longer_matches(monkeypatch):
+def test_searxng_is_recreated_when_its_address_no_longer_matches(airgap_off, monkeypatch):
     commands = []
 
     def run(argv, **_):

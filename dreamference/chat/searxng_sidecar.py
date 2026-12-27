@@ -49,14 +49,17 @@ class SearxngSidecar:
         return str(Path("~/.config/searxng").expanduser())
 
     @classmethod
-    def run_command(cls) -> list[str]:
+    def run_command(cls, image: str = SEARXNG_IMAGE) -> list[str]:
         """Builds the `docker run` command.
 
+        Args:
+            image (str): What the container is run from (`local_image`).
+
         Returns:
-            List[str]: The argv. The port is published on loopback only, unless this node is
-            advertised (`ragon-admin node enable`), when `ragon-search` on other machines needs
-            it; the container is created on the sidecar network so its name lookups follow the
-            host's resolver.
+            List[str]: The argv, with `--pull=never` on an air-gapped node. The port is published
+            on loopback only, unless this node is advertised (`ragon-admin node enable`), when
+            `ragon-search` on other machines needs it; the container is created on the sidecar
+            network so its name lookups follow the host's resolver.
         """
         from dreamference.node.node_settings import NodeSettings
 
@@ -64,6 +67,7 @@ class SearxngSidecar:
             "docker",
             "run",
             "-d",
+            *cls.pull_policy(),
             *ContainerLogOptions.args("searxng"),
             "--name",
             SEARXNG_CONTAINER_NAME,
@@ -74,7 +78,7 @@ class SearxngSidecar:
             f"{NodeSettings.search_bind_address()}:{SEARXNG_HOST_PORT}:8080",
             "-v",
             f"{cls.config_dir()}:/etc/searxng",
-            SEARXNG_IMAGE,
+            image,
         ]
 
     @classmethod
@@ -119,12 +123,16 @@ class SearxngSidecar:
             'chown "$(stat -c %u:%g /etc/searxng)" /etc/searxng/settings.yml.new && '
             "mv /etc/searxng/settings.yml.new /etc/searxng/settings.yml"
         )
+        image = cls.local_image()
+        if not image:
+            return False
         result = subprocess.run(
             HostMountSources.ensure(
                 [
                     "docker",
                     "run",
                     "--rm",
+                    *cls.pull_policy(),
                     *ContainerLogOptions.args("searxng"),
                     "-i",
                     "--network",
@@ -135,7 +143,7 @@ class SearxngSidecar:
                     "sh",
                     "-v",
                     f"{config_dir}:/etc/searxng",
-                    SEARXNG_IMAGE,
+                    image,
                     "-c",
                     script,
                 ]
@@ -147,6 +155,48 @@ class SearxngSidecar:
             check=False,
         )
         return result.returncode == 0
+
+    @classmethod
+    def pull_policy(cls) -> list[str]:
+        """The `docker run` argument that keeps an air-gapped node off the image registry.
+
+        Returns:
+            List[str]: `--pull=never` when this node is air-gapped, else nothing.
+        """
+        from dreamference.config.airgapped_resolver import AirgappedResolver
+
+        return ["--pull=never"] if AirgappedResolver.node_is_airgapped() else []
+
+    @classmethod
+    def local_image(cls) -> str:
+        """Names the image a new SearXNG container is run from without asking a registry twice.
+
+        An air-gapped node that no longer has the image under its name (untagged or pruned) still
+        has the one its existing container was made from.
+
+        Returns:
+            str: `SEARXNG_IMAGE`; on such a node the existing container's image ID, or "" when
+            there is no container either.
+        """
+        if not cls.pull_policy():
+            return SEARXNG_IMAGE
+        named = subprocess.run(
+            ["docker", "image", "inspect", SEARXNG_IMAGE],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if named.returncode == 0:
+            return SEARXNG_IMAGE
+        own = subprocess.run(
+            ["docker", "inspect", SEARXNG_CONTAINER_NAME, "--format", "{{.Image}}"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        return own.stdout.strip() if own.returncode == 0 else ""
 
     @classmethod
     def extra_networks(cls) -> list[str]:
@@ -259,6 +309,18 @@ class SearxngSidecar:
             )
             return started.returncode == 0
 
+        # Named before the old container goes: it is not removed for an image that is not here.
+        image = cls.local_image()
+        if not image:
+            from dreamference.config.airgapped_resolver import AirgappedResolver
+
+            sentence = AirgappedResolver.refuse_fetch(
+                "the SearXNG image",
+                f"load '{SEARXNG_IMAGE}' from a file made elsewhere (`docker load -i`), or lift "
+                "the air gap with `ragon airgapped default off`.",
+            )
+            _say(f"⚠️  {sentence}")
+            return False
         if not SidecarNetwork.ensure():
             _say(f"⚠️  Could not create the Docker network {SIDECAR_NETWORK}.")
             return False
@@ -278,7 +340,7 @@ class SearxngSidecar:
                 check=False,
             )
         result = subprocess.run(
-            HostMountSources.ensure(cls.run_command()),
+            HostMountSources.ensure(cls.run_command(image)),
             capture_output=True,
             text=True,
             timeout=600,

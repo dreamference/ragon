@@ -312,7 +312,7 @@ def test_a_folder_searxng_took_over_is_written_through_its_owner(tmp_path):
     assert read(tmp_path / "settings.yml") == LEGACY
 
 
-def test_the_owner_writes_through_a_throwaway_container_without_network(monkeypatch):
+def test_the_owner_writes_through_a_throwaway_container_without_network(airgap_off, monkeypatch):
     seen = []
     monkeypatch.setattr(
         searxng_sidecar.subprocess,
@@ -332,7 +332,7 @@ def test_the_owner_writes_through_a_throwaway_container_without_network(monkeypa
     assert kwargs["input"] == "settings text"
 
 
-def test_the_owner_writes_as_root_and_a_failed_write_is_reported(monkeypatch):
+def test_the_owner_writes_as_root_and_a_failed_write_is_reported(airgap_off, monkeypatch):
     # Only root in the throwaway container can write in a folder SearXNG's user took over.
     seen = []
     monkeypatch.setattr(
