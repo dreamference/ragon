@@ -1,0 +1,369 @@
+//! `ragon server setup` on a Windows PC (tracker #4441): which networks are marked Private and get the
+//! model server's firewall rule, after which yes, and what happens when a network appears later. Windows
+//! PowerShell and the terminal are stood in for; the record is a file in a real folder.
+//! `tests/test_host_setup_windows_ps1.py` runs the script itself.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use ragon_supervisor::host_setup::{Console, Form, run};
+use ragon_supervisor::host_setup_windows::{WindowsNode, connected, served};
+use ragon_supervisor::json::{self, Value};
+use ragon_supervisor::memory_setup::{Computer, Readings};
+use ragon_supervisor::network_setup_windows::Rule;
+
+const PROGRAM: &str = r"C:\Program Files\Ragon\current\engine\ragon-serve.exe";
+const RAGON: &str = r"C:\Program Files\Ragon\current\bin\ragon.exe";
+const CABLE: (&str, &str) = ("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222");
+const WIFI: (&str, &str) = ("33333333-3333-3333-3333-333333333333", "44444444-4444-4444-4444-444444444444");
+const LATER: (&str, &str) = ("11111111-1111-1111-1111-111111111111", "55555555-5555-5555-5555-555555555555");
+
+struct Link {
+    id: (&'static str, &'static str),
+    alias: &'static str,
+    name: &'static str,
+    wired: bool,
+    online: bool,
+    category: usize,
+}
+
+/// Windows, as its PowerShell answers the two scripts.
+#[derive(Default)]
+struct Windows {
+    links: Vec<Link>,
+    /// Name and words of the firewall rules.
+    rules: Vec<(String, String)>,
+    task: Option<Value>,
+    writes: Vec<String>,
+    /// The record at the first write.
+    record_then: String,
+    folder: PathBuf,
+}
+
+const CATEGORIES: [&str; 3] = ["Public", "Private", "Domain"];
+
+fn text<'a>(request: &'a Value, key: &str) -> &'a str {
+    request.get(key).and_then(Value::as_str).unwrap()
+}
+
+impl Windows {
+    fn answer(&mut self, script: &str) -> Result<String, String> {
+        let hex = script.lines().next().unwrap().strip_prefix("$setupInput = '").unwrap().strip_suffix('\'').unwrap();
+        let bytes = (0..hex.len()).step_by(2).map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap()).collect();
+        let request = json::parse(&String::from_utf8(bytes).unwrap()).unwrap();
+        let operation = text(&request, "operation").to_string();
+        if ["Private", "AddRule", "TaskOn"].contains(&operation.as_str()) {
+            if self.writes.is_empty() {
+                self.record_then = std::fs::read_to_string(self.folder.join("host.json")).unwrap_or_default();
+            }
+            self.writes.push(operation.clone());
+        }
+        let quoted = |said: &str| Ok(Value::str(said).to_json());
+        match operation.as_str() {
+            "List" => Ok(format!("[{}]", self.links.iter().filter(|link| link.online).map(|link| self.seen(link, None)).collect::<Vec<_>>().join(","))),
+            "Read" => Ok(match self.link(&request) {
+                Some(link) if link.online => self.seen(link, Some(text(&request, "ruleName"))),
+                _ => "null".into(),
+            }),
+            "Private" => {
+                let network = text(&request, "network").to_string();
+                self.links.iter_mut().find(|link| link.id.1 == network).unwrap().category = 1;
+                Ok("null".into())
+            }
+            "AddRule" => {
+                let link = self.link(&request).unwrap();
+                let profile = if link.category == 2 { "Domain" } else { "Private" };
+                let port = request.get("port").and_then(Value::as_u64).unwrap();
+                let words = format!("TCP {port} for {} on {} ({profile})", text(&request, "program"), link.alias);
+                self.rules.push((text(&request, "ruleName").into(), words));
+                Ok("null".into())
+            }
+            "Network" => match self.links.iter().find(|link| link.id.1 == text(&request, "network")) {
+                Some(link) => quoted(CATEGORIES[link.category]),
+                None => Ok("null".into()),
+            },
+            "Rule" => quoted(self.rule(text(&request, "ruleName")).unwrap_or("none")),
+            "Task" => quoted(if self.task.is_some() { "on" } else { "off" }),
+            "TaskOn" => {
+                self.task = Some(request);
+                quoted("on")
+            }
+            other => panic!("nothing else is asked: {other}"),
+        }
+    }
+
+    fn link(&self, request: &Value) -> Option<&Link> {
+        self.links.iter().find(|link| link.id == (text(request, "adapter"), text(request, "network")))
+    }
+
+    fn rule(&self, name: &str) -> Option<&str> {
+        self.rules.iter().find(|(found, _)| found == name).map(|(_, words)| words.as_str())
+    }
+
+    fn seen(&self, link: &Link, rule: Option<&str>) -> String {
+        let rule = rule.map_or(String::new(), |name| {
+            format!(r#","elevated":true,"rule":"{}""#, if self.rule(name).is_some() { "exact" } else { "absent" })
+        });
+        format!(
+            r#"{{"adapter":"{}","network":"{}","alias":"{}","name":"{}","wired":{},"category":{}{rule}}}"#,
+            link.id.0, link.id.1, link.alias, link.name, link.wired, link.category
+        )
+    }
+}
+
+/// A PC whose graphics chip needs nothing of this.
+struct NoAdvisor;
+
+impl Computer for NoAdvisor {
+    fn read(&mut self) -> Readings {
+        Readings { graphics_chip: Some(false), ..Readings::default() }
+    }
+    fn record(&mut self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn write_record(&mut self, _: Option<&str>) -> Result<(), String> {
+        panic!("the memory is not set here")
+    }
+    fn set_page_files(&mut self, _: &[String]) -> Result<(), String> {
+        panic!("the memory is not set here")
+    }
+    fn set_graphics(&mut self, _: u64) -> Result<(), String> {
+        panic!("the memory is not set here")
+    }
+    fn restart(&mut self) -> Result<(), String> {
+        panic!("nothing here restarts the PC")
+    }
+    fn ask(&mut self, _: &str) -> Option<String> {
+        panic!("there is one question, and it is not here")
+    }
+    fn say(&mut self, _: &str) {}
+    fn now(&self) -> String {
+        String::new()
+    }
+}
+
+struct Person {
+    answer: Option<&'static str>,
+    asked: usize,
+    said: String,
+}
+
+impl Console for Person {
+    fn ask(&mut self, _: &str) -> Option<String> {
+        self.asked += 1;
+        self.answer.map(String::from)
+    }
+    fn say(&mut self, line: &str) {
+        self.said.push_str(line);
+        self.said.push('\n');
+    }
+}
+
+struct Pc {
+    windows: Rc<RefCell<Windows>>,
+    folder: PathBuf,
+}
+
+impl Pc {
+    fn new(name: &str, links: Vec<Link>) -> Pc {
+        let folder = std::env::temp_dir().join(format!("ragon-host-setup-windows-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let windows = Windows { links, folder: folder.clone(), ..Windows::default() };
+        Pc { windows: Rc::new(RefCell::new(windows)), folder }
+    }
+
+    fn with<T>(&self, act: impl FnOnce(&mut WindowsNode<NoAdvisor, Box<dyn FnMut(&str) -> Result<String, String>>>) -> T) -> T {
+        let windows = self.windows.clone();
+        act(&mut WindowsNode {
+            memory: NoAdvisor,
+            administrator: true,
+            run: Box::new(move |script: &str| windows.borrow_mut().answer(script)),
+            service: Rule::new("ragon-node", PROGRAM, 8000),
+            program: RAGON.into(),
+            folder: self.folder.clone(),
+        })
+    }
+
+    fn setup(&self, form: Form, answer: Option<&'static str>) -> (i32, Person) {
+        let mut person = Person { answer, asked: 0, said: String::new() };
+        let code = self.with(|node| run(&form, node, &mut person));
+        (code, person)
+    }
+
+    /// What the scheduled task runs.
+    fn connected(&self) -> (i32, String) {
+        let mut nobody = Person { answer: None, asked: 0, said: String::new() };
+        let code = self.with(|node| connected(node, &mut nobody));
+        assert_eq!(nobody.asked, 0, "nobody is there to be asked");
+        (code, nobody.said)
+    }
+
+    fn category(&self, id: (&str, &str)) -> &'static str {
+        CATEGORIES[self.windows.borrow().links.iter().find(|link| link.id == id).unwrap().category]
+    }
+
+    /// The record: id, before, after.
+    fn record(&self) -> Vec<[String; 3]> {
+        let Ok(text) = std::fs::read_to_string(self.folder.join("host.json")) else { return Vec::new() };
+        let all = json::parse(&text).unwrap();
+        let rows = all.get("changes").and_then(Value::as_array).unwrap();
+        rows.iter().map(|row| ["id", "before", "after"].map(|key| text_of(row, key))).collect()
+    }
+}
+
+fn text_of(row: &Value, key: &str) -> String {
+    text(row, key).to_string()
+}
+
+impl Drop for Pc {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn cable() -> Link {
+    Link { id: CABLE, alias: "Ethernet", name: "Office", wired: true, online: true, category: 0 }
+}
+
+fn wifi() -> Link {
+    Link { id: WIFI, alias: "Wi-Fi", name: "Guests", wired: false, online: true, category: 0 }
+}
+
+fn later() -> Link {
+    Link { id: LATER, alias: "Ethernet", name: "Lab", wired: true, online: true, category: 0 }
+}
+
+fn cable_rule() -> String {
+    format!("TCP 8000 for {PROGRAM} on Ethernet (Private)")
+}
+
+#[test]
+fn a_yes_marks_the_cable_network_private_with_a_rule_and_leaves_the_wifi() {
+    let pc = Pc::new("yes", vec![wifi(), cable()]);
+    let (code, person) = pc.setup(Form::Ask, Some("yes\n"));
+    // 4: the Advisor's memory is not for this PC; the network is done.
+    assert_eq!((code, person.asked), (4, 1), "{}", person.said);
+    assert_eq!((pc.category(CABLE), pc.category(WIFI)), ("Private", "Public"));
+    let windows = pc.windows.borrow();
+    let name = format!("Ragon-Node-ragon-node-TCP-Setup-{}-{}", CABLE.0, CABLE.1);
+    assert_eq!(windows.rules, [(name, cable_rule())]);
+    let rows = [
+        [format!("network {}", CABLE.1), "Public".into(), "Private".into()],
+        [format!("rule {} {}", CABLE.0, CABLE.1), "none".into(), cable_rule()],
+        ["later-networks".into(), "off".into(), "on".into()],
+    ];
+    assert_eq!(pc.record(), rows);
+    // All the old values were in the record before Windows was asked to change the first.
+    for [id, before, _] in &rows {
+        assert!(windows.record_then.contains(id) && windows.record_then.contains(before), "{}", windows.record_then);
+    }
+    assert!(person.said.contains("  change   network Office on Ethernet (cable): Public now, Private after"), "{}", person.said);
+    assert!(!person.said.contains("Guests"), "{}", person.said);
+}
+
+#[test]
+fn without_a_yes_the_networks_stay_as_they_are() {
+    let pc = Pc::new("no", vec![cable()]);
+    for (form, answer) in [(Form::Ask, Some("no\n")), (Form::Ask, None), (Form::Plan(None), Some("yes\n"))] {
+        let (code, person) = pc.setup(form, answer);
+        assert_eq!(code, 3, "{}", person.said);
+        assert!(person.said.contains("the same for every cable network this PC is connected to later"), "{}", person.said);
+    }
+    assert!(pc.windows.borrow().writes.is_empty());
+    assert_eq!((pc.category(CABLE), pc.record()), ("Public", Vec::new()));
+}
+
+#[test]
+fn wifi_is_set_where_there_is_no_cable_and_a_domain_network_keeps_its_place() {
+    let pc = Pc::new("wifi", vec![wifi()]);
+    assert_eq!(pc.setup(Form::Yes, None).0, 4);
+    assert_eq!(pc.category(WIFI), "Private");
+    let pc = Pc::new("domain", vec![Link { category: 2, ..cable() }]);
+    assert_eq!(pc.setup(Form::Yes, None).0, 4);
+    assert_eq!(pc.category(CABLE), "Domain");
+    assert_eq!(pc.windows.borrow().writes, ["AddRule", "TaskOn"]);
+    assert!(pc.windows.borrow().rules[0].1.ends_with("(Domain)"));
+}
+
+#[test]
+fn a_second_run_has_nothing_to_ask() {
+    let pc = Pc::new("again", vec![cable()]);
+    pc.setup(Form::Yes, None);
+    let (record, writes) = (pc.record(), pc.windows.borrow().writes.len());
+    let (_, person) = pc.setup(Form::Ask, Some("yes\n"));
+    assert_eq!((person.asked, pc.record(), pc.windows.borrow().writes.len()), (0, record, writes), "{}", person.said);
+}
+
+#[test]
+fn a_cable_network_that_appears_later_is_set_with_no_question_and_can_go_back() {
+    let pc = Pc::new("later", vec![cable()]);
+    pc.setup(Form::Yes, None);
+    pc.windows.borrow_mut().links[0].online = false;
+    pc.windows.borrow_mut().links.push(later());
+    let (code, said) = pc.connected();
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(pc.category(LATER), "Private");
+    assert_eq!(pc.windows.borrow().rules.len(), 2);
+    let record = pc.record();
+    assert_eq!(record.len(), 5);
+    assert!(record.contains(&[format!("network {}", LATER.1), "Public".into(), "Private".into()]), "{record:?}");
+}
+
+#[test]
+fn a_network_that_appears_later_stays_without_that_yes() {
+    let pc = Pc::new("later-no", vec![later()]);
+    assert_eq!(pc.connected().0, 0);
+    assert_eq!((pc.category(LATER), pc.record()), ("Public", Vec::new()));
+    // A Wi-Fi network never comes under it: a phone's or a hotel's is not the node's.
+    let pc = Pc::new("later-wifi", vec![cable()]);
+    pc.setup(Form::Yes, None);
+    pc.windows.borrow_mut().links.push(wifi());
+    assert_eq!(pc.connected().0, 0);
+    assert_eq!(pc.category(WIFI), "Public");
+}
+
+#[test]
+fn a_network_that_the_person_set_back_is_left_at_its_next_connection() {
+    let pc = Pc::new("set-back", vec![cable()]);
+    pc.setup(Form::Yes, None);
+    pc.windows.borrow_mut().links[0].category = 0;
+    let writes = pc.windows.borrow().writes.len();
+    assert_eq!(pc.connected().0, 0);
+    assert_eq!((pc.category(CABLE), pc.windows.borrow().writes.len()), ("Public", writes));
+}
+
+#[test]
+fn a_damaged_record_changes_nothing() {
+    let pc = Pc::new("damaged", vec![cable()]);
+    std::fs::create_dir_all(&pc.folder).unwrap();
+    std::fs::write(pc.folder.join("host.json"), "{\"changes\": [{\"id\": \"later-networks\"").unwrap();
+    assert_eq!(pc.connected().0, 1);
+    let (code, person) = pc.setup(Form::Yes, None);
+    assert_eq!(code, 1, "{}", person.said);
+    assert!(person.said.contains("the old values could not be written down"), "{}", person.said);
+    assert!(pc.windows.borrow().writes.is_empty());
+}
+
+#[test]
+fn the_task_runs_the_installed_ragon_as_the_system_when_a_network_connects() {
+    let pc = Pc::new("task", vec![cable()]);
+    pc.setup(Form::Yes, None);
+    let windows = pc.windows.borrow();
+    let task = windows.task.as_ref().unwrap();
+    let xml = text(task, "xml");
+    assert!(xml.contains(&format!("<Command>{RAGON}</Command><Arguments>server setup --network-connected</Arguments>")), "{xml}");
+    assert!(xml.contains("<UserId>S-1-5-18</UserId>") && xml.contains("EventID=10000"), "{xml}");
+    assert!(xml.contains("Microsoft-Windows-NetworkProfile/Operational"), "{xml}");
+    // The query is text inside the task: its own marks do not end it.
+    assert!(xml.contains("<Subscription>&lt;QueryList&gt;"), "{xml}");
+}
+
+#[test]
+fn the_rule_is_for_the_engine_and_port_of_the_installed_service() {
+    let line = |rest: &str| format!(r#""{RAGON}" server run --service --name ragon-node --state-dir C:\ProgramData\Ragon\node --port 8123 {rest}-- "{PROGRAM}" --model x"#);
+    let rule = served("ragon-node", "", &line("--advertise node-1234 ")).unwrap();
+    assert_eq!((rule.program(), rule.port()), (PROGRAM, 8123));
+    assert!(served("ragon-node", "", &line("")).unwrap_err().contains("not offered to other computers"));
+    assert!(served("ragon-node", "", r"C:\other\service.exe -run").is_err());
+}
