@@ -3736,3 +3736,7 @@
 /runs/7053.sh @dreamference/web
 /runs/4925.sh @dreamference/release
 /runs/4937.sh @dreamference/quality
+/ide/jetbrains/core/src/main/kotlin/ai/dreamference/ragon/ide/ChipRefresh.kt @dreamference/desktop
+/ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/ChipRefreshTest.kt @dreamference/desktop
+/tests/test_jetbrains_release_lines.py             @dreamference/quality
+/runs/4950.sh                                      @dreamference/quality
