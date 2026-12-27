@@ -401,6 +401,28 @@ mod tests {
     }
 
     #[test]
+    fn a_local_system_node_keeps_the_system_full_control_grant() {
+        let services = ["S-night", SYSTEM];
+        let right = [(SYSTEM, FULL), (ADMINISTRATORS, FULL), ("S-night", MODIFY), ("S-job", MODIFY)]
+            .map(|(sid, mask)| (0, sid.to_string(), mask, OBJECT_AND_CONTAINER_INHERIT));
+        assert!(repair(ADMINISTRATORS, true, &right, &services, Some("S-job")).is_empty());
+
+        let mut reduced = right;
+        reduced[0].2 = MODIFY;
+        let calls = repair(ADMINISTRATORS, true, &reduced, &services, Some("S-job"));
+        assert_eq!(
+            calls,
+            vec![vec![
+                "/inheritance:r",
+                "/grant:r", "*S-1-5-18:(OI)(CI)F",
+                "/grant:r", "*S-1-5-32-544:(OI)(CI)F",
+                "/grant:r", "*S-night:(OI)(CI)M",
+                "/grant:r", "*S-job:(OI)(CI)M",
+            ]],
+        );
+    }
+
+    #[test]
     fn the_folder_of_the_requests_is_closed_to_all_but_the_accounts_that_use_it() {
         let calls = access(&["S-night", "S-node"], Some("S-job"));
         let last = calls.last().unwrap().join(" ");
