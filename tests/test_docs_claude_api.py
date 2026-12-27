@@ -98,8 +98,11 @@ def test_public_introductions_link_the_api_limits_beside_the_product_claim():
         "README.md": "https://ragon.dreamference.ai/docs/reference/claude-api/",
         "docs/index.md": "reference/claude-api.md",
     }
+    links["docs/local-coding-agent.md"] = "reference/claude-api.md"
+    for page in (ROOT / "docs/compare").glob("*.md"):
+        links[str(page.relative_to(ROOT))] = "../reference/claude-api.md"
     for name, url in links.items():
-        intro = (ROOT / name).read_text(encoding="utf-8").split("Fully compatible", 1)[1][:600]
+        intro = (ROOT / name).read_text(encoding="utf-8").rsplit("Fully compatible", 1)[1][:600]
         assert "API support varies by endpoint and field" in intro, name
         assert f"[compatibility table]({url})" in intro, name
     pages = [ROOT / "website/index.html"]
