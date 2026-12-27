@@ -1930,3 +1930,5 @@
 /runs/5086.sh                                    @dreamference/release
 /runs/4744.sh @dreamference/nodes
 /runs/4746.sh @dreamference/nodes
+/scripts/promotion_checksums.py @dreamference/release
+/tests/test_promotion_checksums.py @dreamference/release
