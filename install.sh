@@ -35,9 +35,9 @@
 #
 # A Mac as a node (specs/DREAMFERENCE_MAC_NODE.md §6; its gate G1 passed on 2026-12-13): `--role node`
 # installs it, and `--role node --dry-run` runs its checks and prints every step, changing nothing and asking for no password. The checks come first and every
-# refusal ends "Nothing was installed.": Apple silicon (M5: full speed; M3 and M4
-# with at least 48 GB: supported, slower, expected, not proven; less memory is refused; M1 and M2
-# are refused), macOS 27.2 or later (the engine's release floor), memory by the Metal
+# refusal ends "Nothing was installed.": Apple silicon (M5: full speed; M2, M3 and M4
+# with at least 48 GB: supported, slower, expected, not proven; less memory is refused; M1
+# is refused), macOS 27.2 or later (the engine's release floor), memory by the Metal
 # recipes (36 GB and more as they are, 48 GB with the fit check's little-room warning, less than
 # 36 GB with the recipes' warning; the install goes on), the
 # Command Line Tools. FileVault, Remote Login, the GPU working-set cap, the power source and
@@ -348,9 +348,9 @@ MAC_SSH_SETTINGS="System Settings > General > Sharing > Remote Login"
 # The application firewall's tool (macOS); the tests point it elsewhere.
 MAC_FIREWALL="${RAGON_MAC_FIREWALL:-/usr/libexec/ApplicationFirewall/socketfilterfw}"
 MAC_FULL_SPEED_CHIP=5   # Apple M5 or later runs at full speed; older Apple silicon runs the engine's slower fallback
-MAC_MIN_CHIP=3          # the release's engine does not start on Apple M1 or M2
+MAC_MIN_CHIP=2          # M1 Macs are clients
 MAC_SLOWER_MIN_GB=48    # older Apple silicon needs this much for the full context (the fit table's min_memory_gb)
-MAC_SUPPORT_NOTE="M3 or later is needed; M5: full speed; M3 and M4 with enough memory: supported, slower (expected, not proven)"
+MAC_SUPPORT_NOTE="M2 or later is needed; M5: full speed; M2, M3 and M4 with enough memory: supported, slower (expected, not proven)"
 # The node's mode on older Apple silicon (owner ruling S29; docs/nodes/mac.md "Slower mode"):
 # standard serves the memory's recipe; older caps the context at 64K tokens (RAGON_MAC_MODE=older: the
 # largest size whose whole timing-table row passes the bar on older chips; the M5 class keeps its
@@ -544,7 +544,7 @@ mac_node_checks() {
                 value="${chip#Apple M}"; value="${value%%[!0-9]*}"
                 if [ "$value" -lt "$MAC_MIN_CHIP" ]; then
                     too_old=1
-                    refuse_mac "$chip: a Mac node needs an Apple M3 or later chip; this Mac can use Ragon as a client of a node"
+                    refuse_mac "$chip: a Mac node needs an Apple M2 or later chip; this Mac can use Ragon as a client of a node"
                 elif [ "$value" -ge "$MAC_FULL_SPEED_CHIP" ]; then full_speed=1; say "  ✅ $chip (full speed)"
                 else MAC_SLOWER=1; say "  ✅ $chip (supported, slower: $MAC_SUPPORT_NOTE)"; fi ;;
             *) refuse_mac "the chip is unknown ('$chip'); the Metal engine runs on Apple M-series chips ($MAC_SUPPORT_NOTE)" ;;

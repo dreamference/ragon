@@ -56,7 +56,7 @@
       "id": "apple-silicon",
       "match": {
         "os": "macos",
-        "cpu_brand_re": "^Apple M[34]"
+        "cpu_brand_re": "^Apple M[234]"
       },
       "engine": true,
       "min_os": "27.2",
@@ -65,13 +65,13 @@
       "warn_memory_gb": 48
     },
     {
-      "id": "apple-m1-m2",
+      "id": "apple-m1",
       "match": {
         "os": "macos",
-        "cpu_brand_re": "^Apple M[12]"
+        "cpu_brand_re": "^Apple M1"
       },
       "engine": false,
-      "reason": "needs_m3"
+      "reason": "needs_m2"
     },
     {
       "id": "amd-gfx1151",
