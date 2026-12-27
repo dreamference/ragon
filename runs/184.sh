@@ -20,7 +20,7 @@ if [[ $(uname -s) == Linux ]]; then
         # The crates are built from a copy of their folders: in place, cargo reads the launcher's
         # manifest above them, which belongs to another workspace.
         mkdir -p "$out/src" &&
-            (cd ragon-rs && cp -R node-monitor log monitor safegit node-locator "$out/src/") &&
+            (cd ragon-rs && cp -R node-monitor log monitor safegit node-locator vectors "$out/src/") &&
             CARGO_TARGET_DIR=$target cargo build --release -j "${CARGO_BUILD_JOBS:-4}" \
                 --manifest-path "$out/src/node-monitor/Cargo.toml" --bin ragon-node-monitor &&
             bin=$target/release/ragon-node-monitor
