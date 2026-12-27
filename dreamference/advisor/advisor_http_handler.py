@@ -7,7 +7,6 @@ from contextlib import closing, suppress
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 from itertools import chain
-from typing import Final
 
 from dreamference.advisor.generation_error import GenerationError
 from dreamference.advisor.http_constants import (
@@ -16,8 +15,6 @@ from dreamference.advisor.http_constants import (
     MAX_BODY,
     MODELS_PATH,
 )
-
-FAILURES: Final = (GenerationError, OSError, subprocess.SubprocessError, ValueError, OverflowError)
 
 
 class AdvisorHttpHandler(BaseHTTPRequestHandler):
@@ -61,11 +58,19 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
             return None
 
     def _stream(self, messages: list[dict], max_tokens: int) -> None:
-        """Sends the answer as it comes; what fails before the stage generates is raised, with nothing sent."""
+        """Sends the answer as it comes, its headers at once.
+
+        With drafts they wait until the stage generates: what fails before is raised, with nothing sent.
+        """
         generator = self.server.generator  # type: ignore[attr-defined]
         with closing(generator.stream(messages, max_tokens, self.connection)) as chunks:
-            first = next(chunks, "")
-            self._send_events(chain([first], chunks))
+            first = []
+            if self.server.refusal:  # type: ignore[attr-defined]
+                try:
+                    first = [next(chunks, "")]
+                except (ValueError, OverflowError) as error:  # a record that is none
+                    raise GenerationError(str(error)) from error
+            self._send_events(chain(first, chunks))
 
     def _send_events(self, chunks: Iterable[str]) -> None:
         self.close_connection = True
@@ -86,18 +91,23 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
                 # The stream already has headers. End with the error instead of [DONE].
                 with suppress(OSError):
                     self.wfile.write(f"data: {json.dumps(error.body())}\n\n".encode())
-        except FAILURES:
+        except (OSError, subprocess.SubprocessError, ValueError, OverflowError):
             # EOF without [DONE] signals failure; the HTTP headers were already sent.
             return
+
+    def _refusal(self) -> str:
+        """Why a pair with drafts takes no question now, or ""."""
+        refusal = self.server.refusal  # type: ignore[attr-defined]
+        return refusal() if refusal else ""
 
     def _why(self, error: Exception) -> dict[str, str]:
         """What to say of a question that got no answer.
 
-        The pair may have changed while the stage loaded; that says more than the stage's own end.
+        A pair with drafts may have changed while the stage loaded; that says more than the stage's end.
         """
         if not isinstance(error, GenerationError):
             return {"error": str(error)}
-        why = "" if error.reason else self.server.refusal()  # type: ignore[attr-defined]
+        why = "" if error.reason else self._refusal()
         return {"error": why} if why else error.body()
 
     def do_POST(self) -> None:
@@ -114,14 +124,14 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
             self._send(HTTPStatus.TOO_MANY_REQUESTS, {"error": "busy"})
             return
         try:
-            if why := self.server.refusal():  # type: ignore[attr-defined]
+            if why := self._refusal():
                 raise GenerationError(why)  # before any stage starts and any header is sent
             messages, max_tokens, streaming = parsed
             if streaming:
                 self._stream(messages, max_tokens)
                 return
             text = self.server.generator.complete(messages, max_tokens)  # type: ignore[attr-defined]
-        except FAILURES as error:
+        except (GenerationError, OSError, subprocess.SubprocessError) as error:
             with suppress(OSError):  # the client may have left, and so ended it
                 self._send(HTTPStatus.SERVICE_UNAVAILABLE, self._why(error))
             return

@@ -44,14 +44,15 @@ class PairReadiness:
     def refusal(self) -> str:
         """Why no question can be asked now, or "": in the words of `status` when the halves differ in drafts.
 
-        Asked for every question, as the other half can be set up anew at any time. The stage that will
-        serve it is asked itself, at the port that only halves with the same drafts share. Its record is
-        looked up only to say why it does not reply. Whatever changes after this, the question goes to
-        the same port, so no half that differs ever answers it.
+        Asked by a front with drafts for every question, as the other half can be set up anew at any
+        time. The stage that will serve it is asked itself, at the port that only halves with drafts
+        share. Its record is looked up only to say why it does not reply. Whatever changes after this,
+        the question goes to the same port, so no half that differs ever answers it. A front without
+        drafts does not ask: its stage finds nobody at its own port when the other half has them.
         """
-        state = AdvisorState.read(self._stage.root)
-        if not state.layout().drafts or self._hello.answered(PEER_PROBE_S):
+        if self._hello.answered(PEER_PROBE_S):
             return ""
+        state = AdvisorState.read(self._stage.root)
         other = next(iter(self._others(PEER_PROBE_S)), None)
         return DraftCheck.difference(state.draft, other, state.peer) or SILENT.format(
             peer=state.peer
