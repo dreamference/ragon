@@ -1,4 +1,5 @@
 # Public Actions receipts. Job specifications use job-name|step-name|step-name.
+# A job-name@runner-label specification also requires that exact runner label.
 # Optional workflow source checks use path[#job[#step]]|literal; these must hold at the CI SHA.
 # --red checks one named older run instead: run-id|job|step, where that step had to fail.
 # A step marked ~ runs far more than the issue's own tests, so its failure is no verdict on the issue.
@@ -166,12 +167,16 @@ def judge(run):
         return "the run exceeds the single jobs page"
     incomplete = []
     for spec in jobs:
-        name, *steps = spec.split("|")
+        job_spec, *steps = spec.split("|")
+        name, _, runner_label = job_spec.partition("@")
         matches = [job for job in response["jobs"] if job["name"] == name]
         if len(matches) != 1:
             incomplete.append(f"expected exactly one job named {name}")
             continue
         job = matches[0]
+        if runner_label and runner_label not in (job.get("labels") or []):
+            incomplete.append(f"{name} lacks the {runner_label} runner label")
+            continue
         if (job["head_sha"] != head or job["run_id"] != run_id
                 or job["run_attempt"] != attempt or job["status"] != "completed"):
             incomplete.append(f"{name} has no completed job for this SHA and attempt")

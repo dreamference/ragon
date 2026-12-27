@@ -50,7 +50,7 @@ set -euo pipefail
 source "$RUN_REPO/runs/common.bash"
 source "$RUN_REPO/runs/ci-result.bash"
 start_run 1 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
-check_ci w.yml "$FIX" "build / gate|${STEP:-Proof}" --source '.github/workflows/w.yml#gate#Proof|MUST: "1"' \
+check_ci w.yml "$FIX" "${JOB:-build / gate}|${STEP:-Proof}" --source '.github/workflows/w.yml#gate#Proof|MUST: "1"' \
     ${RED:+--red "$RED"} || exit 1
 finish_run
 CHILD
@@ -62,17 +62,17 @@ run() {
     printf '%s\n' "$1 $2 ${3:-completed} ${4:-next/0.9.12} ${5:-dreamference/ragon} ${6:-push} ${7:-1}" >> "$STUB/runs"
 }
 
-# job ID HEAD CONCLUSION STEP_CONCLUSION [NAME] [ATTEMPT] [TOTAL]
+# job ID HEAD CONCLUSION STEP_CONCLUSION [NAME] [ATTEMPT] [TOTAL] [RUNNER]
 job() {
-    python3 - "$STUB/api" "$1" "$2" "$3" "$4" "${5:-build / gate}" "${6:-1}" "${7:-1}" <<'PY'
+    python3 - "$STUB/api" "$1" "$2" "$3" "$4" "${5:-build / gate}" "${6:-1}" "${7:-1}" "${8:-ubuntu-latest}" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-api, run, head, conclusion, step, name, attempt, total = sys.argv[1:]
+api, run, head, conclusion, step, name, attempt, total, runner = sys.argv[1:]
 reply = json.dumps({"total_count": int(total), "jobs": [{
     "name": name, "head_sha": head, "run_id": int(run), "run_attempt": int(attempt), "status": "completed",
-    "conclusion": conclusion, "html_url": f"https://example.invalid/{run}",
+    "conclusion": conclusion, "html_url": f"https://example.invalid/{run}", "labels": [runner],
     "steps": [{"name": "Set up", "conclusion": "success"}, {"name": "Proof", "conclusion": step},
               {"name": "Later", "conclusion": conclusion}],
 }]})
@@ -118,6 +118,12 @@ PY
 failed=0
 
 fresh; run 1 "$after"; job 1 "$after" success success; expect pass 0
+export JOB='build / gate@ubuntu-24.04-arm'
+fresh; run 1 "$after"; job 1 "$after" success success 'build / gate' 1 1 ubuntu-24.04-arm
+expect 'matching runner label' 0
+fresh; run 1 "$after"; job 1 "$after" success success
+expect 'wrong runner label' 75
+unset JOB
 fresh; run 1 "$after"; job 1 "$after" failure failure; expect 'required step failed' 1
 fresh; run 1 "$after"; job 1 "$after" failure success; expect 'job red in another step' 75
 fresh; run 1 "$after"; job 1 "$after" failure skipped; expect 'job red before the step' 75
