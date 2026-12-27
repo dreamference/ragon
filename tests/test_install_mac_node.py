@@ -1399,7 +1399,7 @@ fi
 
 
 def write_pairing_switch(home, value):
-    """Set the preview switch in the fixture user's configuration."""
+    """Set the pairing switch in the fixture user's configuration."""
     config = home / ".config" / "dreamference" / "config.toml"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(f"[features]\nnode_pairing_v2 = {value}\n")
@@ -1612,13 +1612,25 @@ def pairing_calls(home):
     return [call for call in calls if call.startswith(("node request", "answered"))]
 
 
-@pytest.mark.parametrize("code", ["0", "1", "130"])
+@pytest.mark.parametrize(
+    ("settings", "code"),
+    [
+        (None, "0"),
+        ("model = 'x'\n", "0"),
+        ("[features]\nnode_pairing_v2 = true\n", "0"),
+        (None, "1"),
+        (None, "130"),
+    ],
+)
 def test_mac_node_install_offers_the_pairing_request_on_the_terminal(
-    tmp_path, release_server, remote_login, code
+    tmp_path, release_server, remote_login, settings, code
 ):
     state, _ = remote_login
     state.write_text("on\n")
-    write_pairing_switch(tmp_path, "true")
+    if settings is not None:
+        config = tmp_path / ".config" / "dreamference" / "config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(settings)
     set_up_before(tmp_path)
     result = installed(
         tmp_path,
@@ -1639,7 +1651,6 @@ def test_mac_node_install_offers_the_pairing_request_on_the_terminal(
 @pytest.mark.parametrize(
     ("switch", "remote", "answer"),
     [
-        pytest.param(None, "on", "yes\n", id="default-off"),
         pytest.param("false", "on", "yes\n", id="explicit-off"),
         pytest.param("true", "on", None, id="unattended"),
         pytest.param("true", "off", "n\n", id="remote-login-declined"),

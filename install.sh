@@ -70,9 +70,9 @@
 # First machine, or one more. A new Linux node asks one question at a terminal (specs/
 # DREAMFERENCE_FRONTDOOR.md R2): "First machine", the default, is everything above; "Add to my cluster"
 # opens no door and downloads no model: it lists the primaries on the network, asks the chosen one for
-# pairing (`ragon-admin node request`), and the primary sends its model once an admin approves. It turns
-# `node_pairing_v2` on in this machine's config.toml, which the primary needs too. With no terminal it
-# is a first machine, and a machine that Ragon already set up is never asked again. An install that was
+# pairing (`ragon-admin node request`), and the primary sends its model once an admin approves. Pairing
+# by request is on unless `node_pairing_v2 = false` is in config.toml, here or on the primary. With no
+# terminal it is a first machine, and a machine that Ragon already set up is never asked again. An install that was
 # stopped after "Add to my cluster" goes on with it when it is run again.
 #
 # --no-advertise keeps the node off the local network (`ragon-admin node enable` offers it later).
@@ -421,14 +421,19 @@ mac_remote_login_state() {
 }
 
 mac_pairing_enabled() {
-    local config="$HOME/.config/dreamference/config.toml"
+    local config="$HOME/.config/dreamference/config.toml" named=0
+    # On unless the user turned it off. No file, or one that never names the switch, is on with no
+    # Python needed; a file that is there and cannot be read may hold the opt-out.
+    if [ ! -e "$config" ] && [ ! -L "$config" ]; then return 0; fi
     [ -f "$config" ] || return 1
+    grep -q 'node_pairing_v2' "$config" 2>/dev/null || named=$?
+    [ "$named" != 1 ] || return 0
     python3 -I - "$config" 2>/dev/null <<'PYTHON'
 import sys
 import tomllib
 
 with open(sys.argv[1], "rb") as config:
-    enabled = tomllib.load(config).get("features", {}).get("node_pairing_v2")
+    enabled = tomllib.load(config).get("features", {}).get("node_pairing_v2", True)
 sys.exit(0 if enabled is True else 1)
 PYTHON
 }
@@ -2312,26 +2317,9 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         step off "advertising: --no-advertise (\`ragon-admin node enable\` offers this node later)"
     fi
 
-    # Pairing by request is a switch of its own, off by default (`node_pairing_v2`). "Add to my cluster"
-    # turns it on here. A setting somebody wrote is never changed, and the file goes back as it was when
-    # Ragon does not read the switch from it.
+    # Pairing by request is a switch of its own, on unless config.toml says otherwise
+    # (`node_pairing_v2`). A setting somebody wrote is never changed.
     pairing_on() { admin node features 2>/dev/null | grep -q '"node_pairing_v2": true'; }
-    turn_pairing_on() {
-        local config="$NODE_CONFIG/config.toml" had=0
-        pairing_on && return 0
-        mkdir -p "$NODE_CONFIG"
-        : > "$WORK/config.before"
-        if [ -e "$config" ]; then had=1; cat "$config" > "$WORK/config.before" || return 1; fi
-        if grep -q 'node_pairing_v2' "$WORK/config.before"; then return 1; fi
-        awk '
-            { print }
-            !done && /^[[:space:]]*\[[[:space:]]*features[[:space:]]*\][[:space:]]*(#.*)?$/ { print "node_pairing_v2 = true"; done = 1 }
-            END { if (!done) print "\n[features]\nnode_pairing_v2 = true" }
-        ' "$WORK/config.before" > "$WORK/config.after" && cat "$WORK/config.after" > "$config" || return 1
-        pairing_on && return 0
-        if [ "$had" = 1 ]; then cat "$WORK/config.before" > "$config"; else rm -f "$config"; fi
-        return 1
-    }
 
     # The list of primaries, the request and the wait for the admin's approval. It uses the terminal, also
     # when this script's own input or output is a pipe (`curl … | bash`, `… | tee log`), and keeps the code
@@ -2346,10 +2334,10 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     }
     if [ "$INSTALL_KIND" = join ]; then
         request=1
-        # An update of a machine that waits changes nothing: no switch, no question, no request.
-        if [ "$NEW_MACHINE" = 0 ]; then pairing_on || request=2; else turn_pairing_on || request=2; fi
+        # An update of a machine that waits changes nothing: no question, no request.
+        pairing_on || request=2
         if [ "$request" = 2 ]; then
-            step todo "not paired yet: set \`node_pairing_v2 = true\` under [features] in $NODE_CONFIG/config.toml, then run \`ragon-admin node request\`"
+            step todo "not paired yet: node pairing is off in $NODE_CONFIG/config.toml; set \`node_pairing_v2 = true\` under [features], then run \`ragon-admin node request\`"
         elif [ "$NEW_MACHINE" = 0 ] || ! have_terminal; then
             step todo "not paired yet: run \`ragon-admin node request\` here, in a terminal"
         else
@@ -2359,7 +2347,7 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
             case "$request" in
                 0) PAIRED=1; rm -f "$JOINING"; step done "added to the cluster (\`ragon-admin node status\` shows its primary)" ;;
                 4) INSTALL_KIND="first"; ASKED_JOIN=1; rm -f "$JOINING"; open_door ;;
-                *) step todo "not paired yet: run \`ragon-admin node request\` here; the primary needs \`node_pairing_v2 = true\` under [features] in its config.toml, and an admin there who approves" ;;
+                *) step todo "not paired yet: run \`ragon-admin node request\` here; the primary must not set \`node_pairing_v2 = false\` under [features] in its config.toml, and an admin there who approves" ;;
             esac
         fi
     fi
@@ -2468,7 +2456,7 @@ mac_join_cluster() {
     fi
     case "$request" in
         "no terminal") step todo "not paired yet: run \`$again\` here, in a terminal" ;;
-        *) step todo "not paired yet: run \`$again\` here; the primary needs \`node_pairing_v2 = true\` under [features] in its config.toml, and an admin there who approves" ;;
+        *) step todo "not paired yet: run \`$again\` here; the primary must not set \`node_pairing_v2 = false\` under [features] in its config.toml, and an admin there who approves" ;;
     esac
 }
 
