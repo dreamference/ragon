@@ -362,6 +362,9 @@ async function nestedWork(checkout: string, tree: string | null, made: string | 
         // Branches, the stash and a detached HEAD. Not tags: a clone brings tags no remote branch reaches.
         const pin = known.has(rel) ? fetched.get(rel) : undefined;
         if (await gitWith(dir, ceiling, ["rev-list", "--max-count=1", "--ignore-missing", "HEAD", "--exclude=refs/tags/*", "--all", "--not", "--remotes", ...(pin ? [pin] : [])])) return rel;
+        // A commit only a tag names is work when this clone's own HEAD was once there; a tag the clone brought never was.
+        const tagged = new Set((await gitWith(dir, ceiling, ["rev-list", "--tags", "--not", "--remotes", ...(pin ? [pin] : [])])).split(/\r?\n/).filter(Boolean));
+        if (tagged.size && (await gitWith(dir, ceiling, ["rev-list", "--walk-reflogs", "HEAD"])).split(/\r?\n/).some((commit) => tagged.has(commit))) return rel;
         const hasHead = Boolean(await gitWith(dir, ceiling, ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]).catch(() => ""));
         const inner = await nestedWork(dir, hasHead ? "HEAD" : null, null);
         return inner ? `${rel}/${inner}` : null;
