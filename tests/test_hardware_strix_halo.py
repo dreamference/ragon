@@ -346,6 +346,14 @@ def test_device_groups_follow_kfd_then_sorted_render_nodes(monkeypatch, tmp_path
     ]
 
 
+@pytest.mark.parametrize("vram_gib", [34, 36, 38, 40, 48, 52, 56, 60, 64, 96])
+def test_every_carve_out_called_a_tier_starts_one_session(vram_gib):
+    """Bug #4747: no carve-out is called a node tier that the planner then refuses at start."""
+    tier, text = strix_memory_verdict(_memory(vram_gib, 64))
+    sessions = gpu_platform.strix_paged_plan(vram_gib * GIB / 1e9, 10, 32768, 196608)[0]
+    assert (tier is not None) == (sessions >= 1), text
+
+
 def test_paged_plan_fits_the_measured_64_gib_page_pool():
     for sessions in (1, 10):
         count, pool_mb, context = gpu_platform.strix_paged_plan(
