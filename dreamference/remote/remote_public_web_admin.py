@@ -1,5 +1,6 @@
 """Read certificate status and run scheduled renewal and expiry notices (PW3)."""
 
+import collections
 import heapq
 import itertools
 import json
@@ -23,6 +24,8 @@ from dreamference.remote.remote_public_web_timer import PublicWebTimer
 
 EXIT_OK: Final[int] = 0
 EXIT_FAILED: Final[int] = 1
+# The web server's access log of the internet page (`public_log::FOLDER`).
+ACCESS_LOG: Final[str] = ".local/state/dreamference/web-public"
 OUTCOME_FAILED: Final[str] = "failed"
 
 DAY_SECONDS: Final = 86_400
@@ -151,7 +154,7 @@ class PublicWebAdmin:
 
     @classmethod
     def _events(cls, since: int = 0) -> Iterator[dict[str, Any]]:
-        folder = Path.home() / ".local/state/dreamference/web-public"
+        folder = Path.home() / ACCESS_LOG
         if os.name != POSIX:
             yield from cls._windows_events(folder, since)
             return
@@ -180,15 +183,18 @@ class PublicWebAdmin:
             event.get("reason") == REFUSAL_SUMMARY or event.get("status", 0) >= ERROR_STATUS
         )
 
-    def log(self, *, failures: bool) -> int:
-        """Show the node's rotated access records, oldest first."""
+    def log(self, *, failures: bool, lines: int) -> int:
+        """`ragon-admin web public log`: the newest records of the access log, oldest first (PW-47)."""
+        newest: collections.deque[str] = collections.deque(maxlen=max(lines, 1))
         try:
             for event in self._events():
                 if not failures or self._failed(event):
-                    print(json.dumps(event, ensure_ascii=True))
+                    newest.append(json.dumps(event, ensure_ascii=True))
         except (OSError, ValueError, TypeError) as error:
             print(f"Could not read the public access log: {error}")
             return EXIT_FAILED
+        kind = "refused request" if failures else "request"
+        print("\n".join(newest) or f"No {kind} from the internet has been logged.")
         return EXIT_OK
 
     def _show_counts(self) -> None:
@@ -246,6 +252,16 @@ class PublicWebAdmin:
     def allow(self, user: str, store: PublicWebStore | None = None) -> int:
         """`ragon-admin web public allow <user>`: lifts the internet bar; ended sessions stay ended."""
         return self._bar(user, False, store or PublicWebStore())
+
+    def unlock(self, user: str, store: PublicWebStore | None = None) -> int:
+        """`ragon-admin web public unlock <user>`: lifts the sign-in lockout (PW-43, PW-53)."""
+        try:
+            key = (store or PublicWebStore()).request_unlock(user)
+        except (OSError, PublicRouteError) as error:
+            print(f"Not unlocked: {error}")
+            return EXIT_FAILED
+        print(f"{key} is unlocked at its next sign-in from the internet")
+        return EXIT_OK
 
     @staticmethod
     def _bar(user: str, barred: bool, store: PublicWebStore) -> int:

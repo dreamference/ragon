@@ -15,6 +15,7 @@ is created with its final mode (never written wide and narrowed after) and an ex
 folder with a wider mode, another owner or a symlink in its place is refused.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -41,6 +42,8 @@ NAMES_LOCK: Final[str] = "names.lock"
 # (`ragon-rs/web/src/public_front.rs` DENIED): no file bars nobody, an unreadable one bars everyone.
 DENIED: Final[str] = "denied.json"
 DENIED_LOCK: Final[str] = "denied.lock"
+# Requests to lift a lockout, one empty file per account (`public_signin::UNLOCKS`).
+UNLOCKS: Final[str] = "unlock"
 # The sign-in's account key (`public_limits::name_key`): trimmed, lower case, 64 characters at most.
 NAME_KEY_CHARS: Final[int] = 64
 PENDING: Final[str] = "acme-pending"
@@ -304,6 +307,19 @@ class PublicWebStore:
         if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
             raise PublicRouteError("the internet bar list cannot be read")
         return [self.internet_key(n) for n in names]
+
+    def request_unlock(self, name: str) -> str:
+        """Asks the running sign-in to lift the lockout of `name` (PW-53, PW-43).
+
+        The lockout lives in the web server's memory; it takes the request at the account's next
+        sign-in, before the password is looked at.
+
+        Returns:
+            str: The account key the request is for.
+        """
+        key = self.internet_key(name)
+        self._write(self.root / UNLOCKS / hashlib.sha256(key.encode()).hexdigest(), b"")
+        return key
 
     def set_denied(self, name: str, barred: bool) -> bool:
         """Bars `name` from the internet or lifts the bar; True when the list changed."""
