@@ -938,6 +938,7 @@ def test_the_bundle_carries_every_binary_install_sh_installs():
             'REQUIRED="',
             'OPTIONAL="',
             '[ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ',
+            '[ "$ROLE" = node ] && is_gb10 && ADVISOR="',
         ):
             if line.startswith(prefix):
                 names |= set(line[len(prefix) :].rstrip('"').split())
