@@ -24,11 +24,24 @@ import com.intellij.util.Processor
 /**
  * Reads the editor, the open tabs and the problems the IDE already shows, into the data model the
  * core renders (spec §4.1; the counterpart of `ide/vscode/src/context.ts`'s collector). Errors and
- * warnings only, for the active file and for other visible editors that have a selection. Called on
- * the UI thread, where the IDE lets its selected editors and carets be read.
+ * warnings only, for the active file and for other visible editors that have a selection. [look] is called
+ * on the UI thread, where the IDE lets its selected editors and carets be read; [finish] reads the problems
+ * and may be called on any thread.
  */
 object ContextCollector {
-    fun collect(project: Project): IdeContext = ReadAction.compute<IdeContext, RuntimeException> { read(project) }
+    fun collect(project: Project): IdeContext = finish(project, look(project, withText = true))
+
+    /** What the editors and tabs say now. `withText`: the selected text too, which only a message that is sent needs. */
+    fun look(project: Project, withText: Boolean): Look = ReadAction.compute<Look, RuntimeException> { read(project, withText) }
+
+    /** The same with the problems of the files looked at. */
+    fun finish(project: Project, look: Look): IdeContext = ReadAction.compute<IdeContext, RuntimeException> {
+        val diagnostics = ArrayList<DiagnosticLine>()
+        for ((document, path) in look.problemsOf) diagnostics += problems(project, document, path)
+        IdeContext(look.activeFile, look.openTabs, diagnostics)
+    }
+
+    class Look(val activeFile: ActiveFile?, val openTabs: List<FileDescriptor>, val problemsOf: List<Pair<Document, String>>)
 
     private fun relative(project: Project, file: VirtualFile): String = ContextSources.displayPath(file.path, project.basePath)
 
@@ -43,7 +56,7 @@ object ContextCollector {
 
     private fun hasSelection(editor: Editor) = editor.caretModel.allCarets.any { it.hasSelection() }
 
-    private fun read(project: Project): IdeContext {
+    private fun read(project: Project, withText: Boolean): Look {
         val manager = FileEditorManager.getInstance(project)
         val editor = manager.selectedTextEditor
         val activeFile = editor?.let { e ->
@@ -55,7 +68,7 @@ object ContextCollector {
                 ActiveFile(
                     FileDescriptor(it.name, path),
                     Range(position(e.document, primary.selectionStart), position(e.document, primary.selectionEnd)),
-                    if (primary.hasSelection()) primary.selectedText ?: "" else "",
+                    if (withText && primary.hasSelection()) primary.selectedText ?: "" else "",
                     all,
                 )
             }
@@ -69,14 +82,14 @@ object ContextCollector {
         // Visible editors only (the split panes on screen), as the VS Code collector does: a background tab's selection is not shown, so its problems are not read.
         val visible = manager.selectedEditors.filterIsInstance<TextEditor>().map { it.editor }
         val sources = ContextSources.select(editor, visible, ::hasSelection)
-        val diagnostics = ArrayList<DiagnosticLine>()
+        val problemsOf = ArrayList<Pair<Document, String>>()
         val done = HashSet<VirtualFile>()
         for (source in sources) {
             val file = FileDocumentManager.getInstance().getFile(source.document) ?: continue
             if (!done.add(file)) continue
-            diagnostics += problems(project, source.document, relative(project, file))
+            problemsOf.add(source.document to relative(project, file))
         }
-        return IdeContext(activeFile, tabs.values.toList(), diagnostics)
+        return Look(activeFile, tabs.values.toList(), problemsOf)
     }
 
     private fun problems(project: Project, document: Document, path: String): List<DiagnosticLine> {

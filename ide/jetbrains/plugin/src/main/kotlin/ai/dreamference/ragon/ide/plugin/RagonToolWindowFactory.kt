@@ -5,6 +5,7 @@ import ai.dreamference.ragon.ide.ApprovalEvent
 import ai.dreamference.ragon.ide.ApprovalCoordinator
 import ai.dreamference.ragon.ide.ApprovalText
 import ai.dreamference.ragon.ide.ApprovalsPane
+import ai.dreamference.ragon.ide.ChipRefresh
 import ai.dreamference.ragon.ide.ContextChip
 import ai.dreamference.ragon.ide.FAILED
 import ai.dreamference.ragon.ide.Messages as M
@@ -62,6 +63,13 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
     /** The editor-context chip (spec §4.1): on by default; off sends the plain text and reads nothing from the editor. */
     private val contextSwitch = JBCheckBox(M.text("editorContext"), service.composer.enabled)
     private val chip = ContextChip.newLabel()
+    private val chipReader = ChipRefresh(
+        look = { service.chipLook() },
+        describe = { service.chipLine(it) },
+        show = { chip.text = it },
+        background = { task -> ApplicationManager.getApplication().executeOnPooledThread(Runnable { task() }) },
+        ui = { task -> ApplicationManager.getApplication().invokeLater(Runnable { task() }) },
+    )
     private val chipRefresh = Timer(2000) { if (isShowing) refreshChip() }
     private val composer = JPanel(BorderLayout()).apply {
         val context = JPanel(BorderLayout(8, 0))
@@ -129,14 +137,18 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
 
     fun dispose() {
         chipRefresh.stop()
+        chipReader.drop()
         service.removeObserver(this)
     }
 
     /** Shows what the next message would carry. */
     private fun refreshChip() {
         if (service.approvals == null) return
-        chip.text = if (!contextSwitch.isSelected) ContextChip.OFF
-        else ContextChip.describe(runCatching { service.editorContext() }.getOrNull())
+        if (contextSwitch.isSelected) chipReader.refresh()
+        else {
+            chipReader.drop()
+            chip.text = ContextChip.OFF
+        }
     }
 
     override fun stateChanged(state: RagonState) = ui { render(service.state) }

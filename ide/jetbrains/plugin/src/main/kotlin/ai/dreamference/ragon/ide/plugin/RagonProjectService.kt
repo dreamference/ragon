@@ -15,6 +15,7 @@ import ai.dreamference.ragon.ide.PendingApproval
 import ai.dreamference.ragon.ide.UndoResult
 import ai.dreamference.ragon.ide.ClientInfo
 import ai.dreamference.ragon.ide.ComposerContext
+import ai.dreamference.ragon.ide.ContextChip
 import ai.dreamference.ragon.ide.Conversation
 import ai.dreamference.ragon.ide.IdeContext
 import ai.dreamference.ragon.ide.ProjectController
@@ -170,6 +171,14 @@ class RagonProjectService(private val project: Project) : Disposable {
     /** The editor context the next message carries, or null when the switch or the feature is off. Called on the UI thread. */
     fun editorContext(): IdeContext? =
         if (approvals == null) null else composer.capture { ContextCollector.collect(project) }
+
+    /** The cheap part of the line above the message box, without the selected text. Called on the UI thread. */
+    fun chipLook(): ContextCollector.Look? =
+        if (approvals == null || !composer.enabled) null else runCatching { ContextCollector.look(project, withText = false) }.getOrNull()
+
+    /** What that line says of it: reads the problems, so it is called off the UI thread. */
+    fun chipLine(look: ContextCollector.Look?): String =
+        ContextChip.describe(look?.takeUnless { project.isDisposed }?.let { ContextCollector.finish(project, it) })
 
     /** Sends one message to this initialized bridge child, starting its thread on the first send. Called off the UI thread. */
     fun submit(text: String, context: IdeContext?): Map<String, Any?>? {
