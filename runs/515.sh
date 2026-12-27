@@ -11,6 +11,6 @@ python="${PYTHON:-python3}"
 result=PASS
 "$python" -m pytest -q tests/test_remote_public_web_cli.py tests/test_admin_reference.py || result=FAIL
 (cd "${RAGON_CARGO_DIR:?the codex-rs folder of the export}" &&
-    cargo test --release -p ragon-web --test public_signin --test public_signin_ws --test public_wiring) || result=FAIL
+    cargo test --release -p ragon-web-server --test public_signin --test public_signin_ws --test public_wiring) || result=FAIL
 echo "RUN-RESULT issue=515 result=$result platform=$(uname -s)-$(uname -m) head=$head needs=none"
 [ "$result" = PASS ]
