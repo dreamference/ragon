@@ -21,6 +21,7 @@ from collections.abc import Sequence
 from typing import ClassVar, Final
 
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
+from dreamference.chat.speech_model_fetch import SpeechModelFetch
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
 
@@ -357,8 +358,7 @@ class SpeechSidecar:
     def _fetch_model(cls) -> bool:
         """Waits until the server listens, then fetches its model unless it is there.
 
-        The server asks the model hub even about a model it has, so a node without the internet
-        is not asked to fetch one that is on its disk.
+        Behind the air gap a model that is not there is a refusal, and nothing is asked for.
 
         Returns:
             bool: True if the server has the model; otherwise `problem` says why not.
@@ -373,7 +373,7 @@ class SpeechSidecar:
             return False
         try:
             fetched = subprocess.run(
-                cls._curl("-X", "POST", f"{STT_MODELS_URL}/{STT_MODEL}"),
+                ["docker", "exec", STT_CONTAINER_NAME, *cls._fetch_command()],
                 capture_output=True,
                 text=True,
                 timeout=STT_FETCH_LIMIT_S,
@@ -414,28 +414,16 @@ class SpeechSidecar:
         return listed.stdout
 
     @classmethod
-    def fetch_script(cls, model: str) -> str:
-        """The shell script that, inside the server's container, fetches a model it does not list.
-
-        Args:
-            model (str): The model's id.
-
-        Returns:
-            str: The script: it waits for the server and asks for the model at most once.
-        """
-        wait = " ".join(cls._until_it_listens())
-        return (
-            f"models=$(curl -sSf {wait} {STT_MODELS_URL}) || exit 1; "
-            f"case $models in *'\"{model}\"'*) exit 0;; esac; "
-            f"exec curl -sSf --max-time {STT_FETCH_LIMIT_S} -X POST {STT_MODELS_URL}/{model}"
-        )
+    def _fetch_command(cls) -> list[str]:
+        """What fetches the speech model, inside the container."""
+        return SpeechModelFetch.command(STT_MODEL, STT_FETCH_LIMIT_S)
 
     @classmethod
     def _fetch_model_in_background(cls) -> bool:
-        """Leaves `_fetch_model`'s steps in the container, to run there by themselves.
+        """Starts the fetch in the container, to run there by itself.
 
-        Only the question which models are there is repeated. A model that is listed is not
-        fetched; another is asked for once, within `STT_FETCH_LIMIT_S`.
+        A model that is whole is not fetched; another is asked for once, within
+        `STT_FETCH_LIMIT_S`.
 
         Returns:
             bool: True once Docker started it; its own outcome is not known here. Behind the air
@@ -445,9 +433,8 @@ class SpeechSidecar:
 
         if AirgappedResolver.node_is_airgapped():
             return True
-        script = cls.fetch_script(STT_MODEL)
         started = subprocess.run(
-            ["docker", "exec", "-d", STT_CONTAINER_NAME, "sh", "-c", script],
+            ["docker", "exec", "-d", STT_CONTAINER_NAME, *cls._fetch_command()],
             capture_output=True,
             text=True,
             timeout=60,
@@ -474,19 +461,26 @@ class SpeechSidecar:
 
     @classmethod
     def ensure_on_node(cls) -> bool | None:
-        """Starts the server on a node when it is absent.
+        """Starts the server on a node when it is absent, and gets a running one its model.
 
         As `server start` does for the Google service (decided). Never raises, and the model
-        downloads in the background: the model server must start anyway.
+        downloads in the background: the model server must start anyway. A server whose first
+        fetch failed has no model, and nothing else would ever fetch it.
 
         Returns:
             Optional[bool]: None when this machine is not a node or the container exists already
-            (running or not); otherwise whether it started (see `problem` when it did not).
+            (running or not); otherwise whether it started. False also when a running container
+            could not be asked for its model. `problem` says why.
         """
         from dreamference.node.node_identity import NodeIdentity
 
         try:
-            if not NodeIdentity.read() or cls.state():
+            if not NodeIdentity.read():
+                return None
+            state = cls.state()
+            if state == RUNNING and not cls._fetch_model_in_background():
+                return False
+            if state:
                 return None
             return cls.start(wait_for_model=False)
         except (OSError, subprocess.SubprocessError) as exc:

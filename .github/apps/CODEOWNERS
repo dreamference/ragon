@@ -583,6 +583,7 @@
 /dreamference/chat/api_sidecars.py              @dreamference/nodes
 /dreamference/chat/api_sidecar.py               @dreamference/nodes
 /dreamference/chat/embedding/                   @dreamference/nodes
+/dreamference/chat/speech_model_fetch.py        @dreamference/nodes
 /sidecars/voice/CMakeLists.txt                  @dreamference/web
 /sidecars/voice/audio.cpp                       @dreamference/web
 /sidecars/voice/audio.hpp                       @dreamference/web

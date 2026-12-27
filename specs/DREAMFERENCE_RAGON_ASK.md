@@ -517,8 +517,8 @@ Built: the minimal image search and voice of §6 and §7 (the user's decision).
 ### 19.6 The user's answers, built the same day
 
 - **`server start` on a node starts image search and voice when they are missing,** as it starts the Google service (`ensure_on_node` on each):
-  - Nothing happens on a client, or where the container exists, running or not.
-  - Image search starts without SigLIP and without waiting for its health route: its first boot installs Pillow. Speech-to-text fetches its model detached (`docker exec -d`).
+  - Nothing happens on a client, or where the container exists, running or not. One exception: a speech-to-text container that runs is asked to fetch its model if it is not whole, else a fetch that failed once would never be repaired (tracker #1384).
+  - Image search starts without SigLIP and without waiting for its health route: its first boot installs Pillow. Speech-to-text fetches its model detached (`docker exec -d`). `speech_model_fetch.py` fetches it aside and moves it into the server's cache whole: the server answers 500 for a folder that is not.
   - The vision re-rank is told the id the server will serve, the checkpoint's repository (`vision_model`), since the model is not answering yet.
   - A failure, or an exception from Docker, is a warning naming the command to retry (`ragon-admin images start`, `ragon-admin voice start`). It never blocks the model start; a test runs `server start` with both failing and checks that the load still runs.
   - conftest stubs both starts, as it stubs the Google service's (`REAL_IMAGE_SEARCH_START`, `REAL_SPEECH_START`).
