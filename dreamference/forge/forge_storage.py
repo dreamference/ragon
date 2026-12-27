@@ -1,10 +1,10 @@
 """The forge's storage budget (specs/DREAMFERENCE_RAGON_FORGEJO.md §5.2).
 
 On the forge of record the forge keeps to 10 GB in all: repositories and indexes (an alarm at
-1 GB), job logs and artefacts (expiring after 7 days, by Forgejo), and one local dump (older dumps
-live on two other nodes). When the node's free space drops below its floor plus 10 GB (150 GB, or
-175 GB while a SWE-bench night runs), the forge prunes artefacts first, then logs, then the local
-dump, oldest first, and says so. Repositories are never pruned.
+1 GB), job logs and artefacts (expiring after 7 days, by Forgejo), and one local backup set (its
+copy lives on one other node, or in the chosen folder). When the node's free space drops below its floor plus 10 GB (150 GB, or
+175 GB while a SWE-bench night runs), the forge prunes artefacts first, then logs, then local
+dumps, oldest first, and says so. Repositories and the newest backup set are never pruned.
 """
 
 import shutil
@@ -111,11 +111,11 @@ class ForgeStorage:
 
     @classmethod
     def candidates(cls) -> list[Path]:
-        """List the prunable files, in pruning order.
+        """List what may be pruned, in pruning order.
 
         Returns:
-            list[Path]: Prunable files, in pruning order: by kind (artefacts, logs, dumps), then
-            oldest first.
+            list[Path]: Prunable files and whole backup sets, in pruning order: by kind (artefacts,
+            logs, dumps), then oldest first.
         """
         found: list[Path] = []
         for part in PRUNABLE:
@@ -126,11 +126,30 @@ class ForgeStorage:
             found += sorted(files, key=cls.modified)
         dumps = ForgeSettings.share_dir() / "dumps"
         if dumps.is_dir():
-            found += sorted(
-                (item for item in dumps.rglob("*") if item.is_file()),
-                key=cls.modified,
-            )
+            found += sorted(cls._old_dumps(dumps), key=cls.modified)
         return found
+
+    @classmethod
+    def _old_dumps(cls, dumps: Path) -> list[Path]:
+        """List what the newest whole backup set makes superfluous, and files of no set.
+
+        Args:
+            dumps: The folder of this node's own sets.
+
+        Returns:
+            list[Path]: Loose files, and the folders of sets older than the newest whole one. A
+            newer set without a manifest is being written.
+        """
+        from dreamference.forge.forge_backup import SET_NAME, ForgeBackup
+
+        sets = [item for item in dumps.iterdir() if item.is_dir() and SET_NAME.fullmatch(item.name)]
+        newest = max((item.name for item in sets if ForgeBackup.is_complete(item)), default="")
+        loose = [
+            item
+            for item in dumps.rglob("*")
+            if item.is_file() and not any(folder in item.parents for folder in sets)
+        ]
+        return [*loose, *(item for item in sets if item.name < newest)]
 
     @classmethod
     def modified(cls, item: Path) -> float:
@@ -171,8 +190,11 @@ class ForgeStorage:
             if free >= wanted:
                 break
             try:
-                size = item.stat().st_size
-                item.unlink()
+                size = cls.size(item)
+                if item.is_dir():
+                    shutil.rmtree(item)
+                else:
+                    item.unlink()
             except OSError:
                 continue
             free += size / GB
@@ -180,8 +202,8 @@ class ForgeStorage:
         lines.append(f"🧹 Removed {removed / GB:.2f} GB of artefacts, logs and local dumps.")
         if free < wanted:
             lines.append(
-                "❌ Still below the floor: nothing prunable is left. `ragon-admin forge move <node>` "
-                "hands the forge to a node with room."
+                "❌ Still below the floor: nothing prunable is left, and the newest backup is kept. "
+                "Free space on this node."
             )
         return lines
 
