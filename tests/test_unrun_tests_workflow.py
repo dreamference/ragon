@@ -81,9 +81,12 @@ def test_every_forgiven_step_has_an_id_and_the_last_step_always_runs(job):
 
 @pytest.mark.parametrize("job", JOBS)
 def test_every_job_runs_on_a_runner_github_has(job):
-    """A job whose runner a repository variable names is skipped while the variable is unset, and
+    """Every job runs on a runner GitHub has.
+
+    A job whose runner a repository variable names is skipped while the variable is unset, and
     GitHub shows a skipped job as passed: the engine's device CTest was skipped in every run that
-    way (tracker #1093). engine-chat.yml checks the record of the GB10 hand run instead."""
+    way (tracker #1093). engine-chat.yml checks the record of the GB10 hand run instead.
+    """
     assert "vars." not in str(JOBS[job].get("if", ""))
     assert "vars." not in str(JOBS[job]["runs-on"])
 
