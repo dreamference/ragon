@@ -172,6 +172,22 @@ pub async fn run(command: Command) -> i32 {
 
 type Failure = (i32, String);
 
+fn absent() -> Failure {
+    (3, "Remote access is not set up.".to_owned())
+}
+
+/// `remote.json` of this machine; exit 3 when there is none.
+fn record_here(dirs: &RemoteDirs) -> Result<Record, Failure> {
+    let bytes = std::fs::read(dirs.record()).map_err(|_| absent())?;
+    serde_json::from_slice(&bytes).map_err(|_| (1, "Invalid remote.json.".into()))
+}
+
+/// The management token; None when there is none.
+fn token_here(dirs: &RemoteDirs) -> Result<Option<String>, Failure> {
+    let token = std::fs::read_to_string(dirs.state.join("admin-token")).unwrap_or_default();
+    Ok(Some(token.trim().to_owned()).filter(|token| !token.is_empty()))
+}
+
 fn execute(command: Command) -> Result<(), Failure> {
     if let Command::Setup(args) = &command {
         // Setup is what makes remote.json: it needs none.
@@ -181,21 +197,20 @@ fn execute(command: Command) -> Result<(), Failure> {
         // Remove works from what is there, with or without remote.json.
         return remove::run(args);
     }
-    let absent = || (3, "Remote access is not set up.".to_owned());
-    let dirs = RemoteDirs::here().ok_or_else(absent)?;
-    let bytes = std::fs::read(dirs.record()).map_err(|_| absent())?;
-    let record: Record = serde_json::from_slice(&bytes).map_err(|_| (1, "Invalid remote.json.".into()))?;
+    act(&RemoteDirs::here().ok_or_else(absent)?, command)
+}
+
+/// The commands that need a machine whose remote access is set up.
+fn act(dirs: &RemoteDirs, command: Command) -> Result<(), Failure> {
+    let record = record_here(dirs)?;
     if command == Command::Tunnel {
-        return tunnel(&dirs, &record.dns_name).map_err(|s| (1, s));
+        return tunnel(dirs, &record.dns_name).map_err(|s| (1, s));
     }
     if command == Command::Status {
-        return status(&dirs, &record);
+        return status(dirs, &record);
     }
-    let token = std::fs::read_to_string(dirs.state.join("admin-token")).map_err(|_| absent())?;
-    let token = token.trim();
-    if token.is_empty() {
-        return Err(absent());
-    }
+    let token = token_here(dirs)?.ok_or_else(absent)?;
+    let token = token.as_str();
     let mut transport = LocalManagement::new(&record.dns_name, &dirs.state.join("ca/ca.crt")).map_err(|s| (1, s))?;
     let node_id = ragon_node_locator::node_id_file()
         .and_then(|path| std::fs::read_to_string(path).ok())
@@ -205,7 +220,7 @@ fn execute(command: Command) -> Result<(), Failure> {
         if !super::is_node_id(node_id) {
             return Err(absent());
         }
-        return code(&mut transport, &record, &dirs, node_id, token).map_err(|s| (1, s));
+        return code(&mut transport, &record, dirs, node_id, token).map_err(|s| (1, s));
     }
     peer_command(&mut transport, command, &record, token, node_id.trim()).map_err(|s| (1, s))
 }
@@ -314,12 +329,11 @@ fn status(dirs: &RemoteDirs, record: &Record) -> Result<(), Failure> {
     let node_id = ragon_node_locator::node_id_file()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .unwrap_or_default();
-    let token = std::fs::read_to_string(dirs.state.join("admin-token")).unwrap_or_default();
-    let peers = match (token.trim(), record.box_only) {
-        ("", _) | (_, true) => None,
-        (token, false) => LocalManagement::new(dns, &ca::ca_certificate(dirs))
+    let peers = match (token_here(dirs)?, record.box_only) {
+        (None, _) | (_, true) => None,
+        (Some(token), false) => LocalManagement::new(dns, &ca::ca_certificate(dirs))
             .ok()
-            .and_then(|mut transport| management::peers(&mut transport, token)),
+            .and_then(|mut transport| management::peers(&mut transport, &token)),
     };
     let facts = Facts {
         dns_name: dns.to_string(),

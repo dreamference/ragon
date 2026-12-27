@@ -394,14 +394,18 @@ pub fn lego_argv(binary: &Path, command: &[&str], dirs: &RemoteDirs, staging: bo
     argv
 }
 
-/// The ACME account's URL from lego's `accounts/<host>/<id>/account.json`, or None.
-pub fn account_url(dirs: &RemoteDirs, staging: bool, account_id: &str) -> Option<String> {
+/// The ACME account's URL from lego's `accounts/<host>/<id>/account.json`: None when there is no
+/// account.
+pub fn account_url(dirs: &RemoteDirs, staging: bool, account_id: &str) -> Result<Option<String>, String> {
     let directory = if staging { ACME_STAGING } else { ACME_PRODUCTION };
-    let host = directory.trim_start_matches("https://").split('/').next()?;
+    let host = directory.trim_start_matches("https://").split('/').next().unwrap_or_default();
     let path = folder(dirs, staging).join("accounts").join(host).join(account_id).join("account.json");
-    let record = json::parse(&fs::read_to_string(path).ok()?).ok()?;
-    let url = record.get("registration")?.get("accountURL")?.as_str()?;
-    url.starts_with("https://").then(|| url.to_string())
+    let url = |text: String| {
+        let record = json::parse(&text).ok()?;
+        let url = record.get("registration")?.get("accountURL")?.as_str()?;
+        url.starts_with("https://").then(|| url.to_string())
+    };
+    Ok(fs::read_to_string(path).ok().and_then(url))
 }
 
 /// lego's last three output lines, without any line that names a token.
@@ -415,14 +419,14 @@ pub fn tail(output: &RunOutput) -> String {
 
 /// Registers the ACME account once; its URL.
 pub fn register(dirs: &RemoteDirs, binary: &Path, staging: bool, account_id: &str, env: &[(String, String)], run: &mut dyn Run) -> Result<String, String> {
-    if let Some(url) = account_url(dirs, staging, account_id) {
+    if let Some(url) = account_url(dirs, staging, account_id)? {
         return Ok(url);
     }
     let output = run.run(&lego_argv(binary, &["accounts", "register"], dirs, staging, account_id), env, LEGO_TIMEOUT);
     if output.code != 0 {
         return Err(format!("lego could not register the ACME account: {}", tail(&output)));
     }
-    account_url(dirs, staging, account_id).ok_or_else(|| "lego registered no ACME account.".to_string())
+    account_url(dirs, staging, account_id)?.ok_or_else(|| "lego registered no ACME account.".to_string())
 }
 
 /// Everything [`obtain`] needs from outside.
@@ -447,7 +451,7 @@ pub fn obtain(
     let binary = lego(dirs, pin, seams.fetch)?;
     let env = lego_env(base_env, token_path);
     register(dirs, &binary, staging, ACCOUNT_ID, &env, seams.run)?;
-    let accounts: Vec<String> = [account_url(dirs, false, ACCOUNT_ID), account_url(dirs, true, ACCOUNT_ID)].into_iter().flatten().collect();
+    let accounts: Vec<String> = [account_url(dirs, false, ACCOUNT_ID)?, account_url(dirs, true, ACCOUNT_ID)?].into_iter().flatten().collect();
     ensure_caa(dns_name, &accounts, seams.cloudflare)?;
     let renew_days = PUBLIC_RENEW_DAYS.to_string();
     let command = ["run", "--dns", "cloudflare", "--domains", dns_name, "--renew-days", &renew_days, "--no-random-sleep"];

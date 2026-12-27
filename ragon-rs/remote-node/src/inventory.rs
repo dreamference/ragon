@@ -137,9 +137,8 @@ pub fn remote_rows(dirs: &RemoteDirs, node_id: Option<&str>) -> Vec<Row> {
 
 /// `remote.json` when it is an object with a box name (`RemoteSettings.read`).
 fn read_record(dirs: &RemoteDirs) -> Option<Value> {
-    let value = ragon_supervisor::json::parse(&fs::read_to_string(dirs.record()).ok()?).ok()?;
-    let named = value.get("dns_name").is_some_and(Value::truthy);
-    (matches!(value, Value::Object(_)) && named).then_some(value)
+    let record = crate::record_fault::object(&dirs.record()).ok()??;
+    record.get("dns_name").is_some_and(Value::truthy).then_some(record)
 }
 
 fn missing_record(path: &Path) -> (&'static str, &'static str) {

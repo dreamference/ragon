@@ -4,6 +4,11 @@
 //! There is no native `hooks off`. Anything the two files say about a hooks name, malformed or
 //! not, is therefore a refusal: setup would write a record without it, and remove would take the
 //! box away under it. Both files absent, or both sound and neither naming one, is the only "off".
+//!
+//! It is also the one reader of what remote access keeps on disk ([`text`], [`object`],
+//! [`remote_record`], [`secret`]; `dreamference/remote/remote_record.py` in Python): absent is None,
+//! usable is the content, and everything else is an error that names the file and the reason, so
+//! that no caller takes it for absent.
 
 use std::ffi::OsString;
 use std::io::Read as _;
@@ -100,17 +105,27 @@ pub fn closed_switch(path: &Path) -> bool {
     matches!(read(path), Ok(Some(value @ Value::Object(_))) if value.get("enabled") == Some(&Value::Bool(false)))
 }
 
-/// A regular file's JSON: None when there is no such file, Err when it is a link, oversized or
-/// cannot be read or parsed.
-fn read(path: &Path) -> Result<Option<Value>, String> {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let cannot = || format!("{name} cannot be read ({})", path.display());
-    let meta = match std::fs::symlink_metadata(path) {
+fn file_name(path: &Path) -> std::borrow::Cow<'_, str> {
+    path.file_name().unwrap_or_default().to_string_lossy()
+}
+
+fn unreadable(path: &Path) -> String {
+    format!("{} cannot be read ({})", file_name(path), path.display())
+}
+
+/// A regular file's text: None when there is no such file, Err when it is oversized, cannot be
+/// read, or is a link to nothing.
+pub fn text(path: &Path) -> Result<Option<String>, String> {
+    let cannot = || unreadable(path);
+    let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Nothing there, or a link whose target is gone.
+            return if std::fs::symlink_metadata(path).is_ok() { Err(cannot()) } else { Ok(None) };
+        }
         Err(_) => return Err(cannot()),
     };
-    if meta.file_type().is_symlink() || !meta.file_type().is_file() || meta.len() > MAX_RECORD_BYTES {
+    if !meta.is_file() || meta.len() > MAX_RECORD_BYTES {
         return Err(cannot());
     }
     let mut bytes = Vec::new();
@@ -121,12 +136,54 @@ fn read(path: &Path) -> Result<Option<Value>, String> {
     {
         return Err(cannot());
     }
-    let Ok(text) = String::from_utf8(bytes) else {
-        return Err(cannot());
+    String::from_utf8(bytes).map(Some).map_err(|_| cannot())
+}
+
+fn parsed(path: &Path) -> Result<Option<Value>, String> {
+    let Some(text) = text(path)? else {
+        return Ok(None);
     };
     json::parse(&text)
         .map(Some)
-        .map_err(|_| format!("{name} is not JSON ({})", path.display()))
+        .map_err(|_| format!("{} is not JSON ({})", file_name(path), path.display()))
+}
+
+/// [`parsed`] for the commands that write the file again: a link is refused too.
+fn read(path: &Path) -> Result<Option<Value>, String> {
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(unreadable(path));
+    }
+    parsed(path)
+}
+
+/// A file's JSON object: None when there is no such file.
+pub fn object(path: &Path) -> Result<Option<Value>, String> {
+    match parsed(path)? {
+        None => Ok(None),
+        Some(value @ Value::Object(_)) => Ok(Some(value)),
+        Some(_) => Err(format!("{} is not a JSON object ({})", file_name(path), path.display())),
+    }
+}
+
+/// `remote.json` whose fields about the box and this node hold what they should: None when there is
+/// none. What it says of a hooks name is not judged here ([`Records`] does).
+pub fn remote_record(dirs: &RemoteDirs) -> Result<Option<Value>, String> {
+    let path = dirs.record();
+    let record = object(&path)?;
+    match record.as_ref().and_then(box_fault) {
+        Some(field) => Err(format!("{field} in {} is malformed or missing", path.display())),
+        None => Ok(record),
+    }
+}
+
+/// A secret without the white space around it: None when there is no such file, Err also when it
+/// holds nothing.
+pub fn secret(path: &Path) -> Result<Option<String>, String> {
+    match text(path)? {
+        None => Ok(None),
+        Some(text) if text.trim().is_empty() => Err(format!("{} is empty ({})", file_name(path), path.display())),
+        Some(text) => Ok(Some(text.trim().to_string())),
+    }
 }
 
 /// The field of `remote.json` that setup or remove cannot go by.

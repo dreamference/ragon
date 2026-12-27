@@ -36,6 +36,8 @@ pub enum NotRun {
     NotSetUp,
     /// The tunnel's key or known-hosts file is missing: setup did not finish.
     NoKey,
+    /// `remote.json` is there and cannot be used: why.
+    Unusable(String),
 }
 
 /// The tunnel's start for this node from its files: the record's box, the key and known hosts.

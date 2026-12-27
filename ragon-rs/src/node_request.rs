@@ -220,8 +220,12 @@ impl ThisNode for Machine {
     }
 
     fn overlay_name(&self) -> Option<String> {
-        let state = ragon_remote_node::paths::RemoteDirs::here()?.state;
-        held_overlay_name(&std::fs::read_to_string(state.join("remote.json")).ok()?, &self.node_id()?)
+        let dirs = ragon_remote_node::paths::RemoteDirs::here()?;
+        recorded_overlay_name(&dirs.record(), &self.node_id()?)
+            .unwrap_or_else(|why| {
+                eprintln!("The request goes without this node's name on the overlay: {why}.");
+                None
+            })
     }
 
     fn key_tag(&self, key: &str) -> Result<String, String> {
@@ -285,6 +289,11 @@ fn scanned_key(scan: &str) -> Option<String> {
         let words: Vec<&str> = line.split_whitespace().collect();
         (words.len() >= 3 && words[1] == "ssh-ed25519").then(|| format!("{} {}", words[1], words[2]))
     })
+}
+
+/// [`held_overlay_name`] of the record at `path`; Err when the file is there and cannot be used.
+fn recorded_overlay_name(path: &Path, node_id: &str) -> Result<Option<String>, String> {
+    Ok(std::fs::read_to_string(path).ok().and_then(|text| held_overlay_name(&text, node_id)))
 }
 
 /// This node's own name on the overlay, when its management confirmed it (`held_overlay_name` in
