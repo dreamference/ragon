@@ -126,7 +126,7 @@ impl Node {
     }
 
     fn file(&self, name: &str) -> Option<String> {
-        read_private(&self.dirs, name)
+        crate::record_fault::secret(&self.dirs.state.join(name)).unwrap_or_default()
     }
 }
 
@@ -313,6 +313,39 @@ fn a_store_key_that_cannot_be_read_is_never_replaced_by_a_new_one() {
         assert_eq!(std::fs::read(&path).unwrap(), [0xff, 0xfe, 0xfd], "{name} is left as it was");
         std::fs::remove_file(&path).unwrap();
         write_files(&node.stage()).unwrap();
+    }
+}
+
+#[test]
+fn an_empty_secret_is_never_replaced_by_a_new_one() {
+    let node = Node::new("empty-secret");
+    write_files(&node.stage()).unwrap();
+    for name in [STORE_KEY, RELAY_SECRET] {
+        let path = node.dirs.state.join(name);
+        let whole = std::fs::read(&path).unwrap();
+        for text in ["", " \n"] {
+            std::fs::write(&path, text).unwrap();
+            let refused = write_files(&node.stage()).unwrap_err();
+            assert!(refused.0.contains(&path.display().to_string()), "{}", refused.0);
+            assert_eq!(std::fs::read(&path).unwrap(), text.as_bytes(), "{name} is left as it was");
+        }
+        std::fs::write(&path, whole).unwrap();
+    }
+}
+
+#[test]
+fn a_management_token_that_cannot_be_used_is_not_called_lost() {
+    let node = Node::new("unusable-token");
+    let path = node.dirs.state.join(ADMIN_TOKEN);
+    for bytes in [&b"\n"[..], &[0xff, 0xfe]] {
+        std::fs::write(&path, bytes).unwrap();
+        let world = Shared::default();
+        world.borrow_mut().owner = true;
+        let refused = node.run(&world, proven).unwrap_err();
+        assert!(refused.0.contains(&path.display().to_string()) && !refused.0.contains("is lost"), "{}", refused.0);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "left as it was");
+        let calls = calls(&world);
+        assert!(!calls.iter().any(|c| c == "POST /api/setup" || c.starts_with("start first")), "{calls:?}");
     }
 }
 
