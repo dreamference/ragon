@@ -1,8 +1,8 @@
 """`telemetry.export.set`, `.off` and `.status` on a node whose services Python runs (Linux).
 
-The exporter follows the telemetry writer, which only the supervisor in Rust starts, on a Mac or a
-Windows node (`ragon-rs/supervisor/src/telemetry.rs`). A Linux node keeps no telemetry records, so it
-has nothing to send and takes no collector. The other nodes answer in
+Only the supervisor in Rust starts the exporter, on a Mac or a Windows node
+(`ragon-rs/supervisor/src/telemetry.rs`). A Linux node keeps its telemetry records on the machine: its
+node monitor runs the writer alone, so it takes no collector. The other nodes answer in
 `ragon-rs/web/src/admin/telemetry_export.rs`.
 """
 
