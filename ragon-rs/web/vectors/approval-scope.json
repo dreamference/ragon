@@ -2414,6 +2414,723 @@
      "files"
     ]
    }
+  },
+  {
+   "name": "a list of answers with a number beside accept",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "availableDecisions": [
+     "accept",
+     7
+    ]
+   },
+   "approve": false,
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "availableDecisions"
+    ]
+   }
+  },
+  {
+   "name": "a list of answers with an answer not known here beside accept",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "availableDecisions": [
+     "accept",
+     {
+      "newAnswer": {}
+     }
+    ]
+   },
+   "approve": false,
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "availableDecisions"
+    ]
+   }
+  },
+  {
+   "name": "a list of answers with a word not known here beside accept",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "availableDecisions": [
+     "accept",
+     "acceptAlways"
+    ]
+   },
+   "approve": false,
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "availableDecisions"
+    ]
+   }
+  },
+  {
+   "name": "a list of answers with null beside accept",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "availableDecisions": [
+     "accept",
+     null
+    ]
+   },
+   "approve": false,
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "availableDecisions"
+    ]
+   }
+  },
+  {
+   "name": "a list of answers with a rule that holds more beside accept",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "availableDecisions": [
+     "accept",
+     {
+      "acceptWithExecpolicyAmendment": {
+       "execpolicy_amendment": [
+        "ls"
+       ],
+       "more": 1
+      }
+     }
+    ]
+   },
+   "approve": false,
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "availableDecisions"
+    ]
+   }
+  },
+  {
+   "name": "a list of answers with a rule of no words beside accept",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "availableDecisions": [
+     "accept",
+     {
+      "acceptWithExecpolicyAmendment": {
+       "execpolicy_amendment": []
+      }
+     }
+    ]
+   },
+   "approve": false,
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "availableDecisions"
+    ]
+   }
+  },
+  {
+   "name": "a list of answers with a host rule of no action beside accept",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "availableDecisions": [
+     "accept",
+     {
+      "applyNetworkPolicyAmendment": {
+       "network_policy_amendment": {
+        "host": "example.com"
+       }
+      }
+     }
+    ]
+   },
+   "approve": false,
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": [
+     "availableDecisions"
+    ]
+   }
+  },
+  {
+   "name": "a list of answers with the rules a command can be given",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "availableDecisions": [
+     "accept",
+     {
+      "acceptWithExecpolicyAmendment": {
+       "execpolicy_amendment": [
+        "ls"
+       ]
+      }
+     },
+     {
+      "applyNetworkPolicyAmendment": {
+       "network_policy_amendment": {
+        "host": "example.com",
+        "action": "allow"
+       }
+      }
+     },
+     "decline",
+     "cancel"
+    ]
+   },
+   "approve": true,
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [],
+    "unshown": []
+   }
+  },
+  {
+   "name": "a change with a list of answers with a number beside accept",
+   "method": "item/fileChange/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "availableDecisions": [
+     "accept",
+     7
+    ]
+   },
+   "changes": [
+    {
+     "path": "src/a.ts",
+     "kind": {
+      "type": "add"
+     },
+     "diff": ""
+    }
+   ],
+   "approve": false,
+   "shown": {
+    "command": "",
+    "reason": "",
+    "files": [
+     "Create src/a.ts"
+    ],
+    "lines": [],
+    "unshown": [
+     "availableDecisions"
+    ]
+   }
+  },
+  {
+   "name": "a change with a list of answers with a rule for commands",
+   "method": "item/fileChange/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "availableDecisions": [
+     "accept",
+     {
+      "acceptWithExecpolicyAmendment": {
+       "execpolicy_amendment": [
+        "ls"
+       ]
+      }
+     }
+    ]
+   },
+   "changes": [
+    {
+     "path": "src/a.ts",
+     "kind": {
+      "type": "add"
+     },
+     "diff": ""
+    }
+   ],
+   "approve": false,
+   "shown": {
+    "command": "",
+    "reason": "",
+    "files": [
+     "Create src/a.ts"
+    ],
+    "lines": [],
+    "unshown": [
+     "availableDecisions"
+    ]
+   }
+  },
+  {
+   "name": "a path and the special place slash_tmp that read the same",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": null,
+      "write": null,
+      "entries": [
+       {
+        "path": {
+         "type": "path",
+         "path": "/tmp"
+        },
+        "access": "write"
+       },
+       {
+        "path": {
+         "type": "special",
+         "value": {
+          "kind": "slash_tmp"
+         }
+        },
+        "access": "write"
+       }
+      ]
+     }
+    }
+   },
+   "approve": false,
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "May write",
+      "/tmp\n/tmp"
+     ]
+    ],
+    "unshown": [
+     "additionalPermissions.fileSystem"
+    ]
+   }
+  },
+  {
+   "name": "a path read and the special place slash_tmp written",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": null,
+      "write": null,
+      "entries": [
+       {
+        "path": {
+         "type": "path",
+         "path": "/tmp"
+        },
+        "access": "read"
+       },
+       {
+        "path": {
+         "type": "special",
+         "value": {
+          "kind": "slash_tmp"
+         }
+        },
+        "access": "write"
+       }
+      ]
+     }
+    }
+   },
+   "approve": false,
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "May read",
+      "/tmp"
+     ],
+     [
+      "May write",
+      "/tmp"
+     ]
+    ],
+    "unshown": [
+     "additionalPermissions.fileSystem"
+    ]
+   }
+  },
+  {
+   "name": "a path with a new line and one with a backslash and n",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": [
+       "/srv/a\nb",
+       "/srv/a\\nb"
+      ],
+      "write": null
+     }
+    }
+   },
+   "approve": false,
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "May read",
+      "/srv/a\\nb\n/srv/a\\nb"
+     ]
+    ],
+    "unshown": [
+     "additionalPermissions.fileSystem"
+    ]
+   }
+  },
+  {
+   "name": "a path named like the special place root",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": null,
+      "write": null,
+      "entries": [
+       {
+        "path": {
+         "type": "path",
+         "path": "the whole disk"
+        },
+        "access": "write"
+       },
+       {
+        "path": {
+         "type": "special",
+         "value": {
+          "kind": "root"
+         }
+        },
+        "access": "write"
+       }
+      ]
+     }
+    }
+   },
+   "approve": false,
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "May write",
+      "the whole disk\nthe whole disk"
+     ]
+    ],
+    "unshown": [
+     "additionalPermissions.fileSystem"
+    ]
+   }
+  },
+  {
+   "name": "a path named like the project's folders with a subpath",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": null,
+      "write": null,
+      "entries": [
+       {
+        "path": {
+         "type": "path",
+         "path": "the project's folders, src"
+        },
+        "access": "read"
+       },
+       {
+        "path": {
+         "type": "special",
+         "value": {
+          "kind": "project_roots",
+          "subpath": "src"
+         }
+        },
+        "access": "read"
+       }
+      ]
+     }
+    }
+   },
+   "approve": false,
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "May read",
+      "the project's folders, src\nthe project's folders, src"
+     ]
+    ],
+    "unshown": [
+     "additionalPermissions.fileSystem"
+    ]
+   }
+  },
+  {
+   "name": "a path named like a pattern",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": null,
+      "write": null,
+      "entries": [
+       {
+        "path": {
+         "type": "path",
+         "path": "/srv/* (pattern)"
+        },
+        "access": "deny"
+       },
+       {
+        "path": {
+         "type": "glob_pattern",
+         "pattern": "/srv/*"
+        },
+        "access": "deny"
+       }
+      ]
+     }
+    }
+   },
+   "approve": false,
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "May not open",
+      "/srv/* (pattern)\n/srv/* (pattern)"
+     ]
+    ],
+    "unshown": [
+     "additionalPermissions.fileSystem"
+    ]
+   }
+  },
+  {
+   "name": "two paths that differ only by a blank at the end",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": [
+       "/srv",
+       "/srv "
+      ],
+      "write": null
+     }
+    }
+   },
+   "approve": false,
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "May read",
+      "/srv\n/srv "
+     ]
+    ],
+    "unshown": [
+     "additionalPermissions.fileSystem"
+    ]
+   }
+  },
+  {
+   "name": "two paths in two forms of one accented letter",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": [
+       "/café",
+       "/café"
+      ],
+      "write": null
+     }
+    }
+   },
+   "approve": false,
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "May read",
+      "/café\n/café"
+     ]
+    ],
+    "unshown": [
+     "additionalPermissions.fileSystem"
+    ]
+   }
+  },
+  {
+   "name": "one path in the older list and in entries",
+   "method": "item/commandExecution/requestApproval",
+   "params": {
+    "threadId": "t1",
+    "turnId": "u1",
+    "itemId": "i1",
+    "startedAtMs": 1,
+    "command": "ls",
+    "additionalPermissions": {
+     "network": null,
+     "fileSystem": {
+      "read": [
+       "/srv"
+      ],
+      "write": null,
+      "entries": [
+       {
+        "path": {
+         "type": "path",
+         "path": "/srv"
+        },
+        "access": "read"
+       }
+      ]
+     }
+    }
+   },
+   "approve": true,
+   "shown": {
+    "command": "ls",
+    "reason": "",
+    "files": [],
+    "lines": [
+     [
+      "May read",
+      "/srv"
+     ]
+    ],
+    "unshown": []
+   }
   }
  ],
  "newest": [
