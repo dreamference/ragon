@@ -15,12 +15,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tests" / name) for name in ("fixtures", "claude_api")]
+import public_table  # noqa: E402
 from recorded_engine import chunks, completion  # noqa: E402
 from test_model_gate_claude import KEY as SUITES_KEY  # noqa: E402
 from test_model_gate_claude import Gate  # noqa: E402
 
 import conformance  # noqa: E402
-import public_table  # noqa: E402
 from dreamference.vllm_server import model_gate_claude  # noqa: E402
 from dreamference.vllm_server.model_gate_claude_images import ModelGateClaudeImages  # noqa: E402
 from dreamference.vllm_server.model_gate_service import ModelGateService  # noqa: E402
