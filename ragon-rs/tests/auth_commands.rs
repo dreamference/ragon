@@ -258,7 +258,7 @@ async fn the_sign_in_form_at_a_second_primary_keeps_the_old_layouts_entry() {
     switcher::set_active(&home, "p1").unwrap();
     let selected = switcher::read_state(&home).unwrap();
     assert_eq!((selected.active.as_deref(), selected.entries.get("p0")), (Some("p1"), Some(&first)));
-    save(&home, &tokens).unwrap();
+    save(&home, "p1", &tokens).unwrap();
     let state = switcher::read_state(&home).unwrap();
     assert_eq!(state.active.as_deref(), Some("p1"));
     assert_eq!(state.entries.get("p0"), Some(&first));
@@ -267,10 +267,36 @@ async fn the_sign_in_form_at_a_second_primary_keeps_the_old_layouts_entry() {
     let key = old_layout(&home, json!({"auth_mode": "apikey", "OPENAI_API_KEY": "key-of-nobody"}));
     switcher::set_active(&home, "p1").unwrap();
     assert_eq!(std::fs::read_to_string(home.join("auth.json")).unwrap(), key.to_string(), "it still serves any node");
-    save(&home, &tokens).unwrap();
+    save(&home, "p1", &tokens).unwrap();
     let state = switcher::read_state(&home).unwrap();
     assert_eq!((state.active.as_deref(), state.unowned.as_ref()), (Some("p1"), Some(&key)));
     assert_eq!(state.entries["p1"]["tokens"]["refresh_token"], "rt-1");
+}
+
+/// The form files a sign-in under the primary it was sent to, whatever the answered token says.
+#[test]
+fn the_sign_in_form_files_a_sign_in_under_the_primary_it_was_sent_to() {
+    use ragon_launcher::auth::screen::{Grant, Node, Outcome, Tokens, save, sign_in};
+    let (stub, home) = (stub(&[]), tempdir("form-primary"));
+    let first = ragon_launcher::auth::token_entry(&issued_by("p1"), "at-0", "rt-0");
+    switcher::save_entry(&home, "p1", first.clone()).unwrap();
+    switcher::set_active(&home, "p2").unwrap();
+    let node = Node { gate: stub.gate.clone(), primary_id: "p2".into(), codex_home: home.clone(), ..Node::default() };
+    let grant = Grant { username: "ann".into(), password: "right".into(), ..Grant::default() };
+    let outcome = sign_in(&node, &grant);
+    assert!(matches!(outcome, Outcome::Signed { .. }), "{outcome:?}");
+    let check = |refresh: &str| {
+        let state = switcher::read_state(&home).unwrap();
+        assert_eq!(state.active.as_deref(), Some("p2"));
+        assert_eq!(state.entries.get("p1"), Some(&first), "the other primary's sign-in stays as it was");
+        assert_eq!(state.entries["p2"]["tokens"]["refresh_token"], refresh);
+        assert_eq!(state.entries.len(), 2);
+    };
+    check("rt");
+    for (id_token, refresh) in [(issued_by("p1"), "rt-1"), (issued_by(""), "rt-2")] {
+        save(&home, "p2", &Tokens { id_token, access_token: "at".into(), refresh_token: refresh.into() }).unwrap();
+        check(refresh);
+    }
 }
 
 /// Bug #4769: a saved API key that names no primary is kept at a sign-in, and no primary gets it,

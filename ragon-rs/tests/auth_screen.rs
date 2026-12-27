@@ -363,7 +363,7 @@ fn the_tokens_are_saved_where_codex_reads_them() {
     std::fs::create_dir_all(&home).unwrap();
     let tokens = screen::classify(200, &tokens_for("admin")).unwrap();
     assert_eq!(screen::role(&tokens.id_token), "admin");
-    screen::save(&home, &tokens).unwrap();
+    screen::save(&home, "p1", &tokens).unwrap();
     let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.join("auth.json")).unwrap()).unwrap();
     let entry = saved.get("entries").and_then(|entries| entries.as_object()).and_then(|e| e.values().next()).unwrap_or(&saved);
     assert_eq!(entry["auth_mode"], "chatgpt");
