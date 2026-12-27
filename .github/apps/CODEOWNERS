@@ -1045,6 +1045,7 @@
 /ragon-rs/node-monitor/tests/child_probe.rs       @dreamference/nodes
 /ragon-rs/node-monitor/tests/notices_cli.rs      @dreamference/nodes
 /ragon-rs/node-monitor/tests/notice_add.rs        @dreamference/nodes
+/ragon-rs/node-monitor/tests/telemetry_writer.rs   @dreamference/nodes
 /ragon-rs/supervisor/                            @dreamference/nodes
 /ragon-rs/telemetry-export/                      @dreamference/nodes
 /ragon-rs/watchdog/                              @dreamference/nodes
