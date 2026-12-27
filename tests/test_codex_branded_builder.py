@@ -707,6 +707,8 @@ def test_the_patches_stay_small():
     assert sizes.pop("0079-app-opens-ragon.patch") <= 4_925
     # #4073: a request is logged with its size, not its body. Its allowance is its own size.
     assert sizes.pop("0081-http-log-without-body.patch") <= 862
+    # #3802: patch-specific allowance approved 2026-12-27T05:19Z.
+    assert sizes.pop("0082-patch-approval-waiters.patch") <= 4_269
     assert sum(sizes.values()) - sign_in_growth - log_growth < 133_294
 
 
