@@ -52,6 +52,7 @@ IMAGE_SEARCH_DATA_DIR: Final[str] = str(
 IMAGE_SEARCH_SECRET_FILE: Final[str] = str(pathlib.Path(IMAGE_SEARCH_DATA_DIR) / "secret")
 IMAGE_STORE_DIR: Final[str] = str(pathlib.Path(IMAGE_SEARCH_DATA_DIR) / "data" / "images")
 STAGED_SERVICE: Final[str] = "service.py"
+STAGED_UNREAD_BODY: Final[str] = "unread_body.py"
 # The `ragon-admin` the launcher declares as the tool's server (`ragon-rs/src/images.rs` ADMIN_LINK).
 SESSION_ADMIN_LINK: Final[str] = str(pathlib.Path("~/.local/bin/ragon-admin").expanduser())
 
@@ -205,12 +206,15 @@ class ImageSearchSidecar:
             bool: True when the service file and the store are in place.
         """
         from dreamference.chat import image_search_service
+        from dreamference.chat.embedding import unread_body
 
         try:
             pathlib.Path(IMAGE_STORE_DIR).mkdir(exist_ok=True, parents=True)
-            shutil.copyfile(
-                image_search_service.__file__, pathlib.Path(IMAGE_SEARCH_DATA_DIR) / STAGED_SERVICE
-            )
+            for source, name in (
+                (unread_body.__file__, STAGED_UNREAD_BODY),
+                (image_search_service.__file__, STAGED_SERVICE),
+            ):
+                shutil.copyfile(source, pathlib.Path(IMAGE_SEARCH_DATA_DIR) / name)
         except OSError as exc:
             cls.problem = f"Could not stage the image search service: {exc}"
             return False

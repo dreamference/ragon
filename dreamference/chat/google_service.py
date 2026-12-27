@@ -49,6 +49,7 @@ SECRET_ENV: Final[str] = "RAGON_GMAIL_SECRET"
 STAGED_SERVICE: Final[str] = "service.py"
 STAGED_READER: Final[str] = "google_workspace_reader.py"
 STAGED_UPLOAD: Final[str] = "google_drive_upload.py"
+STAGED_UNREAD_BODY: Final[str] = "unread_body.py"
 
 
 class GoogleService:
@@ -159,7 +160,7 @@ class GoogleService:
 
     @classmethod
     def stage(cls, directory: str) -> bool:
-        """Copies the service, its reader, its upload and the desk switch into the mounted folder.
+        """Copies the service, its reader, its upload, its drain and the desk switch into the mounted folder.
 
         Args:
             directory (str): The credentials folder mounted as the container's `/config`.
@@ -172,6 +173,7 @@ class GoogleService:
             google_drive_upload,
             google_workspace_reader,
         )
+        from dreamference.chat.embedding import unread_body
 
         folder = pathlib.Path(directory)
         cls.restaged = False
@@ -184,6 +186,7 @@ class GoogleService:
                 (gmail_search_service.__file__, STAGED_SERVICE),
                 (google_workspace_reader.__file__, STAGED_READER),
                 (google_drive_upload.__file__, STAGED_UPLOAD),
+                (unread_body.__file__, STAGED_UNREAD_BODY),
             ):
                 target = folder / name
                 if not target.is_file() or target.read_bytes() != pathlib.Path(source).read_bytes():

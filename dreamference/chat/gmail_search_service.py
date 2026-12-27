@@ -84,6 +84,13 @@ except ImportError:  # pragma: no cover - the container's layout
     from google_drive_upload import GoogleDriveUpload  # type: ignore
     from google_workspace_reader import CALENDAR_SCOPE, DRIVE_SCOPE, GoogleWorkspaceReader  # type: ignore
 
+try:
+    from dreamference.chat.embedding.unread_body import UnreadBodyHandler
+except ImportError:  # pragma: no cover - the container's layout
+    from unread_body import UnreadBodyHandler  # type: ignore
+
+# How long a caller may be silent in the middle of its request.
+READ_SECONDS: Final[float] = 30.0
 # Inside the container the credentials directory is mounted here.
 DESK_WORK_FLAG: Final[str] = "desk-work.flag"
 DESK_WORK_ON: Final[bytes] = b"on\n"
@@ -1789,11 +1796,12 @@ class GmailSearchService:
             ) from error
 
 
-class _RequestHandler(BaseHTTPRequestHandler):
+class _RequestHandler(UnreadBodyHandler):
     """The HTTP request handler; ``GmailSearchService.serve`` binds the service and secret."""
 
     service: type[GmailSearchService] = GmailSearchService
     expected: str = ""
+    timeout = READ_SECONDS
 
     def parse_request(self) -> bool:
         """Judges every request by its ``Host`` header before any route runs.
@@ -1924,7 +1932,9 @@ class _RequestHandler(BaseHTTPRequestHandler):
         if content_length > MAX_POST_BODY_BYTES:
             return ""  # these bodies are a small JSON object: never hold the thread for more
         # Undecodable bytes become U+FFFD, so the JSON parse refuses them with a 400.
-        return self.rfile.read(content_length).decode("utf-8", errors="replace")
+        raw_body = self.rfile.read(content_length)
+        self.body_read = content_length > 0
+        return raw_body.decode("utf-8", errors="replace")
 
     def _app_asked(self, query: dict[str, list[str]]) -> str:
         """Names the app a request is for, Gmail unless it names another known one."""
@@ -2027,6 +2037,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
             data = self.rfile.read(length)
             if len(data) != length:
                 raise ValueError("incomplete body")
+            self.body_read = True
         except (OSError, ValueError):
             self._reply(400, {"error": "The file did not arrive in full."})
             return
@@ -2037,7 +2048,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
             else self.service.upload_file(meta, data),
         )
 
-    def do_POST(self) -> None:
+    def do_POST(self) -> None:  # noqa: N802 - base name
         """Serves OAuth start, OAuth complete and account disconnect."""
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path in (SEND_PATH, UPLOAD_PATH):
@@ -2118,7 +2129,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
         else:
             self._reply(404, {"error": "not found"})
 
-    def do_GET(self) -> None:
+    def do_GET(self) -> None:  # noqa: N802 - base name
         """Serves OAuth redirect, status, setup page and authenticated read routes."""
         parsed = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(parsed.query)

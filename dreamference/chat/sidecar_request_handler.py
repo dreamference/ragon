@@ -6,7 +6,12 @@ from dreamference.chat.sidecar_http_server import SidecarHTTPServer, discard_unr
 
 
 class SidecarRequestHandler(BaseHTTPRequestHandler):
-    """Drop the request after an answer the standard library writes by itself."""
+    """Answer one request a connection, and drop what a refused one still sends."""
+
+    def handle(self) -> None:
+        """Answer one request: the server admits a connection for one, and counts no second one."""
+        self.close_connection = True
+        self.handle_one_request()
 
     def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
         """Answer (an unsupported method, a bad request line), then drop what is unread."""

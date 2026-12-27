@@ -2,13 +2,13 @@
 
 import socket
 import threading
-import time
 from collections.abc import Callable
 from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BufferedIOBase
 from typing import Final, cast
 
+from dreamference.chat.embedding.unread_body import BACKLOG, drop_unread
 from dreamference.config.port_claim import PortClaim
 
 IPV6_MARK: Final[str] = ":"
@@ -37,22 +37,14 @@ def discard_unread(connection: socket.socket, stream: BufferedIOBase) -> None:
         connection: The client's socket.
         stream: The handler's reader of it.
     """
-    end = time.monotonic() + DRAIN_SECONDS
-    left = DRAIN_BYTES
-    with suppress(OSError):
-        connection.shutdown(socket.SHUT_WR)
-        while left > 0 and (wait := end - time.monotonic()) > 0:
-            connection.settimeout(wait)
-            dropped = len(stream.read1(min(left, 65536)))
-            if not dropped:
-                break
-            left -= dropped
+    drop_unread(connection, stream, DRAIN_SECONDS, DRAIN_BYTES)
 
 
 class SidecarHTTPServer(ThreadingHTTPServer):
     """Admit one request before creating a worker, reading a body or running inference."""
 
-    request_queue_size = 5
+    # Callers wait here while a refusal holds the accept thread.
+    request_queue_size = BACKLOG
 
     def __init__(
         self, address: tuple[str, int], handler: Callable[..., BaseHTTPRequestHandler]

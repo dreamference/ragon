@@ -45,7 +45,7 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 from typing import Any, Final, Protocol, cast
 
 try:  # Pillow is the one third-party need; every use degrades without it.
@@ -53,8 +53,13 @@ try:  # Pillow is the one third-party need; every use degrades without it.
 except ImportError:  # pragma: no cover - exercised only in a bare container
     Image = None  # type: ignore[assignment]
 
-# The largest unread request body read and dropped before an error answer (Windows resets otherwise).
-DRAIN_LIMIT_BYTES: Final[int] = 64 * 1024
+try:
+    from dreamference.chat.embedding.unread_body import BACKLOG, UnreadBodyHandler
+except ImportError:  # pragma: no cover - staged beside this file in the container
+    from unread_body import BACKLOG, UnreadBodyHandler  # type: ignore
+
+# How long a caller may be silent in the middle of its request.
+READ_SECONDS: Final[float] = 30.0
 SERVICE_PORT: Final[int] = 8768
 
 # The funnel's shape, straight from the spec: a wide pool in, eight ranked, a few embedded.
@@ -1282,28 +1287,12 @@ def build_service() -> ImageSearchService:
     )
 
 
-class _Handler(BaseHTTPRequestHandler):
+class _Handler(UnreadBodyHandler):
     """The sidecar's request handler; ``serve`` binds the service and the secret to a subclass."""
 
     service: ImageSearchService
     expected: str
-
-    def _drain_request(self) -> None:
-        """Reads (a bounded part of) an unread request body before an error answer.
-
-        Closing a socket with unread bytes makes Windows reset the connection, and the client
-        then loses the answer (WinError 10053).
-        """
-        if getattr(self, "_body_consumed", False):
-            return
-        self._body_consumed = True
-        try:
-            pending = int(self.headers.get("Content-Length", 0))
-        except ValueError:
-            return
-        # A body larger than the bound is refused unread: its sender may never finish it.
-        if 0 < pending <= DRAIN_LIMIT_BYTES:
-            self.rfile.read(pending)
+    timeout = READ_SECONDS
 
     def _reply(self, status: int, body: dict[str, Any]) -> None:
         """Sends a JSON answer.
@@ -1312,7 +1301,6 @@ class _Handler(BaseHTTPRequestHandler):
             status (int): HTTP status code.
             body (Dict[str, Any]): The JSON document.
         """
-        self._drain_request()
         encoded = json.dumps(body).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -1357,7 +1345,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def do_GET(self) -> None:
+    def do_GET(self) -> None:  # noqa: N802 - base name
         """Serves ``/health``, an image's metadata and an image."""
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == HEALTH_PATH:
@@ -1390,7 +1378,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._reply(400, {"error": "bad Content-Length"})
             return None
         raw = self.rfile.read(length)
-        self._body_consumed = True
+        self.body_read = True
         body = json.loads(raw.decode() or "{}")
         queries = body.get("queries") or []
         if isinstance(queries, str):
@@ -1405,7 +1393,7 @@ class _Handler(BaseHTTPRequestHandler):
             count = RESULT_COUNT
         return queries, count
 
-    def do_POST(self) -> None:
+    def do_POST(self) -> None:  # noqa: N802 - base name
         """Serves ``POST /search`` behind the shared-secret header."""
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path != SEARCH_PATH:
@@ -1462,8 +1450,12 @@ def serve(port: int = SERVICE_PORT, secret: str | None = None) -> None:
 
     Handler.service = service
     Handler.expected = expected
+
+    class Server(ThreadingHTTPServer):
+        request_queue_size = BACKLOG
+
     try:
-        server = ThreadingHTTPServer(
+        server = Server(
             (os.environ.get(BIND_HOST_ENV, CONTAINER_BIND_HOST), port), Handler
         )
     except OSError as error:
