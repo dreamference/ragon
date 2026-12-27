@@ -150,7 +150,7 @@ def test_the_release_workflow_runs_only_scripts_that_exist_and_embeds_end_to_end
 
 
 @pytest.mark.parametrize("os_name", ["linux", "windows"])
-def test_embedded_release_table_matches_the_64_gb_amd_entry_row(
+def test_the_embedded_table_answers_for_a_64_gb_amd_machine(
     tmp_path: Path, os_name: str
 ) -> None:
     interpreter = shutil.which("sh" if os_name == "linux" else "pwsh")
@@ -178,9 +178,13 @@ def test_embedded_release_table_matches_the_64_gb_amd_entry_row(
     assert done.returncode == 0, done.stderr
     answer = json.loads(done.stdout)
     assert answer["release"] == release
-    assert answer["tier"] == "entry"
     assert answer["facts"]["os"] == os_name
     assert answer["facts"]["memory_gb"] == 64
+    if os_name == "linux":  # tracker #4747: no carve-out of this machine starts the default model
+        assert (answer["tier"], answer["reason_key"]) == ("client", "fc.client_memory")
+        assert set(answer["expect"].values()) == {None}
+        return
+    assert answer["tier"] == "entry"
 
     table = json.loads(fit_embed.TABLE_PATH.read_text(encoding="utf-8"))
     row = next(
