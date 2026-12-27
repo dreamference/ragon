@@ -14,7 +14,7 @@ cd "$RUN_REPO"
 copy_source ragon-rs desktop contracts specs scripts dreamference
 rm "$fixture/source/ragon-rs/Cargo.toml"
 cd "$fixture/source"
-for name in the_public_guard_retains_the_document_sandbox the_public_app_keeps_its_blob_media_and_worker_policy the_handler_cannot_replace_the_security_headers; do
+for name in the_public_resume_page_keeps_its_single_script_hash_policy the_public_guard_retains_the_document_sandbox the_public_app_keeps_its_blob_media_and_worker_policy the_handler_cannot_replace_the_security_headers; do
     TMPDIR="$cargo_tmp" CARGO_INCREMENTAL=0 cargo test --manifest-path ragon-rs/web/Cargo.toml -j 4 --test public "$name" -- --exact | tee "$RUN_EVIDENCE/$name.log"
     expect_cargo_pass "$RUN_EVIDENCE/$name.log" "$name"
 done
