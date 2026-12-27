@@ -24,6 +24,38 @@ class PrimaryWriter:
     """A backup may travel offline. Only the operator can reassert an isolated writer."""
 
     @staticmethod
+    def promotion(store: Path) -> tuple[str, int]:
+        """Read the recorded writer and promotion number from a store or an old backup."""
+        if not store.is_file():
+            return "", 0
+        with contextlib.closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as db:
+            table = db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='account_promotion'"
+            ).fetchone()
+            if table is None:
+                return "", 0
+            row = db.execute("SELECT writer, number FROM account_promotion WHERE id=1").fetchone()
+            if row is None:
+                return "", 0
+            return str(row[0]), int(row[1])
+
+    @staticmethod
+    def promote(store: Path, writer: str, previous: int) -> None:
+        """Advance the inherited term before this node starts its restored writer."""
+        with contextlib.closing(sqlite3.connect(f"{store.as_uri()}?mode=rw", uri=True)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS account_promotion "
+                "(id INTEGER PRIMARY KEY CHECK(id=1), writer TEXT NOT NULL, number INTEGER NOT NULL)"
+            )
+            db.execute(
+                "INSERT INTO account_promotion VALUES (1, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET writer=excluded.writer, "
+                "number=max(account_promotion.number+1, excluded.number)",
+                (writer, previous + 1),
+            )
+
+    @staticmethod
     def local_store(store: Path | None) -> bool:
         """Whether the path identifies the normal account store, including an alias."""
         if store is None:

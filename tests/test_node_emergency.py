@@ -638,3 +638,21 @@ def test_nightly_backup_allows_an_unattended_primary_restart(tmp_path):
     helpers = runpy.run_path(str(fixture))
     with helpers["_accounts"](source, tmp_path / "root" / "bin") as port:
         assert helpers["_sign_in"](port, "fixture")[0] == 200
+
+
+def test_promotion_number_advances_from_the_restored_backup(tmp_path):
+    from dreamference.accounts.primary_writer import PrimaryWriter
+
+    source = tmp_path / "source.db"
+    with contextlib.closing(sqlite3.connect(source)) as db:
+        db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)")
+    assert PrimaryWriter.promotion(source) == ("", 0)
+    PrimaryWriter.promote(source, "source", 0)
+    restored = tmp_path / "restored.db"
+    shutil.copyfile(source, restored)
+    PrimaryWriter.promote(restored, "receiver", 0)
+    assert PrimaryWriter.promotion(restored) == ("receiver", 2)
+    assert PrimaryWriter.promotion(source) == ("source", 1)
+    shutil.copyfile(source, restored)
+    PrimaryWriter.promote(restored, "receiver", 2)
+    assert PrimaryWriter.promotion(restored) == ("receiver", 3)

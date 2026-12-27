@@ -292,6 +292,18 @@ def _become_primary() -> None:
         RuntimeError: The command refused, with what it said.
     """
     from dreamference.accounts.accounts_migrate import AccountsMigrate
+    from dreamference.accounts.accounts_store import AccountsStore
+    from dreamference.accounts.primary_writer import PrimaryWriter
+    from dreamference.node.node_settings import NodeSettings
+
+    own = _own_id()
+    if not own:
+        raise RuntimeError("The restored node has no node ID.")
+    store = AccountsStore.default_path()
+    previous = NodeSettings.read_value("account_promotion")
+    PrimaryWriter.promote(store, own, previous if type(previous) is int else 0)
+    _, number = PrimaryWriter.promotion(store)
+    NodeSettings.write_value("account_promotion", number)
 
     said = io.StringIO()
     with contextlib.redirect_stdout(said):
