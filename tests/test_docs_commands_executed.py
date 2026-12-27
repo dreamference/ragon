@@ -199,9 +199,10 @@ def test_documented_script_line_runs_and_knows_its_flags(tmp_path, page, line, s
         [sys.executable, str(path), *sub, "--help"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=60,
         cwd=tmp_path,
-        env=_clean_env(tmp_path, {"PYTHONPATH": str(ROOT)}),
+        env=_clean_env(tmp_path, {"PYTHONPATH": str(ROOT), "PYTHONIOENCODING": "utf-8"}),
         stdin=subprocess.DEVNULL,
     )
     assert proc.returncode == 0, f"{page}: {script} {' '.join(sub)} --help: {proc.stderr[-300:]}"
