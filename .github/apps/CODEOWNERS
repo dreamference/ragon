@@ -1077,6 +1077,7 @@
 /ragon-rs/supervisor/                            @dreamference/nodes
 /ragon-rs/telemetry-export/                      @dreamference/nodes
 /ragon-rs/telemetry-store/                       @dreamference/nodes
+/runs/4850-files.sh                               @dreamference/nodes
 /runs/4850-queue.sh                               @dreamference/nodes
 /ragon-rs/watchdog/                              @dreamference/nodes
 /ragon-rs/watchdog/src/service/tests/mod.rs        @dreamference/nodes
