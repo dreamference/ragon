@@ -3235,4 +3235,51 @@ for line in sys.stdin:
         assert!(!without.contains(&name.to_string()), "a node that left the overlay drops the name");
         std::fs::remove_dir_all(&home).unwrap();
     }
+
+    #[test]
+    fn an_overlay_field_of_the_wrong_type_is_said_and_the_certificate_stays_in_place() {
+        let home = scratch("overlay-wrong-type");
+        let file = home.join(".config/dreamference/remote/remote.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let name = "ragon-00000000-0000-4000-8000-000000000000.netbird.selfhosted";
+        let write = |peer: &str, overlay: &str| {
+            std::fs::write(&file, format!(r#"{{"node_peer": {peer}, "overlay_name": {overlay}}}"#)).unwrap();
+            recorded_overlay_name(&home, false, None)
+        };
+        let quoted = format!("\"{name}\"");
+        let held = write("true", &quoted);
+        assert_eq!(held, Ok(Some(name.to_string())));
+
+        let tls = home.join("tls");
+        let names = certificate_names("office", held, &tls);
+        crate::node_tls::ensure(&tls, "office", &names).unwrap();
+        let files = || -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+            let paths = std::fs::read_dir(&tls).unwrap().map(|entry| entry.unwrap().path());
+            paths.map(|path| (path.clone(), std::fs::read(path).unwrap())).collect()
+        };
+        let before = files();
+        let list = format!("[{quoted}]");
+        for (peer, overlay, field) in [
+            ("\"true\"", quoted.as_str(), "node_peer"),
+            ("1", &quoted, "node_peer"),
+            ("null", &quoted, "node_peer"),
+            ("true", &list, "overlay_name"),
+            ("true", "5", "overlay_name"),
+            ("true", "null", "overlay_name"),
+            ("false", "5", "overlay_name"),
+        ] {
+            let held = write(peer, overlay);
+            let said = |why: &String| why.contains(&file.display().to_string()) && why.contains(field);
+            assert!(held.as_ref().is_err_and(said), "{peer} {overlay}: {held:?}");
+            let now = certificate_names("office", held, &tls);
+            assert!(!crate::node_tls::ensure(&tls, "office", &now).unwrap(), "no new certificate");
+            assert_eq!(files(), before);
+        }
+        // An absent field is a node that is not in the overlay, as before.
+        for text in ["{}", r#"{"node_peer": true}"#, r#"{"overlay_name": "x.y"}"#] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(recorded_overlay_name(&home, false, None), Ok(None));
+        }
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 }
