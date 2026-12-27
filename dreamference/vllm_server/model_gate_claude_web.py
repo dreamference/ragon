@@ -46,6 +46,7 @@ FETCHED: Final[str] = "web_fetch_result"
 USER: Final[str] = "user"
 ASSISTANT: Final[str] = "assistant"
 TEXT: Final[str] = "text"
+CONTENT: Final[str] = "content"
 
 # The engine's answers one request may take; a turn that still searches then ends in `pause_turn`.
 ROUNDS: Final[int] = 10
@@ -749,17 +750,42 @@ class ModelGateClaudeWeb:
         """A fetched document's text; None for a PDF or a picture, which another server fetched."""
         source = document.get("source")
         source = source if isinstance(source, dict) else {}
-        data = source.get("data")
-        return data if isinstance(data, str) and source.get("type") == TEXT else None
+        if source.get("type") == TEXT:
+            data = source.get("data")
+            return data if isinstance(data, str) else None
+        if source.get("type") != CONTENT:
+            return None
+        inner = source.get("content")
+        if isinstance(inner, str):
+            return inner
+        texts = [
+            block["text"]
+            for block in (inner if isinstance(inner, list) else [])
+            if cls.is_text(block)
+        ]
+        return "\n\n".join(texts) if texts else None
+
+    @classmethod
+    def is_text(cls, block: object) -> bool:
+        """Whether a block of a document is text that the model can be given."""
+        return (
+            isinstance(block, dict)
+            and block.get("type") == TEXT
+            and isinstance(block.get("text"), str)
+        )
 
     @classmethod
     def unread(cls, block: dict[str, Any]) -> bool:
-        """Whether a result block holds a document that `text` leaves out."""
+        """Whether a result block holds a document, or a part of one, that `text` leaves out."""
         content = block.get("content")
         if not isinstance(content, dict) or content.get("type") != FETCHED:
             return False
         document = content.get("content")
-        return cls.page(document if isinstance(document, dict) else {}) is None
+        document = document if isinstance(document, dict) else {}
+        if cls.page(document) is None:
+            return True
+        inner = document["source"].get("content")
+        return isinstance(inner, list) and not all(map(cls.is_text, inner))
 
     @classmethod
     def dated(cls, row: dict[str, Any]) -> str:
