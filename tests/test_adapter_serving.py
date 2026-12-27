@@ -6,6 +6,7 @@ comes from a replaced `docker` call, and the engine behind the gate is a stand-i
 
 import argparse
 import asyncio
+import concurrent.futures
 import contextlib
 import errno
 import gc
@@ -572,12 +573,14 @@ class Engine(BaseHTTPRequestHandler):
     models: ClassVar[bytes | None] = None
     raw: ClassVar[dict[str, bytes]] = {}
     limit: ClassVar[int] = 2
+    list_status: ClassVar[int] = 200
+    list_seconds: ClassVar[float] = 0.0
 
     def log_message(self, *args):
         pass
 
-    def answer(self, body, content_type="application/json"):
-        self.send_response(200)
+    def answer(self, body, content_type="application/json", status=200):
+        self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -609,7 +612,9 @@ class Engine(BaseHTTPRequestHandler):
             return
         data = [{"id": BASE, "root": BASE, "max_model_len": 262144}]
         data += [{"id": name, "parent": BASE} for name in Engine.loaded]
-        self.answer(json.dumps({"data": data}).encode() if Engine.models is None else Engine.models)
+        time.sleep(Engine.list_seconds)
+        listed = json.dumps({"data": data}).encode() if Engine.models is None else Engine.models
+        self.answer(listed, status=Engine.list_status)
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
@@ -647,8 +652,9 @@ def gate(tmp_path, monkeypatch):
 
     monkeypatch.setattr(ModelGateAuth, "lookup", accept)
     Engine.seen, Engine.loaded, Engine.load_seconds = [], [], 0.0
-    Engine.load_status = Engine.unload_status = 200
+    Engine.load_status = Engine.unload_status = Engine.list_status = 200
     Engine.models, Engine.raw = None, {}
+    Engine.list_seconds = 0.0
     engine = ThreadingHTTPServer(("127.0.0.1", 0), Engine)
     threading.Thread(target=engine.serve_forever, daemon=True).start()
     state = tmp_path / "gate"
@@ -1004,6 +1010,137 @@ def test_the_gates_model_list_names_the_adapters_as_base_plus_name(gate):
     # The Codex aliases (model_gate_compat.ALIASES) follow the served ids.
     assert ids[:4] == [BASE, f"{BASE}+cpp", f"{BASE}+rust", f"{BASE}+ts"]
     assert ids[4:] == list(gate_compat.ALIASES)
+
+
+# -- a name the gate's kept model list does not hold (#4932) ------------------------
+
+
+@pytest.fixture
+def kept(gate, monkeypatch):
+    """A gate with no list of adapters that has just read and kept the engine's model list.
+
+    The list is kept for the whole test, so every question after it is one for a missing name.
+    """
+    (gate["state"] / LIST_FILE).unlink()
+    (gate["state"] / "node.json").write_text('{"claude_api": true}', encoding="utf-8")
+    monkeypatch.setattr(model_gate_service, "IDS_TTL_S", 1000.0)
+    assert said(gate, BASE) == (200, None)
+    Engine.seen.clear()
+    return gate
+
+
+def asks_again_after(monkeypatch, seconds):
+    monkeypatch.setattr(model_gate_service, "ASK_AGAIN_S", seconds, raising=False)
+
+
+def said(gate, model, path="/v1/responses"):
+    """The status and the error code of a request for a model."""
+    try:
+        call(gate["port"], path, {"model": model, "input": "hi"})
+    except urllib.error.HTTPError as refused:
+        return refused.code, json.load(refused)["error"].get("code")
+    return 200, None
+
+
+def said_by_messages(gate, model):
+    """The status of a Messages request for a model, and the models the engine was asked for."""
+    before = len(Engine.seen)
+    body = {"model": model, "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]}
+    status = 200
+    try:
+        call(gate["port"], "/v1/messages", body)
+    except urllib.error.HTTPError as refused:
+        status = refused.code
+    asked = [entry for entry in Engine.seen[before:] if entry[1] == "/v1/chat/completions"]
+    return status, [entry[3]["model"] for entry in asked]
+
+
+def questions():
+    """How often the engine was asked for its model list."""
+    return len([entry for entry in Engine.seen if entry[:2] == ("GET", "/v1/models")])
+
+
+LATE_NAMES = [f"{BASE}+valid", "tuned-model"]
+
+
+@pytest.mark.parametrize("name", LATE_NAMES)
+def test_a_name_the_engine_serves_since_the_kept_list_is_no_404(kept, name):
+    Engine.loaded.append(name)
+    assert said(kept, name) == (200, None)
+    assert [entry[3]["model"] for entry in Engine.seen if entry[0] == "POST"] == [name]
+    assert questions() == 1
+
+
+@pytest.mark.parametrize("name", LATE_NAMES)
+def test_a_messages_request_for_a_name_served_since_the_kept_list_is_no_404(kept, name):
+    Engine.loaded.append(name)
+    status, asked = said_by_messages(kept, name)
+    assert status != 404 and asked == [name]
+    assert questions() == 1
+
+
+@pytest.mark.parametrize("age", ["kept", "too old"])
+def test_an_engine_that_does_not_answer_is_no_proof_that_an_adapter_is_absent(
+    kept, monkeypatch, age
+):
+    if age == "too old":
+        monkeypatch.setattr(model_gate_service, "IDS_TTL_S", 0.0)
+    Engine.list_status = 500
+    assert said(kept, f"{BASE}+valid") == (503, "adapter_unavailable")
+    assert not [entry for entry in Engine.seen if entry[0] == "POST"]
+
+
+def test_a_failed_question_makes_no_404_of_a_models_name(kept):
+    """The request goes to the engine, as while the gate has no list at all."""
+    Engine.list_status = 500
+    assert said(kept, "tuned-model") == (200, None)
+
+
+@pytest.mark.parametrize("name", LATE_NAMES)
+def test_a_failed_question_makes_no_404_of_a_messages_request(kept, name):
+    Engine.list_status = 500
+    status, asked = said_by_messages(kept, name)
+    assert status in (503, 529) and asked == []
+
+
+def test_many_wrong_names_in_a_row_are_one_question(kept, monkeypatch):
+    asks_again_after(monkeypatch, 1000.0)
+    Engine.loaded.append(f"{BASE}+valid")
+    for number in range(10):
+        assert said(kept, f"{BASE}+wrong{number}") == (404, "adapter_not_installed")
+        assert said(kept, f"wrong{number}") == (404, "model_not_found")
+        assert said_by_messages(kept, f"wrong{number}") == (404, [])
+    assert questions() == 1
+    assert said(kept, f"{BASE}+valid") == (200, None)  # that question renewed the kept list
+    assert questions() == 1
+
+
+def test_many_wrong_names_at_once_are_one_question(kept, monkeypatch):
+    asks_again_after(monkeypatch, 1000.0)
+    Engine.list_seconds = 0.5
+    Engine.loaded.append(f"{BASE}+valid")
+    names = [f"{BASE}+wrong{number}" for number in range(12)] + [f"{BASE}+valid"]
+    with concurrent.futures.ThreadPoolExecutor(len(names)) as pool:
+        answers = list(pool.map(lambda name: said(kept, name), names))
+    assert answers == [(404, "adapter_not_installed")] * 12 + [(200, None)]
+    assert questions() == 1
+
+
+def test_many_names_while_the_engine_does_not_answer_are_one_question(kept, monkeypatch):
+    asks_again_after(monkeypatch, 1000.0)
+    Engine.list_status = 500
+    for number in range(10):
+        assert said(kept, f"{BASE}+name{number}") == (503, "adapter_unavailable")
+    assert questions() == 1
+
+
+def test_a_name_served_later_than_the_last_question_is_found_by_the_next(kept, monkeypatch):
+    asks_again_after(monkeypatch, 0.2)
+    assert said(kept, f"{BASE}+valid") == (404, "adapter_not_installed")
+    Engine.loaded.append(f"{BASE}+valid")
+    time.sleep(0.3)
+    assert said(kept, f"{BASE}+valid") == (200, None)
+    assert questions() == 2
 
 
 # -- ragon-serve serves them itself [key]
