@@ -32,8 +32,9 @@ from urllib.parse import urlsplit
 
 TESTS: Final = Path(__file__).resolve().parents[1] / "tests"
 sys.path[:0] = [str(TESTS / "fixtures"), str(TESTS / "claude_api")]
-import conformance  # noqa: E402
 import public_table  # noqa: E402
+
+import conformance  # noqa: E402
 from conformance import (  # noqa: E402
     ASK,
     KEY,
