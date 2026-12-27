@@ -19,11 +19,11 @@ path = "src/lib.rs"
 [dependencies]
 ragon-log = { path = "../log" }
 serde_json = "1"
-tokio = { version = "1", default-features = false, features = ["io-util", "net", "rt", "signal", "sync", "time"] }
+tokio = { version = "1", default-features = false, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.182"
 
 [dev-dependencies]
 tempfile = "3.23.0"
-tokio = { version = "1", default-features = false, features = ["macros", "test-util"] }
+tokio = { version = "1", default-features = false, features = ["test-util"] }
