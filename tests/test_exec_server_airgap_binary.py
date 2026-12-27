@@ -106,6 +106,9 @@ def register(home, port, host, level, transport):
         "AWS_REGION": "us-east-1",
         "AWS_EC2_METADATA_DISABLED": "true",
     }
+    if transport == RELAY and host == OWN:
+        # A key of the caller's own: the saved sign-in goes only to a paired primary (#2419).
+        env["CODEX_API_KEY"] = "fixture-key"
     args = [RAGON, "exec-server", "--remote", f"https://{host}:{port}", "--environment-id", "e"]
     process = subprocess.Popen(
         [*args, *transport],
@@ -135,8 +138,11 @@ def test_at_on_no_request_reaches_an_outside_registry(tmp_path, registry, transp
     assert greetings == []
 
 
-@pytest.mark.parametrize("transport", [DIRECT, RELAY], ids=["direct", "relay"])
-@pytest.mark.parametrize(("host", "level"), [(OUTSIDE, "off"), (OWN, "on")])
+@pytest.mark.parametrize(
+    ("host", "level", "transport"),
+    [(OUTSIDE, "off", DIRECT), (OWN, "on", DIRECT), (OWN, "on", RELAY)],
+    ids=["outside-off-direct", "own-on-direct", "own-on-relay"],
+)
 def test_the_same_registration_arrives_at_off_and_from_the_own_network_at_on(
     tmp_path, registry, host, level, transport
 ):
@@ -144,3 +150,12 @@ def test_the_same_registration_arrives_at_off_and_from_the_own_network_at_on(
     _, said = register(tmp_path, port, host, level, transport)
     assert greetings and set(greetings) == {b"\x16"}, said  # the start of a TLS greeting
     assert "airgapped is on" not in said
+
+
+def test_at_off_the_saved_sign_in_is_not_sent_to_an_unpaired_registry(tmp_path, registry):
+    port, greetings = registry
+    code, said = register(tmp_path, port, OUTSIDE, "off", RELAY)
+    assert code not in (0, None), said
+    assert "the saved sign-in is sent only to a primary this computer is paired with" in said
+    assert "airgapped is on" not in said
+    assert greetings == []
