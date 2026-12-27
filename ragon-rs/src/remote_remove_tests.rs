@@ -350,7 +350,7 @@ pub(crate) fn held(dirs: &RemoteDirs) -> Vec<(String, Vec<u8>)> {
     found
 }
 
-fn removed_with(dirs: &RemoteDirs, switches: &[PathBuf], supervisor: PathBuf, args: &RemoveArgs) -> (Result<(), Failure>, Vec<String>, bool) {
+pub(crate) fn removed_with(dirs: &RemoteDirs, switches: &[PathBuf], supervisor: PathBuf, args: &RemoveArgs) -> (Result<(), Failure>, Vec<String>, bool) {
     let mut ssh = Asked { commands: Vec::new(), answer: RunOutput { code: 0, stdout: format!("{}\n", box_deploy::REMOVED_MARK), stderr: String::new() } };
     let machine = Machine {
         dirs,
@@ -436,4 +436,53 @@ fn a_record_without_hooks_is_removed_as_before() {
             assert!(asked.len() == 1 && asked[0].contains("the-box") && switched, "{asked:?}");
         }
     }
+}
+
+/// The Windows split layout: the node's folders, and the listener's switch in the user's own.
+pub(crate) fn split_layout(root: &Path, record: &str, switch: &str) -> (RemoteDirs, RemoteDirs, Vec<PathBuf>) {
+    let node = RemoteDirs::windows(&root.join("node"));
+    let profile = RemoteDirs::unix(&root.join("profile"));
+    placed(&node, Some(record), None);
+    placed(&profile, None, Some(switch));
+    let switches = record_fault::switches(&node, true, |name| (name == "USERPROFILE").then(|| root.join("profile").into_os_string()));
+    (node, profile, switches)
+}
+
+#[test]
+fn a_purge_leaves_a_profile_switch_that_is_not_closed_or_whose_record_names_hooks() {
+    let sound = r#"{"dns_name": "remote.example.org"}"#;
+    let journal = r#"{"dns_name": "remote.example.org", "hooks_cleanup": {"name": "hooks.example.org", "marker": "m", "active": "odd", "removed": {}}}"#;
+    let closed = r#"{"enabled": false}"#;
+    for (record, switch) in [(sound, r#"{"enabled": true}"#), (sound, r#"{"enabled": null}"#), (sound, "{"), (journal, closed), ("{", closed)] {
+        let root = tempfile::tempdir().unwrap();
+        let (node, profile, switches) = split_layout(root.path(), record, switch);
+        let before = held(&profile);
+        let supervisor = root.path().join("supervisor").join("node");
+        let (outcome, _, _) = removed_with(&node, &switches, supervisor, &RemoveArgs { purge: true, yes: true });
+        outcome.expect_err(&format!("{record} {switch}"));
+        assert_eq!(held(&profile), before, "{record} {switch}");
+    }
+}
+
+/// Tracker #4257: the record goes only after the closed switch has, so a rerun can finish the job.
+#[cfg(unix)]
+#[test]
+fn a_purge_that_cannot_take_the_closed_switch_keeps_the_record_for_a_rerun() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let (node, profile, switches) = split_layout(root.path(), r#"{"dns_name": "remote.example.org"}"#, r#"{"enabled": false}"#);
+    let supervisor = root.path().join("supervisor").join("node");
+    let purge = RemoveArgs { purge: true, yes: true };
+    let mode = |bits| std::fs::set_permissions(&profile.state, std::fs::Permissions::from_mode(bits)).unwrap();
+
+    mode(0o500);
+    let (outcome, _, _) = removed_with(&node, &switches, supervisor.clone(), &purge);
+    mode(0o700);
+    let why = outcome.unwrap_err().1;
+    assert!(why.contains("hooks.json") && why.contains("rerun"), "{why}");
+    assert!(node.record().is_file() && profile.state.join("hooks.json").is_file());
+
+    let (outcome, _, _) = removed_with(&node, &switches, supervisor, &purge);
+    assert_eq!(outcome, Ok(()));
+    assert!(!node.record().exists() && !profile.state.join("hooks.json").exists());
 }

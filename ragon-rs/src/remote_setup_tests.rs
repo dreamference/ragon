@@ -469,3 +469,24 @@ fn setup_goes_on_to_the_box_over_a_record_without_hooks() {
         assert!(outcome.unwrap_err().1.contains("no way in") && asked.len() == 1, "{asked:?}");
     }
 }
+
+/// Tracker #4257: after a purge that succeeds on the Windows split layout, setup reaches the box.
+#[test]
+fn a_purge_with_the_profile_listener_off_does_not_block_the_next_setup() {
+    use super::super::remove::RemoveArgs;
+    use super::super::remove::tests::{Asked, removed_with, split_layout};
+    let root = tempfile::tempdir().unwrap();
+    let (node, _, switches) = split_layout(root.path(), r#"{"dns_name": "remote.example.org"}"#, r#"{"enabled": false}"#);
+    let supervisor = root.path().join("supervisor").join("node");
+    let (purged, _, _) = removed_with(&node, &switches, supervisor, &RemoveArgs { purge: true, yes: true });
+    assert_eq!(purged, Ok(()));
+
+    let install = root.path().join("install");
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::write(install.join(control_plane::program_name(cfg!(windows))), "x").unwrap();
+    let mut ssh = Asked { commands: Vec::new(), answer: RunOutput { code: 255, stdout: String::new(), stderr: "no way in".into() } };
+    let args = SetupArgs { dns_name: "remote.example.org".into(), narrow_ca: true, yes: true, ..Default::default() };
+    let outcome = set_up_here(&args, &node, &switches, &install, Some("01234567-89ab-cdef-0123-456789abcdef".into()), &mut ssh);
+    // The ssh here gets in nowhere: setup must have got as far as asking the box.
+    assert!(!ssh.commands.is_empty(), "{outcome:?}");
+}
