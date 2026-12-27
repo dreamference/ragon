@@ -266,3 +266,30 @@ def test_a_failure_that_cannot_be_written_leaves_no_old_success(monkeypatch):
     monkeypatch.setattr(ForgeSettings, "write_secret", classmethod(full_disk))
     assert ForgeBackup.run() == 1
     assert ForgeBackup.status() is None
+
+
+# -- a node short of space -------------------------------------------------------------------------
+
+
+def local_set(name: str, complete: bool = True) -> Path:
+    folder = ForgeBackup.local_dir() / name
+    (folder / "bundles").mkdir(parents=True)
+    (folder / "dump.tar.gz").write_bytes(b"x" * 40)
+    if complete:
+        (folder / "manifest.json").write_text("{}", encoding="utf-8")
+    return folder
+
+
+def test_a_low_disk_never_takes_the_newest_backup_apart(monkeypatch):
+    from dreamference.forge.forge_storage import ForgeStorage
+
+    monkeypatch.setattr("dreamference.forge.forge_storage.GB", 1)
+    old, newest = local_set("forge-20151026-063000"), local_set(NAME)
+    started = local_set("forge-20151028-063000", complete=False)
+    loose = ForgeBackup.local_dir() / "left-over.zip"
+    loose.write_bytes(b"x")
+    said = "\n".join(ForgeStorage.prune(free_gb=0, night=False))
+    assert not old.exists() and not loose.exists(), "an older set goes as a whole"
+    assert (newest / "dump.tar.gz").is_file() and (newest / "manifest.json").is_file()
+    assert (started / "dump.tar.gz").is_file(), "a set being written is left alone"
+    assert "forge move" not in said and "Still below" in said
