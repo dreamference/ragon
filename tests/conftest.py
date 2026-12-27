@@ -3167,9 +3167,9 @@ def _no_leaked_watchdog(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _isolate_home(tmp_path_factory, monkeypatch):
-    # Runners write their agents' configs under `~`: `~/.continue/config.json`, Codex's home,
-    # and more. Tests used to run against the real home folder, and every run rewrote the user's
-    # Continue config with a test model the machine does not serve. Each test gets its own home.
+    # The product writes under `~`: Codex's home and more. Tests used to run against the real home
+    # folder, and every run rewrote a user's agent config there with a test model the machine does
+    # not serve. Each test gets its own home.
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(home))
     if sys.platform == "win32":
