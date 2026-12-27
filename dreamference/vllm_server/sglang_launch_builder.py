@@ -125,7 +125,7 @@ class SGLangLaunchBuilder:
             # Kept to the repository ID, as vLLM reports it, so switching engines renames nothing.
             "--served-model-name",
             hf_model,
-            # Every interface, as vLLM: OpenHands and image search reach the server from Docker's networks.
+            # Every interface, as vLLM: image search reaches the server from Docker's networks.
             # Behind the model gate, loopback: the gate then owns the public port.
             "--host",
             host,
