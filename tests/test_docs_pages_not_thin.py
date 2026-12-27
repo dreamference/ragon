@@ -1,14 +1,16 @@
-"""Pages that were once too short stay in the site navigation and long enough to help a newcomer."""
+"""Release feature guides stay in the site navigation and long enough to help a newcomer."""
 
 from __future__ import annotations
 
 import json
 import re
 import struct
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
 
 import pytest
+import yaml
 
 REPO: Final[Path] = Path(__file__).resolve().parents[1]
 PAGES: Final[tuple[str, ...]] = (
@@ -16,10 +18,30 @@ PAGES: Final[tuple[str, ...]] = (
     "apps/desktop/browser.md",
     "apps/desktop/desk.md",
     "apps/desktop/review.md",
+    "compare/claude-code.md",
+    "compare/codex.md",
+    "compare/llama-cpp.md",
+    "compare/lm-studio.md",
+    "compare/ollama.md",
     "compare/overview.md",
+    "extend/mcp-and-plugins.md",
+    "extend/overview.md",
+    "extend/subagents.md",
+    "get-started/first-task.md",
+    "get-started/quickstart.md",
+    "get-started/updating.md",
+    "get-started/will-it-run.md",
     "ide-jetbrains.md",
     "ide.md",
     "models/changing-models.md",
+    "reference/privacy.md",
+    "terminal/advisor.md",
+    "terminal/commands.md",
+    "terminal/configuration.md",
+    "terminal/hooks.md",
+    "terminal/permissions.md",
+    "terminal/scripts.md",
+    "terminal/shortcuts.md",
     "terminal/troubleshooting.md",
 )
 # A page about a feature that is off by default names its switch, and the app reads that switch.
@@ -45,12 +67,29 @@ EDITOR_PICTURES: Final[tuple[tuple[str, str], ...]] = (
 )
 
 
-@pytest.mark.parametrize("page", PAGES)
-def test_page_is_listed_and_not_thin(page: str) -> None:
-    """A page is linked from the navigation and has 250 words or more."""
-    nav = (REPO / "mkdocs.yml").read_text(encoding="utf-8")
+def _nav_pages(node: object) -> Iterator[str]:
+    """Yield the page paths below MkDocs navigation groups."""
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, list):
+        for entry in node:
+            yield from _nav_pages(entry)
+    elif isinstance(node, dict):
+        for entry in node.values():
+            yield from _nav_pages(entry)
 
-    assert f": {page}\n" in nav
+
+@pytest.fixture(scope="module")
+def nav_pages() -> set[str]:
+    """Read the actual MkDocs navigation once for the feature-page checks."""
+    config = yaml.safe_load((REPO / "mkdocs.yml").read_text(encoding="utf-8"))
+    return set(_nav_pages(config["nav"]))
+
+
+@pytest.mark.parametrize("page", PAGES)
+def test_page_is_listed_and_not_thin(page: str, nav_pages: set[str]) -> None:
+    """A page is linked from the navigation and has 250 words or more."""
+    assert page in nav_pages
     assert len((REPO / "docs" / page).read_text(encoding="utf-8").split()) >= 250
 
 
