@@ -624,7 +624,7 @@ class AdvisorServeOnly:
                 return False  # `forge off` meanwhile: a person's choice
             with contextlib.redirect_stdout(sys.stderr):
                 ForgeService.start_units()
-            return True
+            return ForgeService.primary_refusal() is None  # an old copy stays off
         if not self._state(name):
             return False
         from dreamference.chat.searxng_sidecar import SEARXNG_CONTAINER_NAME, SearxngSidecar

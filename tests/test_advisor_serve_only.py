@@ -327,7 +327,8 @@ def test_a_setup_that_fails_starts_the_services_again(box, monkeypatch):
     monkeypatch.setattr(box.engine, "load", broken)
     assert box.setup() == 1
     assert set(seen.values()) == {"exited"}
-    assert set(box.states().values()) == {"running"} and box.units.on
+    assert set(box.states().values()) == {"running"}
+    assert box.units.on is False, "an old copy of the forge stays off"
 
 
 def test_the_forge_of_record_is_moved_before_the_machine_becomes_an_advisor(box, capsys):
@@ -1377,8 +1378,9 @@ def test_remove_starts_again_exactly_what_ran(box, capsys):
     assert set(box.states().values()) == {"exited"}
     assert run(box.env, "remove") == 0
     assert box.states() == {SEARCH: "running", IMAGES: "running", STT: "exited", MAIL: "running"}
-    assert box.units.on
-    assert "Started again" in capsys.readouterr().out
+    assert box.units.on is False, "an old copy of the forge stays off"
+    said = capsys.readouterr().out
+    assert "Started again" in said and "code forge" not in said.split("Started again")[1]
 
 
 def test_remove_starts_no_forge_that_did_not_run(box):
@@ -1393,13 +1395,13 @@ def test_a_second_setup_and_a_server_start_forget_nothing(advisor):
     advisor.server_start()
     assert set(advisor.states().values()) == {"exited"}
     assert run(advisor.env, "remove") == 0
-    assert set(advisor.states().values()) == {"running"} and advisor.units.on
+    assert set(advisor.states().values()) == {"running"} and advisor.units.on is False
 
 
 def test_the_end_of_the_pairing_starts_them_again(advisor):
     with LinkAuthorization.interval(advisor.root, "node-b", lambda stage: {"node-b"}, end=True):
         pass
-    assert set(advisor.states().values()) == {"running"} and advisor.units.on
+    assert set(advisor.states().values()) == {"running"} and advisor.units.on is False
 
 
 @pytest.mark.parametrize("wipe", [False, True])
@@ -1493,7 +1495,7 @@ def test_node_enable_starts_no_forge_and_remove_does(advisor, monkeypatch, capsy
     monkeypatch.setattr(ForgeContainer, "ensure_image", classmethod(lambda cls: pytest.fail()))
     assert ForgeService.setup() is True
     assert advisor.units.on is False
-    assert ONE_LINE in capsys.readouterr().out
+    assert "The forge runs only on the first node now" in capsys.readouterr().out
 
 
 def test_node_enable_without_forge_units_calls_no_disable_and_returns_true(
