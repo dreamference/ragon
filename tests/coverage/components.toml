@@ -298,6 +298,12 @@ teams = ["agent"]
 package = "ragon-same-file"
 paths = ["ragon-rs/same-file/src/"]
 
+[rust."rust:ragon-sandbox-network"]
+class = "S"
+teams = ["agent"]
+package = "ragon-sandbox-network"
+paths = ["ragon-rs/sandbox-network/src/"]
+
 [rust."rust:ragon-search-service"]
 class = "P"
 teams = ["web"]

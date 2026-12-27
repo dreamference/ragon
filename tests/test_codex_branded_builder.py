@@ -745,6 +745,9 @@ def test_the_patches_stay_small():
     assert sizes.pop("0081-http-log-without-body.patch") <= 862
     # #3802: patch-specific allowance approved 2026-12-27T05:19Z.
     assert sizes.pop("0082-patch-approval-waiters.patch") <= 4_269
+    # Tracker #2824: 0084 asks ragon-rs/sandbox-network before the Windows sandbox's shared network
+    # is opened, and before an air-gapped command starts. Its allowance is its own size.
+    assert sizes.pop("0084-sandbox-network-record.patch") <= 4_728
     # The join of 0.9.13's fixes; each new patch's allowance is its own size. #5678, #5689:
     # `exec` reports a last message it could not write.
     assert sizes.pop("0083-exec-last-message-write.patch") <= 3_348
@@ -792,6 +795,40 @@ def test_the_patches_stay_small():
     # #6013), 0087 (601 bytes, #6229) and 0088 (1,121 bytes, #6464); 139,039 after.
     # Raised from 139,040, by what was needed, for 0040 (243 bytes, #4938); 139,282 after.
     assert sum(sizes.values()) - sign_in_growth - log_growth < 139_283
+
+
+def test_the_windows_sandbox_network_is_asked_about_before_it_changes_and_before_an_airgapped_start():
+    # Tracker #2824. The decisions are tested in ragon-rs/sandbox-network; this holds where they are asked.
+    patch = Path(
+        next(p for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0084-"))
+    ).read_text(encoding="utf-8")
+    after = {}
+    for part in patch.split("diff --git ")[1:]:
+        name = part.splitlines()[0].rsplit(" b/codex-rs/windows-sandbox-rs/", 1)[1]
+        after[name] = "\n".join(
+            line[1:].strip() for line in part.splitlines()[3:] if line[:1] in {"+", " "}
+        )
+    setup = after["src/setup_provisioning.rs"]
+    # Under the machine's setup lock, before this home's marker goes, and written down at the end.
+    steps = [
+        "let _setup_lock = if network { Some(acquire_sandbox_setup_lock(INFINITE)?)",
+        "ragon_sandbox_network::setup_begins(",
+        "let writes_setup_marker =",
+        "SetupMode::Full => run_setup_full(payload, log, sbx_dir),",
+        "ragon_sandbox_network::setup_done(",
+    ]
+    assert [setup.count(step) for step in steps] == [1] * len(steps)
+    assert sorted(steps, key=setup.index) == steps
+    assert "ragon_sandbox_network::forget()?;" in after["src/wfp.rs"]
+    # Both ways to start a command say so before the setup is looked at, until the runner runs.
+    start = "let starting = if sealed { Some(ragon_sandbox_network::start_airgapped(codex_home)?) }"
+    for name, runs in {
+        "src/elevated_impl.rs": "let (pipe_write, mut pipe_read) = transport.into_files();",
+        "src/unified_exec/backends/elevated.rs": "let transport = spawn_runner_transport_task(",
+    }.items():
+        text = after[name]
+        assert text.index(start) < text.index("drop(starting);")
+        assert runs in text
 
 
 def test_an_airgapped_windows_command_cannot_start_with_loopback_open():
