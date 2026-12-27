@@ -5,90 +5,90 @@
 	disabled="0"
 	skipped="0"
 	hostname=""
-	time="199"
-	timestamp="2026-12-27T17:38:44"
+	time="197"
+	timestamp="2026-12-27T20:31:02"
 	>
-	<testcase name="tiny_chat" classname="tiny_chat" time="1.9681" status="run">
+	<testcase name="tiny_chat" classname="tiny_chat" time="1.97436" status="run">
 		<properties>
 			<property name="cmake_labels" value="validate"/>
 		</properties>
 		<system-out>....                                                                     [100%]
-4 passed in 1.80s
+4 passed in 1.81s
 </system-out>
 	</testcase>
-	<testcase name="tiny_chat_fields" classname="tiny_chat_fields" time="6.38183" status="run">
+	<testcase name="tiny_chat_fields" classname="tiny_chat_fields" time="6.40335" status="run">
 		<properties>
 			<property name="cmake_labels" value="validate"/>
 		</properties>
 		<system-out>....................................                                     [100%]
-36 passed in 6.21s
+36 passed in 6.24s
 </system-out>
 	</testcase>
-	<testcase name="tiny_structured" classname="tiny_structured" time="2.29861" status="run">
+	<testcase name="tiny_structured" classname="tiny_structured" time="2.3467" status="run">
 		<properties>
 			<property name="cmake_labels" value="validate"/>
 		</properties>
 		<system-out>................                                                         [100%]
-16 passed in 2.16s
+16 passed in 2.18s
 </system-out>
 	</testcase>
-	<testcase name="tiny_context_limit" classname="tiny_context_limit" time="1.07818" status="run">
+	<testcase name="tiny_context_limit" classname="tiny_context_limit" time="1.07541" status="run">
 		<properties>
 			<property name="cmake_labels" value="validate"/>
 		</properties>
 		<system-out>...                                                                      [100%]
-3 passed in 0.91s
+3 passed in 0.92s
 </system-out>
 	</testcase>
-	<testcase name="tiny_sessions" classname="tiny_sessions" time="2.81361" status="run">
+	<testcase name="tiny_sessions" classname="tiny_sessions" time="2.81206" status="run">
 		<properties>
 			<property name="cmake_labels" value="validate"/>
 		</properties>
 		<system-out>.                                                                        [100%]
-1 passed in 2.66s
+1 passed in 2.67s
 </system-out>
 	</testcase>
-	<testcase name="tiny_memory_gate" classname="tiny_memory_gate" time="3.47202" status="run">
+	<testcase name="tiny_memory_gate" classname="tiny_memory_gate" time="3.21266" status="run">
 		<properties>
 			<property name="cmake_labels" value="validate"/>
 		</properties>
 		<system-out>..                                                                       [100%]
-2 passed in 3.32s
+2 passed in 3.06s
 </system-out>
 	</testcase>
-	<testcase name="tiny_request_span" classname="tiny_request_span" time="13.7635" status="run">
+	<testcase name="tiny_request_span" classname="tiny_request_span" time="13.5328" status="run">
 		<properties>
 			<property name="cmake_labels" value="validate"/>
 		</properties>
 		<system-out>.................                                                        [100%]
-17 passed in 13.60s
+17 passed in 13.36s
 </system-out>
 	</testcase>
-	<testcase name="tiny_http" classname="tiny_http" time="14.5656" status="run">
+	<testcase name="tiny_http" classname="tiny_http" time="14.2934" status="run">
 		<properties>
 			<property name="cmake_labels" value="validate"/>
 		</properties>
 		<system-out>..........................                                               [100%]
-26 passed in 14.42s
+26 passed in 14.11s
 </system-out>
 	</testcase>
-	<testcase name="tiny_fairness" classname="tiny_fairness" time="42.1133" status="run">
+	<testcase name="tiny_fairness" classname="tiny_fairness" time="42.865" status="run">
 		<properties>
 			<property name="cmake_labels" value="validate"/>
 		</properties>
 		<system-out>.....                                                                    [100%]
-5 passed in 41.95s
+5 passed in 42.50s
 </system-out>
 	</testcase>
-	<testcase name="tiny_prefix_store" classname="tiny_prefix_store" time="4.05923" status="run">
+	<testcase name="tiny_prefix_store" classname="tiny_prefix_store" time="4.04865" status="run">
 		<properties>
 			<property name="cmake_labels" value="validate"/>
 		</properties>
 		<system-out>....                                                                     [100%]
-4 passed in 3.91s
+4 passed in 3.89s
 </system-out>
 	</testcase>
-	<testcase name="tiny_kv_fp8" classname="tiny_kv_fp8" time="6.62617" status="run">
+	<testcase name="tiny_kv_fp8" classname="tiny_kv_fp8" time="6.62481" status="run">
 		<properties>
 			<property name="cmake_labels" value="validate"/>
 		</properties>
@@ -96,7 +96,7 @@
 3 passed in 6.46s
 </system-out>
 	</testcase>
-	<testcase name="tiny_kv_pool" classname="tiny_kv_pool" time="1.38238" status="run">
+	<testcase name="tiny_kv_pool" classname="tiny_kv_pool" time="1.34902" status="run">
 		<properties>
 			<property name="cmake_labels" value="validate"/>
 		</properties>
@@ -104,44 +104,44 @@
 1 passed in 1.21s
 </system-out>
 	</testcase>
-	<testcase name="tiny_drafter" classname="tiny_drafter" time="71.2438" status="run">
+	<testcase name="tiny_drafter" classname="tiny_drafter" time="69.1427" status="run">
 		<properties>
 			<property name="cmake_labels" value="validate"/>
 		</properties>
 		<system-out>........................................                                 [100%]
-40 passed in 71.07s (0:01:11)
+40 passed in 68.97s (0:01:08)
 </system-out>
 	</testcase>
-	<testcase name="tiny_tokenizer" classname="tiny_tokenizer" time="1.43817" status="run">
+	<testcase name="tiny_tokenizer" classname="tiny_tokenizer" time="1.53691" status="run">
 		<properties>
 			<property name="cmake_labels" value="validate"/>
 		</properties>
 		<system-out>.....                                                                    [100%]
-5 passed in 1.27s
+5 passed in 1.37s
 </system-out>
 	</testcase>
-	<testcase name="tiny_app_server" classname="tiny_app_server" time="18.069" status="run">
+	<testcase name="tiny_app_server" classname="tiny_app_server" time="17.5211" status="run">
 		<properties>
 			<property name="cmake_labels" value="validate"/>
 		</properties>
 		<system-out>..........                                                               [100%]
-10 passed in 17.90s
+10 passed in 17.35s
 </system-out>
 	</testcase>
-	<testcase name="tiny_drafter_routes" classname="tiny_drafter_routes" time="4.22732" status="run">
+	<testcase name="tiny_drafter_routes" classname="tiny_drafter_routes" time="4.64047" status="run">
 		<properties>
 			<property name="cmake_labels" value="validate"/>
 		</properties>
 		<system-out>...................                                                      [100%]
-19 passed in 4.08s
+19 passed in 4.47s
 </system-out>
 	</testcase>
-	<testcase name="tiny_repetition" classname="tiny_repetition" time="3.95251" status="run">
+	<testcase name="tiny_repetition" classname="tiny_repetition" time="4.20886" status="run">
 		<properties>
 			<property name="cmake_labels" value="validate"/>
 		</properties>
 		<system-out>............................                                             [100%]
-28 passed in 3.79s
+28 passed in 4.03s
 </system-out>
 	</testcase>
 </testsuite>
