@@ -1366,6 +1366,7 @@
 /ide/jetbrains/core/src/main/kotlin/ai/dreamference/ragon/ide/Approvals.kt @dreamference/desktop
 /ide/jetbrains/core/src/main/kotlin/ai/dreamference/ragon/ide/UnifiedDiff.kt @dreamference/desktop
 /ide/jetbrains/core/src/main/kotlin/ai/dreamference/ragon/ide/WorkspaceFiles.kt @dreamference/desktop
+/ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/ApprovalSeenTest.kt @dreamference/desktop
 /ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/ApprovalsTest.kt @dreamference/desktop
 /ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/UnifiedDiffTest.kt @dreamference/desktop
 /ide/jetbrains/core/src/test/kotlin/ai/dreamference/ragon/ide/WorkspaceFilesTest.kt @dreamference/desktop
