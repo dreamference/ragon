@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from advisor_box import PLAIN
 from advisor_stage_peer import StagePeer, public_line, write_key
 from test_advisor_real import (
     FAKE_STAGE,
@@ -59,6 +60,9 @@ def shipped(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    settings = tmp_path / "ragon.toml"  # so these tests do not follow the default of either switch
+    settings.write_text(PLAIN)
+    monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(settings))
     return lambda *argv: AdvisorCommand.run(list(argv))
 
 
