@@ -48,10 +48,20 @@ SYS_PLATFORM_LINUX: Final[str] = "linux"
 # the fast path, memory borrowed from system RAM is 4.5..7.3 % slower to decode, 29..32 % slower to
 # prefill and loads 3-5x slower. So the node needs the weights, the drafter and the KV page pool in
 # the carve-out, and Linux enough RAM beside it; it never silently borrows.
-STRIX_FULL_MIN_VRAM_GB: Final[float] = 48.0  # a 128 GB machine with 64 GiB reserved
+# No tier is given to a carve-out the start then refuses: strix_paged_plan fits one
+# STRIX_MIN_CONTEXT session from 59.1 GB on (the weights, the drafter, the engine's reserve and 512
+# pages), so every tier starts at 60 GB and the tiers differ only in the RAM left to Linux. A 64 GB
+# machine cannot keep 16 GB beside that and stays a client until a smaller engine reserve is
+# measured there.
+STRIX_FULL_MIN_VRAM_GB: Final[float] = 60.0  # a 128 GB machine with 64 GiB reserved
 STRIX_FULL_MIN_RAM_GB: Final[float] = 24.0
-STRIX_ENTRY_MIN_VRAM_GB: Final[float] = 34.0  # a 64 GB machine with 36-40 GB reserved
+STRIX_ENTRY_MIN_VRAM_GB: Final[float] = 60.0  # the smallest carve-out one session fits in
 STRIX_ENTRY_MIN_RAM_GB: Final[float] = 16.0
+STRIX_CARVE_OUT_SETTING: Final[str] = (
+    "UMA Frame Buffer Size / iGPU Memory / Variable Graphics Memory: set 64 GB on a 128 GB "
+    "machine; a 64 GB machine cannot keep Linux 16 GB beside the 60 GB a node needs and runs as "
+    "a client"
+)
 TIER_FULL: Final[str] = "full"
 TIER_ENTRY: Final[str] = "entry"
 
@@ -283,16 +293,13 @@ def strix_memory_verdict(memory: StrixHaloMemory) -> tuple[str | None, str]:
         return TIER_FULL, facts
     if vram_gb >= STRIX_ENTRY_MIN_VRAM_GB and ram_gb >= STRIX_ENTRY_MIN_RAM_GB:
         return TIER_ENTRY, f"{facts}: an entry node, fewer simultaneous conversations"
-    setting = (
-        "UMA Frame Buffer Size / iGPU Memory / Variable Graphics Memory: set 64 GB on a 128 GB "
-        "machine, 36-40 GB on a 64 GB machine"
-    )
+    setting = STRIX_CARVE_OUT_SETTING
     if vram_gb < STRIX_ENTRY_MIN_VRAM_GB:
         why = (
             f"the GPU carve-out is {vram_gb:.1f} GB, below the {STRIX_ENTRY_MIN_VRAM_GB:.0f} GB the "
-            "model, its drafter and the KV page pool need; Ragon never silently runs from "
-            "borrowed system RAM, which measured 29-32% slower to prefill, 4.5-7.3% slower to "
-            "decode and 3-5x slower to load"
+            "model, its drafter, the engine's reserve and one session need; Ragon never silently "
+            "runs from borrowed system RAM, which measured 29-32% slower to prefill, 4.5-7.3% "
+            "slower to decode and 3-5x slower to load"
         )
     else:
         why = (

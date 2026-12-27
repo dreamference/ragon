@@ -4023,13 +4023,23 @@ def test_a_strix_halo_with_the_wrong_carve_out_is_refused_as_a_node(
     assert said in result.stdout and "role: client" in result.stdout
     refused = run_strix(tmp_path, release_server, "--role", "node", machine=machine)
     assert refused.returncode == 1 and said in refused.stderr
-    assert "64 GB on a 128 GB machine, 36-40 GB on a 64 GB machine" in refused.stderr
+    assert "64 GB on a 128 GB machine; a 64 GB machine cannot keep Linux 16 GB" in refused.stderr
     assert "never changes firmware" in refused.stderr
 
 
-def test_a_strix_halo_64gb_entry_machine_passes_as_an_entry_node(tmp_path, release_server):
-    (tmp_path / "groups-db").write_text("tester docker video render\n", encoding="utf-8")
+def test_a_strix_halo_64gb_machine_installs_the_client(tmp_path, release_server):
+    # Bug #4747: a 36 GiB carve-out was an entry node that ragon-serve could never start on.
     machine = {"vram": 36 * GIB, "gtt": 20 * GIB, "mem_kb": 26 * 1024 * 1024}
+    result = run_strix(tmp_path, release_server, machine=machine)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "role: client" in result.stdout and "below the 60 GB" in result.stdout
+
+
+def test_a_strix_halo_with_little_ram_beside_the_carve_out_is_an_entry_node(
+    tmp_path, release_server
+):
+    (tmp_path / "groups-db").write_text("tester docker video render\n", encoding="utf-8")
+    machine = {"vram": 60 * GIB, "gtt": 20 * GIB, "mem_kb": 20 * 1024 * 1024}
     result = run_strix(tmp_path, release_server, machine=machine)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "role: node" in result.stdout and "an entry node: fewer conversations" in result.stdout

@@ -2462,8 +2462,9 @@ class VLLMServerManager:
                     "   The graphics memory carve-out is too small for the weights, the drafter and\n"
                     f"   a session of {STRIX_MIN_CONTEXT:,} tokens beside the engine's reserve.\n\n"
                     "Raise the firmware's graphics memory (UMA Frame Buffer Size / iGPU Memory /\n"
-                    "Variable Graphics Memory: 64 GB on a 128 GB machine, 36-40 GB on a 64 GB machine)\n"
-                    "and start again. Ragon does not borrow system RAM silently or change firmware.",
+                    "Variable Graphics Memory: 64 GB on a 128 GB machine; a 64 GB machine is\n"
+                    "too small for a node and runs as a client) and start again. Ragon does not\n"
+                    "borrow system RAM silently or change firmware.",
                 )
             recipe_sessions = int(overrides.get("sessions") or QWEN38_RAGON_SESSIONS)
             if platform_sessions < recipe_sessions or context < int(

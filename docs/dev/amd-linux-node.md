@@ -45,12 +45,16 @@ The GPU's memory has two parts on this chip:
 For that reason the installer does not run a node from borrowed memory. `strix_memory_facts` in
 `install.sh` reads the carve-out and the RAM Linux sees (`MemTotal`) and sets a tier:
 
-- **full**: carve-out of at least `STRIX_FULL_MIN_VRAM_GB` (48 GB) and RAM of at least
+- **full**: carve-out of at least `STRIX_FULL_MIN_VRAM_GB` (60 GB) and RAM of at least
   `STRIX_FULL_MIN_RAM_GB` (24 GB).
-- **entry**: at least `STRIX_ENTRY_MIN_VRAM_GB` (34 GB) and `STRIX_ENTRY_MIN_RAM_GB` (16 GB). The node
+- **entry**: at least `STRIX_ENTRY_MIN_VRAM_GB` (60 GB) and `STRIX_ENTRY_MIN_RAM_GB` (16 GB). The node
   runs fewer conversations at once.
-- **none**: anything else. A carve-out below 34 GB is refused with its size and the firmware setting to
+- **none**: anything else. A carve-out below 60 GB is refused with its size and the firmware setting to
   change. A carve-out so large that Linux keeps less than 16 GB is also refused.
+
+60 GB is the smallest carve-out in which the start's planner (`strix_paged_plan`) fits the weights, the
+drafter, the engine's reserve and one 32,768-token session (59.1 GB); a test keeps the tiers and the
+planner in step. A 64 GB machine cannot keep 16 GB for Linux beside it, so it installs the client.
 
 It prints the GTT window and the kernel's `amdgpu.*`/`ttm.*` options, but the tier does not use them.
 With `--role node` a refusal stops the install. A Strix Halo with no `--role` installs the client and

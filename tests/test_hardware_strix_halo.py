@@ -159,10 +159,13 @@ def test_the_128gb_machine_with_a_64gib_carve_out_runs_at_full_speed():
     assert tier == TIER_FULL and "GPU carve-out 64.0 GiB" in text
 
 
-def test_the_64gb_entry_machine_passes_as_an_entry_node():
-    tier, text = strix_memory_verdict(_memory(36, 26))
+def test_the_64gb_machine_is_refused_at_every_carve_out_it_can_set():
+    # Bug #4747: 36-40 GiB was called an entry node that the start then refused.
+    for vram_gib in (36, 40, 48):
+        tier, text = strix_memory_verdict(_memory(vram_gib, 64 - vram_gib - 2))
+        assert tier is None and "a 64 GB machine cannot keep Linux 16 GB" in text
+    tier, text = strix_memory_verdict(_memory(60 * 1e9 / GIB, 16 * 1e9 / GIB))
     assert tier == TIER_ENTRY and "fewer simultaneous conversations" in text
-    assert strix_memory_verdict(_memory(34 * 1e9 / GIB, 16 * 1e9 / GIB))[0] == TIER_ENTRY
 
 
 def test_a_big_carve_out_with_little_ram_left_is_an_entry_node_or_refused():
@@ -175,7 +178,7 @@ def test_the_factory_auto_carve_out_is_refused_with_the_firmware_setting():
     tier, text = strix_memory_verdict(_memory(2, 120))
     assert tier is None
     assert "UMA Frame Buffer Size / iGPU Memory / Variable Graphics Memory" in text
-    assert "64 GB on a 128 GB machine, 36-40 GB on a 64 GB machine" in text
+    assert "set 64 GB on a 128 GB machine; a 64 GB machine cannot keep Linux 16 GB" in text
     assert "borrowed system RAM" in text and "does not change firmware" in text
 
 

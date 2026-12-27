@@ -57,15 +57,15 @@ Choose the value by the size of your machine:
 | Machine | Setting | Why |
 | --- | --- | --- |
 | 128 GB | **64 GB** | The model and its sessions fit in the GPU's own memory, which runs at full speed. |
-| 64 GB | **36 to 40 GB** | The same reason, on the smaller machine. |
+| 64 GB | None: client only | The model, the engine's reserve and one session need 60 GB, which leaves Linux too little. |
 | Any | Not `Auto` | The factory `Auto` setting gives the GPU 0.5 to 4 GB. |
 
 The installer refuses the factory `Auto` setting. It reads the carve-out and the RAM Linux has left:
 
-- A carve-out of 48 GB or more, with at least 24 GB of RAM left, is a full node.
-- A carve-out of 34 GB or more, with at least 16 GB of RAM left, is an entry node. It runs fewer
+- A carve-out of 60 GB or more, with at least 24 GB of RAM left, is a full node.
+- A carve-out of 60 GB or more, with 16 to 24 GB of RAM left, is an entry node. It runs fewer
   conversations at once.
-- Below 34 GB the installer refuses the node. It also refuses a carve-out so large that Linux keeps
+- Below 60 GB the installer refuses the node. It also refuses a carve-out so large that Linux keeps
   less than 16 GB.
 
 A smaller carve-out is refused because the model would run from memory the GPU borrows from the
