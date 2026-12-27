@@ -406,20 +406,26 @@ def install_node_modules(source: Source, pins: Path, target: str, node: Path, wo
         fixture = source.offline_dir / "node_modules"
         if not fixture.is_dir():
             raise GateError("offline directory has no node_modules")
-        shutil.copytree(fixture, node / "node_modules", symlinks=True)
-        _no_links_for_windows(node / "node_modules", target)
-        return
-    work.mkdir(parents=True, exist_ok=True)
-    for name in ("package.json", "package-lock.json"):
-        shutil.copy2(pins / name, work / name)
-    operating_system, cpu, libc = NPM_PLATFORMS[target]
-    env = {**os.environ, "npm_config_os": operating_system, "npm_config_cpu": cpu}
-    if libc:
-        env["npm_config_libc"] = libc
-    command = ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
-    subprocess.run(command, cwd=work, env=env, check=True)
-    shutil.move(str(work / "node_modules"), str(node / "node_modules"))
-    _no_links_for_windows(node / "node_modules", target)
+        shutil.copytree(fixture, work / "node_modules", symlinks=True)
+    else:
+        work.mkdir(parents=True, exist_ok=True)
+        for name in ("package.json", "package-lock.json"):
+            shutil.copy2(pins / name, work / name)
+        operating_system, cpu, libc = NPM_PLATFORMS[target]
+        env = {**os.environ, "npm_config_os": operating_system, "npm_config_cpu": cpu}
+        if libc:
+            env["npm_config_libc"] = libc
+        command = ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+        subprocess.run(command, cwd=work, env=env, check=True)
+    # The Windows Node archive already contains node_modules/npm.
+    modules = node / "node_modules"
+    modules.mkdir(exist_ok=True)
+    for package in (work / "node_modules").iterdir():
+        destination = modules / package.name
+        if destination.exists() or destination.is_symlink():
+            raise GateError(f"npm package conflicts with a runtime entry: {package.name}")
+        shutil.move(str(package), str(destination))
+    _no_links_for_windows(modules, target)
 
 
 def _no_links_for_windows(modules: Path, target: str) -> None:
@@ -431,7 +437,9 @@ def _no_links_for_windows(modules: Path, target: str) -> None:
     """
     if target != WINDOWS:
         return
-    shutil.rmtree(modules / ".bin", ignore_errors=True)
+    for bin_dir in modules.rglob(".bin"):
+        if bin_dir.parent.name == modules.name and not bin_dir.is_symlink() and bin_dir.is_dir():
+            shutil.rmtree(bin_dir)
     links = sorted(p.relative_to(modules).as_posix() for p in modules.rglob("*") if p.is_symlink())
     if links:
         raise GateError(f"the Windows bundle would carry links: {', '.join(links[:5])}")
