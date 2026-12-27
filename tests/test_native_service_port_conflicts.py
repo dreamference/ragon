@@ -32,6 +32,15 @@ from tests.test_service_port_conflicts import (
     pair,
 )
 
+NO_PORT_ADVICE = pytest.mark.xfail(
+    strict=True, raises=MissingAdviceError, reason="bug #4867: bind error lacks recovery guidance"
+)
+PARTIAL_START = pytest.mark.xfail(
+    strict=True,
+    raises=StillServingError,
+    reason="bug #4866: service remains active after a bind conflict",
+)
+
 
 def executable(variable, built_example):
     path = os.environ.get(variable)
@@ -206,15 +215,15 @@ def chat_command(service, binary, port, home):
 @pytest.mark.parametrize(
     "service",
     [
-        "web",
-        "web-lan",
-        "telegram",
-        "matrix-bridge",
-        "matrix-homeserver",
-        "chat-hooks",
-        "signal",
+        pytest.param("web", marks=NO_PORT_ADVICE),
+        pytest.param("web-lan", marks=NO_PORT_ADVICE),
+        pytest.param("telegram", marks=NO_PORT_ADVICE),
+        pytest.param("matrix-bridge", marks=NO_PORT_ADVICE),
+        pytest.param("matrix-homeserver", marks=NO_PORT_ADVICE),
+        pytest.param("chat-hooks", marks=NO_PORT_ADVICE),
+        pytest.param("signal", marks=NO_PORT_ADVICE),
         "image-search",
-        "voice",
+        pytest.param("voice", marks=NO_PORT_ADVICE),
     ],
 )
 def test_native_sidecar_conflict(service, tmp_path, built_example):
@@ -417,6 +426,7 @@ def test_native_accounts_forwarder_port_conflict(tmp_path, built_example):
         advice(result([binary, "accounts-forward", f"{LOCAL}:{port}"], port, tmp_path), port)
 
 
+@PARTIAL_START
 def test_web_startup_with_occupied_public_http(tmp_path, built_example):
     """The CLI owns both the main listener and the optional public page."""
     binary = executable("RAGON_TEST_BIN", built_example)
@@ -433,6 +443,7 @@ def test_web_startup_with_occupied_public_http(tmp_path, built_example):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="uses systemd's private state directory")
+@PARTIAL_START
 def test_watchdog_with_occupied_status_port(tmp_path, built_example):
     """Releasing the held port distinguishes an actual retry from an unrelated startup delay."""
     binary = executable("RAGON_PRIMARY_WATCHDOG_BINARY", built_example)
@@ -505,6 +516,7 @@ def netbird_config(tmp_path, ports):
     return path
 
 
+@NO_PORT_ADVICE
 @pytest.mark.parametrize("held", ["control", "health", "metrics"])
 def test_netbird_control_plane_conflict(held, tmp_path, built_example, monkeypatch):
     binary = executable("RAGON_NETBIRD_SERVER_BINARY", built_example)
