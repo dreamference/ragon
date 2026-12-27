@@ -1,6 +1,7 @@
 """Start the product listeners against kernel-owned conflicts in an isolated home."""
 
 import errno
+import ipaddress
 import json
 import os
 import re
@@ -18,8 +19,10 @@ from unittest.mock import patch
 import pytest
 
 from dreamference.config.ports import NODE_LINK_PORT_OFFSET
+from tests.test_advisor_real import box  # noqa: F401 - shared setup fixture
 
 LOCAL = socket.gethostbyname("localhost")
+BRIDGE = str(ipaddress.ip_address(LOCAL) + 1)
 DEADLINE = 10
 REMEDY = re.compile(
     r"\b(choose|select|free|stop|release|change|specify|retry|try|instead|ss|lsof)\b", re.I
@@ -46,14 +49,18 @@ def run_child(service, port, front, span):
 
     def record(event, args):
         if event == "socket.bind" and isinstance(args[1], tuple):
-            sock, (_, number, *_) = args
+            sock, (host, number, *_) = args
             if span and number == 0:
                 # Linux IP_LOCAL_PORT_RANGE, confined to this socket (since 6.3).
                 sock.setsockopt(socket.IPPROTO_IP, 51, struct.pack("=I", span))
             with (root / "binds").open("a") as out:
-                print(number, file=out)
+                print(host, number, file=out)
 
     sys.addaudithook(record)
+    if service == "gate-bridge":
+        from dreamference.vllm_server.model_gate_door import ModelGateDoor
+
+        ModelGateDoor.docker_gateways = staticmethod(lambda: {BRIDGE: f"{BRIDGE}/32"})
     if service.startswith("advisor"):
         stage = [
             "stage",
@@ -79,6 +86,10 @@ def run_child(service, port, front, span):
         options = (
             ["--link", f"{LOCAL}:{port}", "--cluster-tls", tls] if service == "gate-link" else []
         )
+        if service == "gate-bridge":
+            options = ["--local-only"]
+        if service == "gate-tls":
+            options = ["--tls", Path.home() / "tls"]
         module(
             "dreamference.vllm_server.model_gate_service",
             "--listen",
@@ -175,7 +186,7 @@ def certificate(home):
 def check_service(tmp_path, service, occupied, front, span=0):
     home = tmp_path / "home"
     home.mkdir()
-    if service in {"advisor-link", "gate-link"}:
+    if service in {"advisor-link", "gate-link", "gate-tls"}:
         certificate(home)
     env = dict(
         os.environ,
@@ -207,14 +218,26 @@ def check_service(tmp_path, service, occupied, front, span=0):
             output, _ = child.communicate(timeout=DEADLINE)
         except subprocess.TimeoutExpired:
             expired = True
+            serving = False
+            if service in {"advisor-link", "gate-link", "gate-bridge"}:
+                with socket.socket() as probe:
+                    probe.settimeout(1)
+                    serving = probe.connect_ex((LOCAL, front)) == 0
             child.kill()
             output, _ = child.communicate(timeout=DEADLINE)
 
     target = 0 if span else occupied
     attempts = tmp_path / "binds"
-    assert attempts.exists() and str(target) in attempts.read_text().splitlines(), output
+    assert attempts.is_file(), output
+    binds = [line.rsplit(" ", 1) for line in attempts.read_text().splitlines()]
+    assert any(
+        value == str(target) and (service != "gate-bridge" or host == BRIDGE)
+        for host, value in binds
+    ), (binds, output)
     if expired:
-        raise StillServing(f"{service} still running after {DEADLINE}s: {output}")
+        raise StillServing(
+            f"{service} still running after {DEADLINE}s; first port accepting={serving}: {output}"
+        )
     assert child.returncode > 0, (child.returncode, output)
     if front and front != occupied:
         with socket.socket() as reclaimed:
@@ -250,6 +273,7 @@ def check_service(tmp_path, service, occupied, front, span=0):
     [
         "advisor",
         "gate",
+        "gate-tls",
         "accounts",
         "accounts-secondary",
         "diffusion",
@@ -295,10 +319,6 @@ def test_auto_port_exhaustion(tmp_path, service):
                 probe.bind((LOCAL, 0))
             assert exhausted.value.errno == errno.EADDRINUSE
         check_service(tmp_path, service, lower, 0, span)
-
-
-if __name__ == "__main__":
-    run_child(sys.argv[1], *map(int, sys.argv[2:]))
 
 
 def test_cluster_door_socket_activation(tmp_path, monkeypatch, capsys):
@@ -384,6 +404,11 @@ def test_server_start_with_occupied_gate(tmp_path, monkeypatch, capsys):
 
     run = subprocess.run
     start, remove = ModelGate.__dict__["start"], ModelGate.__dict__["remove"]
+    from dreamference.hardware.model_downloader import ModelDownloader
+
+    monkeypatch.setattr(
+        ModelDownloader, "is_model_complete", staticmethod(lambda *args, **kw: True)
+    )
     manager = VLLMServerManager()
     _quiet_start(monkeypatch, manager, gate_starts=False)
     monkeypatch.setattr(ModelGate, "start", start)
@@ -489,10 +514,22 @@ def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
 
         monkeypatch.setattr(subprocess, "run", docker)
         manager = DiffusionServerManager(host=f"http://localhost:{port}")
+        monkeypatch.setattr(manager, "require_everything_here", lambda *args: None)
+        monkeypatch.setattr(manager, "image_is_here", lambda *_: True)
         ok = manager.start_server(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS, port=port)
         assert log, "did not reach the real diffusion bind"
         assert not ok and not containers, "manager reported startup or left the container behind"
         assert str(port) in capsys.readouterr().out
 
 
-from tests.test_advisor_real import box  # noqa: E402,F401 - shared real setup fixture
+def test_gate_bridge_port(tmp_path):
+    """The host-network gate has a free loopback listener but an occupied gateway."""
+    with socket.socket() as holder:
+        holder.bind((BRIDGE, 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        check_service(tmp_path, "gate-bridge", port, port)
+
+
+if __name__ == "__main__":
+    run_child(sys.argv[1], *map(int, sys.argv[2:]))
