@@ -103,6 +103,7 @@ def advice(output, port):
         raise MissingAdviceError(output)
 
 
+@NO_PORT_ADVICE
 @pytest.mark.parametrize("service", ["names", "search", "watch", "native-advisor"])
 def test_native_listener_conflict(tmp_path, built_example, service):
     with socket.socket() as holder:
@@ -157,6 +158,7 @@ def test_native_listener_conflict(tmp_path, built_example, service):
         advice(output, port)
 
 
+@PARTIAL_START
 @pytest.mark.parametrize("held", ["model", "link"])
 def test_native_doors_unwind_together(held, request, built_example, tmp_path):
     binary = executable("RAGON_CLUSTER_NODE", built_example)
@@ -212,18 +214,19 @@ def chat_command(service, binary, port, home):
     return [binary, "chat", "serve"]
 
 
+@NO_PORT_ADVICE
 @pytest.mark.parametrize(
     "service",
     [
-        pytest.param("web", marks=NO_PORT_ADVICE),
-        pytest.param("web-lan", marks=NO_PORT_ADVICE),
-        pytest.param("telegram", marks=NO_PORT_ADVICE),
-        pytest.param("matrix-bridge", marks=NO_PORT_ADVICE),
-        pytest.param("matrix-homeserver", marks=NO_PORT_ADVICE),
-        pytest.param("chat-hooks", marks=NO_PORT_ADVICE),
-        pytest.param("signal", marks=NO_PORT_ADVICE),
+        "web",
+        "web-lan",
+        "telegram",
+        "matrix-bridge",
+        "matrix-homeserver",
+        "chat-hooks",
+        "signal",
         "image-search",
-        pytest.param("voice", marks=NO_PORT_ADVICE),
+        "voice",
     ],
 )
 def test_native_sidecar_conflict(service, tmp_path, built_example):
@@ -256,6 +259,7 @@ def test_native_sidecar_conflict(service, tmp_path, built_example):
         advice(result(command, port, tmp_path), port)
 
 
+@NO_PORT_ADVICE
 @pytest.mark.parametrize("held", ["public", "tunnel"])
 def test_relay_unwinds_on_port_conflict(held, tmp_path, built_example):
     binary = executable("RAGON_KAKAO_RELAY_BINARY", built_example)
@@ -275,6 +279,7 @@ def test_relay_unwinds_on_port_conflict(held, tmp_path, built_example):
         advice(result([binary, str(settings)], occupied, tmp_path, free), occupied)
 
 
+@NO_PORT_ADVICE
 @pytest.mark.own_lan_address
 def test_matrix_sidecar_health_conflict(tmp_path, built_example, request):
     from dreamference.vllm_server.model_gate_tls import ModelGateTls
@@ -388,6 +393,7 @@ def configure_public_web(home, name):
     serving.chmod(0o600)
 
 
+@NO_PORT_ADVICE
 @pytest.mark.parametrize("held", ["tls", "http"])
 def test_public_web_port_conflict(held, tmp_path, built_example):
     binary = executable("RAGON_WEB_SIDECAR_EXAMPLE", built_example)
@@ -401,6 +407,7 @@ def test_public_web_port_conflict(held, tmp_path, built_example):
         advice(result(cmd, occupied, tmp_path, free), occupied)
 
 
+@NO_PORT_ADVICE
 def test_native_accounts_forwarder_port_conflict(tmp_path, built_example):
     binary = executable("RAGON_WEB_SIDECAR_EXAMPLE", built_example)
     certificate(tmp_path)
