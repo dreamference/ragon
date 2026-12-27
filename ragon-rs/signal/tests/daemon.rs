@@ -1085,13 +1085,97 @@ fn group_bridge(port: u16, messages: &[Value]) -> GroupBridge {
     ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
     Groups::apply(&state, &Change::Allow { group: "g1", name: "Team" }).unwrap();
     Groups::apply(&state, &Change::AddMember { group: "g1", user: "friend" }).unwrap();
-    let serving = state.clone();
-    let daemon = tokio::spawn(async move { ragon_signal::serve::serve(&serving, None).await });
+    let daemon = start_group_daemon(&state);
     GroupBridge { _dir: dir, state, log, daemon }
+}
+
+fn start_group_daemon(state: &Path) -> tokio::task::JoinHandle<Result<(), ragon_signal::serve::Stop>> {
+    let state = state.to_path_buf();
+    tokio::spawn(async move { ragon_signal::serve::serve(&state, None).await })
 }
 
 fn sent_texts(log: &Path) -> Vec<String> {
     requests(log).iter().filter(|r| r["method"] == "send").map(|r| r["params"]["message"].as_str().unwrap_or_default().to_string()).collect()
+}
+
+#[tokio::test]
+async fn bug_2958_restart_keeps_the_hourly_refusal_log_limit() {
+    use ragon_signal::strangers::{OVER_LIMIT, USER_PER_HOUR};
+
+    let (seen, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let port = fake_ragon_web(seen, "strangers").await;
+    let now = now_ms();
+    let messages: Vec<_> = (0..=2 * USER_PER_HOUR)
+        .map(|n| group_message("visitor", "g1", "question", true, now + n as u64))
+        .collect();
+    let bridge = group_bridge(port, &messages);
+    let admin = bridge.state.join("group-admin.log");
+    let before = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let log = std::fs::read_to_string(&admin).unwrap();
+            if log.contains("\"kind\":\"rate-limit\"") {
+                break log;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the first daemon must reach the refusal log limit");
+    bridge.daemon.abort();
+    assert!(bridge.daemon.await.unwrap_err().is_cancelled());
+
+    let restart_log = bridge._dir.0.join("restart-signal-cli.log");
+    let now = now_ms().max(now + messages.len() as u64);
+    let messages: Vec<_> = (0..=USER_PER_HOUR)
+        .map(|n| group_message("visitor", "g1", "question", true, now + n as u64))
+        .collect();
+    linked_config(port, &restart_log, &messages).save(&bridge.state).unwrap();
+    let restarted = start_group_daemon(&bridge.state);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !sent_texts(&restart_log).iter().any(|text| text.contains(OVER_LIMIT)) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the restarted daemon must process a refusal");
+    restarted.abort();
+    assert!(restarted.await.unwrap_err().is_cancelled());
+    assert_eq!(std::fs::read_to_string(&admin).unwrap(), before);
+}
+
+#[tokio::test]
+async fn bug_2958_daemon_purges_old_group_admin_log_rows() {
+    const DAYS_30: u64 = 30 * 24 * 60 * 60;
+    let (seen, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let port = fake_ragon_web(seen, "strangers").await;
+    let bridge = group_bridge(port, &[]);
+    bridge.daemon.abort();
+    assert!(bridge.daemon.await.unwrap_err().is_cancelled());
+
+    let admin = bridge.state.join("group-admin.log");
+    let cutoff = now_ms() / 1000 - DAYS_30;
+    let old = json!({"at":cutoff - 60,"change":"disallow","group":"g2","user":""});
+    let recent = json!({"at":cutoff + 60,"change":"allow","group":"g1","user":""});
+    let recent_refusal = json!({
+        "at":cutoff + 60,"change":"refusal","group":"g1","user":null,
+        "role":"unverified","kind":"unverified"
+    });
+    let keep = format!("{recent}\n{recent_refusal}\n");
+    std::fs::write(&admin, format!("{old}\n{keep}")).unwrap();
+
+    let messages = [group_message("visitor", "g1", "question", true, now_ms())];
+    linked_config(port, &bridge.log, &messages).save(&bridge.state).unwrap();
+    let restarted = start_group_daemon(&bridge.state);
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while sent_texts(&bridge.log).is_empty() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the daemon must start and answer a tag");
+    restarted.abort();
+    assert!(restarted.await.unwrap_err().is_cancelled());
+    assert_eq!(std::fs::read_to_string(&admin).unwrap(), keep);
 }
 
 /// GR-9 and GR-10: with the switch on, a stranger's tag is answered on a link of its own, and
