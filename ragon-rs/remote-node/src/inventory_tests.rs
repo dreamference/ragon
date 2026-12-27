@@ -377,6 +377,40 @@ fn a_record_without_a_usable_dns_name_or_a_non_file_record_is_unavailable() {
     assert!(rows.iter().all(|r| r.get("state") == Some("unavailable") && r.get("reason") == Some("remote_settings_unavailable")));
 }
 
+/// A record whose name is a false value is no record; one with any other name is refused later, for
+/// the binding it lacks. So the reason tells how the number was read.
+#[test]
+fn a_numeric_dns_name_is_as_true_as_its_f64() {
+    let s = scratch();
+    for (name, reason) in [
+        ("0.0", "remote_settings_unavailable"),
+        ("0e5", "remote_settings_unavailable"),
+        ("1e-400", "remote_settings_unavailable"),
+        ("0e99999999999999999999", "remote_settings_unavailable"),
+        ("1", "remote_node_binding_unverified"),
+        ("9007199254740993", "remote_node_binding_unverified"),
+        ("1e400", "remote_node_binding_unverified"),
+    ] {
+        fs::write(s.dirs.record(), format!(r#"{{"dns_name":{name}}}"#)).unwrap();
+        for row in remote_rows(&s.dirs, Some(NODE)) {
+            assert_eq!(row.get("reason"), Some(reason), "{name}");
+        }
+    }
+}
+
+#[test]
+fn extension_numbers_leave_the_inventory_record_readable() {
+    let s = scratch();
+    for n in include_str!("../tests/fixtures/extension-numbers.txt").lines() {
+        fs::write(
+            s.dirs.record(),
+            format!(r#"{{"dns_name":"remote.example.org","future":{n}}}"#),
+        )
+        .unwrap();
+        assert!(read_record(&s.dirs).is_some(), "{n}");
+    }
+}
+
 #[test]
 fn label_and_relay_name_limits() {
     let l63 = "a".repeat(63);

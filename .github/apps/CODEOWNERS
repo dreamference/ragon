@@ -787,6 +787,8 @@
 /dreamference/swe_bench/                        @dreamference/benchmarks
 /scripts/swe_bench_*                            @dreamference/benchmarks
 /scripts/ask_benchmark/                           @dreamference/benchmarks
+/scripts/developer_load/                        @dreamference/benchmarks
+/tests/test_developer_load.py                   @dreamference/benchmarks
 /docs/dev/ask-benchmark.md                      @dreamference/benchmarks
 /tests/test_ask_benchmark.py                    @dreamference/benchmarks
 /scripts/engine_ab_remote.sh                    @dreamference/benchmarks
@@ -816,8 +818,19 @@
 /dreamference/advisor/http_constants.py           @dreamference/nodes
 /dreamference/advisor/http_server.py              @dreamference/nodes
 /dreamference/advisor/link_binding.py             @dreamference/nodes
+/dreamference/advisor/known_folder.py             @dreamference/nodes
 /dreamference/advisor/link_keys.py                @dreamference/nodes
+/dreamference/advisor/model_changed_error.py      @dreamference/nodes
+/dreamference/advisor/own_file.py                 @dreamference/nodes
 /dreamference/advisor/process_engine.py           @dreamference/nodes
+/dreamference/advisor/named_error.py              @dreamference/nodes
+/dreamference/advisor/not_the_record_error.py     @dreamference/nodes
+/dreamference/advisor/private_place.py            @dreamference/nodes
+/dreamference/advisor/purge_record.py             @dreamference/nodes
+/dreamference/advisor/stage_refused_error.py      @dreamference/nodes
+/dreamference/advisor/what_stays.py               @dreamference/nodes
+/dreamference/advisor/windows_stage_load.py       @dreamference/nodes
+/dreamference/advisor/rename_new.py               @dreamference/nodes
 /dreamference/advisor/setup_snapshot.py           @dreamference/nodes
 /dreamference/advisor/ssh_link_keys.py            @dreamference/nodes
 /dreamference/advisor/ssh_link_probe.py           @dreamference/nodes
@@ -1008,6 +1021,10 @@
 /dreamference/forge/                            @dreamference/nodes @dreamference/security
 /forge/windows/                                 @dreamference/nodes @dreamference/security
 /tests/test_forge_native.py                      @dreamference/nodes
+/tests/test_forge_provisioned_role.py              @dreamference/nodes
+/tests/test_node_provision_forge_record.py         @dreamference/nodes
+/tests/fixtures/released_forge_commands.json        @dreamference/nodes
+/tests/fixtures/released_forge_driver.py            @dreamference/nodes
 /tests/test_forge_windows_scripts.py              @dreamference/nodes
 /ragon-rs/node-locator/                          @dreamference/nodes
 /ragon-rs/node-package/                          @dreamference/release
@@ -1452,6 +1469,7 @@
 /tests/test_advisor_start_memory.py             @dreamference/nodes
 /dreamference/advisor/native_model_server.py    @dreamference/nodes
 /dreamference/advisor/serve_only.py              @dreamference/nodes
+/dreamference/advisor/windows_entry.py            @dreamference/nodes
 /tests/test_advisor_command.py                  @dreamference/nodes
 /tests/test_advisor_link_nan.py                  @dreamference/nodes
 /tests/test_advisor_state_shape.py              @dreamference/nodes
@@ -1801,3 +1819,6 @@
 /ragon-rs/delegate/tests/commands.rs  @dreamference/agent
 /tests/test_admin_picks.py  @dreamference/web
 /tests/test_site_privacy_sent_exceptions.py   @dreamference/docs
+/ragon-rs/remote-node/tests/fixtures/extension-numbers.txt @dreamference/nodes
+/dreamference/remote/stored_float.py @dreamference/nodes @dreamference/security
+/dreamference/remote/stored_json.py @dreamference/nodes @dreamference/security

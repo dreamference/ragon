@@ -85,6 +85,11 @@ class WindowsPairFiles:
         path.touch()
         self._manager.grant(path)
 
+    def offers(self, key: str) -> bool:
+        """Whether the box offers its half with this pairing key already."""
+        path = self._manager.machine_path() / PAIR_FOLDER / OFFER_NAME
+        return bool(key) and self._text(self._read(path) or {}, "key") == key
+
     def stage(self, state: AdvisorState, key: bytes, peer_key: str) -> None:
         """Hands the service, which is registered by now, the pair's key and what it starts.
 
@@ -135,16 +140,24 @@ class WindowsPairFiles:
             state: This box's setup.
             start: Which start of the service runs, from `running_start`.
         """
+        hidden = start.endswith(" -")  # the system did not say when it began
         path = self._manager.machine_path() / PAIR_FOLDER / STATE_NAME
-        said = self._read(path)
-        if said is None:
+        said = None if hidden else self._read(path)
+        if said is None and not hidden:
             # The service writes over the file, so one reading may meet it half written.
             time.sleep(READ_AGAIN_S)
             said = self._read(path)
         if said is None:
-            return UNKNOWN, "what it says of itself could not be read"
+            # Hidden: no report is known to be this start's.
+            return UNKNOWN, (
+                "this account may not see when the service began"
+                if hidden
+                else "what it says of itself could not be read"
+            )
         if said.get("start") != start:
             return STARTING, ""
+        if type(said.get("state")) is not str or type(said.get("why")) is not str:
+            return UNKNOWN, "what it says of itself is not whole"
         own = {
             "half": state.half or 0,
             "build": state.build,

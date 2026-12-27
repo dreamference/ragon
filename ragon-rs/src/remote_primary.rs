@@ -620,6 +620,15 @@ mod tests {
         .unwrap();
         assert_eq!(record.ssh_to(), Some("box-alias"));
         assert!(record.box_only && record.public_certificate());
+        for n in include_str!("../remote-node/tests/fixtures/extension-numbers.txt").lines() {
+            let text = format!(r#"{{"dns_name":"box.example.org","future":{n}}}"#);
+            assert_eq!(
+                serde_json::from_slice::<Record>(text.as_bytes())
+                    .unwrap()
+                    .dns_name,
+                "box.example.org"
+            );
+        }
         for off in [json!(null), json!(false), json!("")] {
             let record: Record =
                 serde_json::from_value(json!({"dns_name": "box.example.org", "ssh": "", "public_certificate": off})).unwrap();

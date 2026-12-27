@@ -4325,3 +4325,33 @@ def test_rest_pair_code_actions_match_the_real_runner_refusal():
             {"action": action, "inputs": {"user": "ana", "ttl": "1h"}}, platform="linux"
         )
         assert out["ok"] is False and out.get("greyed") is True, (action, out)
+
+
+def test_forge_status_shows_only_a_working_pull_mirror_as_a_mirror(monkeypatch):
+    """A copy whose first pull failed (#4604) is no mirror in the admin's listing."""
+    from dreamference.forge.forge_repositories import ForgeRepositories
+
+    pulled = {
+        "full_name": "owner/app",
+        "private": False,
+        "mirror": True,
+        "original_url": "http://forge-record:3200/owner/app.git",
+        "empty": True,
+        "size": 0,
+        "mirror_interval": "10m0s",
+        "mirror_updated": "2026-12-26T17:36:28Z",
+    }
+    half_made = {
+        **pulled,
+        "full_name": "owner/web",
+        "original_url": "http://forge-record:3200/owner/web.git",
+        "mirror_interval": "",
+        "mirror_updated": "0001-01-01T00:00:00Z",
+    }
+    monkeypatch.setattr(ForgeRepositories, "all", classmethod(lambda cls: [half_made, pulled]))
+    repositories, readable = AdminRunner._forge_repositories(True)
+    assert readable is True
+    assert [(repo["name"], repo["mirror"]) for repo in repositories] == [
+        ("owner/app", True),
+        ("owner/web", False),
+    ]

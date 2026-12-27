@@ -564,6 +564,17 @@ class FakeSession:
             self.machine.state.update(admin="1", bundle="this-test")
         if "node enable" in script:
             self.machine.state.update(advertised="1")
+        if "--forge-record " in script and "--forge-record unknown" not in script:
+            self.machine.state.update(forge_state="1", forge_role="mirror")
+        named = any(word in script for word in ("--forge-record ", "forge on ", "forge follow "))
+        if named and not any(word in script for word in ("unknown", "--help")):
+            # Its forge runs from here on, as the probe's live look sees it.
+            self.machine.state.update(
+                forge_role="mirror",
+                forge_advertised="mirror",
+                forge_unit="active",
+                forge_container="true",
+            )
         if "docker pull" in script:
             self.machine.pulled = True
         if "searxng start" in script:
@@ -820,7 +831,7 @@ def test_web_is_off_unless_asked(fleet):
     FakeSession.machines = {"spark-1": StandIn()}
     provision(["spark-1"], web=True)
     commands = FakeSession.machines["spark-1"].commands
-    assert any(c.endswith("node enable") for c in commands)
+    assert any(c.split(" --forge-record")[0].endswith("node enable") for c in commands)
     # The web UI is `ragon web`, which `node enable` puts on the LAN; nothing else is installed (ASK §19).
     assert not any(
         word in c for c in commands for word in ("chat start", "configure", "ragon start")

@@ -18,7 +18,7 @@ SETUP_ID: Final = re.compile(r"[0-9a-f]{32}")
 _OWN_NAME: Final = re.compile(rf"{DISPLAY_NAME} ({SETUP_ID.pattern})")
 SERVICE_ACCOUNT: Final = rf"NT SERVICE\{SERVICE_NAME}"
 _RUNNING: Final = "Running"
-_START: Final = re.compile(r"[0-9]+ [0-9]+")
+_START: Final = re.compile(r"[0-9]+ ([0-9]+|-)")  # "-": the system did not say the time
 _SERVICE: Final = (
     f"$ErrorActionPreference = 'Stop'; $service = Get-Service -Name '{SERVICE_NAME}'; "
 )
@@ -32,6 +32,10 @@ _ENGINE: Final = Path("engine", "ragon-advisor-packed.exe")
 LINK_RULE: Final = "Ragon-Advisor-Link"
 _OWN: Final = "own"
 _WAIT: Final = "[TimeSpan]::FromSeconds(20)"
+_STARTED: Final = (  # at most five seconds: with the wait below less than `_run` allows
+    "for ($i = 0; $i -lt 25 -and $service.Status -eq 'StartPending'; $i++) "
+    "{ Start-Sleep -Milliseconds 200; $service.Refresh() }; "
+)
 _MISSING: Final = 1060
 _MAX_PATH: Final = 260
 _SERVICE_SID: Final = re.compile(r"\bS-1-5-80(?:-[0-9]+){5}\b")
@@ -304,8 +308,11 @@ class WindowsServiceManager:
         self._transition("start", "Start", _RUNNING)
 
     def stop(self) -> None:
-        """Stop the installed stage and wait until SCM reports it stopped."""
-        self._transition("stop", "Stop", "Stopped")
+        """Stop the installed stage and wait until SCM reports it stopped.
+
+        A service that is still starting takes no stop, so its start is waited for first.
+        """
+        self._transition("stop", "Stop", "Stopped", _STARTED)
 
     def restart(self) -> None:
         """Wait for stop to complete before starting the stage again."""
@@ -402,7 +409,9 @@ class WindowsServiceManager:
         """Which start of the service runs, as `this_start` in advisor_stage.rs says it; "" for none.
 
         It is the process id and the process's creation time in units of 100 ns. Windows gives the id
-        of a process that ended to a later one, but not with the same creation time.
+        of a process that ended to a later one, but not with the same creation time. The system may
+        refuse that time to who is no administrator, who may not read the report either: the time is
+        then left out, so the service is known to run and no report counts.
 
         Raises:
             OSError: The service manager did not say.
@@ -413,19 +422,20 @@ class WindowsServiceManager:
             f"-Filter 'Name=''{SERVICE_NAME}'''; "
             f"if ($service.State -eq '{_RUNNING}') {{ "
             "$process = Get-Process -Id $service.ProcessId -ErrorAction SilentlyContinue; "
-            "if ($process) { [Console]::WriteLine('{0} {1}', $process.Id, "
-            "$process.StartTime.ToFileTimeUtc()) } }",
+            "if ($process) { $began = try { $process.StartTime.ToFileTimeUtc() } catch { '-' }; "
+            "[Console]::WriteLine('{0} {1}', $process.Id, $began) } }",
         )
         said = result.stdout.strip()
         if said and not _START.fullmatch(said):
             raise OSError(f"Could not read the start of Windows service {SERVICE_NAME}.")
         return said
 
-    def _transition(self, operation: str, verb: str, target: str) -> None:
+    def _transition(self, operation: str, verb: str, target: str, first: str = "") -> None:
         pending = f"{verb}Pending"
         self._powershell(
             operation,
             _SERVICE
+            + first
             + f"if ($service.Status -ne '{target}' -and $service.Status -ne '{pending}') "
             + f"{{ {verb}-Service -InputObject $service }}; "
             + f"$service.WaitForStatus('{target}', {_WAIT})",
