@@ -69,6 +69,9 @@ class ModelGateTls:
         host = socket.gethostname().strip().lower().rstrip(".")
         short = host.split(".", 1)[0]
         wanted = [f"{short}.local", host, LOOPBACK_NAME] if short else [LOOPBACK_NAME]
+        from dreamference.remote.remote_settings import RemoteSettings
+
+        RemoteSettings.read_or_log("The gate's certificate keeps the overlay name it has.")
         overlay = cls.vpn_name()
         if overlay:
             wanted.append(overlay)
@@ -76,11 +79,40 @@ class ModelGateTls:
 
     @classmethod
     def vpn_name(cls) -> str | None:
-        """This machine's own name on the VPN, or None while it is not enrolled there."""
+        """This machine's own name on the VPN, or None while it is not enrolled there.
+
+        While `remote.json` cannot be used it is the name the gate's certificate has. That is not
+        logged here: a client on the network causes the call. `names` logs it.
+        """
         from dreamference.node.node_identity import NodeIdentity
+        from dreamference.remote.remote_record_error import RemoteRecordError
         from dreamference.remote.remote_settings import RemoteSettings
 
-        return RemoteSettings.held_overlay_name(NodeIdentity.read(), RemoteSettings.read())
+        node_id = NodeIdentity.read()
+        try:
+            return RemoteSettings.held_overlay_name(node_id, RemoteSettings.read())
+        except RemoteRecordError:
+            return cls._certified_vpn_name(node_id)
+
+    @classmethod
+    def _certified_vpn_name(cls, node_id: str | None) -> str | None:
+        """The VPN name on the server certificate this node has, or None."""
+        from cryptography import x509
+
+        from dreamference.remote.remote_settings import NODE_PEER_PREFIXES
+
+        if not node_id:
+            return None
+        try:
+            leaf = x509.load_pem_x509_certificate((cls.directory() / SERVER_CERT).read_bytes())
+            covered = leaf.extensions.get_extension_for_class(
+                x509.SubjectAlternativeName
+            ).value.get_values_for_type(x509.DNSName)
+        except (OSError, ValueError, x509.ExtensionNotFound):
+            return None
+        starts = tuple(f"{prefix}{node_id.lower()}." for prefix in NODE_PEER_PREFIXES)
+        ours = [name for name in covered if name.startswith(starts) and not name.endswith(".local")]
+        return ours[0] if ours else None
 
     @classmethod
     def ensure(cls, directory: Path | None = None, names: list[str] | None = None) -> Path:
