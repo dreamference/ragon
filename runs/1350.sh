@@ -2,7 +2,7 @@
 # est_minutes=22 needs=none platform=mac scope=platform-specific
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
-start_run 1350 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+start_run 1350 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 
 copy_source ragon-rs contracts/ragon-rs-automations/v1
 # These leaf crates build outside the Codex workspace.
@@ -37,3 +37,4 @@ RAGON_BIN="$ragon" cargo test --release -j 2 --manifest-path automations-runner/
     --test scheduled_app_server scheduled_cron_edits_its_worktree_through_the_real_app_server \
     -- --ignored --exact --nocapture 2>&1 | tee "$RUN_EVIDENCE/app-server.log"
 grep -Fxq 'test scheduled_cron_edits_its_worktree_through_the_real_app_server ... ok' "$RUN_EVIDENCE/app-server.log"
+finish_run

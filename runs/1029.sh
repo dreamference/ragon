@@ -2,7 +2,7 @@
 # est_minutes=5 needs=none platform=mac,linux scope=shared kit=none
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
-start_run 1029 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+start_run 1029 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 
 copy_source desktop/ui desktop/shared desktop/electron/e2e ragon-rs/web .github/workflows/release-build.yml tests/test_desktop_real_e2e_workflow.py
 cd "$fixture/source"
@@ -20,3 +20,4 @@ cd desktop/ui
 install_js 2>&1 | tee "$RUN_EVIDENCE/npm.log"
 npm test -- src/host-inventory.test.ts src/uimatch.test.ts --reporter=dot 2>&1 |
     tee "$RUN_EVIDENCE/desktop.log"
+finish_run

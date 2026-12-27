@@ -2,7 +2,7 @@
 # est_minutes=12 needs=none platform=mac scope=shared
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
-start_run 3802 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+start_run 3802 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 
 copy_source desktop ragon-rs/web
 cd "$fixture/source/desktop/ui"
@@ -38,3 +38,4 @@ JS
 RAGON_REAL_E2E=1 npm run e2e -- 'real-gate-approval\.e2e\.ts$' --workers=1 --retries=0 \
     --output="$fixture/playwright" 2>&1 | tee "$RUN_EVIDENCE/packaged.log"
 grep -Eq '^[[:space:]]+3 passed([[:space:]]|$)' "$RUN_EVIDENCE/packaged.log"
+finish_run

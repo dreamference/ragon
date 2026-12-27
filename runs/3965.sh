@@ -2,7 +2,7 @@
 # est_minutes=12 needs=none platform=mac scope=platform-specific kit=none
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
-start_run 3965 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+start_run 3965 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 
 copy_source ide/vscode desktop ragon-rs/web ragon-rs/tests/fixtures ragon-rs/vectors
 cd "$fixture/source/desktop/ui"
@@ -26,3 +26,4 @@ ditto -x -k "$fixture/editor.zip" "$fixture/editor"
 test -x "$editor"
 npm run build 2>&1 | tee "$RUN_EVIDENCE/build.log"
 node test/ide-link/run-diffs.cjs "$editor" 2>&1 | tee "$RUN_EVIDENCE/title-bar.log"
+finish_run

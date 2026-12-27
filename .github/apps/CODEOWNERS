@@ -1855,3 +1855,5 @@
 /tests/test_windows_drafter_artifact.py @dreamference/quality
 
 /runs/ @dreamference/release
+
+/runs/test-common.bash @dreamference/release
