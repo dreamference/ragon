@@ -7,6 +7,7 @@
 pub mod advisor_answers;
 pub mod advisor_stage;
 pub mod advisor_pair;
+pub mod beside;
 pub mod canary;
 pub mod cli;
 #[cfg(unix)]
@@ -40,6 +41,7 @@ pub mod macos_power;
 pub mod model_inbox;
 pub mod named_pipe;
 pub mod node_home;
+pub mod night_service;
 pub mod private_file;
 pub mod probe;
 pub mod process;
@@ -49,6 +51,7 @@ pub mod sidecar_log;
 pub mod sidecar_run;
 pub mod seatbelt;
 pub mod service_profile;
+pub mod start_guard;
 #[cfg(unix)]
 pub mod state_folder;
 #[cfg(windows)]

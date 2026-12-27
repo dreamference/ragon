@@ -118,6 +118,7 @@ KNOWN: dict[tuple[str, str], tuple[int, str]] = {
     ("ragon-rs/supervisor/src/advisor_stage.rs", "&stage.engine"): (1, RECORDED),
     ("ragon-rs/supervisor/src/bin/ragon-job-standin.rs", "me"): (1, STAND_IN),
     ("ragon-rs/supervisor/src/cli.rs", "exe"): (1, CALLER),
+    ("ragon-rs/supervisor/src/job_service.rs", "start_guard::rescue()"): (1, "a full path under ProgramFiles, or empty, which starts nothing"),
     ("ragon-rs/supervisor/src/jobs.rs", "xcode_select"): (1, FIXED),
     ("ragon-rs/supervisor/src/process.rs", "&self.program"): (1, RECORDED),
     ("ragon-rs/supervisor/src/state_folder.rs", "program"): (1, FIXED),
