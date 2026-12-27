@@ -20,7 +20,9 @@ one invalid record.
 `telemetry-otlp-v1.json` holds the telemetry records as OTLP JSON. `records` and `dropped` are whole messages of a sender,
 beside the record in the form it had before and the numbers of the report; a sender writes exactly these, a receiver reads
 them in any order of keys, attributes and points and refuses each of `refused` (a payload that is text is sent as it
-stands). `lines` are lines of a stored file, a batch each. Reader: `ragon-rs/log/tests/telemetry_otlp.rs`.
+stands). `clamped` are records with a number over 2^63 - 1, the largest of OTLP, and the
+message that a sender writes for them: that number is there instead. `lines` are lines of a stored file, a batch each.
+Reader: `ragon-rs/log/tests/telemetry_otlp.rs`.
 
 ## Open: cases the writers do not yet agree with
 

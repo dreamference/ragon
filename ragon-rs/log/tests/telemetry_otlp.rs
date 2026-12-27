@@ -7,6 +7,7 @@ use ragon_log::telemetry::{
 };
 use serde_json::Value;
 
+const NUMBER_MAX: u64 = i64::MAX as u64;
 const VECTORS: &str = include_str!("../../vectors/logging/telemetry-otlp-v1.json");
 
 /// The cases of one kind, each with its name; never none.
@@ -57,6 +58,22 @@ fn every_kind_of_record_is_written_and_read_as_the_shared_cases_say() {
             "{name}, turned round"
         );
     }
+}
+
+/// The integers of OTLP have a sign, and a reader drops the whole line that holds a larger one.
+#[test]
+fn a_number_that_otlp_cannot_hold_is_written_as_the_largest_one() {
+    for (name, case) in cases("clamped") {
+        let text = encode(&Message::Record(record(&case["record"])));
+        assert_eq!(value(&text), case["payload"], "{name}");
+        assert!(decode(text.as_bytes()).is_some(), "{name}");
+    }
+    let report = |n: u64| Message::Dropped {
+        producer: None,
+        totals: Drops::from([(reason::UNAVAILABLE, n)]),
+        cumulative: false,
+    };
+    assert_eq!(encode(&report(u64::MAX)), encode(&report(NUMBER_MAX)));
 }
 
 #[test]
@@ -158,12 +175,12 @@ fn the_longest_record_of_every_operation_fits_in_a_frame() {
             Record::event(operation, Severity::Error, u64::MAX)
                 .in_span(&root)
                 .outcome(Outcome::Disconnected)
-                .duration_ns(u64::MAX),
+                .duration_ns(NUMBER_MAX),
         ] {
             let record = record
                 .error_kind(ErrorKind::ResourceExhausted)
-                .bytes(u64::MAX)
-                .count(u64::MAX)
+                .bytes(NUMBER_MAX)
+                .count(NUMBER_MAX)
                 .attempt(u32::MAX)
                 .exportable(true);
             let text = encode(&Message::Record(record.clone()));
