@@ -65,13 +65,21 @@ describe("what a run left", () => {
     await banner(sampleRun({ run_id: "run-1", state: "needs_approval", pinned: true }), "de");
     expect(states()).toEqual(["braucht Freigabe", "Angeheftet"]);
     expect([...box.querySelectorAll("button")].map((entry) => entry.textContent)).toEqual([
-      "", "Letzte Nachricht", "Änderungen", "Übernehmen", "Verwerfen", "Lösen", "Archivieren", "„Geplant“ öffnen",
+      "", "Letzte Nachricht", "Änderungen", "Lösen", "Archivieren", "„Geplant“ öffnen",
     ]);
     const facts = box.querySelector(".night-card-state")!.textContent;
     expect(facts).toContain("Lauf run-1");
     expect(facts).toContain("Zweig automation/daily/run-1");
     expect(facts).toContain("Arbeitsbaum /work/.worktrees/run-1");
     expect(facts).toContain("Berechtigungen: workspace-write (network off) / never");
+  });
+
+  it("offers what to do with a finished run in the reader's language", async () => {
+    await banner(sampleRun({ run_id: "run-1", state: "done" }), "de");
+    expect(states()).toEqual(["fertig"]);
+    expect([...box.querySelectorAll(".buttons button")].map((entry) => entry.textContent)).toEqual([
+      "Übernehmen", "Verwerfen", "Anheften", "Archivieren", "„Geplant“ öffnen",
+    ]);
   });
 
   it("says each state in words, and a state it does not know as it came", async () => {

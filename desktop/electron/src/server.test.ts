@@ -426,6 +426,8 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
 
       // Left in the mode, then the app restarted, once with the switch off: the server resumes on the mode's policy.
       for (const on of [true, false]) {
+        // The app opens a thread before its first turn after a start: the server knows no thread until then.
+        expect((await ask("thread/resume", { threadId: "chat" })).policy).toBe("never");
         await ask("turn/start", turn(":approve-for-me"));
         await restart(on);
         expect((await ask("thread/resume", { threadId: "chat" })).policy).toBe("on-request");
