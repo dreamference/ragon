@@ -124,7 +124,7 @@ class PortClaim:
         """Whether `sockets` are proven to be all that keeps this program from `address` and `port`.
 
         Every listener of this program's own network that the address meets must be one of them. A
-        machine that does not show its listeners (macOS, Windows) proves nothing: False.
+        machine that does not show its listeners (macOS, Windows, a closed /proc) proves nothing: False.
 
         Args:
             sockets: Inode numbers, as `sockets` gives them.
@@ -133,7 +133,11 @@ class PortClaim:
         """
         wanted = ipaddress.ip_address(address)
         found = set()
-        for local, state, inode in PortClaim._table("self", port):
+        try:
+            rows = list(PortClaim._table("self", port))
+        except OSError:
+            return False
+        for local, state, inode in rows:
             # The kernel writes the address as 32-bit words in this machine's byte order.
             raw = bytes.fromhex(local)
             words = [int.from_bytes(raw[at : at + 4], "big") for at in range(0, len(raw), 4)]

@@ -28,6 +28,7 @@ from dreamference.hardware.model_matrix_registry import (
 from dreamference.vllm_server import (
     DiffusionServerManager,
     diffusion_openai_service,
+    diffusion_server_manager,
     model_gate_door,
 )
 from dreamference.vllm_server.model_gate import ModelGate
@@ -368,11 +369,41 @@ def test_an_advisor_setup_sees_a_stranger_beside_its_own_front(box, monkeypatch)
             stranger.communicate()
 
 
+@needs_proc
+def test_a_listener_table_that_cannot_be_read_proves_nothing(gate_box, monkeypatch, capsys):
+    read = Path.read_text
+
+    def closed(path, *args, **kwargs):
+        if path.match("/proc/*/net/tcp"):
+            raise PermissionError(errno.EACCES, "not shown")
+        return read(path, *args, **kwargs)
+
+    with socket.create_server((LOCAL, gate_box.port)):
+        monkeypatch.setattr(Path, "read_text", closed)
+        with pytest.raises(SystemExit):
+            gate_box.start()
+    assert PortClaim.advice(gate_box.port) in capsys.readouterr().out
+    assert not CHANGES & set(gate_box.events)
+
+
+SERVICE = (
+    "import runpy, sys, time; time.sleep({}); runpy.run_path(sys.argv[1], run_name='__main__')"
+)
+
+
 @needs_other_local
-@pytest.mark.parametrize("late", [False, True], ids=["another-address", "lost-after-the-look"])
-def test_a_diffusion_start_says_what_became_of_its_service(tmp_path, monkeypatch, capsys, late):
+@pytest.mark.parametrize(
+    ("late", "delay"),
+    [(False, 0), (True, 0), (True, 1), (False, 60)],
+    ids=["another-address", "lost-after-the-look", "lost-on-the-last-look", "still-starts"],
+)
+def test_a_diffusion_start_says_what_became_of_its_service(
+    tmp_path, monkeypatch, capsys, late, delay
+):
     """The container is the real service; only a model that loads is missing."""
     run, made, log = subprocess.run, "cd" * 32, tmp_path / "log"
+    if delay:
+        monkeypatch.setattr(diffusion_server_manager, "START_WAIT_S", 0.1)
     removed, children = [], []
     with contextlib.ExitStack() as held:
         stranger = held.enter_context(socket.socket())
@@ -393,7 +424,12 @@ def test_a_diffusion_start_says_what_became_of_its_service(tmp_path, monkeypatch
                 with log.open("w") as file:
                     children.append(
                         subprocess.Popen(
-                            [sys.executable, diffusion_openai_service.__file__],
+                            [
+                                sys.executable,
+                                "-c",
+                                SERVICE.format(delay),
+                                diffusion_openai_service.__file__,
+                            ],
                             env=env,
                             stdout=file,
                             stderr=file,
@@ -404,6 +440,8 @@ def test_a_diffusion_start_says_what_became_of_its_service(tmp_path, monkeypatch
                 assert command[-1] == made
                 out = "running 0\n" if children[0].poll() is None else "restarting 1\n"
             elif asked == "logs":
+                if late and delay:  # it ends while Docker reads them
+                    children[0].wait(timeout=30)
                 out = log.read_text()
             elif asked == "rm" and children:
                 removed.append(command[-1])
@@ -419,15 +457,16 @@ def test_a_diffusion_start_says_what_became_of_its_service(tmp_path, monkeypatch
             started = manager.start_server(
                 DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS, port=port
             )
-            assert started is not late, log.read_text()
-            assert started is (children[0].poll() is None)
+            assert started is not (late or delay > 0), log.read_text()
+            assert (started or manager.still_starts) is (children[0].poll() is None)
         finally:
             for child in children:
                 child.kill()
                 child.wait()
     said = capsys.readouterr().out
     assert removed == ([made] if late else [])
-    assert (PortClaim.advice(port) in said) is late and ("' started (" in said) is not late
+    assert (PortClaim.advice(port) in said) is late and ("' started (" in said) is started
+    assert ("still starting" in said) is manager.still_starts
 
 
 def test_a_diffusion_service_without_its_port_loads_no_model(monkeypatch):

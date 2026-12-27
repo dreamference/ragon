@@ -5358,7 +5358,8 @@ class DreamferenceCLIController:
                     main_image=getattr(args, "docker_image", None)
                     or recipe.get("docker_image", DEFAULT_VLLM_IMAGE),
                 ):
-                    diffusion_mgr = diffusion_mgr if diffusion_mgr.missing_image else None
+                    kept = diffusion_mgr.missing_image or diffusion_mgr.still_starts
+                    diffusion_mgr = diffusion_mgr if kept else None
             except Exception as exc:  # noqa: BLE001
                 print(f"⚠️  Diffusion sidecar failed to start: {exc}")
                 diffusion_mgr = None
