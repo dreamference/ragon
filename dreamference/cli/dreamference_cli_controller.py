@@ -6399,7 +6399,8 @@ class DreamferenceCLIController:
             if args.server_command == _ARG_STOP:
                 cls.display_header()
                 vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
-                vllm_mgr.stop_server(port=args.port)
+                if vllm_mgr.stop_server(port=args.port) is False:
+                    sys.exit(1)
                 from dreamference.node import NodeAdvertiser
 
                 NodeAdvertiser.on_server_stopped()
