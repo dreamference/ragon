@@ -231,7 +231,7 @@ class AccountLifecycle:
             f"verify the full account id in {HOMES}/{short}/.ragon/web/served-account.json, "
             "and give the accounts service user search access through the home, read access to "
             "the marker and read/write/search access to the directories containing the phone data. "
-            "If the id differs, resolve ownership before granting access."
+            "If the id differs, preserve the other account's files and correct the home mapping."
         )
 
     def _immediate_result(self, uid: str, username: str) -> dict[str, Any]:
@@ -492,6 +492,10 @@ class AccountLifecycle:
             except (OSError, ValueError, AccountsError) as error:
                 self.store.audit("purge", row["username"], "keep-over", type(error).__name__)
                 continue
+            # Older removals have no caller to receive the account id and manual cleanup scope.
+            self.store.audit(
+                "erasure-scope", row["username"], "keep-over", self._scope(row["user_id"])
+            )
             self.store.audit("purge", row["username"], "keep-over", "ok")
             erased.append(row["username"])
         return erased
