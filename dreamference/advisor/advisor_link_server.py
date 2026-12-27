@@ -48,7 +48,7 @@ class AdvisorLinkServer(ThreadingHTTPServer):
         self._context = ClusterTls.node_server_context()
         super().__init__((BIND, port), AdvisorHttpHandler)
         self.generator, self.ready, self.busy = front.generator, front.ready, front.busy
-        self.model, self.refusal = front.model, front.refusal
+        self.model, self.refusal, self.known = front.model, front.refusal, front.known
         self._root = root
 
     @property
