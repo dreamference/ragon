@@ -431,6 +431,41 @@ fn obtain_registers_swaps_the_caa_and_runs_lego() {
 }
 
 #[test]
+fn an_account_record_that_cannot_be_used_registers_nothing_and_leaves_the_caa_set() {
+    for (staging, host) in [(false, "acme-v02.api.letsencrypt.org"), (true, "acme-staging-v02.api.letsencrypt.org")] {
+        let scratch = Scratch::new();
+        let token_path = scratch.token();
+        let data = zip_with("lego.exe", b"MZ fake lego");
+        let pin = pin_for(&data, true);
+        let account = folder(&scratch.dirs, staging).join("accounts").join(host).join(ACCOUNT_ID).join("account.json");
+        fs::create_dir_all(account.parent().unwrap()).unwrap();
+        let bad: [&[u8]; 6] = [
+            br#"{"registration":{"accountURL":"https://acme"#,
+            b"",
+            b"[]",
+            &[0xff, 0xfe],
+            br#"{"registration":{}}"#,
+            br#"{"registration":{"accountURL":"https://acme-v02.api.letsencrypt.org/acme/acct/42"},"x":NaN}"#,
+        ];
+        for bytes in bad {
+            fs::write(&account, bytes).unwrap();
+            let mut fetch = FakeFetch { data: data.clone(), asked: Vec::new() };
+            let mut run = FakeLego { dirs: scratch.dirs.clone(), seen: Vec::new(), certificate: b"cert".to_vec(), fail_run: false };
+            // Answers enough for a run that goes on: what is asked is judged below.
+            let mut cloudflare = Recorded::new(&[(200, r#"{"result":[{"id":"zone1"}]}"#), (200, r#"{"result":[]}"#), (200, r#"{"success":true}"#), (200, r#"{"success":true}"#)]);
+            let seams = Seams { fetch: &mut fetch, run: &mut run, cloudflare: &mut cloudflare };
+            // The certificate is the production one: a broken staging account matters for the CAA set.
+            let result = obtain(&scratch.dirs, "remote.example.org", false, &pin, &token_path, Vec::new(), seams);
+            assert!(run.seen.is_empty(), "lego ran: {:?}", run.seen);
+            assert!(cloudflare.seen.is_empty(), "the CAA set was touched: {:?}", cloudflare.seen);
+            let why = result.unwrap_err();
+            assert!(why.contains(&account.display().to_string()), "{why}");
+            assert_eq!(fs::read(&account).unwrap(), bytes, "left as it was");
+        }
+    }
+}
+
+#[test]
 fn obtain_stops_without_a_token_or_on_a_refusal() {
     let scratch = Scratch::new();
     let data = zip_with("lego.exe", b"MZ");
