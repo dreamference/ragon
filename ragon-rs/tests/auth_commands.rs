@@ -273,6 +273,25 @@ async fn the_sign_in_form_at_a_second_primary_keeps_the_old_layouts_entry() {
     assert_eq!(state.entries["p1"]["tokens"]["refresh_token"], "rt-1");
 }
 
+/// Bug #4769: a saved API key that names no primary is kept at a sign-in, and no primary gets it,
+/// whatever it calls itself.
+#[test]
+async fn a_kept_api_key_is_never_the_entry_of_a_primary() {
+    let (stub, home) = (stub(&[]), tempdir("old-layout-key"));
+    let key = old_layout(&home, json!({"OPENAI_API_KEY": "key-of-nobody"}));
+    assert!(matches!(ragon_launcher::auth::start(&stub.gate, &home, false).await, Ok(true)), "the start goes on");
+    let (outcome, out) = run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    assert_eq!(outcome.code, 0, "{out}");
+    let text = || std::fs::read_to_string(home.join("auth.json")).unwrap();
+    for id in ["unnamed", "unowned", "", "p2"] {
+        switcher::set_active(&home, id).unwrap();
+        assert_eq!(switcher::read_state(&home).unwrap().entries.get(id), None, "nothing was signed in at {id:?}");
+        switcher::remove_entry(&home, id).unwrap();
+        switcher::save_entry(&home, "p1", json!({"OPENAI_API_KEY": null})).unwrap();
+        assert!(text().contains(key["OPENAI_API_KEY"].as_str().unwrap()), "the key is kept after {id:?}");
+    }
+}
+
 #[test]
 async fn a_write_never_takes_an_unknown_file_for_an_empty_one() {
     let home = tempdir("unknown-layout");
