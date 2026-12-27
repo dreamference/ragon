@@ -16,6 +16,8 @@ class VLLMServerStatus:
         healthy (bool): True if /v1/models endpoint responds with HTTP 200 OK.
         models (List[str]): List of currently served model identifiers.
         pid (Optional[int]): Operating system process ID of the launched server process.
+        loading_status (Optional[str]): What a server that is not healthy yet is doing.
+        busy (bool): True if a healthy server is too busy to answer the check's own request in time.
     """
 
     host: str
@@ -23,3 +25,4 @@ class VLLMServerStatus:
     models: list[str]
     pid: int | None
     loading_status: str | None = None
+    busy: bool = False

@@ -98,6 +98,11 @@ _NO_SUCH_CONTAINER = "no such container"
 # Comparison values named for readability (PLR2004).
 HTTP_OK: Final[int] = 200
 MODEL_ID_KEY: Final[str] = "id"
+# The waits of one status report. The health of a busy SGLang answers at its next progress, which a
+# long prompt's prefill can hold up for seconds.
+STATUS_PROBE_TIMEOUT_S: Final[float] = 1.0
+BUSY_HEALTH_TIMEOUT_S: Final[float] = 5.0
+DOCKER_STATUS_TIMEOUT_S: Final[float] = 3.0
 IMAGE_PATH_SEPARATOR: Final[str] = "/"
 TENSORIZER_TRUE: Final[str] = "True"
 ATTENTION_AUTO: Final[str] = "auto"
@@ -284,6 +289,10 @@ class VLLMServerManager:
         from dreamference.vllm_server.diagnostics import ContainerDiagnostics
 
         self.diagnostics = ContainerDiagnostics(self.host)
+        # Whether the last health check gave up waiting for the answer to its chat request.
+        self._chat_timed_out = False
+        # The context the last start asked its engine for; None when no engine was started.
+        self._context_setting: int | None = None
 
     def check_health(self, timeout: float = 0.5) -> bool:
         """Checks that the server lists a model and answers a one-token chat completion with it.
@@ -300,6 +309,7 @@ class VLLMServerManager:
         # Not at the top: `ragon-admin` imports this for every command (tests/test_cli_startup.py).
         import requests
 
+        self._chat_timed_out = False
         try:
             url = f"{self.host}/v1/models"
             resp = requests.get(url, timeout=timeout)
@@ -320,10 +330,79 @@ class VLLMServerManager:
             req = urllib.request.Request(
                 chat_url, data=data, headers={"Content-Type": "application/json"}
             )
-            with urllib.request.urlopen(req, timeout=timeout) as chat_resp:
-                return chat_resp.status == HTTP_OK
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as chat_resp:
+                    return chat_resp.status == HTTP_OK
+            except OSError as error:
+                # A wait for the connection arrives wrapped, a wait for the answer as itself.
+                reason = getattr(error, "reason", error)
+                self._chat_timed_out = isinstance(reason, TimeoutError)
+                return False
         except (OSError, ValueError, http.client.HTTPException):
             return False
+
+    def _requests_in_hand(self) -> float:
+        """How many requests the engine says it runs or holds queued; 0 when it does not say."""
+        import requests
+
+        from dreamference.vllm_server.model_gate_report import METRIC, METRICS_PATH, QUEUED, RUNNING
+
+        try:
+            answer = requests.get(f"{self.host}{METRICS_PATH}", timeout=STATUS_PROBE_TIMEOUT_S)
+            if answer.status_code != HTTP_OK:
+                return 0.0
+            return sum(
+                float(value)
+                for name, value in METRIC.findall(answer.text)
+                if name in (*RUNNING, *QUEUED)
+            )
+        except (OSError, ValueError):
+            return 0.0
+
+    def _engine_answers_health(self) -> bool:
+        """Whether the engine's own `/health` answers 200 within `BUSY_HEALTH_TIMEOUT_S`.
+
+        SGLang answers it once any request made progress since it was asked, so an engine that hangs
+        with requests in hand, or one that still loads, does not.
+        """
+        import requests
+
+        try:
+            answer = requests.get(f"{self.host}/health", timeout=BUSY_HEALTH_TIMEOUT_S)
+        except OSError:
+            return False
+        return answer.status_code == HTTP_OK
+
+    def served_context(self, timeout: float = 2.0) -> int | None:
+        """The context the running server lists for its base model; None when it does not say."""
+        import requests
+
+        try:
+            answer = requests.get(f"{self.host}/v1/models", timeout=timeout)
+            if answer.status_code != HTTP_OK:
+                return None
+            # The base model is listed first, before its adapters, which carry no length.
+            length = answer.json()["data"][0].get("max_model_len")
+        except (OSError, ValueError, LookupError, TypeError, AttributeError):
+            return None
+        return length if isinstance(length, int) and length > 0 else None
+
+    def tell_served_context(self) -> None:
+        """Says once that the started server holds less context than it was set to, if it does.
+
+        The engine sizes its KV pool from the memory left after the weights, so the pool can be
+        smaller than the context it was started with. The server enforces and lists the smaller one;
+        whoever runs this start is told that figure in place of the setting.
+        """
+        setting = self._context_setting
+        served = self.served_context() if setting else None
+        if setting is None or served is None or served >= setting:
+            return
+        _say(
+            f"⚠️  The KV pool holds {served:,} tokens, less than the {setting:,} of context the "
+            "server was set to. It serves and advertises the smaller figure."
+        )
+        self._tell_context(served)
 
     def get_models(self, timeout: float = 2.0) -> list[str]:
         """Queries /v1/models to list active served model IDs.
@@ -1830,6 +1909,10 @@ class VLLMServerManager:
         # means nothing for a separate draft model, so that one is replaced, not layered onto.
         speculative = recipe if recipe.get("model") else {}
         speculative["model"] = resolve_model_hf_repo(draft_model)
+        # The recipe's commit is one of the recipe's drafter: another repository does not have it.
+        speculative.pop("revision", None)
+        if revision := ModelMatrixRegistry.pinned_revision(draft_model):
+            speculative["revision"] = revision
         if num_speculative_tokens is not None:
             speculative["num_speculative_tokens"] = num_speculative_tokens
         return speculative
@@ -1980,6 +2063,74 @@ class VLLMServerManager:
         if cap < 1:
             raise ValueError(f"a context of {cap} tokens cannot be served")
         return {**recipe, "max_model_len": min(cap, cls.context_of(recipe))}
+
+    def _download_companions(
+        self,
+        model: str,
+        engine: str | None,
+        overrides: dict[str, Any],
+        draft_model: str | None,
+        no_draft: bool,
+        hf_token: str | None,
+    ) -> None:
+        """Fetches the recipe's drafter and its engine's assets, at their pins, unless not launched.
+
+        Not tensorized, unlike a caller-named drafter: the format buys nothing on a 1-2 GiB
+        checkpoint, and these are named by HF repo ID rather than by the registry alias the
+        tensorizer cache keys on.
+
+        Args:
+            model (str): The model that is started.
+            engine (str | None): The engine that serves it.
+            overrides (dict[str, Any]): Its launch overrides.
+            draft_model (str | None): The drafter the caller named, which replaces the recipe's.
+            no_draft (bool): Whether the start is one without any drafter.
+            hf_token (str | None): The Hugging Face token.
+        """
+        from dreamference.hardware import download_recipe_companions
+
+        recipe = None
+        needed = self.launched_drafter(overrides, None) is not None
+        if no_draft or (needed and draft_model):
+            # The assets of a drafter that is not launched are not read either.
+            recipe = ModelMatrixRegistry.without_drafter(overrides)
+            needed = bool(ModelMatrixRegistry.assets_of(recipe))
+        elif not needed:
+            needed = bool(ModelMatrixRegistry.get_engine_assets(model, engine))
+        if needed:
+            download_recipe_companions(model, hf_token=hf_token, engine=engine, recipe=recipe)
+
+    @staticmethod
+    def _usable_draft_model(recipe: dict[str, Any], draft_model: str | None) -> str | None:
+        """The drafter the caller named, or None, said once, on an engine that launches only its recipe's."""
+        engine = ModelMatrixRegistry.engine_of(recipe)
+        if draft_model and engine != ENGINE_VLLM:
+            _say(
+                f"⚠️  The draft model '{draft_model}' is not used: {engine} starts with the drafter "
+                "of the model's recipe only."
+            )
+            return None
+        return draft_model or None
+
+    @staticmethod
+    def launched_drafter(
+        recipe: dict[str, Any], draft_model: str | None
+    ) -> tuple[str, str | None] | None:
+        """The one separate drafter a launch loads, with the commit it is fetched at.
+
+        Args:
+            recipe (dict[str, Any]): The launch overrides of the engine that runs.
+            draft_model (str | None): The drafter the caller named; it replaces the recipe's.
+
+        Returns:
+            tuple[str, str | None] | None: The drafter and its commit, None for the newest one;
+            None when no separate drafter is loaded.
+        """
+        if draft_model:
+            return draft_model, ModelMatrixRegistry.pinned_revision(draft_model)
+        speculative = recipe.get(SPECULATIVE_CONFIG_KEY) or {}
+        name = speculative.get("model")
+        return (name, speculative.get("revision")) if name else None
 
     @staticmethod
     def _tell_context(tokens: int | None) -> None:
@@ -2254,6 +2405,7 @@ class VLLMServerManager:
         from dreamference.node.node_settings import NodeSettings
         from dreamference.node.unpaired_node import UnpairedNode
 
+        self._context_setting = None
         self._tell_context(None)
         self.refuse_small_context(max_context)
         UnpairedNode.refuse_start()
@@ -2349,22 +2501,16 @@ class VLLMServerManager:
         actual_total_gb = hw.total_unified_memory_gb
         actual_free_gb = hw.available_memory_gb
 
-        # A drafter can arrive two ways and both are resident at once with the target. The caller
-        # can name one, or the model's own recipe can bring one (DFlash). The recipe's was
-        # invisible here until recently, which under-counted the footprint by the drafter's size
-        # and — worse — left it out of the pre-download below, so vLLM would fetch it from inside
-        # the container during the load, the one phase where this host cannot afford surprises.
-        # The drafter of the engine that runs: the engines' recipes may name different ones.
-        recipe_draft_model = (overrides.get("speculative_config") or {}).get("model") or None
-        if no_draft:
-            # The start-failure retry without the drafter: none is sized, fetched or launched.
-            recipe_draft_model = None
-            draft_model = None
-        draft_models = [m for m in (draft_model, recipe_draft_model) if m]
+        # A drafter can arrive two ways: the caller names one, or the model's own recipe brings one
+        # (DFlash). The one that is launched is resident together with the target, so it is sized
+        # here and fetched below; left out, vLLM would fetch it from inside the container during
+        # the load, the one phase where this host cannot afford surprises.
+        draft_model = self._usable_draft_model(overrides, None if no_draft else draft_model)
+        drafter = self.launched_drafter(overrides, draft_model)
 
         weights_gb = self._estimate_model_weights_gb(model)
-        for extra_model in draft_models:
-            weights_gb += self._estimate_model_weights_gb(extra_model)
+        if drafter is not None:
+            weights_gb += self._estimate_model_weights_gb(drafter[0])
 
         # vLLM sizes its whole allocation — weights included — as a fraction of total memory,
         # so this arena is the ceiling on everything the server will pin.
@@ -2483,7 +2629,8 @@ class VLLMServerManager:
             overrides = self.with_platform_plan(overrides) or overrides
         if not engine_plans:
             # ragon-serve may plan less than its recipe: its context is told with its plan below.
-            self._tell_context(self.context_of(overrides))
+            self._context_setting = self.context_of(overrides)
+            self._tell_context(self._context_setting)
         if not engine_plans and actual_free_gb < required_gb:
             # The arena is a fraction of total memory, so the fix is expressed as the fraction
             # that would fit — otherwise the operator is left to work backwards from four numbers.
@@ -2532,9 +2679,8 @@ class VLLMServerManager:
         from dreamference.config.airgapped_resolver import AirgappedResolver
         from dreamference.hardware.model_downloader import ModelDownloader
 
-        recipe_drafter = overrides.get("speculative_config") or {}
         needed = [(model, overrides.get("revision"), True)]
-        needed += [(name, recipe_drafter.get("revision"), False) for name in draft_models]
+        needed += [(*drafter, False)] if drafter is not None else []
         for name, revision, tokenizer in needed:
             if ModelDownloader.is_model_complete(name, revision, tokenizer):
                 continue
@@ -2548,24 +2694,7 @@ class VLLMServerManager:
         )
         if draft_model:
             download_model(draft_model, hf_token=hf_token, auto_tensorize=tensorize)
-        assets = (
-            (
-                ModelMatrixRegistry.assets_of(overrides)
-                if no_draft
-                else ModelMatrixRegistry.get_engine_assets(model, engine)
-            )
-            if not recipe_draft_model
-            else []
-        )
-        if recipe_draft_model or assets:
-            # The recipe's drafter and its engine's assets, at their pins. Not tensorized, unlike a
-            # caller-named drafter: the format buys nothing on a 1-2 GiB checkpoint, and these are
-            # named by HF repo ID rather than by the registry alias the tensorizer cache keys on.
-            from dreamference.hardware import download_recipe_companions
-
-            download_recipe_companions(
-                model, hf_token=hf_token, engine=engine, recipe=overrides if no_draft else None
-            )
+        self._download_companions(model, engine, overrides, draft_model, no_draft, hf_token)
 
         if engine_plans:
             type(self).plan_refusal = []
@@ -3180,13 +3309,14 @@ class VLLMServerManager:
 
         Returns:
             str | None: A loading status; None when the container is not running or docker
-            cannot be asked.
+            cannot be asked or does not answer.
         """
         try:
             res = subprocess.run(
                 ["docker", "inspect", "-f", "{{.State.Running}}", container_name],
                 capture_output=True,
                 text=True,
+                timeout=DOCKER_STATUS_TIMEOUT_S,
             )
             if res.stdout.strip() != DOCKER_TRUE:
                 return None
@@ -3194,6 +3324,7 @@ class VLLMServerManager:
                 ["docker", "logs", "--tail", "100", container_name],
                 capture_output=True,
                 text=True,
+                timeout=DOCKER_STATUS_TIMEOUT_S,
             )
         except (OSError, ValueError, subprocess.SubprocessError):
             return None
@@ -3224,11 +3355,22 @@ class VLLMServerManager:
     def get_server_status(self) -> dict[str, Any]:
         """Gathers complete server status report.
 
+        A server deep in long prompts answers the health check's chat too late. It is reported as
+        healthy and busy, on its own word only: requests in hand before the check sent its own, a
+        `/health` that answers, and the models it lists.
+
         Returns:
-            Dict[str, Any]: Dictionary with 'host', 'healthy', 'models', 'pid', 'loading_status'.
+            Dict[str, Any]: Dictionary with 'host', 'healthy', 'busy', 'models', 'pid',
+                'loading_status'.
         """
+        # Asked first: after the check, the count would hold the check's own request.
+        in_hand = self._requests_in_hand()
         healthy = self.check_health()
         models = self.get_models() if healthy else []
+        busy = False
+        if not healthy and self._chat_timed_out and in_hand > 0 and self._engine_answers_health():
+            models = self.get_models()
+            healthy = busy = bool(models)
 
         loading_status = None
         if not healthy:
@@ -3243,10 +3385,12 @@ class VLLMServerManager:
             models=models,
             pid=self.process.pid if self.process else None,
             loading_status=loading_status,
+            busy=busy,
         )
         return {
             "host": status.host,
             "healthy": status.healthy,
+            "busy": status.busy,
             "models": status.models,
             "pid": status.pid,
             "loading_status": status.loading_status,

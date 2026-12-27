@@ -168,6 +168,41 @@ SGLANG_STREAM_PHASE_PATCH: Final[dict[str, Any]] = {
     "substitutions": [[_SGLANG_STREAM_PHASE_HOLD, _SGLANG_STREAM_PHASE_STREAM]],
 }
 
+# SGLang lists its model with the context it was configured with, also when the KV pool it sized from
+# the memory left holds less. Its tokenizer manager refuses a longer prompt than the pool takes, so a
+# client that trusts the list is refused (#2489, #2487). The list then names the longest prompt.
+_SGLANG_CONFIGURED_CONTEXT: Final[str] = "_global_state.tokenizer_manager.model_config.context_len"
+
+
+def _sglang_served_context(indent: str) -> str:
+    """The `max_model_len` line of a model card that names the smaller of setting and pool."""
+    info = "(_global_state.scheduler_info or {})"
+    return (
+        f"{indent}max_model_len=(\n"
+        f"{indent}    {_SGLANG_CONFIGURED_CONTEXT}\n"
+        f'{indent}    if {info}.get("max_total_num_tokens", {_SGLANG_CONFIGURED_CONTEXT})\n'
+        f"{indent}    >= {_SGLANG_CONFIGURED_CONTEXT}\n"
+        f"{indent}    else {info}.get(\n"
+        f'{indent}        "max_req_input_len", {_SGLANG_CONFIGURED_CONTEXT}\n'
+        f"{indent}    )\n"
+        f"{indent}),\n"
+    )
+
+
+SGLANG_SERVED_CONTEXT_PATCH: Final[dict[str, Any]] = {
+    "path": "/sgl-workspace/sglang/python/sglang/srt/entrypoints/http_server.py",
+    "sha256": "1fbb46671e86d0ebf23046efa09e8e03d251754e681ba03b818dbb7a75c79c55",
+    "image": QWEN38_SGLANG_IMAGE,
+    "substitutions": [
+        [
+            f"{indent}id={name},\n{indent}root={name},\n"
+            f"{indent}max_model_len={_SGLANG_CONFIGURED_CONTEXT},\n",
+            f"{indent}id={name},\n{indent}root={name},\n{_sglang_served_context(indent)}",
+        ]
+        for indent, name in ((" " * 16, "served_model_name"), (" " * 8, "model"))
+    ],
+}
+
 # The Responses endpoint estimates the completion budget before image tokens are expanded.
 # With no explicit cap, let the scheduler derive the budget from the expanded prompt.
 _SGLANG_RESPONSES_SAMPLING_END: Final[str] = (
@@ -268,6 +303,7 @@ QWEN38_SGLANG_RECIPE: Final[dict[str, Any]] = {
         SGLANG_PHASE_MERGE_PATCH,
         SGLANG_STREAM_PHASE_PATCH,
         SGLANG_IMAGE_BUDGET_PATCH,
+        SGLANG_SERVED_CONTEXT_PATCH,
     ],
     "revision": "52d1adc5f38aa5ebf099c29ed7025ba34cfbb854",
     "max_model_len": 262144,
