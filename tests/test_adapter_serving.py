@@ -1855,7 +1855,8 @@ def test_the_gate_of_a_base_only_engine_reads_no_list_an_earlier_start_left(
     real_open, real_unlink = pathlib.Path.open, pathlib.Path.unlink
 
     def opening(path, *args, **kwargs):
-        if path.name.endswith(".lock"):
+        # The gate's own locks: without the advisor's, a start is refused as a whole.
+        if path.name.endswith(".lock") and path.parent == AdapterServing.gate_dir():
             refused(errno.EACCES)
         return real_open(path, *args, **kwargs)
 
