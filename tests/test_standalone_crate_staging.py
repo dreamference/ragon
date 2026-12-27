@@ -40,12 +40,18 @@ while waiting:
 """
 
 
-@pytest.mark.skipif(sys.platform == "win32" or not shutil.which("bash"), reason="runs the step under bash")
+@pytest.mark.skipif(
+    sys.platform == "win32" or not shutil.which("bash"), reason="runs the step under bash"
+)
 def test_the_windows_standalone_crate_step_stages_what_each_crate_needs(tmp_path: Path) -> None:
     """The step's own script, with an empty RUNNER_TEMP, finds every path dependency when it builds."""
-    workflow = yaml.safe_load((REPO / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8"))
+    workflow = yaml.safe_load(
+        (REPO / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8")
+    )
     step = next(
-        s for s in workflow["jobs"]["tools"]["steps"] if s.get("name") == "Test the launcher's standalone crates"
+        s
+        for s in workflow["jobs"]["tools"]["steps"]
+        if s.get("name") == "Test the launcher's standalone crates"
     )
     bin_dir, runner_temp = tmp_path / "bin", tmp_path / "runner"
     bin_dir.mkdir()
@@ -81,10 +87,15 @@ def needs(crate: str) -> set[str]:
             if isinstance(value, dict) and "path" in value
         ]
         for source in folder.glob("src/**/*.rs"):
-            paths += re.findall(r'include_str!\("\.\./(\.\./vectors)/', source.read_text(encoding="utf-8"))
+            paths += re.findall(
+                r'include_str!\("\.\./(\.\./vectors)/', source.read_text(encoding="utf-8")
+            )
         for path in paths:
             target = (folder / path).resolve()
-            if target.is_relative_to(CRATES) and (name := target.relative_to(CRATES).parts[0]) not in found:
+            if (
+                target.is_relative_to(CRATES)
+                and (name := target.relative_to(CRATES).parts[0]) not in found
+            ):
                 found.add(name)
                 waiting.append(name)
     return found
@@ -96,11 +107,17 @@ def needs(crate: str) -> set[str]:
         (".github/workflows/build-clients.yml", r"^ *cp -R (ragon-rs/.*)$", r"ragon-rs/([\w-]+)"),
         (".github/workflows/unrun-tests.yml", r"^ *cp -R (ragon-rs/.*)$", r"ragon-rs/([\w-]+)"),
         (".github/workflows/windows.yml", r"^ *cp -r (ragon-rs/log .*)$", r"ragon-rs/([\w-]+)"),
-        ("tests/windows/night-service-proof.ps1", r"foreach \(\$Crate in @\((.*)\)\)", r'"([\w-]+)"'),
+        (
+            "tests/windows/night-service-proof.ps1",
+            r"foreach \(\$Crate in @\((.*)\)\)",
+            r'"([\w-]+)"',
+        ),
         ("scripts/advise_p1_gate.sh", r'^.*(cp -R "\$SRC/ragon-rs/.*)$', r"ragon-rs/([\w-]+)"),
     ],
 )
-def test_every_other_copy_of_crates_takes_their_dependencies(source: str, copy: str, name: str) -> None:
+def test_every_other_copy_of_crates_takes_their_dependencies(
+    source: str, copy: str, name: str
+) -> None:
     """Each command that copies crates out to build them names everything they read."""
     lines = re.findall(copy, (REPO / source).read_text(encoding="utf-8"), re.M)
     assert lines, f"{source}: the copy command moved"
