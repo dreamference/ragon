@@ -3,7 +3,9 @@
 `ragon-rs/web/tests/public_deny_cli.rs` runs the same commands against the node's sign-in.
 """
 
+import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -81,3 +83,33 @@ def test_the_release_build_runs_the_command_line_bar_test() -> None:
 def test_log_reports_no_events_from_a_new_scratch_home(capsys) -> None:
     assert run("log") == 0
     assert "usage:" not in capsys.readouterr().err
+
+
+@NEEDS_PAGE
+def test_log_and_status_read_rotated_events_from_the_scratch_home(capsys) -> None:
+    now = int(time.time())
+    folder = Path.home() / ".local/state/dreamference/web-public"
+    folder.mkdir(mode=0o700, parents=True)
+    records = [
+        {"time": now - 90000, "route": "/auth/login", "status": 401, "reason": "ExpiredFixture"},
+        {
+            "time": now,
+            "route": "/auth/login",
+            "status": 401,
+            "reason": "WrongPassword",
+            "lockout": True,
+        },
+        {"time": now, "route": "/auth/login", "status": 200, "reason": "Signed"},
+    ]
+    for row in records:
+        path = folder / f"access-{row['time'] // 86400}.jsonl"
+        path.touch(mode=0o600)
+        with path.open("a") as out:
+            print(json.dumps(row), file=out)
+    assert run("log", "--failures") == 0
+    assert [json.loads(line)["reason"] for line in capsys.readouterr().out.splitlines()] == [
+        "ExpiredFixture",
+        "WrongPassword",
+    ]
+    assert run("status") == 0
+    assert "1 failed sign-ins, 1 lockouts" in capsys.readouterr().out
