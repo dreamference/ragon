@@ -1099,8 +1099,15 @@ struct Logged {
     result: Option<String>,
 }
 
+/// Filled with the session's account as soon as it is known, so that a request refused after that
+/// is logged under it too.
+#[derive(Clone, Default)]
+struct SignedIn(Arc<std::sync::OnceLock<String>>);
+
 /// Every request of the public listener, after its answer (PW-47). The path, never the query.
-async fn log_layer(State(svc): State<Arc<Service>>, request: Request, next: Next) -> Response {
+async fn log_layer(State(svc): State<Arc<Service>>, mut request: Request, next: Next) -> Response {
+    let signed_in = SignedIn::default();
+    request.extensions_mut().insert(signed_in.clone());
     let address = client_addr(&request).map_or_else(|| "-".to_string(), |addr| addr.to_string());
     let method = request.method().to_string();
     let path = request.uri().path().to_string();
@@ -1111,7 +1118,7 @@ async fn log_layer(State(svc): State<Arc<Service>>, request: Request, next: Next
         ("method", &method),
         ("route", &path),
         ("status", response.status().as_str()),
-        ("account", told.map_or("-", |told| told.account.as_str())),
+        ("account", told.map(|told| told.account.as_str()).or_else(|| signed_in.0.get().map(String::as_str)).unwrap_or("-")),
         ("result", told.and_then(|told| told.result.as_deref()).unwrap_or("-")),
     ]);
     response
@@ -1610,6 +1617,10 @@ async fn session_layer(State(svc): State<Arc<Service>>, request: Request, next: 
         return bare(StatusCode::UNAUTHORIZED);
     };
 
+    if let Some(signed_in) = request.extensions().get::<SignedIn>() {
+        let _ = signed_in.0.set(view.account.clone());
+    }
+
     if view.must_change && !MUST_CHANGE_PATHS.contains(&request.uri().path()) {
         return json_body(StatusCode::FORBIDDEN, json!({ "error": "password_change_required" }));
     }
@@ -1633,11 +1644,8 @@ async fn session_layer(State(svc): State<Arc<Service>>, request: Request, next: 
         Ok(request) => request,
         Err(refused) => return refused,
     };
-    let account = view.account.clone();
     request.extensions_mut().insert(PublicSession(view));
-    let mut response = next.run(request).await;
-    response.extensions_mut().insert(Logged { account, result: None });
-    response
+    next.run(request).await
 }
 
 async fn csrf_value(axum::Extension(PublicSession(view)): axum::Extension<PublicSession>) -> Response {

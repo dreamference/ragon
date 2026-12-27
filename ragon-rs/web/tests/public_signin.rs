@@ -2257,12 +2257,15 @@ async fn the_access_log_names_each_request_and_holds_no_secret() {
     login(&app, "ann", "a-wrong-password-here").await;
     let (id, _) = signed_in(&r, &app, "ann").await;
     assert_eq!(send(&app, get_with("/thing?token=query-secret", &id)).await.status, 200);
+    assert_eq!(send(&app, post_with("/thing", &id, None, "")).await.status, 403);
     let file = std::fs::read_dir(&logs).unwrap().next().expect("a log file").unwrap().path();
     let text = std::fs::read_to_string(&file).unwrap();
     for wanted in [
         "address=198.51.100.1 method=POST route=/auth/login status=401 account=ann result=",
         "route=/auth/login status=200 account=ann result=Signed",
         "method=GET route=/thing status=200 account=ann result=-",
+        // Refused for the missing CSRF token: still the account's request.
+        "method=POST route=/thing status=403 account=ann result=-",
     ] {
         assert!(text.contains(wanted), "{wanted}: {text}");
     }
