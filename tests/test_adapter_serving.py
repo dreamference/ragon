@@ -1514,6 +1514,18 @@ def test_a_folder_that_cannot_be_listed_is_still_published_whole(
         assert (library / name).read_bytes() == (source / name).read_bytes()
 
 
+@pytest.mark.parametrize("files", [{}, None])
+def test_an_adapter_that_names_no_files_is_not_published_as_an_empty_folder(
+    verified, ordinary_account, capsys, files
+):
+    """#2007: what is not known to be whole is said, and the base starts alone."""
+    AdapterStore.put({**install(), "files": files})
+    assert start() is False
+    assert flat("rust names no files") in flat(capsys.readouterr().out)
+    assert not gate_list().exists()
+    assert not list(own_folder().iterdir())
+
+
 def test_a_list_published_while_an_old_one_is_withdrawn_stays(
     verified, ordinary_account, monkeypatch
 ):
