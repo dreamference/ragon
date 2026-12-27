@@ -130,24 +130,37 @@ def test_the_pin_names_the_signed_off_exe_and_its_dll_closure():
     assert re.fullmatch(r"C:\\ragon-release\\[\w.-]+", pin["check_model_dir"])
 
 
-def check_the_pinned_engine_can_answer(pin: dict) -> None:
-    """Fail for a release from 0.9.12 on that still pins the engine of 0.9.11.
+def check_the_pinned_engine_can_answer(path: Path) -> None:
+    """Fail for a pin file of a release from 0.9.12 on that still names the engine of 0.9.11.
 
     A commit id has no order, so only that engine is refused by name; any other is judged by its answer.
     """
+    pin = json.loads(path.read_text(encoding="utf-8"))
     release = tuple(int(part) for part in pin["version"].split("."))
-    assert release < (0, 9, 12) or pin["engine_commit"] != REFUSED_ENGINE
+    assert release < (0, 9, 12) or pin["engine_commit"] != REFUSED_ENGINE, "a refused engine"
 
 
-def test_the_pin_does_not_carry_the_refused_engine_into_a_new_release():
-    check_the_pinned_engine_can_answer(json.loads(PIN.read_text(encoding="utf-8")))
+def pin_copy(folder: Path, version: str, engine_commit: str) -> Path:
+    """Write the checked-in pin file with another release and engine into a folder."""
+    pin = json.loads(PIN.read_text(encoding="utf-8"))
+    pin.update(version=version, engine_commit=engine_commit)
+    copy = folder / PIN.name
+    copy.write_text(json.dumps(pin, indent=2), encoding="utf-8")
+    return copy
+
+
+def test_the_pin_does_not_carry_the_refused_engine_into_a_new_release(tmp_path):
+    check_the_pinned_engine_can_answer(PIN)
+    # The same reading must refuse a bad file, or the line above proves nothing.
+    with pytest.raises(AssertionError, match="a refused engine"):
+        check_the_pinned_engine_can_answer(pin_copy(tmp_path, "0.9.12", REFUSED_ENGINE))
 
 
 @pytest.mark.parametrize("version", ["0.9.12", "0.9.12.1", "0.10.0"])
-def test_a_new_release_with_the_refused_engine_is_refused(version):
-    with pytest.raises(AssertionError):
-        check_the_pinned_engine_can_answer({"version": version, "engine_commit": REFUSED_ENGINE})
-    check_the_pinned_engine_can_answer({"version": version, "engine_commit": "a" * 40})
+def test_a_new_release_with_the_refused_engine_is_refused(version, tmp_path):
+    with pytest.raises(AssertionError, match="a refused engine"):
+        check_the_pinned_engine_can_answer(pin_copy(tmp_path, version, REFUSED_ENGINE))
+    check_the_pinned_engine_can_answer(pin_copy(tmp_path, version, "a" * 40))
 
 
 def test_the_packager_fails_on_a_missing_dll_and_a_loader_error():
