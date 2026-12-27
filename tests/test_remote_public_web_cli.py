@@ -106,6 +106,8 @@ def test_log_and_status_read_rotated_events_from_the_scratch_home(capsys) -> Non
         path.touch(mode=0o600)
         with path.open("a") as out:
             print(json.dumps(row), file=out)
+    assert run("log") == 0
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == records
     assert run("log", "--failures") == 0
     assert [json.loads(line)["reason"] for line in capsys.readouterr().out.splitlines()] == [
         "ExpiredFixture",
