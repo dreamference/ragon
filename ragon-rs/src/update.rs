@@ -602,7 +602,7 @@ pub(crate) fn sends_token(url: &str) -> bool {
 
 #[cfg(test)]
 thread_local! {
-    static TEST_RELEASE_API: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static TEST_RELEASE_API: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -3072,7 +3072,7 @@ pub fn sweep_old_in(dir: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn a_stand_in_release_api_is_only_a_loopback_origin() {
         let origin = Some("http://127.0.0.1:4100/".to_string());
@@ -5204,7 +5204,7 @@ mod tests {
 
     // Re-exec just this test with a disposable environment. Sibling tests may read the same
     // environment variables concurrently, and the host may actually have a node installed.
-    fn with_update_fixture(test: &str, check: impl FnOnce()) {
+    pub(crate) fn with_update_fixture(test: &str, check: impl FnOnce()) {
         const CHILD: &str = "RAGON_UPDATE_TEST_CHILD";
         if std::env::var(CHILD).ok().as_deref() == Some(test) {
             check();

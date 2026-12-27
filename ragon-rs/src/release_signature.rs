@@ -310,6 +310,11 @@ pub(crate) mod testing {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
 
+    thread_local! {
+        /// Keys of a test's own releases, which this thread trusts beside the compiled ones.
+        pub(crate) static TEST_KEYS: std::cell::RefCell<Vec<[u8; 32]>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
     /// Signs like `ssh-keygen -Y sign` does, for keys made in the test.
     pub(crate) fn sign(message: &[u8], key: &SigningKey, namespace: &str) -> String {
         let digest = Sha512::digest(message);
