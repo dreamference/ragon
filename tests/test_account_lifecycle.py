@@ -441,3 +441,15 @@ def test_legacy_keep_uses_original_removal_time(fx):
     fx.now += 1
     assert fx.life.sweep() == ["ana"] and fx.wiped == ["ana"]
     assert not fx.store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone()
+
+
+def test_overdue_legacy_erasure_preserves_account_id_for_unmanaged_copies(fx):
+    uid = fx.uid
+    fx.store.remove_user("ana")
+    with fx.store.db:
+        fx.store.db.execute("UPDATE users SET removed = ? WHERE user_id = ?", (fx.now, uid))
+    fx.now += KEEP_SECONDS + DAY
+    assert fx.life.sweep() == ["ana"]
+    assert fx.wiped == ["ana"]
+    assert not fx.store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone()
+    assert any(uid in line and "backup" in line and "--root" in line for line in fx.lines)
