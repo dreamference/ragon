@@ -2,16 +2,17 @@
 // stand-in `ragon` and a stand-in writer. The records are those of the shared fixture, which the
 // Rust writer's own reader checks too (ragon-rs/log/tests/telemetry_desktop.rs).
 
+import { once } from "node:events";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ForView } from "./api";
 import { AppServer } from "./server";
 import { nodeScript } from "./test-ragon";
-import { Producer, QUEUE_MAX_RECORDS, TurnTraces, endpoint, telemetryDir, telemetryOn, type FirstWordRecord, type SpanRecord } from "./telemetry";
+import { Producer, TurnTraces, endpoint, telemetryDir, telemetryOn, type FirstWordRecord, type SpanRecord } from "./telemetry";
 
 const VECTORS = path.join(import.meta.dirname, "../../../ragon-rs/vectors/logging");
 const read = (file: string) => JSON.parse(fs.readFileSync(path.join(VECTORS, file), "utf8"));
@@ -147,34 +148,98 @@ describe("the switch and the writer's place", () => {
 /** A writer that keeps what it is sent, on the app's endpoint in `dir`. */
 class StandInWriter {
   readonly got: Record<string, unknown>[] = [];
-  private buffer = Buffer.alloc(0);
+  readonly sizes: number[] = [];
+  ended = 0;
   private readonly sockets: net.Socket[] = [];
   private readonly server = net.createServer((socket) => {
     this.sockets.push(socket);
     socket.on("error", () => {});
+    socket.on("end", () => { this.ended++; });
+    let buffer = Buffer.alloc(0);
     socket.on("data", (data) => {
-      this.buffer = Buffer.concat([this.buffer, data]);
-      while (this.buffer.length >= 4 && this.buffer.length >= 4 + this.buffer.readUInt32BE()) {
-        const end = 4 + this.buffer.readUInt32BE();
-        this.got.push(JSON.parse(this.buffer.subarray(4, end).toString("utf8")));
-        this.buffer = this.buffer.subarray(end);
+      buffer = Buffer.concat([buffer, data]);
+      while (buffer.length >= 4 && buffer.length >= 4 + buffer.readUInt32BE()) {
+        const end = 4 + buffer.readUInt32BE();
+        this.sizes.push(end);
+        this.got.push(JSON.parse(buffer.subarray(4, end).toString("utf8")));
+        buffer = buffer.subarray(end);
       }
     });
   });
   async listen(dir: string): Promise<this> {
     fs.mkdirSync(dir, { recursive: true });
-    await new Promise<void>((resolve) => this.server.listen(endpoint(dir, "app"), resolve));
+    const ready = once(this.server, "listening", { signal: AbortSignal.timeout(2_000) });
+    this.server.listen(endpoint(dir, "app"));
+    await ready;
     return this;
   }
-  close(): void {
+  async close(): Promise<void> {
     for (const socket of this.sockets) socket.destroy();
+    const closed = once(this.server, "close", { signal: AbortSignal.timeout(2_000) });
     this.server.close();
+    await closed;
   }
 }
 
 async function until(met: () => boolean): Promise<void> {
   for (let i = 0; i < 250 && !met(); i++) await new Promise((resolve) => setTimeout(resolve, 20));
   expect(met()).toBe(true);
+}
+
+interface WireAttribute {
+  key: string;
+  value: { stringValue?: string; intValue?: string; boolValue?: boolean };
+}
+
+interface WireSpan {
+  name: string;
+  traceId: string;
+  spanId: string;
+  parentSpanId?: string;
+  startTimeUnixNano: string;
+  endTimeUnixNano: string;
+  attributes: WireAttribute[];
+}
+
+function wireSpan(payload: unknown): WireSpan {
+  expect(payload).toHaveProperty("resourceSpans");
+  const { resourceSpans } = payload as { resourceSpans: { scopeSpans: { spans: WireSpan[] }[] }[] };
+  expect(resourceSpans).toHaveLength(1);
+  expect(resourceSpans[0].scopeSpans).toHaveLength(1);
+  const { spans } = resourceSpans[0].scopeSpans[0];
+  expect(spans).toHaveLength(1);
+  return spans[0];
+}
+
+function spanCase(name: string) {
+  const cases = read("telemetry-otlp-v1.json").records as {
+    name: string;
+    record: SpanRecord;
+    payload: { resourceSpans: { scopeSpans: { scope: { name: string }; spans: WireSpan[] }[] }[] };
+  }[];
+  const result = cases.find((item) => item.name === name);
+  if (!result) throw new Error(`Missing shared vector ${name}`);
+  return result;
+}
+
+function cumulativeLoss(payload: unknown, totals: Record<string, number>): string {
+  const template = read("telemetry-otlp-v1.json").dropped.find(
+    (item: { cumulative: boolean }) => item.cumulative,
+  ).payload;
+  expect(payload).toHaveProperty("resourceMetrics");
+  const { resourceMetrics } = payload as { resourceMetrics: { resource: { attributes: WireAttribute[] } }[] };
+  const id = resourceMetrics[0].resource.attributes.find((attr) => attr.key === "ragon.producer")?.value.stringValue;
+  expect(id).toMatch(/^[0-9a-f]{16}$/);
+  const [resource] = template.resourceMetrics;
+  resource.resource.attributes[1].value.stringValue = id;
+  const sum = resource.scopeMetrics[0].metrics[0].sum;
+  sum.dataPoints = sum.dataPoints
+    .filter((point: { attributes: WireAttribute[] }) => point.attributes[0].value.stringValue! in totals)
+    .map((point: { attributes: WireAttribute[]; asInt: string }) => ({
+      ...point, asInt: String(totals[point.attributes[0].value.stringValue!]),
+    }));
+  expect(payload).toEqual(template);
+  return id!;
 }
 
 /** Answers every `turn/start` and ends the turn, and says each line it was sent. */
@@ -224,20 +289,20 @@ describe.skipIf(process.platform === "win32")("a turn sent through the app-serve
       const before = Date.now();
       await server.send({ ...start(7, "t1", SENTINELS.map((s) => s.input)), trace: theirs }, 50);
       await until(() => writer.got.length === 2);
-      const [ipc, send] = writer.got as unknown as SpanRecord[];
-      expect([ipc.operation, send.operation]).toEqual(["desktop.ipc", "desktop.send"]);
-      expect(send).not.toHaveProperty("parent_span_id");
-      expect(ipc.parent_span_id).toBe(send.span_id);
-      expect(ipc.trace_id).toBe(send.trace_id);
-      expect(ipc.trace_id).toMatch(/^(?!0{32})[0-9a-f]{32}$/);
-      expect(got()[0].trace).toEqual({ traceparent: `00-${ipc.trace_id}-${ipc.span_id}-01` });
-      expect(ipc.trace_id).not.toBe("1234567890abcdef1234567890abcdef");
-      expect(send.ts).toBeGreaterThanOrEqual((before - 50) * 1e6 - 1000);
-      expect(send.ts).toBeLessThan(ipc.ts);
-      expect(send.duration_ns).toBeGreaterThanOrEqual(50e6);
       for (const { input } of SENTINELS) expect(JSON.stringify(writer.got)).not.toContain(JSON.stringify(input).slice(1, 20));
+      const [ipc, send] = writer.got.map(wireSpan);
+      expect([ipc.name, send.name]).toEqual(["desktop.ipc", "desktop.send"]);
+      expect(send).not.toHaveProperty("parentSpanId");
+      expect(ipc.parentSpanId).toBe(send.spanId);
+      expect(ipc.traceId).toBe(send.traceId);
+      expect(ipc.traceId).toMatch(/^(?!0{32})[0-9a-f]{32}$/);
+      expect(got()[0].trace).toEqual({ traceparent: `00-${ipc.traceId}-${ipc.spanId}-01` });
+      expect(ipc.traceId).not.toBe("1234567890abcdef1234567890abcdef");
+      expect(BigInt(send.startTimeUnixNano)).toBeGreaterThanOrEqual(BigInt(before - 50) * 1_000_000n - 1000n);
+      expect(BigInt(send.startTimeUnixNano)).toBeLessThan(BigInt(ipc.startTimeUnixNano));
+      expect(BigInt(send.endTimeUnixNano) - BigInt(send.startTimeUnixNano)).toBeGreaterThanOrEqual(50_000_000n);
     } finally {
-      writer.close();
+      await writer.close();
     }
   });
 
@@ -250,8 +315,15 @@ describe.skipIf(process.platform === "win32")("a turn sent through the app-serve
       expect(got()[0]).not.toHaveProperty("trace");
       expect(writer.got).toEqual([]);
     } finally {
-      writer.close();
+      await writer.close();
     }
+  });
+
+  it("makes no telemetry path with the switch off", async () => {
+    expect(server.start()).not.toHaveProperty("telemetry");
+    await server.send({ ...start(7), trace: theirs }, 0);
+    await until(() => got().length === 1);
+    expect(fs.existsSync(telemetryDir()!)).toBe(false);
   });
 
   it("records a turn whose server went away as disconnected", async () => {
@@ -262,9 +334,9 @@ describe.skipIf(process.platform === "win32")("a turn sent through the app-serve
       server.start();
       await server.send(start(7), 0);
       await until(() => writer.got.length === 2);
-      expect(writer.got.map((r) => [r.operation, r.outcome])).toEqual([["desktop.ipc", "disconnected"], ["desktop.send", "disconnected"]]);
+      expect(writer.got.map(wireSpan).map((r) => [r.name, r.attributes.find((a) => a.key === "ragon.outcome")?.value.stringValue])).toEqual([["desktop.ipc", "disconnected"], ["desktop.send", "disconnected"]]);
     } finally {
-      writer.close();
+      await writer.close();
     }
   });
 
@@ -277,85 +349,146 @@ describe.skipIf(process.platform === "win32")("a turn sent through the app-serve
     expect(fs.existsSync(path.join(dir, "s"))).toBe(false);
   });
 
-  it("the producer holds its caps, counts what it drops and tells the next writer", async () => {
+  it("sends the shared OTLP span and first-word event in separate bounded frames", async () => {
     const where = path.join(dir, "w");
-    const producer = new Producer(endpoint(where, "app"));
-    const spans: SpanRecord[] = [];
-    const traces = new TurnTraces((span) => spans.push(span as SpanRecord));
-    traces.begin(start(1), undefined);
-    traces.unsent(1);
-    for (let i = 0; i < QUEUE_MAX_RECORDS + 10; i++) producer.emit(spans[0]);
-    expect(producer.dropped.queue_full).toBeGreaterThanOrEqual(10);
-    await until(() => (producer.dropped.queue_full ?? 0) + (producer.dropped.unavailable ?? 0) === QUEUE_MAX_RECORDS + 10);
     const writer = await new StandInWriter().listen(where);
+    const producer = new Producer(endpoint(where, "app"));
     try {
-      await new Promise((resolve) => setTimeout(resolve, 1100));
-      producer.emit(spans[0]);
-      await until(() => writer.got.length === 2);
-      expect(writer.got[0]).toEqual({ producer: expect.stringMatching(/^[0-9a-f]{16}$/), dropped: { ...producer.dropped } });
-      expect(writer.got[1]).toEqual(spans[0]);
-      // The same connection is told again only when more was lost.
-      producer.emit(spans[0]);
-      await until(() => writer.got.length === 3);
-      expect(writer.got[2]).toEqual(spans[0]);
+      // The desktop takes numbers. Start and duration are safe integers, but their sum is odd
+      // and outside the safe range. Both the exact sum and the 64-bit JSON strings must survive.
+      const { record, payload } = spanCase("a span at the first and the last time there is");
+      record.ts = Number.MAX_SAFE_INTEGER;
+      record.duration_ns = Number.MAX_SAFE_INTEGER - 1;
+      record.parent_span_id = "fedcba0987654321";
+      record.outcome = "error";
+      record.error_kind = "invalid_request";
+      record.bytes = Number.MAX_SAFE_INTEGER;
+      record.count = Number.MAX_SAFE_INTEGER;
+      const span = payload.resourceSpans[0].scopeSpans[0].spans[0];
+      span.startTimeUnixNano = String(record.ts);
+      span.endTimeUnixNano = String(BigInt(record.ts) + BigInt(record.duration_ns));
+      span.parentSpanId = record.parent_span_id;
+      span.attributes = [
+        { key: "ragon.outcome", value: { stringValue: record.outcome } },
+        { key: "ragon.error_kind", value: { stringValue: record.error_kind } },
+        { key: "ragon.bytes", value: { intValue: String(record.bytes) } },
+        { key: "ragon.count", value: { intValue: String(record.count) } },
+      ];
+      Object.assign(span, { status: { code: 2 } });
+
+      const eventCase = read("telemetry-otlp-v1.json").records.find(
+        (item: { name: string }) => item.name === "the first word of a client",
+      );
+      const word: FirstWordRecord = {
+        schema_version: 1, component: "app", operation: "desktop.send", severity: "info",
+        trace_id: record.trace_id, span_id: record.span_id, ts: record.ts, duration_ns: record.duration_ns,
+      };
+      const scope = eventCase.payload.resourceLogs[0].scopeLogs[0];
+      scope.scope.name = "ragon.app";
+      const [log] = scope.logRecords;
+      log.timeUnixNano = String(word.ts);
+      log.body.stringValue = word.operation;
+      log.attributes = log.attributes.filter((attribute: WireAttribute) => attribute.key !== "ragon.exportable");
+      log.attributes.find((attribute: WireAttribute) => attribute.key === "ragon.operation").value.stringValue = word.operation;
+      log.attributes.find((attribute: WireAttribute) => attribute.key === "ragon.duration_ns").value.intValue = String(word.duration_ns);
+
+      producer.emit(record);
+      producer.emit(word);
+      producer.close();
+      await until(() => writer.ended === 1);
+      expect(writer.got).toEqual([payload, eventCase.payload]);
+      expect(writer.sizes.every((size) => size <= 4096)).toBe(true);
     } finally {
       producer.close();
-      writer.close();
+      await writer.close();
     }
   });
 
-  it("tells a connection the shared drop reports", async () => {
-    const reports = read("drop-reports.json").totals as { producer: string; dropped: Record<string, number> }[];
-    expect(reports.length).toBeGreaterThan(0);
-    for (const [number, wanted] of reports.entries()) {
-      const where = path.join(dir, `w${number}`);
-      const writer = await new StandInWriter().listen(where);
-      const producer = new Producer(endpoint(where, "app"));
-      Object.assign(producer, { id: wanted.producer, dropped: { ...wanted.dropped } });
-      const traces = new TurnTraces((span) => producer.emit(span));
-      try {
-        traces.begin(start(1), undefined);
-        traces.unsent(1);
-        await until(() => writer.got.length > 1);
-        expect(writer.got[0]).toEqual(wanted);
-      } finally {
-        producer.close();
-        writer.close();
+  it("keeps extra text fields off the producer wire", async () => {
+    const where = path.join(dir, "w");
+    const writer = await new StandInWriter().listen(where);
+    const producer = new Producer(endpoint(where, "app"));
+    const { record, payload } = spanCase("a span at the first and the last time there is");
+    record.duration_ns = 9;
+    wireSpan(payload).endTimeUnixNano = "9";
+    try {
+      producer.emit({ ...record, prompt: SENTINELS.map((item) => item.input) } as SpanRecord);
+      producer.emit(record);
+      producer.close();
+      await until(() => writer.ended === 1);
+      expect(JSON.stringify(writer.got)).not.toContain('"prompt"');
+      expect(writer.got.length).toBeGreaterThanOrEqual(1);
+      expect(writer.got.length).toBeLessThanOrEqual(2);
+      for (const received of writer.got) expect(received).toEqual(payload);
+    } finally {
+      producer.close();
+      await writer.close();
+    }
+  });
+
+  it("bounds its queue and repeats cumulative OTLP losses before the first record on reconnect", async () => {
+    const where = path.join(dir, "w");
+    const producer = new Producer(endpoint(where, "app"));
+    const { record } = spanCase("a span at the first and the last time there is");
+    record.duration_ns = Number.MAX_SAFE_INTEGER;
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const connections = vi.spyOn(net, "connect");
+    try {
+      const before = performance.now();
+      for (let i = 0; i < 266; i++) producer.emit(record);
+      expect(performance.now() - before).toBeLessThan(1_000);
+      expect(producer.dropped.queue_full).toBeGreaterThanOrEqual(10);
+      await until(() => (producer.dropped.queue_full ?? 0) + (producer.dropped.unavailable ?? 0) === 266);
+      const totals = { ...producer.dropped };
+
+      let firstId: string | undefined;
+      for (let connection = 0; connection < 2; connection++) {
+        const writer = await new StandInWriter().listen(where);
+        try {
+          now += 10_000;
+          producer.emit(record);
+          producer.emit(record);
+          await until(() => writer.got.length >= 3);
+          const id = cumulativeLoss(writer.got[0], totals);
+          if (firstId !== undefined) expect(id).toBe(firstId);
+          firstId = id;
+          expect(writer.got.slice(1).map(wireSpan).map((span) => span.name)).toEqual(["desktop.ipc", "desktop.ipc"]);
+          expect(writer.sizes.every((size) => size <= 4096)).toBe(true);
+        } finally {
+          // Observe the real sender socket ending so the next emit cannot race its close handler.
+          const socket = connections.mock.results.at(-1)?.value as net.Socket | undefined;
+          const ended = socket && !socket.destroyed
+            ? once(socket, "close", { signal: AbortSignal.timeout(2_000) })
+            : undefined;
+          await writer.close();
+          await ended;
+        }
       }
-    }
-  });
-
-  it("tells the next writer the drops that the last one never read", async () => {
-    const where = path.join(dir, "w");
-    const producer = new Producer(endpoint(where, "app"));
-    const traces = new TurnTraces((span) => producer.emit(span));
-    const lose = () => {
-      traces.begin(start(1), undefined);
-      traces.unsent(1);
-    };
-    lose();
-    await until(() => producer.dropped.unavailable === 2);
-    // It takes the connection and never reads it.
-    const held: net.Socket[] = [];
-    const deaf = net.createServer({ pauseOnConnect: true }, (socket) => void held.push(socket));
-    if (process.platform !== "win32") fs.mkdirSync(where, { recursive: true });
-    await new Promise<void>((resolve) => deaf.listen(endpoint(where, "app"), resolve));
-    await new Promise((resolve) => setTimeout(resolve, 1100));
-    lose();
-    await until(() => held.length === 1);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(producer.dropped).toEqual({ unavailable: 2 });
-    held[0].destroy();
-    await new Promise((resolve) => deaf.close(resolve));
-    const writer = await new StandInWriter().listen(where);
-    try {
-      await new Promise((resolve) => setTimeout(resolve, 1100));
-      lose();
-      await until(() => writer.got.length === 3);
-      expect(writer.got[0]).toEqual({ producer: expect.stringMatching(/^[0-9a-f]{16}$/), dropped: { unavailable: 2 } });
     } finally {
       producer.close();
-      writer.close();
+      clock.mockRestore();
+      connections.mockRestore();
     }
-  }, 20_000);
+  }, 15_000);
 });
+
+it.skipIf(!process.env.RAGON_TELEMETRY_SEND_TEST_DIR)("sends one span to the prototype", async () => {
+  const dir = process.env.RAGON_TELEMETRY_SEND_TEST_DIR!;
+  const producer = new Producer(endpoint(dir, "app"));
+  const { record } = spanCase("a span at the first and the last time there is");
+  record.trace_id = "22".repeat(16);
+  record.span_id = "22".repeat(8);
+  record.ts = 7;
+  record.duration_ns = 9;
+  try {
+    producer.emit(record);
+    producer.close();
+    const store = path.join(dir, "otlp");
+    await until(() => fs.existsSync(store) && fs.readdirSync(store).some((file) => (
+      file.startsWith("traces-") && fs.readFileSync(path.join(store, file), "utf8").includes(record.trace_id)
+    )));
+  } finally {
+    producer.close();
+  }
+}, 8_000);
