@@ -371,3 +371,23 @@ def test_restoring_a_disabled_admin_never_revives_the_scoped_key(fx: Fixture) ->
     assert fx.store.admin_key_hashes(fx.uid) == []
     with pytest.raises(AccountsError, match="active admin session"):
         fx.store.mint_admin_key(fx.uid, session["session_id"], "ci", 60)
+
+
+def test_purge_removes_only_the_kept_accounts_phone_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store = AccountsStore(primary_name="fixture", audit_sink=lambda line: True)
+    admin = store.create_user("admin", "adminpw")
+    person = store.create_user("person", "personpw")
+    roots = store.path.parent.parent / "users"
+    for user in (admin, person):
+        home = roots / user["user_id"]
+        (home / "web").mkdir(parents=True)
+        (home / "web/served-account.json").write_text(json.dumps({"user_id": user["user_id"]}))
+        (home / "ask").mkdir()
+        (home / "ask/voice").write_bytes(b"fixture")
+    life = AccountLifecycle(store)
+    life.remove("person", "admin")
+    assert (roots / person["user_id"] / "ask/voice").is_file()
+    life.purge("person", "admin", "adminpw")
+    assert not (roots / person["user_id"] / "ask/voice").exists()
+    assert (roots / admin["user_id"] / "ask/voice").read_bytes() == b"fixture"
