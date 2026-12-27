@@ -389,15 +389,18 @@ def test_a_reply_lost_until_the_grant_ran_out_still_ends_in_one_membership(world
     command.code()
     complete = world.service.pairing.complete
 
+    ended = threading.Event()  # The sandbox is gone before the command in it is (#3704).
+
     def commit_then_lose_the_reply(fields):
         answer = complete(fields)
         command.process.send_signal(signal.SIGKILL)
-        command.process.wait(timeout=30)
+        assert ended.wait(30), "the killed command still has the terminal"
         return answer
 
     world.service.pairing.complete = commit_then_lose_the_reply
     world.approve()
-    command.end()
+    command.end()  # Its terminal closes when the last process of the command has ended.
+    ended.set()
     world.service.pairing.complete = complete
     assert world.members() == [NODE_ID] and world.follows() is None
     world.clock[0] += GRANT_TTL_S + PENDING_TTL_S
@@ -422,16 +425,19 @@ def test_a_used_request_whose_key_was_removed_says_how_to_pair_again(world, memb
     record = world.home / ".config/dreamference/pairing-request.json"
     saved, complete = record.read_bytes(), world.service.pairing.complete
 
+    ended = threading.Event()  # The sandbox is gone before the command in it is (#3704).
+
     def commit_then_lose_the_reply(fields):
         answer = complete(fields)
         command.process.send_signal(signal.SIGKILL)
-        command.process.wait(timeout=30)
+        assert ended.wait(30), "the killed command still has the terminal"
         return answer
 
     if not member:
         world.service.pairing.complete = commit_then_lose_the_reply
     world.approve()
-    command.end()
+    command.end()  # Its terminal closes when the last process of the command has ended.
+    ended.set()
     world.service.pairing.complete = complete
     assert world.members() == [NODE_ID] and bool(world.follows()) is member
     record.write_bytes(saved)  # a member's command was stopped just before it forgot its request
