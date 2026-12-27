@@ -16,9 +16,10 @@ import subprocess
 import sys
 import textwrap
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
-from threading import Thread
+from threading import Barrier, Thread
 from types import SimpleNamespace
 from typing import ClassVar
 
@@ -4367,3 +4368,32 @@ def test_test_timeout_stops_a_task_s_test_run_and_says_so(setup, tmp_path, monke
         assert not finished.exists()
     finally:
         stop.touch()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_overlapping_runs_preserve_both_morning_reports(tmp_path, monkeypatch, existing):
+    started = datetime(2026, 1, 2, tzinfo=UTC)
+    first = tmp_path / "reports" / "2026-01-02.md"
+    if existing:
+        first.parent.mkdir()
+        first.write_text("earlier report", encoding="utf-8")
+    contested = first.with_stem(first.stem + "-2") if existing else first
+    barrier = Barrier(2, timeout=10)
+    original_open = Path.open
+
+    def synchronized_open(path, mode="r", *args, **kwargs):
+        if path == contested and mode in {"w", "x"}:
+            barrier.wait()
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", synchronized_open)
+    notes = ["admission: ready\n", "node: terminé\n"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(NightShiftReport.write, tmp_path, started, note) for note in notes]
+        paths = [future.result() for future in futures]
+
+    following = first.with_stem(first.stem + ("-3" if existing else "-2"))
+    assert set(paths) == {contested, following}
+    assert [path.read_bytes() for path in paths] == [note.encode("utf-8") for note in notes]
+    if existing:
+        assert first.read_text(encoding="utf-8") == "earlier report"
