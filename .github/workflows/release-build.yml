@@ -1152,12 +1152,14 @@ jobs:
       # Tracker #1163: the Linux primary's own tests against the node without Python (macOS, Windows).
       # `cargo test` above built the example; a missing one fails the tests, it skips none.
       # #1118: the same for its report and its two ports.
+      # #4866, #4867: and for every sidecar port the node refuses when it is taken. The rows of that file
+      # that need another service's binary skip here, and `-rs` names them.
       - name: Test the cluster certificates and the ports against the Rust node
         run: |
           python -m pip install pytest
           RAGON_CLUSTER_NODE="$HOME/.cache/dreamference/ragon-codex/target/release/examples/cluster_node" \
             python -m pytest -q -rs tests/test_cluster_certificates.py tests/test_node_report.py \
-            tests/test_node_primary_ports.py
+            tests/test_node_primary_ports.py tests/test_native_service_port_conflicts.py
           # Tracker #369: the same node asks the real primary to pair.
           RAGON_PAIRING_NODE="$HOME/.cache/dreamference/ragon-codex/target/release/examples/pairing_request" \
             python -m pytest -q -rs tests/test_secondary_pairing_native.py
