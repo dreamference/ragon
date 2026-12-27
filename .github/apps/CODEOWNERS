@@ -1889,3 +1889,6 @@
 /runs/4917.sh                                   @dreamference/quality
 /runs/2627.sh @dreamference/quality
 /runs/4286.sh @dreamference/quality
+/scripts/draft_answers/ @dreamference/quality
+/tests/test_draft_answers.py @dreamference/quality
+/runs/4877.sh @dreamference/quality
