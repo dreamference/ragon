@@ -10,6 +10,7 @@ import ssl
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from queue import Queue
@@ -48,6 +49,17 @@ def result(command, port, tmp_path, companion=None):
         XDG_DATA_HOME=str(tmp_path / "data"),
     )
     env.pop("RAGON_NODE_SERVICE", None)
+    (tmp_path / "profile").mkdir(exist_ok=True)
+    with ExitStack() as stack:
+        if command[1:2] == ["chat"]:
+            from tests.test_messenger_round_trip import endpoint
+
+            gate, _ = stack.enter_context(endpoint(slow=False))
+            env["DREAMFERENCE_VLLM_HOST"] = f"http://{LOCAL}:{gate.server_port}"
+        return collect_exit(command, env, port, tmp_path, companion)
+
+
+def collect_exit(command, env, port, tmp_path, companion):
     with subprocess.Popen(
         command, env=env, cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True
     ) as child:
