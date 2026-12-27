@@ -2,18 +2,18 @@
 
 import ast
 import json
-import os
 import re
 import subprocess
 import tempfile
 import time
 import tokenize
-from io import StringIO
 from decimal import Decimal
+from io import StringIO
 from pathlib import Path
+from textwrap import dedent
 from typing import Final
 
-FENCE: Final = re.compile(r"^```([^\n]*)\n(.*?)^```[ \t]*(?=\n|$)", re.S | re.M)
+FENCE: Final = re.compile(r"^[ \t]*```([^\n]*)\n(.*?)^[ \t]*```[ \t]*(?=\n|$)", re.S | re.M)
 CALL: Final = re.compile(r"<tool_call>([^<]+)((?:<arg_key>.*?</arg_value>)*)</tool_call>", re.S)
 ARG: Final = re.compile(r"<arg_key>([^<]+)</arg_key><arg_value>([^<]*)</arg_value>")
 SAME, DIFFERENT = "SAME", "DIFFERENT"
@@ -64,7 +64,7 @@ def run(case):
             return query.fetchall(), [column[0] for column in query.description]
     if language == 'regex':
         m = re.search(code.strip(), case)
-        return [m.span(), m.groups()] if m else None, None
+        return (m.span(), m.groups()) if m else (None, None)
     scope = {}
     exec(code, scope)
     if name not in scope:
@@ -83,8 +83,6 @@ JAIL: Final = """bwrap --unshare-all --unshare-user --disable-userns --cap-drop 
 PYTHON: Final = "--size 1048576 --tmpfs /work --chdir /work /usr/bin/python3 -I -B -c".split()
 
 def evaluate(language, code, spec, deadline):
-    if os.getenv("RAGON_DRAFT_CODE_CHECKS") != "1":
-        return None
     libs = [a for p in ("/lib", "/lib64") if Path(p).exists() for a in ("--ro-bind", p, p)]
     data = json.dumps([language, code, spec.get("name"), spec["cases"]]).encode()
     with tempfile.TemporaryFile() as output:
@@ -107,24 +105,28 @@ def python_structure(code):
 def compare_block(language, before, after, spec, deadline):
     if before == after or language != spec["language"]:
         return SAME if before == after else None
+    comments_match = True
     if language == "python":
         try:
             (a, ac), (b, bc) = map(python_structure, (before, after))
-        except (SyntaxError, tokenize.TokenError, RecursionError):
+        except (SyntaxError, tokenize.TokenError, RecursionError, ValueError, MemoryError):
             return None
-        if ac != bc or a == b:
-            return SAME if ac == bc else None
+        comments_match = ac == bc
+        if a == b:
+            return SAME if comments_match else None
     old, new = (evaluate(language, code, spec, deadline) for code in (before, after))
-    if old and new:
-        return DIFFERENT if old[0] != new[0] else SAME if old[1] == new[1] else None
-    return None
+    if not old or not new:
+        return None
+    if old[0] != new[0]:
+        return DIFFERENT
+    return SAME if comments_match and old[1] == new[1] else None
 
 def code_check(old, new, spec):
     a, b = FENCE.findall(old), FENCE.findall(new)
     if [l for l, _ in a] != [l for l, _ in b]:
         return None
     deadline = time.monotonic() + 10
-    results = {compare_block(l, x, y, spec, deadline) for (l, x), (_, y) in zip(a, b, strict=True)}
+    results = {compare_block(l, dedent(x), dedent(y), spec, deadline) for (l, x), (_, y) in zip(a, b, strict=True)}
     prose = [list(map(plain, FENCE.split(text)[::3])) for text in (old, new)]
     if DIFFERENT in results:
         return DIFFERENT
