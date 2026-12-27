@@ -730,3 +730,62 @@ async fn a_deletion_codex_could_not_carry_out_is_reported_and_still_holds() {
     let report = agent.cycle(&away(&laptop)).await;
     assert!(!tried_to_send(&report, THREAD), "{:?}", report.errors);
 }
+
+/// Measure one upload in its own process so concurrent tests cannot inflate its RSS.
+#[cfg(target_os = "linux")]
+#[test]
+fn large_rollout_within_service_budget() {
+    const CHILD: &str = "RAGON_TEST_BACKLOG_FORMAT";
+    let Ok(format) = std::env::var(CHILD) else {
+        for format in ["plain", "zstd"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "large_rollout_within_service_budget", "--nocapture"])
+                .env(CHILD, format)
+                .status().unwrap();
+            assert!(status.success(), "{format} backlog failed");
+        }
+        return;
+    };
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        use std::io::Write;
+
+        let scratch = scratch("offline-backlog");
+        let hub = hub(&scratch.dir, true).await;
+        let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+        let path = rollout_path(&laptop, THREAD);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let write_rollout = |out: &mut dyn Write| {
+            let mut expected = sync_store::Chain::new();
+            let meta = meta_line(THREAD, "vscode", "/project");
+            let event = format!("{{\"message\":\"{}\"}}\n", "x".repeat(8192));
+            for line in std::iter::once(meta.as_str()).chain(std::iter::repeat_n(event.as_str(), 12 * 1024)) {
+                out.write_all(line.as_bytes()).unwrap();
+                expected.push(line.as_bytes());
+            }
+            out.write_all(b"{\"pending\":").unwrap();
+            expected
+        };
+        let expected = if format == "zstd" {
+            let file = std::fs::File::create(path.with_extension("jsonl.zst")).unwrap();
+            let mut writer = zstd::stream::Encoder::new(file, 1).unwrap();
+            let expected = write_rollout(&mut writer);
+            writer.finish().unwrap();
+            expected
+        } else {
+            write_rollout(&mut std::fs::File::create(path).unwrap())
+        };
+
+        let mut agent = agent(&laptop, &ragon, Settings::default());
+        let client = client(&hub, &laptop);
+        let report = agent.cycle(&client).await;
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let held = hub.server.sync_store().unwrap().record(THREAD).unwrap();
+        assert_eq!((held.length, held.hash), (expected.len(), expected.digest()));
+
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let peak_kib: usize = status.lines().find_map(|line| line.strip_prefix("VmHWM:"))
+            .unwrap().split_whitespace().next().unwrap().parse().unwrap();
+        // This smaller fixture leaves room for the test hub inside the 256 MiB unit budget.
+        assert!(peak_kib < 160 * 1024, "{format} backlog peak {peak_kib} KiB");
+    });
+}
