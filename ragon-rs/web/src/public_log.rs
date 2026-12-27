@@ -850,6 +850,66 @@ mod tests {
     }
 
     #[test]
+    fn protected_transitions_use_the_reserved_segments() {
+        let home = tempfile::tempdir().unwrap();
+        let mut log = AccessFile::open(home.path(), 42).unwrap();
+        log.file.set_len(SEGMENT_BYTES).unwrap();
+        let time = 42 * 86400;
+        for route in ["/auth/logout", "/auth/password", "/auth/sessions/{handle}"] {
+            let mut row = event(time);
+            row.route = route.into();
+            row.reason = None;
+            row.status = 200;
+            log.append(&row).unwrap();
+            row.account = "member".into();
+            log.append(&row).unwrap();
+        }
+        let text = fs::read_to_string(home.path().join("access-42.recent.jsonl")).unwrap();
+        let rows: Vec<Event> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(rows.iter().map(|r| r.route.as_str()).collect::<Vec<_>>(),
+                   ["/auth/logout", "/auth/password", "/auth/sessions/{handle}"]);
+        assert!(rows.iter().all(|r| r.account == "member"));
+    }
+
+    #[test]
+    fn refusal_overflow_counts_per_address_and_minute_in_its_own_allowance() {
+        let home = tempfile::tempdir().unwrap();
+        let time = 42 * 86400;
+        let mut log = AccessFile::open(home.path(), 42).unwrap();
+        // Pre-fill only fixture files, without generating traffic.
+        log.file.set_len(SEGMENT_BYTES).unwrap();
+        let refused = log.directory.file("access-42.failed.jsonl").unwrap();
+        refused.set_len(ROUTINE_DAY_BYTES).unwrap();
+        let mut lockout = event(time);
+        lockout.lockout = true;
+        log.append(&lockout).unwrap();
+        let protected = home.path().join("access-42.recent.jsonl");
+        let before = fs::read(&protected).unwrap();
+        for (dt, name, addr) in [(0, "first", 1), (12, "second", 1), (13, "third", 2), (60, "fourth", 1)] {
+            let mut row = event(time + dt);
+            row.account = name.into();
+            row.address = Some(std::net::Ipv4Addr::from(addr as u32).into());
+            AccessFile::open(home.path(), 42).unwrap().append(&row).unwrap();
+        }
+        assert_eq!(fs::read(protected).unwrap(), before);
+        assert_eq!(refused.metadata().unwrap().len(), ROUTINE_DAY_BYTES);
+        let mut counters = Vec::new();
+        for f in home.path().read_dir().unwrap().flatten() {
+            if f.file_name().to_string_lossy().contains(".counts") {
+                for line in fs::read_to_string(f.path()).unwrap().lines() {
+                    let row: Event = serde_json::from_str(line).unwrap();
+                    assert!(row.account.is_empty());
+                    assert!(row.failures() > 0);
+                    counters.push((row.time, row.address.unwrap(), row.count));
+                }
+            }
+        }
+        counters.sort();
+        let a = |id| std::net::IpAddr::from(std::net::Ipv4Addr::from(id));
+        assert_eq!(counters, [(time, a(1u32), 2), (time, a(2), 1), (time + 60, a(1), 1)]);
+    }
+
+    #[test]
     fn only_a_private_regular_log_accepts_records() {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().join("log");

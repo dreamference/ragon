@@ -780,6 +780,8 @@ async fn the_public_socket_logs_permission_choices_and_refusals() {
         ("config/value/write", approval.clone(), vec!["never-ask"]),
         ("thread/start", json!({"permissions": ":danger-full-access"}), vec!["full-access"]),
         ("thread/start", json!({"sandbox": "danger-full-access", "approvalPolicy": "never"}), vec!["full-access", "never-ask"]),
+        ("thread/resume", json!({"threadId":"audit-resume","sandbox":"danger-full-access","approvalPolicy":"never"}), vec!["full-access","never-ask"]),
+        ("thread/fork", json!({"threadId":"audit-fork","permissions":":danger-full-access","approvalPolicy":"never"}), vec!["full-access","never-ask"]),
         ("turn/start", json!({"threadId":"audit-turn","input":[], "permissions":":danger-full-access"}), vec!["full-access"]),
         ("turn/start", json!({"threadId":"audit-policy","input":[], "sandboxPolicy":{"type":"dangerFullAccess"}, "approvalPolicy":"never"}), vec!["full-access", "never-ask"]),
         ("config/batchWrite", json!({"edits":[sandbox, approval]}), vec!["full-access","never-ask"]),
