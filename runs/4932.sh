@@ -23,13 +23,35 @@ python -m pytest -q -rs --basetemp "$work/pytest" \
     tests/test_adapter_serving.py \
     tests/test_adapter_remove_withdraws.py \
     tests/test_adapter_refusal_branches.py \
-    tests/test_file_lock.py | tee "$work/pytest.log"
+    tests/test_file_lock.py \
+    tests/test_model_gate_claude.py | tee "$work/pytest.log"
 
 # The cases of the package itself ran, and none of them was skipped on every kind of library.
-python -m pytest -q -rA --basetemp "$work/named" tests/test_adapter_serving.py -k \
+python -m pytest -q -rA --basetemp "$work/named" \
+    tests/test_adapter_serving.py tests/test_adapter_remove_withdraws.py -k \
     "without_the_symlink_privilege_gets_its_adapters or cannot_be_listed or names_no_files \
     or after_a_full_disk or dies_while_it_copies or stays_whole_from_its_preparation \
-    or cannot_open_the_lock or base_only_engine or in_another_living_process" \
+    or cannot_open_the_lock or base_only_engine or in_another_living_process \
+    or an_adapter_that_a_start_listed_during_its_removal_is_refused_too \
+    or a_removal_says_when_a_list_may_name_the_adapter_after_all \
+    or a_start_writes_the_gates_list_or_removes_it \
+    or a_name_the_engine_serves_since_the_kept_list_is_no_404 \
+    or a_messages_request_for_a_name_served_since_the_kept_list_is_no_404 \
+    or an_engine_that_does_not_answer_is_no_proof_that_an_adapter_is_absent \
+    or a_failed_question_makes_no_404_of_a_models_name \
+    or a_failed_question_makes_no_404_of_a_messages_request \
+    or many_wrong_names_in_a_row_are_one_question \
+    or many_wrong_names_at_once_are_one_question \
+    or many_names_while_the_engine_does_not_answer_are_one_question \
+    or a_name_served_later_than_the_last_question_is_found_by_the_next \
+    or a_start_that_has_not_taken_the_port_changes_nothing_of_the_engine_on_it \
+    or a_start_that_breaks_off_before_it_has_the_port_leaves_the_running_engine_its_adapters \
+    or a_start_that_breaks_off_after_it_took_the_port_leaves_no_list_of_an_engine_that_is_gone \
+    or an_engine_whose_gate_did_not_start_has_no_adapters_and_no_list \
+    or a_list_that_cannot_be_written_once_the_port_is_taken_has_the_base_served_alone \
+    or a_link_found_at_the_wanted_name_stays_the_users \
+    or a_second_home_never_takes_over_the_link_of_a_living_start \
+    or the_list_from_before_the_ports_does_not_hold_its_names_for_ever" \
     | tee "$work/named.log"
 for name in \
     test_an_account_without_the_symlink_privilege_gets_its_adapters \
@@ -40,6 +62,26 @@ for name in \
     test_an_engines_library_stays_whole_from_its_preparation_to_its_removal \
     test_a_start_that_cannot_open_the_lock_stops_advertising_the_adapters \
     test_the_gate_of_a_base_only_engine_reads_no_list_an_earlier_start_left \
-    test_a_second_start_leaves_the_list_of_a_start_in_another_living_process; do
+    test_a_second_start_leaves_the_list_of_a_start_in_another_living_process \
+    test_an_adapter_that_a_start_listed_during_its_removal_is_refused_too \
+    test_a_removal_says_when_a_list_may_name_the_adapter_after_all \
+    test_a_start_writes_the_gates_list_or_removes_it \
+    test_a_name_the_engine_serves_since_the_kept_list_is_no_404 \
+    test_a_messages_request_for_a_name_served_since_the_kept_list_is_no_404 \
+    test_an_engine_that_does_not_answer_is_no_proof_that_an_adapter_is_absent \
+    test_a_failed_question_makes_no_404_of_a_models_name \
+    test_a_failed_question_makes_no_404_of_a_messages_request \
+    test_many_wrong_names_in_a_row_are_one_question \
+    test_many_wrong_names_at_once_are_one_question \
+    test_many_names_while_the_engine_does_not_answer_are_one_question \
+    test_a_name_served_later_than_the_last_question_is_found_by_the_next \
+    test_a_start_that_has_not_taken_the_port_changes_nothing_of_the_engine_on_it \
+    test_a_start_that_breaks_off_before_it_has_the_port_leaves_the_running_engine_its_adapters \
+    test_a_start_that_breaks_off_after_it_took_the_port_leaves_no_list_of_an_engine_that_is_gone \
+    test_an_engine_whose_gate_did_not_start_has_no_adapters_and_no_list \
+    test_a_list_that_cannot_be_written_once_the_port_is_taken_has_the_base_served_alone \
+    test_a_link_found_at_the_wanted_name_stays_the_users \
+    test_a_second_home_never_takes_over_the_link_of_a_living_start \
+    test_the_list_from_before_the_ports_does_not_hold_its_names_for_ever; do
     grep -Eq "^PASSED .*::$name(\[|$)" "$work/named.log" || { echo "did not pass: $name"; exit 1; }
 done
