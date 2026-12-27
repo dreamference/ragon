@@ -102,10 +102,9 @@ class PublicWebAdmin:
 
         if not folder.exists():
             return
-        if (
-            folder.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
-            or not is_private_path(folder)
-        ):
+        reparse_point = stat.FILE_ATTRIBUTE_REPARSE_POINT
+        attributes = getattr(folder.lstat(), "st_file_attributes", reparse_point)
+        if attributes & reparse_point or not is_private_path(folder):
             raise OSError("the access log directory is not private")
         for _, name in cls._log_days(folder, since):
             path = folder / name
