@@ -32,15 +32,15 @@ REMEDY = re.compile(
 )
 
 
-class StartupReported(AssertionError):
+class StartupReportedError(AssertionError):
     """The startup caller proceeded despite the occupied port."""
 
 
-class MissingAdvice(AssertionError):
+class MissingAdviceError(AssertionError):
     """The service encountered the conflict but did not give an actionable error."""
 
 
-class StillServing(AssertionError):
+class StillServingError(AssertionError):
     """The process did not unwind after reaching the occupied port."""
 
 
@@ -64,6 +64,13 @@ def run_child(service, port, front, span):
                 print(host, number, file=out)
 
     sys.addaudithook(record)
+    if service.startswith(("advisor", "gate", "accounts")):
+        run_front(service, port, front, root, tls)
+    else:
+        run_sidecar(service, port, front, root)
+
+
+def run_front(service, port, front, root, tls):
     if service == "gate-bridge":
         from dreamference.vllm_server.model_gate_door import ModelGateDoor
 
@@ -121,7 +128,10 @@ def run_child(service, port, front, span):
             root / "accounts.db",
             *extra,
         )
-    elif service == "diffusion":
+
+
+def run_sidecar(service, port, front, root):
+    if service == "diffusion":
         from dreamference.vllm_server import diffusion_openai_service as diffusion
 
         os.environ.update({diffusion.MODEL_ID_ENV: str(root), diffusion.PORT_ENV: str(port)})
@@ -165,17 +175,29 @@ def pair(offset):
             second = stack.enter_context(socket.socket())
             if front + offset > 65535:
                 continue
-            try:
-                second.bind((LOCAL, front + offset))
-            except OSError as error:
-                if error.errno == errno.EADDRINUSE:
-                    continue
-                raise
+            if not bind_second(second, front + offset):
+                continue
             first.listen()
             second.listen()
             yield first, second
             return
     pytest.fail("could not reserve a port pair for this worker")
+
+
+def bind_second(sock, port):
+    try:
+        sock.bind((LOCAL, port))
+    except OSError as error:
+        if error.errno == errno.EADDRINUSE:
+            return False
+        raise
+    return True
+
+
+def accepting(port):
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        return probe.connect_ex((LOCAL, port)) == 0
 
 
 def certificate(home):
@@ -225,11 +247,7 @@ def check_service(tmp_path, service, occupied, front, span=0):
             output, _ = child.communicate(timeout=DEADLINE)
         except subprocess.TimeoutExpired:
             expired = True
-            serving = False
-            if service in {"advisor-link", "gate-link", "gate-bridge"}:
-                with socket.socket() as probe:
-                    probe.settimeout(1)
-                    serving = probe.connect_ex((LOCAL, front)) == 0
+            serving = service in {"advisor-link", "gate-link", "gate-bridge"} and accepting(front)
             child.kill()
             output, _ = child.communicate(timeout=DEADLINE)
 
@@ -242,7 +260,8 @@ def check_service(tmp_path, service, occupied, front, span=0):
         for host, value in binds
     ), (binds, output)
     if expired:
-        raise StillServing(
+        assert serving, f"startup timed out without the companion accepting: {output}"
+        raise StillServingError(
             f"{service} still running after {DEADLINE}s; first port accepting={serving}: {output}"
         )
     assert child.returncode > 0, (child.returncode, output)
@@ -270,13 +289,15 @@ def check_service(tmp_path, service, occupied, front, span=0):
         or (not span and not re.search(rf"\b{occupied}\b", output))
         or not REMEDY.search(output)
     ):
-        raise MissingAdvice(
+        raise MissingAdviceError(
             f"{service} failed on port {target} without recovery instructions: {output}"
         )
 
 
 @pytest.mark.xfail(
-    strict=True, raises=MissingAdvice, reason="bug #4867: bind error lacks port or recovery step"
+    strict=True,
+    raises=MissingAdviceError,
+    reason="bug #4867: bind error lacks port or recovery step",
 )
 @pytest.mark.parametrize(
     "service",
@@ -308,19 +329,21 @@ def test_occupied_service_port(tmp_path, service):
         pytest.param(
             "advisor-link",
             marks=pytest.mark.xfail(
-                strict=True, raises=StillServing, reason="bug #4864: advisor front remains up"
+                strict=True, raises=StillServingError, reason="bug #4864: advisor front remains up"
             ),
         ),
         pytest.param(
             "gate-link",
             marks=pytest.mark.xfail(
-                strict=True, raises=StillServing, reason="bug #4866: gate remains up"
+                strict=True, raises=StillServingError, reason="bug #4866: gate remains up"
             ),
         ),
         pytest.param(
             "siglip-images",
             marks=pytest.mark.xfail(
-                strict=True, raises=MissingAdvice, reason="bug #4867: image listener exits silently"
+                strict=True,
+                raises=MissingAdviceError,
+                reason="bug #4867: image listener exits silently",
             ),
         ),
     ],
@@ -335,7 +358,7 @@ def test_occupied_second_port(tmp_path, service):
 
 @pytest.mark.xfail(
     strict=True,
-    raises=MissingAdvice,
+    raises=MissingAdviceError,
     reason="bug #4867: ephemeral exhaustion has no recovery message",
 )
 @pytest.mark.parametrize("service", ["advisor", "gate"])
@@ -345,17 +368,21 @@ def test_auto_port_exhaustion(tmp_path, service):
     with pair(1) as (low, high):
         lower, upper = low.getsockname()[1], high.getsockname()[1]
         span = lower | (upper << 16)
-        with socket.socket() as probe:
-            try:
-                probe.setsockopt(socket.IPPROTO_IP, 51, struct.pack("=I", span))
-            except OSError as error:
-                if error.errno == errno.ENOPROTOOPT:
-                    pytest.skip("kernel predates per-socket ephemeral port ranges")
-                raise
-            with pytest.raises(OSError) as exhausted:
-                probe.bind((LOCAL, 0))
-            assert exhausted.value.errno == errno.EADDRINUSE
+        verify_exhaustion(span)
         check_service(tmp_path, service, lower, 0, span)
+
+
+def verify_exhaustion(span):
+    with socket.socket() as probe:
+        try:
+            probe.setsockopt(socket.IPPROTO_IP, 51, struct.pack("=I", span))
+        except OSError as error:
+            if error.errno == errno.ENOPROTOOPT:
+                pytest.skip("kernel predates per-socket ephemeral port ranges")
+            raise
+        with pytest.raises(OSError) as exhausted:
+            probe.bind((LOCAL, 0))
+        assert exhausted.value.errno == errno.EADDRINUSE
 
 
 def test_cluster_door_socket_activation(tmp_path, monkeypatch, capsys):
@@ -411,7 +438,9 @@ def test_cluster_door_socket_activation(tmp_path, monkeypatch, capsys):
         assert not list(units.iterdir())
 
 
-@pytest.mark.xfail(strict=True, raises=StartupReported, reason="bug #4864: setup reports success")
+@pytest.mark.xfail(
+    strict=True, raises=StartupReportedError, reason="bug #4864: setup reports success"
+)
 def test_advisor_setup_with_occupied_cluster_link(box):
     from dreamference.advisor.state import AdvisorState
 
@@ -424,7 +453,7 @@ def test_advisor_setup_with_occupied_cluster_link(box):
         one.engine.start_wait_s = DEADLINE
         status = one.service.setup(0, "peer")
         if status == 0:
-            raise StartupReported(
+            raise StartupReportedError(
                 f"setup returned success while port {link.getsockname()[1]} was occupied"
             )
         assert not AdvisorState.read(one.root).installed
@@ -436,7 +465,7 @@ def test_advisor_setup_with_occupied_cluster_link(box):
 
 @pytest.mark.xfail(
     strict=True,
-    raises=StartupReported,
+    raises=StartupReportedError,
     reason="bug #4866: server start proceeds after a gate bind conflict",
 )
 def test_server_start_with_occupied_gate(tmp_path, monkeypatch, capsys):
@@ -507,14 +536,16 @@ def test_server_start_with_occupied_gate(tmp_path, monkeypatch, capsys):
             assert error.code != 0
         if engine_started:
             assert log, "fixture did not exercise the real gate bind"
-            raise StartupReported("server start launched an engine after the gate lost its port")
+            raise StartupReportedError(
+                "server start launched an engine after the gate lost its port"
+            )
         assert not containers
         assert str(port) in capsys.readouterr().out
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=StartupReported,
+    raises=StartupReportedError,
     reason="bug #4866: manager reports startup after the sidecar exits",
 )
 def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
@@ -569,13 +600,13 @@ def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
         ok = manager.start_server(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS, port=port)
         if ok or containers:
             assert log, "fixture did not exercise the real diffusion bind"
-            raise StartupReported("manager reported startup or left the container behind")
+            raise StartupReportedError("manager reported startup or left the container behind")
         assert str(port) in capsys.readouterr().out
 
 
 @pytest.mark.xfail(
     strict=True,
-    raises=StillServing,
+    raises=StillServingError,
     reason="bug #4866: gate keeps serving after gateway bind conflict",
 )
 def test_gate_bridge_port(tmp_path):
