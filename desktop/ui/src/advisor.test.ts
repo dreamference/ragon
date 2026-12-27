@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { advisorLine, isAdvisorHook } from "./advisor";
+import { desktopMessages } from "./i18n/desktopMessages";
 import { parseSlash, matchCommands } from "./composer";
 
 describe("the session's Advisor line", () => {
@@ -10,6 +11,15 @@ describe("the session's Advisor line", () => {
     expect(advisorLine({ state: "on", node: "box-b", level: "verdict" }, false).text).toBe("on (box-b, verdict only)");
     expect(advisorLine({ state: "on", node: "box-b", level: "auto" }, true)).toEqual({ state: "waiting", text: "waiting for box-b" });
     expect(advisorLine(null, true).state).toBe("waiting");
+  });
+  // Bug #4742: a node is found, but this machine's sessions do not ask it.
+  it("says that the node is not set up here, in every language", () => {
+    const found = { state: "off", node: "box-b", level: "auto" } as const;
+    expect(advisorLine(found, false)).toEqual({ state: "off", text: "off (box-b is not set up here)" });
+    for (const texts of Object.values(desktopMessages)) {
+      const line = advisorLine(found, false, (key) => texts[key]);
+      expect(line.text).toContain("box-b");
+    }
   });
   it("says unknown when the launcher did not answer", () => {
     expect(advisorLine(null, false).state).toBe("unknown");

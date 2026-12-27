@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { advise, advisorStatus, parseStatus, run, timeoutLine, type AdviseChat, type AdviseRunner } from "./advisor";
+import notAsked from "../../../ragon-rs/vectors/advisor/status-not-asked.json";
 
 const NO_CHAT: AdviseChat = { cwd: null, thread: null };
 
@@ -20,6 +21,10 @@ describe("the Advisor line's state", () => {
     expect(parseStatus("advisor node: box-b (paired)\nlevel: auto\nx", 0)).toEqual({ state: "on", node: "box-b", level: "auto" });
     expect(parseStatus("advisor node: none\nlevel: auto (moot: no advisor node resolves)\nx", 0)).toEqual({ state: "off", node: null, level: "auto" });
     expect(parseStatus("advisor node: box-b (config)\nlevel: off\nx", 0)).toEqual({ state: "off", node: "box-b", level: "off" });
+  });
+  // Bug #4742: the launcher's own texts for a node that is found and that no session of this machine asks.
+  it.each(notAsked.cases)("is off for a node that no session here asks (set up here: $set_up)", ({ text }) => {
+    expect(parseStatus(text, 0)).toEqual({ state: "off", node: notAsked.node, level: notAsked.level });
   });
   it("is unknown when the launcher did not answer", async () => {
     expect(parseStatus("garbage", 0).state).toBe("unknown");
