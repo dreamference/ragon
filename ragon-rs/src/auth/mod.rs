@@ -1323,6 +1323,7 @@ pub(crate) async fn prove_overlay_under(resolver: Resolver<'_>, overlay: &str, p
         // A gate that answered under the pin but not with its info: busy (503 and the like) or an
         // older gate; the proof is not made, and that is not an accusation.
         Probe::Status(status) if (300..400).contains(&status) => Err(failed("answers with a redirect, which is not followed".to_string())),
+        Probe::Status(status) if model_port_silent => Err(OverlayProof::NoAnswer(format!("answered {status} on port {port} and did not answer"))),
         Probe::Status(status) => Err(OverlayProof::NoAnswer(format!("answered {status}"))),
         Probe::TooLarge => Err(failed("answers with far more than a node's info".to_string())),
         // When the door was asked too (the model port was silent), say so: the refusal then names both ports.
