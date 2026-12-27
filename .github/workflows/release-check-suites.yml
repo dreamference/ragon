@@ -210,6 +210,15 @@ jobs:
     env:
       SUITES_RESULT: ${{ needs.suites.result }}
     steps:
+      # The machine of `suites` is arm64 (release_check_machine.sh), so the amd64 desktop app's Admin
+      # entry is not proved by this check: say so in every run's summary.
+      - name: Say which packaged Admin cases are not run
+        run: |
+          for entry in restart cli company local; do
+            line="ADMIN_CASE $entry (x86_64): NOT RUN, the release check machine is arm64 only"
+            echo "::warning::$line"
+            echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          done
       - name: Require the node suites to pass
         run: |
           if [[ "$SUITES_RESULT" != success ]]; then
