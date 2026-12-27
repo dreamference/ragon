@@ -417,6 +417,15 @@ fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
                     left.push(format!("the remote folder's contents ({why})"));
                 }
             }
+            // A closed switch was sound beside its record only: left alone once the record is gone, it
+            // would stop the next setup. The profile's own lies outside the folders cleared above.
+            if found.unusable.is_none() && found.hooks.is_none() && !dirs.record().exists() {
+                for path in switches.iter().filter(|path| record_fault::closed_switch(path)) {
+                    if let Err(e) = std::fs::remove_file(path) {
+                        left.push(format!("{} (the closed listener switch: {e})", path.display()));
+                    }
+                }
+            }
         } else {
             left.push(format!("{} (kept for a rerun of remove --purge)", dirs.state.display()));
         }
