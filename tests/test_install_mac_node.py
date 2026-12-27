@@ -354,6 +354,16 @@ def test_a_mac_that_cannot_be_a_node_is_refused_before_any_change(
     assert not (tmp_path / "sudo.log").exists() and not (tmp_path / ".local").exists()
 
 
+def test_m2_ultra_128gb_installs_in_older_mode(tmp_path, release_server):
+    result = installed(
+        tmp_path, release_server, "--no-model", FAKE_CHIP="Apple M2 Ultra", FAKE_MEM_GB="128"
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "✅ Apple M2 Ultra (supported, slower" in result.stdout
+    assert "(ragon server install, mode older)" in result.stdout
+    assert fit_check(tmp_path, "Apple M2 Ultra", 128)["tier"] == "full"
+
+
 def test_older_apple_silicon_with_enough_memory_is_admitted_as_slower(tmp_path, release_server):
     result = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M3 Ultra", FAKE_MEM_GB="192")
     assert result.returncode == 0, result.stdout + result.stderr
