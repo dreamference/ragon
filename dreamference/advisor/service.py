@@ -123,7 +123,7 @@ CUT_OFF: Final = (
 )
 NOT_FOR_DRAFTS: Final = f"{SWITCH} is on, but it is for two DGX Spark only: no drafts here."
 DRAFTS_DIFFER: Final = (
-    "Drafts are {here} here and {there} on {peer}, so the pair does not answer. "
+    "This half has drafts {here} and {peer} has them {there}, so the pair does not answer. "
     f"Set {SWITCH} to the same on both machines and run the setup again on both."
 )
 DRAFTS_KEPT: Final = (
