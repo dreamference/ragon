@@ -196,6 +196,15 @@ fn behind_a_link(destination: &Path, relative: &Path) -> bool {
 /// Refuses a path that leaves the skill's folder or lies below a link, a link pointing outside it,
 /// anything that is not a file, folder or link, and a skill over [`MAX_BUNDLE_BYTES`].
 pub fn unpack(tarball: impl Read, paths: &[String], destination: &Path) -> Result<String, String> {
+    unpack_with_symlink(tarball, paths, destination, symlink)
+}
+
+fn unpack_with_symlink(
+    tarball: impl Read,
+    paths: &[String],
+    destination: &Path,
+    create_symlink: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<String, String> {
     let wanted: Vec<PathBuf> = paths.iter().map(|path| PathBuf::from(path.trim_matches('/'))).collect();
     let mut found: Option<usize> = None;
     let mut total = 0u64;
@@ -245,7 +254,7 @@ pub fn unpack(tarball: impl Read, paths: &[String], destination: &Path) -> Resul
             if !link_stays_inside(&relative, &link) {
                 return Err(format!("refused: the link {} points outside the skill", relative.display()));
             }
-            symlink(&link, &target).map_err(|error| error.to_string())?;
+            create_symlink(&link, &target).map_err(|error| error.to_string())?;
             continue;
         }
         if !kind.is_file() {
@@ -880,6 +889,23 @@ mod tests {
     /// one to set its case up has nothing to try there (#2733).
     fn can_link(folder: &Path) -> bool {
         symlink(Path::new("nowhere"), &folder.join("probe-link")).is_ok()
+    }
+
+    #[test]
+    fn bundle_installs_a_file_link_when_symlink_privilege_is_missing() {
+        let root = scratch("bundle-link-without-privilege");
+        let destination = root.join("out");
+        let bytes = crate::testing::tarball_links(
+            &[("r-1/skill/SKILL.md", SKILL)],
+            &[("r-1/skill/docs/alias.md", "../SKILL.md")],
+        );
+        let installed = unpack_with_symlink(bytes.as_slice(), &["skill".into()], &destination, |_, _| {
+            Err(std::io::Error::from_raw_os_error(1314))
+        });
+        assert_eq!(installed.as_deref(), Ok("skill"));
+        let alias = destination.join("docs/alias.md");
+        assert!(alias.symlink_metadata().is_ok_and(|metadata| metadata.is_file()));
+        assert_eq!(std::fs::read_to_string(alias).as_deref().ok(), Some(SKILL));
     }
 
     #[test]
