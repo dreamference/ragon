@@ -51,7 +51,7 @@ PY
     source "$work/cargo-env"
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
     # One call: the three crates build side by side. Every filter has to match a green test.
-    filters=(record_fault tunnel_run setup inventory public_cert overlay node_tls remote_primary node_request)
+    filters=(record_fault tunnel_run setup inventory public_cert overlay node_tls primary::tests node_request)
     (cd "$work/source/codex-rs" && cargo test --release --no-fail-fast --lib \
         -p ragon-remote-node -p ragon-web-server -p ragon-launcher -- "${filters[@]}") 2>&1 | tee "$work/cargo.log"
     for name in "${filters[@]}"; do
