@@ -929,6 +929,7 @@
 /desktop/ui/src/admin/pages/nodes/move/copySteps.test.tsx  @dreamference/desktop
 /desktop/ui/src/admin/pickFailure.test.tsx        @dreamference/desktop
 /desktop/ui/src/appSendWindows.test.tsx           @dreamference/desktop
+/desktop/ui/src/AutomationRunBanner.test.tsx    @dreamference/desktop
 /desktop/ui/src/titletips.ts                     @dreamference/desktop
 /desktop/ui/src/titletips.test.ts                @dreamference/desktop
 /desktop/ui/src/ReviewPaneGit.test.tsx          @dreamference/desktop
