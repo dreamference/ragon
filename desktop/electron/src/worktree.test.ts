@@ -55,6 +55,31 @@ function repo(): { source: string; root: string } {
 }
 
 describe("managed worktrees", () => {
+  it.each(["nested", "ignored", "submodule", "clean submodule"])("preserves work in a %s repository on removal", async (kind) => {
+    const { source, root } = repo();
+    const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    const relative = kind === "ignored" ? "build/lib" : "lib";
+    const lib = path.join(created.root, relative);
+    if (kind.includes("submodule")) {
+      run(created.root, "-c", "protocol.file.allow=always", "submodule", "add", source, relative);
+    } else {
+      fs.mkdirSync(lib, { recursive: true });
+      run(lib, "init");
+    }
+    fs.writeFileSync(path.join(lib, "local.txt"), "local commit");
+    run(lib, "add", "local.txt");
+    run(lib, "commit", "-m", "local only");
+    const localHead = run(lib, "rev-parse", "HEAD");
+    if (kind.includes("submodule")) {
+      run(created.root, "add", relative);
+      run(created.root, "commit", "-m", "record local submodule");
+    }
+    if (kind !== "clean submodule") fs.writeFileSync(path.join(lib, "local.txt"), "edited");
+    await expect(worktree.remove(source, created.root, root, "thread-1")).rejects.toThrow(/repository/i);
+    expect(run(lib, "rev-parse", "HEAD")).toBe(localHead);
+    expect(fs.readFileSync(path.join(lib, "local.txt"), "utf8")).toBe(kind === "clean submodule" ? "local commit" : "edited");
+  });
+
   it("follow the codex-worktree contract and copy only what .worktreeinclude names", async () => {
     const { source, root } = repo();
     const created = await worktree.create({ sourceCwd: path.join(source, "src"), base: null, withChanges: false, worktreeRoot: root });
