@@ -2813,7 +2813,7 @@ fn group_answer() -> Answer {
 #[test]
 fn telegram_groups_need_both_switches_on() {
     let groups = |features: &str, chat: &str| ragon_chat::cli::groups_on(&format!("[features]\n{features}\n[chat]\n{chat}\n"), "telegram_groups");
-    assert!(!ragon_chat::telegram::Options::default().groups);
+    assert!(ragon_chat::telegram::Options::default().groups.is_none());
     assert!(!ragon_chat::cli::groups_on("", "telegram_groups"));
     assert!(!groups("messenger_groups = true", ""));
     assert!(!groups("messenger_groups = true", "discord_groups = true"), "another messenger's groups keep the bot in none here");
@@ -3201,4 +3201,94 @@ async fn bug_3729_more_choices_than_telegram_has_buttons_are_not_offered_in_part
         assert_eq!(stand.bodies("sendMessage").len(), usize::from(offered), "{count}");
         assert_eq!(inbound.try_recv().ok(), (!offered).then(|| Inbound::NotShown { chat: "telegram:111".into(), approval: "ab".into() }), "{count}");
     }
+}
+
+#[tokio::test]
+async fn what_groups_send_waits_in_a_bounded_queue_and_the_overflow_is_dropped() {
+    let (_stand, api) = stand_in(group_answer()).await;
+    let (hub, mut unbounded) = mpsc::unbounded_channel();
+    let (inbox, mut queued) = mpsc::channel(2);
+    let mut poller = Poller::new(api, scratch("g-bound"), hub).with_group_inbox(Some(inbox));
+    let press = json!({ "update_id": 8, "callback_query": { "id": "cb", "from": { "id": 222, "is_bot": false }, "data": "a:abc123:0",
+        "message": { "message_id": 9, "chat": { "id": GROUP, "type": "supergroup" } } } });
+    poller.handle(&update(mention(222, "@my_ragon_bot one"))).await;
+    poller.handle(&update(mention(222, "@my_ragon_bot two"))).await;
+    poller.handle(&update(mention(222, "@my_ragon_bot three"))).await;
+    poller.handle(&press).await;
+    for text in ["one", "two"] {
+        assert!(matches!(queued.try_recv(), Ok(Inbound::Group { text: got, .. }) if got == text));
+    }
+    assert!(queued.try_recv().is_err(), "a full queue takes nothing more");
+    assert!(unbounded.try_recv().is_err(), "groups never use the unbounded queue");
+    // With room again, the next one is read.
+    poller.handle(&press).await;
+    assert!(matches!(queued.try_recv(), Ok(Inbound::GroupAnswer { .. })));
+    // A private chat does not share the groups' queue.
+    poller.handle(&private_message(111, "hello")).await;
+    assert!(matches!(unbounded.try_recv(), Ok(Inbound::Text { .. })));
+}
+
+#[tokio::test]
+async fn the_hub_reads_its_bounded_group_queue() {
+    use ragon_chat::agent::AgentHandle;
+    use ragon_chat::hub::{Hub, HubConfig, GROUP_INBOX};
+
+    let dir = scratch("g-ingress");
+    let mut config = HubConfig::new(dir.clone());
+    config.messenger_groups = true;
+    let (agent, _commands) = AgentHandle::channel();
+    let mut hub = Hub::new(config, agent, Box::new(|| false));
+    let (out, mut shown) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", out);
+    let inbox = hub.group_inbox();
+    let message = || Inbound::Group { chat: format!("telegram:{GROUP}"), sender: "222".into(), tagged: true, text: "hi".into() };
+    for _ in 0..GROUP_INBOX {
+        inbox.try_send(message()).unwrap();
+    }
+    assert!(inbox.try_send(message()).is_err(), "the queue is bounded");
+    let (_keep, inbound) = mpsc::unbounded_channel();
+    let (_events, events) = mpsc::unbounded_channel();
+    tokio::spawn(hub.run(inbound, events));
+    // The group is not allowed: the hub says so, which shows it read the queue.
+    let said = tokio::time::timeout(Duration::from_secs(10), shown.recv()).await.expect("the hub never read the group queue").unwrap();
+    assert!(matches!(said, Outbound::Notice { .. }), "{said:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn a_bot_api_answer_over_the_size_limit_is_refused() {
+    use ragon_chat::telegram::API_REPLY_LIMIT;
+
+    let answer: Answer = Arc::new(|method, _, _| match method {
+        "getMe" => ok(json!({ "id": 1, "username": "x".repeat(API_REPLY_LIMIT) })),
+        _ => ok(json!("x".repeat(1024 * 1024))),
+    });
+    let (_stand, api) = stand_in(answer).await;
+    let err = api.call("getMe", json!({})).await.expect_err("an answer over the limit was read");
+    assert!(err.to_string().contains("size limit"), "{err}");
+    assert!(api.call("getChat", json!({})).await.is_ok());
+}
+
+#[tokio::test]
+async fn a_batch_of_updates_telegram_cannot_send_is_not_read() {
+    let answer: Answer = Arc::new(|method, _, index| {
+        let text = |id: i64, text: &str| {
+            let mut update = private_message(111, text);
+            update["update_id"] = json!(id);
+            update
+        };
+        match (method, index) {
+            ("getUpdates", 0) => ok(Value::Array((0..101).map(|id| text(id, "too many")).collect())),
+            ("getUpdates", 1) => ok(json!([text(i64::MAX, "no next offset")])),
+            ("getUpdates", 2) => ok(json!([text(7, "fine")])),
+            ("getMe", _) => ok(json!({ "id": 1, "username": "my_ragon_bot" })),
+            _ => ok(json!([])),
+        }
+    });
+    let (_stand, api) = stand_in(answer).await;
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    let running = tokio::spawn(Poller::new(api, scratch("batch"), hub).run());
+    let first = tokio::time::timeout(Duration::from_secs(20), inbound.recv()).await.expect("no update was read").unwrap();
+    assert_eq!(first, Inbound::Text { chat: "telegram:111".into(), text: "fine".into() });
+    running.abort();
 }

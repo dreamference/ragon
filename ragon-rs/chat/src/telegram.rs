@@ -100,6 +100,35 @@ pub struct TelegramApi {
 /// The largest file the Bot API lets a bot download.
 pub const DOWNLOAD_LIMIT: u64 = 20 * 1024 * 1024;
 
+/// The most one Bot API answer may hold; a longer one is refused while it is read.
+pub const API_REPLY_LIMIT: usize = 16 * 1024 * 1024;
+
+/// The updates `getUpdates` returns at once at most (its `limit` default, and highest value).
+const UPDATES_MAX: usize = 100;
+
+/// An answer's JSON, read no further than [`API_REPLY_LIMIT`].
+async fn bounded_json(mut response: reqwest::Response) -> Result<Value, String> {
+    let too_long = || "Telegram's answer is over its size limit".to_string();
+    if response.content_length().is_some_and(|len| len > API_REPLY_LIMIT as u64) {
+        return Err(too_long());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|err| err.without_url().to_string())? {
+        if chunk.len() > API_REPLY_LIMIT - bytes.len() {
+            return Err(too_long());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|err| format!("Telegram's answer is not JSON: {err}"))
+}
+
+/// Whether a `getUpdates` result is one Telegram can send: no more updates than it returns at once,
+/// and ids that leave room for the next offset.
+fn plausible_updates(updates: &[Value]) -> bool {
+    updates.len() <= UPDATES_MAX
+        && updates.iter().all(|update| update.get("update_id").and_then(Value::as_i64).is_none_or(|id| (0..i64::MAX).contains(&id)))
+}
+
 impl TelegramApi {
     /// `root` is `https://api.telegram.org`, or a test's stand-in.
     pub fn new(root: &str, token: &str) -> TelegramApi {
@@ -130,7 +159,7 @@ impl TelegramApi {
             .send()
             .await
             .map_err(|err| failed(err.without_url().to_string()))?;
-        let value: Value = response.json().await.map_err(|err| failed(err.without_url().to_string()))?;
+        let value = bounded_json(response).await.map_err(failed)?;
         if value.get("ok") == Some(&Value::Bool(true)) {
             return Ok(value.get("result").cloned().unwrap_or(Value::Null));
         }
@@ -187,7 +216,7 @@ impl TelegramApi {
         let failed = |err: reqwest::Error| ApiError { description: err.without_url().to_string(), retry_after: None, missing_method: false };
         let response = self.http.post(format!("{}/{method}", self.base)).json(params).timeout(timeout).send().await.map_err(failed)?;
         let status = response.status();
-        let body: Value = response.json().await.map_err(failed)?;
+        let body = bounded_json(response).await.map_err(|description| ApiError { description, retry_after: None, missing_method: false })?;
         if body.get("ok") == Some(&Value::Bool(true)) {
             return Ok(body.get("result").cloned().unwrap_or(Value::Null));
         }
@@ -518,6 +547,10 @@ pub struct Poller {
     unpaired_replied: HashMap<i64, Instant>,
     /// Whether the bot stays in groups ([`Options::groups`]).
     groups: bool,
+    /// The hub's bounded queue for groups ([`Poller::with_group_inbox`]).
+    group_inbox: Option<mpsc::Sender<Inbound>>,
+    /// The last group send found the queue full.
+    group_full: bool,
     /// Asked with `getMe` at the first group message; until it answers nothing in a group is a tag.
     bot: Option<BotIdentity>,
     group_topics: GroupTopics,
@@ -545,6 +578,8 @@ impl Poller {
             accounts: true,
             unpaired_replied: HashMap::new(),
             groups: false,
+            group_inbox: None,
+            group_full: false,
             bot: None,
             group_topics: GroupTopics::default(),
             supervised: false,
@@ -579,6 +614,17 @@ impl Poller {
     #[must_use]
     pub fn with_groups(mut self, groups: bool) -> Poller {
         self.groups = groups;
+        self
+    }
+
+    /// Keeps the bot in groups and sends what they say to `inbox` ([`Hub::group_inbox`]) instead of
+    /// the unbounded queue; `None` leaves every group.
+    ///
+    /// [`Hub::group_inbox`]: crate::hub::Hub::group_inbox
+    #[must_use]
+    pub fn with_group_inbox(mut self, inbox: Option<mpsc::Sender<Inbound>>) -> Poller {
+        self.groups = inbox.is_some();
+        self.group_inbox = inbox;
         self
     }
 
@@ -743,6 +789,15 @@ impl Poller {
                 () = wait_for_stop(&mut self.stop) => return,
             };
             match outcome {
+                Ok(updates) if !updates.as_array().is_none_or(|updates| plausible_updates(updates)) => {
+                    eprintln!("ragon chat: Telegram: an impossible batch of updates was not read.");
+                    self.set_status(RuntimeState::Retrying);
+                    tokio::select! {
+                        () = tokio::time::sleep(backoff) => {}
+                        () = wait_for_stop(&mut self.stop) => return,
+                    }
+                    backoff = (backoff * 2).min(Duration::from_secs(60));
+                }
                 Ok(updates) => {
                     backoff = Duration::from_secs(1);
                     if let Some(uname) = &known_username {
@@ -864,7 +919,7 @@ impl Poller {
                 // A button in a group goes to the hub whoever pressed it: the hub reads the sender's
                 // role when it counts the press (GR-7), and ignores a group that is not allowed.
                 if let Some(press) = group_press(query) {
-                    let _ = self.hub.send(press);
+                    self.send_group(press);
                 }
                 return;
             }
@@ -908,7 +963,21 @@ impl Poller {
         if matches!(inbound, Inbound::Group { .. }) && crate::groups::Groups::load(&self.dir).is_allowed(&chat_key(chat_id)) {
             self.group_topics.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(chat_id, topic_of_message(message));
         }
-        let _ = self.hub.send(inbound);
+        self.send_group(inbound);
+    }
+
+    /// What a group sends goes through the hub's bounded queue: anybody in a group can write, so
+    /// when the queue is full the newest is dropped rather than kept.
+    fn send_group(&mut self, inbound: Inbound) {
+        let Some(inbox) = &self.group_inbox else {
+            let _ = self.hub.send(inbound);
+            return;
+        };
+        let full = matches!(inbox.try_send(inbound), Err(mpsc::error::TrySendError::Full(_)));
+        if full && !self.group_full {
+            eprintln!("ragon chat: Telegram: groups are sending faster than they are read; some messages are dropped.");
+        }
+        self.group_full = full;
     }
 
     async fn pair(&mut self, chat_id: i64, user: i64, code: &str, paired: &[i64]) {
@@ -1467,7 +1536,7 @@ pub async fn start(
             .with_hub(&hub)
             .run(outbound),
     );
-    let mut poller = Poller::new(api, dir, hub).with_accounts(options.accounts).with_groups(options.groups).with_group_topics(group_topics);
+    let mut poller = Poller::new(api, dir, hub).with_accounts(options.accounts).with_group_inbox(options.groups).with_group_topics(group_topics);
     poller.topics = use_topics;
     poller.mini_app_url = options.mini_app_url.clone();
     tokio::spawn(poller.run());
@@ -1532,7 +1601,7 @@ pub async fn start_supervised(
     });
     let mut poller = Poller::new(api, dir, hub)
         .with_accounts(options.accounts)
-        .with_groups(options.groups)
+        .with_group_inbox(options.groups)
         .with_group_topics(group_topics)
         .with_supervised(node_roots, home)
         .with_secret_roots(secret_roots)
@@ -1558,13 +1627,16 @@ pub struct Options {
     /// Whether the node has accounts (default yes); without, 0.9.7's local pairing.
     pub accounts: bool,
     /// `[features] messenger_groups` and `[chat] telegram_groups`, both true: the bot stays in groups
-    /// and answers in those the owner allowed (default off: it leaves every group at once).
-    pub groups: bool,
+    /// and answers in those the owner allowed (default off: it leaves every group at once). It holds
+    /// the queue the groups' messages go to ([`Hub::group_inbox`]).
+    ///
+    /// [`Hub::group_inbox`]: crate::hub::Hub::group_inbox
+    pub groups: Option<mpsc::Sender<Inbound>>,
 }
 
 impl Default for Options {
     fn default() -> Options {
-        Options { topics: true, rich: false, mini_app_url: None, accounts: true, groups: false }
+        Options { topics: true, rich: false, mini_app_url: None, accounts: true, groups: None }
     }
 }
 

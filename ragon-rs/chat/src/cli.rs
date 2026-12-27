@@ -898,7 +898,7 @@ pub async fn serve_with_dirs(
             rich: chat_flag(&text, "telegram_rich").unwrap_or(defaults.rich),
             mini_app_url: ragon_web_server::telegram_app::mini_app_url(&text),
             accounts,
-            groups: groups_on(&text, "telegram_groups"),
+            groups: groups_on(&text, "telegram_groups").then(|| hub.group_inbox()),
         };
         if options.mini_app_url.is_none() && text.contains("telegram_mini_app_url") {
             eprintln!("ragon chat: Telegram: `telegram_mini_app_url` is not a plain https:// address; no app is offered.");

@@ -603,6 +603,9 @@ impl Turn {
 pub const GROUP_QUEUE_PER_THREAD: usize = 8;
 /// Answers-only turns running at once on the node (GR-9); GR-11 adds the per-user and per-group rates.
 pub const ANSWERS_RUNNING_MAX: usize = 4;
+
+/// Group messages waiting to be read, at most ([`Hub::group_inbox`]).
+pub const GROUP_INBOX: usize = 128;
 pub const GROUP_QUEUE_PER_SENDER: usize = 2;
 /// How long the pushes leave a primary that did not answer alone: the hub's other work waits
 /// behind each question.
@@ -976,6 +979,8 @@ pub struct Hub {
     answers: Option<AgentHandle>,
     /// The threads of running answers-only turns: each runs on `answers`, alone in its own thread.
     answers_threads: HashSet<String>,
+    /// The receiving end of [`Hub::group_inbox`].
+    group_inbox: Option<mpsc::Receiver<Inbound>>,
     /// The hourly limits of answers-only turns in groups (GR-11).
     rate: crate::groups::RateLimits,
     /// One link to `ragon web` per bound user (their binding key), started on first use.
@@ -1246,6 +1251,7 @@ impl Hub {
             agent,
             answers: None,
             answers_threads: HashSet::new(),
+            group_inbox: None,
             rate: crate::groups::RateLimits::default(),
             agents: std::sync::Mutex::new(HashMap::new()),
             factory: None,
@@ -1495,6 +1501,13 @@ impl Hub {
         self.send(Outbound::Notice { chat: chat.to_string(), text: text.into() });
     }
 
+    /// The bounded queue for what groups send, read by [`Hub::run`]. A full queue refuses the next.
+    pub fn group_inbox(&mut self) -> mpsc::Sender<Inbound> {
+        let (sender, receiver) = mpsc::channel(GROUP_INBOX);
+        self.group_inbox = Some(receiver);
+        sender
+    }
+
     /// Replaces the clock the group records read (seconds since the epoch).
     pub fn with_clock(mut self, clock: Box<dyn Fn() -> u64 + Send>) -> Hub {
         self.clock = clock;
@@ -1514,6 +1527,7 @@ impl Hub {
 
     pub(crate) async fn run_with_kakao(mut self, mut inbound: mpsc::UnboundedReceiver<Inbound>, mut events: mpsc::UnboundedReceiver<Value>, mut kakao: Option<mpsc::Receiver<Inbound>>) {
         self.remove_old_marks();
+        let mut groups = self.group_inbox.take();
         let mut legacy_open = true;
         let mut tick = tokio::time::interval(Duration::from_millis(250));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1539,6 +1553,10 @@ impl Hub {
                     Some(message) => self.accept(message).await,
                     None if !legacy_open => break,
                     None => kakao = None,
+                },
+                message = async { groups.as_mut()?.recv().await }, if groups.is_some() => match message {
+                    Some(message) => self.accept(message).await,
+                    None => groups = None,
                 },
                 event = events.recv() => match event {
                     Some(event) => self.on_event(event).await,
