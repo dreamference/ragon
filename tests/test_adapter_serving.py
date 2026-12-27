@@ -2238,25 +2238,61 @@ def test_an_unscoped_gate_list_cannot_replace_an_occupied_alias(verified, tmp_pa
     assert published().samefile(AdapterInstaller.folder_of(newer) / published().name)
 
 
-def test_the_first_start_after_an_update_keeps_serving_an_existing_alias(verified, tmp_path):
+def recorded_links():
+    """The names in the hub that this gate's folder has on record as made here."""
+    records = json.loads((AdapterServing.gate_dir() / "library-links.json").read_text("utf-8"))
+    return records.get(str(ModelDownloader.get_hf_cache_dir().resolve()), {})
+
+
+def served_beside_the_hub(entry, port=8000):
+    """A start that leaves the hub's name alone and has the entry's files in its own library."""
+    answer = prepare(port)
+    AdapterServing.confirm(answer, port)
+    AdapterServing.release(answer)
+    assert not answer.refused and answer.adapters
+    assert answer.library is not None, "the engine is given a name in the hub that is not Ragon's"
+    weights = answer.library / "lora.rust" / "adapter_model.safetensors"
+    return weights.samefile(AdapterInstaller.folder_of(entry) / weights.name)
+
+
+def test_a_link_found_at_the_wanted_name_stays_the_users(verified, tmp_path):
+    """#2006: where it leads does not say who made it; what 0.9.0 to 0.9.11 left counts so too."""
     _require_symlinks(tmp_path)
     entry = install()
-    hub = ModelDownloader.get_hf_cache_dir()
-    alias = hub / "lora.rust"
-    # What 0.9.0 to 0.9.11 leave: the alias, and no record of who made it.
+    alias = ModelDownloader.get_hf_cache_dir() / "lora.rust"
     alias.symlink_to(entry["snapshot"], target_is_directory=True)
     assert not (AdapterServing.gate_dir() / "library-links.json").exists()
 
-    for _start in range(2):
-        assert start() is True
-        assert alias.readlink() == pathlib.Path(entry["snapshot"])
-        listed = json.loads(gate_list().read_text(encoding="utf-8"))
-        assert listed["adapters"]["rust"]["library_name"] == "lora.rust"
-
-    # The alias is Ragon's from then on: a later version of the adapter replaces it.
-    newer = install(commit="4" * 40)
+    # The same version twice, a new one, and that one again after a restart.
+    newer = "4" * 40
+    for commit in (None, None, newer, newer):
+        wanted = entry if commit is None else install(commit=commit)
+        assert served_beside_the_hub(wanted)
+        assert alias.readlink() == pathlib.Path(entry["snapshot"]), "the user's link was replaced"
+        assert "lora.rust" not in recorded_links(), "the user's link is on record as Ragon's"
+    # Nor does it go with the adapter.
+    AdapterStore.drop("rust")
+    install("cpp")
     assert start() is True
-    assert alias.readlink() == pathlib.Path(newer["snapshot"])
+    assert alias.readlink() == pathlib.Path(entry["snapshot"])
+
+
+def test_a_second_home_never_takes_over_the_link_of_a_living_start(verified, two_gates, tmp_path):
+    """#2016: two homes share the hub and nothing else, so neither sees what the other serves."""
+    _require_symlinks(tmp_path)
+    entry = install()
+    alias = ModelDownloader.get_hf_cache_dir() / "lora.rust"
+    first = prepare(8000)
+    try:
+        assert not first.refused and first.library is None, "the case needs the hub's name in use"
+        two_gates["gate"] = "two"
+        for commit in (None, "3" * 40):
+            wanted = entry if commit is None else install(commit=commit)
+            assert served_beside_the_hub(wanted, 8001)
+            assert alias.readlink() == pathlib.Path(entry["snapshot"]), "a living start reads it"
+            assert "lora.rust" not in recorded_links()
+    finally:
+        AdapterServing.release(first)
 
 
 @pytest.mark.parametrize("old_snapshot", ["present", "missing"])
