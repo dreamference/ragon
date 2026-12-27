@@ -304,10 +304,53 @@ export async function remove(sourceCwd: string, checkout: string, worktreeRoot: 
   return removeChecked(sourceRoot, checkout, name);
 }
 
+/** The folders `tree` holds only as another repository's commit id (`-d`: the files, which may be very many, are not listed). */
+async function gitlinks(checkout: string, tree: string): Promise<{ folder: string; commit: string }[]> {
+  const listed = await git(checkout, ["ls-tree", "-r", "-d", "-z", "--full-tree", tree]);
+  return listed.split("\0").filter((line) => line.startsWith("160000 ")).map((line) => ({ folder: line.slice(line.indexOf("\t") + 1), commit: line.split(/[ \t]/)[2] }));
+}
+
+/** The commit a worktree was made at: the first line of its own HEAD log. Null when that line is gone (git drops old ones). */
+async function madeAt(checkout: string): Promise<string | null> {
+  const file = path.resolve(checkout, (await git(checkout, ["rev-parse", "--git-path", "logs/HEAD"])).replace(/\r?\n$/, ""));
+  const first = await userFs.readText(file).catch(() => "");
+  return /^0+ ([0-9a-f]{40,64}) /.exec(first)?.[1] ?? null;
+}
+
+/**
+ * The first repository in `checkout` whose work goes with the folder, null when there is none (tracker #4773). `tree` is the
+ * snapshot, or HEAD: it has such a repository as a commit id, without files or commits. Only a submodule HEAD already had,
+ * with no change of its own and every commit had from elsewhere, can be had again. `made` is the commit the worktree was made
+ * at: a submodule is checked out after that, so the commit named there was fetched, also when no remote branch reaches it
+ * (a shallow clone, a release only a tag names). Each repository is asked by itself, never through the outer one, so that
+ * `git` blanks the programs its own config names.
+ */
+async function nestedWork(checkout: string, tree: string, made: string | null): Promise<string | null> {
+  const known = new Set((await gitlinks(checkout, "HEAD")).map((link) => link.folder));
+  const fetched = new Map((made ? await gitlinks(checkout, made) : []).map((link) => [link.folder, link.commit]));
+  for (const { folder } of await gitlinks(checkout, tree)) {
+    const nested = path.join(checkout, folder);
+    // A submodule that was never checked out is an empty folder.
+    if ((await userFs.present(path.join(nested, ".git"))) === false) continue;
+    if (!known.has(folder)) return folder;
+    if (await git(nested, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty"])) return folder;
+    // Branches, the stash and a detached HEAD. Not tags: a clone brings tags no remote branch reaches.
+    const pin = fetched.get(folder);
+    if (await git(nested, ["rev-list", "--max-count=1", "--ignore-missing", "HEAD", "--exclude=refs/tags/*", "--all", "--not", "--remotes", ...(pin ? [pin] : [])])) return folder;
+    const inner = await nestedWork(nested, "HEAD", null);
+    if (inner) return `${folder}/${inner}`;
+  }
+  return null;
+}
+
 async function removeChecked(sourceRoot: string, checkout: string, name: string | null): Promise<string | null> {
   let saved: string | null = null;
   // A snapshot that fails keeps the worktree: removing it then would lose the work it was to save.
-  if (name && (await userFs.exists(checkout))) saved = await snapshot(checkout, name);
+  if (name && (await userFs.exists(checkout))) {
+    saved = await snapshot(checkout, name);
+    const nested = await nestedWork(checkout, saved ?? "HEAD", await madeAt(checkout));
+    if (nested) throw new GitError(`${checkout} is not removed: ${nested} is a git repository of its own, with work a snapshot cannot keep. Move it out of the worktree, or commit and push a submodule's changes.`);
+  }
   try {
     await git(sourceRoot, ["worktree", "remove", "--force", checkout]);
   } catch {

@@ -1582,8 +1582,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       for (const checkout of victims) {
         const owner = listed.find((entry) => entry.root === checkout)?.owner ?? null;
         const source = listed.find((entry) => entry.root === checkout)?.sourceRoot ?? sourceCwd;
-        const kept = await bridge.worktrees.remove(source, checkout, wtSettings.root, owner ?? `cleanup-${Date.now()}`);
-        if (owner && prefsRef.current.worktreeThreads[owner]) setLink(owner, { ...prefsRef.current.worktreeThreads[owner], snapshot: kept });
+        try {
+          const kept = await bridge.worktrees.remove(source, checkout, wtSettings.root, owner ?? `cleanup-${Date.now()}`);
+          if (owner && prefsRef.current.worktreeThreads[owner]) setLink(owner, { ...prefsRef.current.worktreeThreads[owner], snapshot: kept });
+        } catch (error) {
+          // One that is refused (it holds another repository's work, say) does not end the clean-up of the others.
+          notice(error);
+        }
       }
     } catch (error) {
       notice(error);
