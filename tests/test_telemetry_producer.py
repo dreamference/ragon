@@ -189,6 +189,24 @@ assert not any("site-packages" in path for path in sys.path)
             writer.close()
 
 
+def test_every_ending_has_the_status_of_the_shared_cases(tmp_path):
+    prefix = "a span that ended "
+    wanted = {
+        case["name"].removeprefix(prefix): _span(case["payload"])["status"]
+        for case in vectors.otlp_vectors()["records"]
+        if case["name"].startswith(prefix)
+    }
+    wanted["ok"] = {"code": 1}
+    assert set(wanted) == telemetry.OUTCOMES
+    writer = StandInWriter(tmp_path, "gate")
+    producer = TelemetryProducer("gate", tmp_path)
+    try:
+        assert all(emit(producer, outcome) for outcome in wanted)
+        assert [_span(frame)["status"] for frame in writer.wait(len(wanted))] == [*wanted.values()]
+    finally:
+        writer.close()
+
+
 def test_words_outside_the_schema_make_no_record(tmp_path):
     writer = StandInWriter(tmp_path, "gate")
     producer = TelemetryProducer("gate", tmp_path)
