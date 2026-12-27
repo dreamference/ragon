@@ -68,7 +68,7 @@ def test_paired_answers_count_changed_tokens_and_exclude_prefill(tmp_path: Path)
             "cut": cut,
             "stop": [9],
         }
-        run.update(layers=45, weights="bf16", max_chunk=512)
+        run.update(layers=45, weights="bf16" if cut == 24 else "w8", max_chunk=512)
         rows = [
             {
                 "run": run,
@@ -89,8 +89,8 @@ def test_paired_answers_count_changed_tokens_and_exclude_prefill(tmp_path: Path)
     comparison = subprocess.run(argv, capture_output=True, text=True)
     assert comparison.returncode == 3
     report = comparison.stdout
-    assert "low | 1/1 | 500.000 | 1000.000 | 1" in report
-    assert "high | 0/1 | 500.000 | 1000.000 | 1" in report
+    assert "low | 1/1 | 500.000 | 1000.000 | 1 | w8" in report
+    assert "high | 0/1 | 500.000 | 1000.000 | 1 | w8" in report
     identical = [{**r, "ids": [1, 3, 9]} for r in rows]
     output.write_text("".join(json.dumps(row) + "\n" for row in identical))
     assert subprocess.run(argv, capture_output=True).returncode == 0
@@ -99,6 +99,7 @@ def test_paired_answers_count_changed_tokens_and_exclude_prefill(tmp_path: Path)
         ([*rows, rows[0]], "repeated prompt"),
         ([{**r, "run": {**run, "build": "other"}} for r in rows], "wrong binary"),
         ([{**r, "run": {**run, "ckpt": "other"}} for r in rows], "checkpoint"),
+        ([{**r, "run": {**run, "weights": "other"}} for r in rows], "8-bit form"),
     ):
         output.write_text("".join(json.dumps(row) + "\n" for row in invalid))
         refused = subprocess.run(argv, capture_output=True, text=True)
