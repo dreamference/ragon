@@ -110,11 +110,14 @@ fn keep(on: &AtomicBool, dir: &Path) {
         if !writer.as_ref().is_some_and(Writer::running) {
             // One whose thread ended still holds its lock and endpoints until it is dropped.
             drop(writer.take());
-            match Writer::start(true, dir) {
+            // The store may hold the start past the switch-off: asked again before an endpoint is made.
+            match Writer::start_while(|| on.load(Ordering::SeqCst), dir) {
                 Ok(started) => {
+                    if started.is_some() {
+                        eprintln!("telemetry: on, stored on this machine");
+                    }
                     writer = started;
                     failure = None;
-                    eprintln!("telemetry: on, stored on this machine");
                 }
                 Err(e) => {
                     if failure.as_ref() != Some(&e) {
