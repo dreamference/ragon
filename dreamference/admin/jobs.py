@@ -2419,17 +2419,16 @@ class AdminJobs:
         if refused:
             raise ValueError(refused[0])
         cls.forget_secrets(job_id)
-        uncontained = bool(record.get("uncontained"))
-        if uncontained:
-            cls._append_log(job_id, [TEXT["may_still_run"]])
+        warning = [TEXT["may_still_run"]] if record.get("uncontained") else []
+        cls._append_log(job_id, warning)
         said = cls._stop_unit(job_id)
         if said is None:
             return record
+        # What the stop did not do comes first; the warning stays beside it.
+        said["summary"] = " ".join([said["summary"], *warning])
 
         def tell(record: dict[str, Any]) -> bool:
             record["result"] = said
-            if uncontained:  # The failed stop comes first; the warning stays beside it.
-                said["summary"] = f"{said['summary']} {TEXT['may_still_run']}"
             return True
 
         return cls.update(job_id, tell) or record

@@ -301,13 +301,7 @@ class NodeAdvertiser:
         if not web_page:
             lines.append(f"Web UI (ragon web, port {WEB_PORT}): ragon is not installed")
         else:
-            if UnpairedNode.line() is not None:
-                reach = "none while the node waits to be paired"
-            else:
-                shared = settings["advertise"] and settings["web"]
-                reach = "the local network, after signing in" if shared else "this machine only"
-                if elsewhere := NodeSettings.web_elsewhere_line():
-                    reach = f"sends browsers to the primary ({reach}). {elsewhere}"
+            reach = cls._web_reach(settings["advertise"] and settings["web"])
             lines.append(f"Web UI (ragon web, port {WEB_PORT}): {reach}")
         lines.extend(cls.reach_notices(settings["advertise"], settings["web"], web_page))
         # Not at the top: that package takes a while to load, and its gate imports this module.
@@ -330,6 +324,16 @@ class NodeAdvertiser:
                 f"state={node.get('state', '?')} version={node.get('version', '?')}{plat}{mine}"
             )
         return "\n".join(lines)
+
+    @staticmethod
+    def _web_reach(shared: bool) -> str:
+        """Who can open this node's web UI, for `status`."""
+        if UnpairedNode.line() is not None:
+            return "none while the node waits to be paired"
+        reach = "the local network, after signing in" if shared else "this machine only"
+        if elsewhere := NodeSettings.web_elsewhere_line():
+            return f"sends browsers to the primary ({reach}). {elsewhere}"
+        return reach
 
     # -- what `server start` and `server stop` report ----------------------------------------------
 
