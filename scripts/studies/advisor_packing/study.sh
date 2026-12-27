@@ -48,8 +48,10 @@ case ${1:-} in
     ref="$root/source/tests/glm53/ref"
     mkdir -- "$8"
     out=$(realpath "$8")
+    agreement=0
     python3 "$kit/paired.py" "$ref/prompts.jsonl" "$5" "$6" "$root/$3/ragon-glm53-pair" "$7" \
-      | tee "$out/paired.txt"
+      | tee "$out/paired.txt" || agreement=$?
+    if [[ $agreement != 0 && $agreement != 3 ]]; then exit "$agreement"; fi
     status=0
     for arm in baseline candidate; do
       answers=$6
@@ -59,7 +61,12 @@ case ${1:-} in
         --engine "$answers" --json "$out/$arm.jsonl" > "$out/$arm.log" || status=1
       tail -n 8 "$out/$arm.log"
     done
-    exit "$status"
+    if [[ $status != 0 ]]; then exit "$status"; fi
+    if [[ $agreement == 3 ]]; then
+      echo "OPEN: changed answers require the advisor paired quality night and f5x adjudication."
+      exit 3
+    fi
+    echo "Both automated screens passed. Answers match the stock pair on both efforts."
     ;;
   *) echo "usage: study.sh {build|plan|run|grade} (arguments at top of script)" >&2; exit 2 ;;
 esac
