@@ -251,10 +251,11 @@ def read_strix_memory() -> StrixHaloMemory:
                 best[name] = _read_bytes(card / f"mem_info_{name}") or 0
     meminfo: dict[str, int] = {}
     with contextlib.suppress(OSError):
-        for line in MEMINFO_PATH.read_text(encoding="utf-8").splitlines():
+        for line in MEMINFO_PATH.read_text(encoding="utf-8", errors="replace").splitlines():
             key, _, rest = line.partition(":")
             if key in ("MemTotal", "MemAvailable") and rest.split():
-                meminfo[key] = int(rest.split()[0]) * 1024
+                with contextlib.suppress(ValueError):
+                    meminfo[key] = int(rest.split()[0]) * 1024
     return StrixHaloMemory(
         vram_total=best.get("vram_total", 0),
         gtt_total=best.get("gtt_total", 0),
