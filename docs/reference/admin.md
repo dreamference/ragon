@@ -1993,6 +1993,22 @@ Lift an account's internet bar.
 |---|---|
 | `user` | The account name. |
 
+#### `ragon-admin web public unlock`
+
+Lift an account's sign-in lockout (PW-43).
+
+| Option | Description |
+|---|---|
+| `user` | The account name. |
+
+#### `ragon-admin web public log`
+
+The newest lines of the internet page's access log.
+
+| Option | Description |
+|---|---|
+| `--lines` | How many lines (default: 100) |
+
 #### `ragon-admin web public name`
 
 A name on a configured name service (off by default: `[features] public_names`).
