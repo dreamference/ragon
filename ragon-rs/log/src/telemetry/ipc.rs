@@ -84,6 +84,8 @@ mod unix {
     pub struct Listener {
         inner: UnixListener,
         path: PathBuf,
+        /// Device and inode of the socket made at `path`.
+        made: (u64, u64),
         allowed: u32,
         takes_root: bool,
     }
@@ -96,9 +98,11 @@ mod unix {
                 fs::remove_file(&path)?;
             }
             let inner = UnixListener::bind(&path)?;
+            let made = fs::symlink_metadata(&path)?;
             let listener = Listener {
                 inner,
                 path,
+                made: (made.dev(), made.ino()),
                 allowed: own_uid(),
                 takes_root: cfg!(target_os = "linux") && component == RUNS_AS_ROOT,
             };
@@ -133,7 +137,10 @@ mod unix {
 
     impl Drop for Listener {
         fn drop(&mut self) {
-            let _ = fs::remove_file(&self.path);
+            // What took the socket's place since is not this writer's to remove.
+            if fs::symlink_metadata(&self.path).is_ok_and(|m| (m.dev(), m.ino()) == self.made) {
+                let _ = fs::remove_file(&self.path);
+            }
         }
     }
 
@@ -170,6 +177,20 @@ mod unix {
             let _other = connect(&dir, "web").unwrap();
             let refused = listener.accept().map(|_| ()).unwrap_err();
             assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+        }
+
+        #[test]
+        fn an_endpoint_that_ends_removes_its_own_socket_and_nothing_that_took_its_place() {
+            let home = tempfile::tempdir().unwrap();
+            let path = socket(home.path(), "web");
+            drop(Listener::bind(home.path(), "web").unwrap());
+            assert!(!path.exists());
+
+            let listener = Listener::bind(home.path(), "web").unwrap();
+            fs::remove_file(&path).unwrap();
+            fs::write(&path, "another's").unwrap();
+            drop(listener);
+            assert_eq!(fs::read_to_string(&path).unwrap(), "another's");
         }
 
         /// #1800: the engine of a Linux node runs as root in its container.
