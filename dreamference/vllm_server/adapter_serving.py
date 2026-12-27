@@ -675,13 +675,17 @@ class AdapterServing:
             folder: The adapter's folder in the gate's own library.
 
         Raises:
-            OSError: A file is missing, cannot be copied, or is not one of the hub's.
+            OSError: A file is missing, cannot be copied, or is not one of the hub's; or none is
+                named, and an empty folder is no adapter.
         """
         hub = ModelDownloader.get_hf_cache_dir().resolve()
         snapshot = AdapterInstaller.folder_of(entry)
         if not snapshot.resolve().is_relative_to(hub):
             raise OSError(f"{entry['name']} is outside the hub")
-        for relative in entry.get("files") or {}:  # type: ignore[attr-defined]
+        files = entry.get("files")
+        if not isinstance(files, dict) or not files:
+            raise OSError(f"{entry['name']} names no files")
+        for relative in files:
             source = (snapshot / str(relative)).resolve(strict=True)
             target = Path(os.path.normpath(folder / str(relative)))
             if not (source.is_relative_to(hub) and target.is_relative_to(folder)):
