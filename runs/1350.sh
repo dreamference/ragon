@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # est_minutes=22 needs=none platform=mac scope=platform-specific
 set -euo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/common.bash"
+source "${RUN_REPO:?}/runs/common.bash"
 start_run 1350 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 
-copy_source ragon-rs
+copy_source ragon-rs contracts/ragon-rs-automations/v1
+# These leaf crates build outside the Codex workspace.
+rm "$fixture/source/ragon-rs/Cargo.toml"
 export CARGO_TARGET_DIR="$fixture/target"
 export CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
+export AGREED_INTERFACE=ragon-rs-automations@1 AGREED_INTERFACE_IMPL=real
 cd "$fixture/source/ragon-rs"
 cargo test --release -j 2 --manifest-path automations-sched/Cargo.toml --test scheduler \
     off_across_one_due_time_gives_one_catch_up -- --exact 2>&1 |
