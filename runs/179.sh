@@ -24,6 +24,27 @@ import json
 from pathlib import Path
 import sys
 
+# Later engines may add cases. These are the ones #179 was accepted on.
+REVIEWED = """
+test_a_client_that_leaves_cancels
+test_a_stop_ends_every_open_request_once
+test_a_trace_is_continued_only_for_the_holder_of_the_key
+test_an_error_in_the_stream
+test_low_host_memory_is_a_refusal
+test_nothing_of_a_request_is_in_a_record
+test_same_answers_metrics_and_log_with_the_span_on_and_off
+test_the_log_is_the_stored_one[off]
+test_the_log_is_the_stored_one[on]
+test_the_stored_log_refuses_every_other_change[cancelled later]
+test_the_stored_log_refuses_every_other_change[first line]
+test_the_stored_log_refuses_every_other_change[line]
+test_the_stored_log_refuses_every_other_change[passes]
+test_the_stored_log_refuses_every_other_change[same]
+test_the_stored_log_refuses_every_other_change[step periods]
+test_the_stored_log_refuses_every_other_change[tokens]
+test_the_stored_log_refuses_every_other_change[word]
+""".strip().splitlines()
+
 reports = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 runs = [run for run in reports if run["test"] == "tiny_request_span"]
 if len(runs) != 1 or runs[0]["exit"] != 0:
@@ -35,9 +56,10 @@ for name, phase, outcome in runs[0]["reports"]:
     cases[name, phase] += 1
 names = {name for name, _ in cases}
 expected = Counter((name, phase) for name in names for phase in ("setup", "call", "teardown"))
-# The hosted gate below compares the names with the pinned engine's own cases.
-if len(names) < 17 or cases != expected:
-    sys.exit("Expected at least 17 request-span cases with one passing report per phase")
+if cases != expected:
+    sys.exit("Expected one passing report per phase of every request-span case")
+if missing := {f"tests/server/tiny_request_span.py::{name}" for name in REVIEWED} - names:
+    sys.exit(f"Reviewed request-span cases are missing: {sorted(missing)}")
 print(f"Pinned tiny_request_span: all {len(names)} cases passed")
 PY
 cp "$RUN_REPO/$receipt_dir/pytest.json" "$RUN_EVIDENCE/pinned-pytest.json" || exit 1
