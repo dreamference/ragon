@@ -82,6 +82,12 @@ table! {
         "Usuario o contraseña incorrectos.",
         "Benutzername oder Passwort falsch.",
         "Nom d'utilisateur ou mot de passe incorrect."],
+    SignInPaused => [
+        "Sign-in not accepted. After a failed attempt it is paused for {0}. Then check your username and password and try again.",
+        "Entrada não aceita. Depois de uma tentativa sem sucesso, ela fica pausada por {0}. Em seguida, confira o nome de usuário e a senha e tente de novo.",
+        "Inicio de sesión no aceptado. Tras un intento fallido queda en pausa durante {0}. Después, revise el usuario y la contraseña y vuelva a intentarlo.",
+        "Anmeldung nicht angenommen. Nach einem Fehlversuch ist sie für {0} gesperrt. Prüfen Sie danach Benutzername und Passwort und versuchen Sie es erneut.",
+        "Connexion non acceptée. Après un échec, elle est suspendue pendant {0}. Vérifiez ensuite le nom d'utilisateur et le mot de passe, puis réessayez."],
     NameTaken => [
         "That username is taken.",
         "Esse nome de usuário já está em uso.",

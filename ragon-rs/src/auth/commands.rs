@@ -24,8 +24,16 @@ pub(super) const CLIENT_ID: &str = "ragon-cli";
 pub(super) enum TokenRefusal {
     PasswordChangeRequired,
     WrongCredentials,
+    /// Not accepted, and the server takes no password for this many seconds. It is its answer both
+    /// to a wrong password and to any password typed inside the pause, so it tells neither apart.
+    Paused(u64),
     RefusedInWords(String),
     Other(String),
+}
+
+/// The words of [`TokenRefusal::Paused`]. The window reads the seconds from them (`account.ts`).
+pub(super) fn paused_line(seconds: u64) -> String {
+    strings::fmt_in(Lang::En, Key::SignInPaused, &[&format!("{seconds} s")])
 }
 
 impl TokenRefusal {
@@ -33,6 +41,7 @@ impl TokenRefusal {
         match self {
             Self::PasswordChangeRequired => PASSWORD_CHANGE_LINE.to_string(),
             Self::WrongCredentials => "Wrong username or password.".to_string(),
+            Self::Paused(seconds) => paused_line(seconds),
             Self::RefusedInWords(text) | Self::Other(text) => text,
         }
     }
@@ -683,6 +692,8 @@ impl Primary {
         }
         let response = self.proven()?.request(reqwest::Method::POST, path)?.json(&body).send().await.map_err(http_error)?;
         let status = response.status();
+        let pause = response.headers().get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok()?.trim().parse::<u64>().ok()).filter(|seconds| *seconds > 0);
         let text = response.text().await.unwrap_or_default();
         let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         if status.is_success() && json.get("access_token").is_some() {
@@ -693,7 +704,7 @@ impl Primary {
             return Ok(Err(TokenRefusal::PasswordChangeRequired));
         }
         if path == "/oauth/token" && matches!(status.as_u16(), 400 | 401) && code == "invalid_grant" {
-            return Ok(Err(TokenRefusal::WrongCredentials));
+            return Ok(Err(pause.map_or(TokenRefusal::WrongCredentials, TokenRefusal::Paused)));
         }
         if status.as_u16() == 400 && code == "invalid_request" && path == "/oauth/token" && body.get("new_password").is_some() {
             let description = json.get("error_description").and_then(Value::as_str).filter(|text| !text.is_empty())
