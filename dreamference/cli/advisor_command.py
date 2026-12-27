@@ -58,12 +58,12 @@ class AdvisorCommand:
     """Runs the `advisor` group."""
 
     @staticmethod
-    def _enabled(feature: str, config_path: str | None) -> bool:
-        """Whether `[features]` of the settings file has `feature = true`; anything else is off."""
+    def _enabled(feature: str, config_path: str | None, *, default: bool = False) -> bool:
+        """Whether `[features]` has `feature = true`; `default` when it is absent, else off."""
         features = ConfigFileStorageManager.load_config_dict(
             ConfigPathResolver.resolve_path(config_path)
         ).get("features")
-        return isinstance(features, dict) and features.get(feature) is True
+        return (features.get(feature, default) if isinstance(features, dict) else default) is True
 
     @classmethod
     def chain_enabled(cls, config_path: str | None = None) -> bool:
@@ -144,7 +144,8 @@ class AdvisorCommand:
             windows_service=WindowsServiceManager() if windows else None,
             windows_pair_enabled=enabled,
             drafts=cls._enabled("advisor_drafts", config_path),
-            out_of_preview=not windows and cls._enabled("advisor_out_of_preview", config_path),
+            out_of_preview=sys.platform == "linux"
+            and cls._enabled("advisor_out_of_preview", config_path, default=True),
         )
         chain = replace(
             env,
