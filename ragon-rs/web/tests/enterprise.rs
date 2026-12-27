@@ -70,8 +70,15 @@ async fn accounts(seen: Seen) -> String {
             } else if first.contains("/internal/enterprise/start") {
                 (200, json!({ "authorization_url": "https://idp.test/auth?state=s1", "handle": "handle-1", "max_age": 300 }))
             } else if first.contains("/internal/enterprise/callback") {
+                if body["code"] == "waited" {
+                    // Its turn came after three others: 45 seconds, which pass at once.
+                    tokio::time::pause();
+                    tokio::time::sleep(std::time::Duration::from_secs(45)).await;
+                    tokio::time::resume();
+                }
                 match body["code"].as_str() {
-                    Some("signin") => (200, json!({ "ok": true, "purpose": "signin", "return_to": "/signin?company=1" })),
+                    Some("queued") => (503, json!({ "error": { "code": "provider_busy", "message": "Company sign-in is busy. Try again in a moment." } })),
+                    Some("signin" | "waited") => (200, json!({ "ok": true, "purpose": "signin", "return_to": "/signin?company=1" })),
                     Some("test") => (200, json!({ "ok": true, "purpose": "test", "message": "The test passed.", "identity": { "issuer": "https://idp.test", "subject": "ab\u{2026}yz" } })),
                     _ => (200, json!({ "ok": false, "purpose": "signin", "message": "<b>No</b> such sign-in." })),
                 }
@@ -186,6 +193,27 @@ async fn the_callback_passes_the_query_as_a_body_and_answers_uncached_without_re
     assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
     let shown = text(refused).await;
     assert!(shown.contains("&lt;b&gt;No&lt;/b&gt;") && !shown.contains("zz"), "{shown}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_callback_beyond_the_queue_says_so_and_can_be_sent_again() {
+    let (server, dir) = web(Seen::default()).await;
+    let busy = send(&server, get("/auth/enterprise/callback?state=s1&code=queued", "ragon_enterprise=handle-1")).await;
+    assert_eq!(busy.status(), StatusCode::SERVICE_UNAVAILABLE);
+    // The sign-in was not used up: the browser keeps what it needs to send it again.
+    assert_eq!(cookie_of(&busy), "");
+    let shown = text(busy).await;
+    assert!(shown.contains("Company sign-in is busy. Wait a moment and reload this page."), "{shown}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_callback_that_waits_its_turn_behind_others_still_signs_in() {
+    let (server, dir) = web(Seen::default()).await;
+    let signed = send(&server, get("/auth/enterprise/callback?state=s1&code=waited", "ragon_enterprise=handle-1")).await;
+    assert_eq!(signed.status(), StatusCode::SEE_OTHER);
+    assert_eq!(signed.headers()[header::LOCATION], "/signin?company=1");
     let _ = std::fs::remove_dir_all(dir);
 }
 
