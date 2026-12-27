@@ -507,9 +507,12 @@ class WebsiteBuilder:
             css: The stylesheet's text; none of its strings holds a comment opener.
 
         Returns:
-            The text without comments and without the lines they leave empty.
+            The text without comments, empty lines, or indentation before declarations.
         """
-        return re.sub(r"\n{2,}", "\n", re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)).lstrip("\n")
+        without_comments = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+        # Keep newlines and value whitespace. Only trim between a delimiter and the next declaration.
+        compact = re.sub(r"(?<=[{;])\n[ \t]+(?=[\w-]+:)", "\n", without_comments)
+        return re.sub(r"\n{2,}", "\n", compact).lstrip("\n")
 
     @classmethod
     def render_next(cls, language: dict[str, Any], languages: list[dict[str, Any]]) -> str:
