@@ -2,11 +2,13 @@ import type { AdminLocale } from ".";
 import { clientEnglish, clientMessages } from "./clientMessages";
 import { outsideEnglish, outsideMessages } from "./outsideMessages";
 import { settingsEnglish, settingsMessages } from "./settingsMessages";
+import { stateEnglish, stateMessages } from "./stateMessages";
 
 const english = {
   ...settingsEnglish,
   ...outsideEnglish,
   ...clientEnglish,
+  ...stateEnglish,
   codeBlockCopied: "Copied the code block.",
   copyFailed: "Could not copy: the clipboard is not available here.",
   updateAvailable: "Ragon {version} is available. Quit Ragon, then run {command} in a terminal.",
@@ -441,6 +443,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   pt: {
     ...settingsMessages.pt,
     ...outsideMessages.pt,
+    ...stateMessages.pt,
     ...clientMessages.pt,
     codeBlockCopied: "Bloco de código copiado.",
     copyFailed: "Não foi possível copiar: a área de transferência não está disponível aqui.",
@@ -870,6 +873,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   zh: {
     ...settingsMessages.zh,
     ...outsideMessages.zh,
+    ...stateMessages.zh,
     ...clientMessages.zh,
     codeBlockCopied: "已复制代码块。",
     copyFailed: "无法复制：此处无法使用剪贴板。",
@@ -1299,6 +1303,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   hi: {
     ...settingsMessages.hi,
     ...outsideMessages.hi,
+    ...stateMessages.hi,
     ...clientMessages.hi,
     codeBlockCopied: "कोड ब्लॉक कॉपी हो गया।",
     copyFailed: "कॉपी नहीं हो सका: यहाँ क्लिपबोर्ड उपलब्ध नहीं है।",
@@ -1728,6 +1733,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   es: {
     ...settingsMessages.es,
     ...outsideMessages.es,
+    ...stateMessages.es,
     ...clientMessages.es,
     codeBlockCopied: "Se copió el bloque de código.",
     copyFailed: "No se pudo copiar: el portapapeles no está disponible aquí.",
@@ -2157,6 +2163,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   ar: {
     ...settingsMessages.ar,
     ...outsideMessages.ar,
+    ...stateMessages.ar,
     ...clientMessages.ar,
     codeBlockCopied: "تم نسخ المقطع البرمجي.",
     copyFailed: "تعذّر النسخ: الحافظة غير متاحة هنا.",
@@ -2586,6 +2593,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   fr: {
     ...settingsMessages.fr,
     ...outsideMessages.fr,
+    ...stateMessages.fr,
     ...clientMessages.fr,
     codeBlockCopied: "Bloc de code copié.",
     copyFailed: "Copie impossible : le presse-papiers n’est pas disponible ici.",
@@ -3015,6 +3023,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   bn: {
     ...settingsMessages.bn,
     ...outsideMessages.bn,
+    ...stateMessages.bn,
     ...clientMessages.bn,
     codeBlockCopied: "কোড ব্লক কপি করা হয়েছে।",
     copyFailed: "কপি করা যায়নি: এখানে ক্লিপবোর্ড উপলব্ধ নয়।",
@@ -3444,6 +3453,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   id: {
     ...settingsMessages.id,
     ...outsideMessages.id,
+    ...stateMessages.id,
     ...clientMessages.id,
     codeBlockCopied: "Blok kode disalin.",
     copyFailed: "Tidak bisa menyalin: papan klip tidak tersedia di sini.",
@@ -3873,6 +3883,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   ur: {
     ...settingsMessages.ur,
     ...outsideMessages.ur,
+    ...stateMessages.ur,
     ...clientMessages.ur,
     codeBlockCopied: "کوڈ بلاک کاپی ہو گیا۔",
     copyFailed: "کاپی نہیں ہو سکا: یہاں کلپ بورڈ دستیاب نہیں ہے۔",
@@ -4302,6 +4313,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   ru: {
     ...settingsMessages.ru,
     ...outsideMessages.ru,
+    ...stateMessages.ru,
     ...clientMessages.ru,
     codeBlockCopied: "Блок кода скопирован.",
     copyFailed: "Не удалось скопировать: буфер обмена здесь недоступен.",
@@ -4731,6 +4743,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   de: {
     ...settingsMessages.de,
     ...outsideMessages.de,
+    ...stateMessages.de,
     ...clientMessages.de,
     codeBlockCopied: "Codeblock kopiert.",
     copyFailed: "Kopieren nicht möglich: Die Zwischenablage ist hier nicht verfügbar.",
@@ -5160,6 +5173,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   ja: {
     ...settingsMessages.ja,
     ...outsideMessages.ja,
+    ...stateMessages.ja,
     ...clientMessages.ja,
     codeBlockCopied: "コードブロックをコピーしました。",
     copyFailed: "コピーできませんでした。ここではクリップボードを使用できません。",
@@ -5589,6 +5603,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   pcm: {
     ...settingsMessages.pcm,
     ...outsideMessages.pcm,
+    ...stateMessages.pcm,
     ...clientMessages.pcm,
     codeBlockCopied: "Code block don copy.",
     copyFailed: "E no fit copy: clipboard no dey here.",
@@ -6018,6 +6033,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   mr: {
     ...settingsMessages.mr,
     ...outsideMessages.mr,
+    ...stateMessages.mr,
     ...clientMessages.mr,
     codeBlockCopied: "कोड ब्लॉक कॉपी झाला.",
     copyFailed: "कॉपी करता आले नाही: येथे क्लिपबोर्ड उपलब्ध नाही.",
@@ -6447,6 +6463,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   vi: {
     ...settingsMessages.vi,
     ...outsideMessages.vi,
+    ...stateMessages.vi,
     ...clientMessages.vi,
     codeBlockCopied: "Đã sao chép khối mã.",
     copyFailed: "Không sao chép được: ở đây không dùng được bảng nhớ tạm.",
@@ -6876,6 +6893,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   te: {
     ...settingsMessages.te,
     ...outsideMessages.te,
+    ...stateMessages.te,
     ...clientMessages.te,
     codeBlockCopied: "కోడ్ బ్లాక్ కాపీ చేయబడింది.",
     copyFailed: "కాపీ చేయలేకపోయాం: ఇక్కడ క్లిప్‌బోర్డ్ అందుబాటులో లేదు.",
@@ -7305,6 +7323,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   sw: {
     ...settingsMessages.sw,
     ...outsideMessages.sw,
+    ...stateMessages.sw,
     ...clientMessages.sw,
     codeBlockCopied: "Kizuizi cha msimbo kimenakiliwa.",
     copyFailed: "Imeshindwa kunakili: ubao wa kunakili haupatikani hapa.",
@@ -7734,6 +7753,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   ha: {
     ...settingsMessages.ha,
     ...outsideMessages.ha,
+    ...stateMessages.ha,
     ...clientMessages.ha,
     codeBlockCopied: "An kwafi toshen lambar.",
     copyFailed: "An kasa kwafi: allon kwafi babu shi a nan.",
@@ -8163,6 +8183,7 @@ export const desktopMessages: Record<AdminLocale, Record<DesktopMessage, string>
   tr: {
     ...settingsMessages.tr,
     ...outsideMessages.tr,
+    ...stateMessages.tr,
     ...clientMessages.tr,
     codeBlockCopied: "Kod bloğu kopyalandı.",
     copyFailed: "Kopyalanamadı: pano burada kullanılamıyor.",

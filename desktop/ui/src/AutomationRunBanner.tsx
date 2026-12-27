@@ -15,8 +15,27 @@ import {
   type AutomationView,
 } from "./automations";
 import * as bridge from "./bridge";
+import { useDesktopText, withParts } from "./i18n/desktop";
+import type { DesktopMessage } from "./i18n/desktopMessages";
 import { Icon } from "./icons";
 import { renderMarkdown } from "./markdown";
+
+const STATES: Partial<Record<string, DesktopMessage>> = {
+  starting: "runStarting",
+  running: "runRunning",
+  needs_approval: "runApproval",
+  done: "runDone",
+  failed: "runFailed",
+  timed_out: "runTimedOut",
+  skipped: "runSkipped",
+  missed: "runMissed",
+};
+
+/** A run's state in words; one this version does not know stays as it was sent. */
+export function runStateWords(state: string, text: (key: DesktopMessage) => string): string {
+  const key = STATES[state];
+  return key ? text(key) : state.replaceAll("_", " ");
+}
 
 export interface AutomationRunBannerProps {
   run: AutomationRun;
@@ -33,6 +52,7 @@ export interface AutomationRunBannerProps {
 
 export function AutomationRunBanner(props: AutomationRunBannerProps) {
   const { run, automation, notice, onRunUpdated } = props;
+  const { text, line: words } = useDesktopText();
   const [tab, setTab] = useState<"message" | "diff">(run.final_message || run.error ? "message" : "diff");
   const [diffData, setDiffData] = useState<AutomationRunDiff | null>(props.initialDiff ?? null);
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -73,8 +93,11 @@ export function AutomationRunBanner(props: AutomationRunBannerProps) {
     bridge.automations
       .discard(run.run_id)
       .then((res) => {
-        const snapMsg = res.snapshot_ref ? ` Snapshot saved at ${res.snapshot_ref}.` : "";
-        setFeedback(res.discarded ? `Discarded worktree and branch.${snapMsg}` : "No worktree or branch left to discard.");
+        setFeedback([
+          text(res.discarded ? "runDiscarded" : "runNothingLeft"),
+          res.snapshot_ref ? words("runSnapshot", { ref: res.snapshot_ref }) : "",
+          res.staged_snapshot_ref ? words("runStaged", { ref: res.staged_snapshot_ref }) : "",
+        ].filter(Boolean).join(" "));
         onRunUpdated(res.run);
       })
       .catch(notice)
@@ -86,47 +109,50 @@ export function AutomationRunBanner(props: AutomationRunBannerProps) {
   };
 
   return (
-    <section className="night-card automation-run-banner" aria-label={`Automation run: ${title}`}>
+    <section className="night-card automation-run-banner" aria-label={words("runOf", { name: title })}>
       <header>
         <Icon name={isNight ? "moon" : "clock"} size={14} />
         <strong>{title}</strong>
         {isNight ? <span className="night-status night-badge">Night Shift</span> : null}
-        <span className={`night-status ${run.state}`}>{isWaitingNote(run) ? "waiting" : run.state}</span>
-        {run.pinned ? <span className="night-status pinned-badge">Pinned</span> : null}
+        <span className={`night-status ${run.state}`}>{isWaitingNote(run) ? "waiting" : runStateWords(run.state, text)}</span>
+        {run.pinned ? <span className="night-status pinned-badge">{text("pinned")}</span> : null}
         {props.onDismiss ? (
-          <button className="icon" aria-label="Dismiss run summary" onClick={props.onDismiss}>
+          <button className="icon" aria-label={text("runDismiss")} onClick={props.onDismiss}>
             <Icon name="x" size={14} />
           </button>
         ) : null}
       </header>
 
       <p className="night-card-state">
-        Run <code>{run.run_id}</code>
+        {withParts(text("runId"), { id: <code>{run.run_id}</code> })}
         {effectiveBranch ? (
           <>
-            {" "}· branch <code>{effectiveBranch}</code>
+            {" "}· {withParts(text("runBranch"), { branch: <code>{effectiveBranch}</code> })}
           </>
         ) : null}
         {run.worktree ? (
           <>
-            {" "}· worktree <code>{run.worktree}</code>
+            {" "}· {withParts(text("runWorktree"), { folder: <code>{run.worktree}</code> })}
           </>
         ) : null}
         {run.sandbox || run.approval_policy ? (
           <>
-            {" "}· permissions: <code>{run.sandbox ?? "default"}</code> / <code>{run.approval_policy ?? "never"}</code>
+            {" "}· {withParts(text("runPermissions"), {
+              sandbox: <code>{run.sandbox ?? "default"}</code>,
+              approval: <code>{run.approval_policy ?? "never"}</code>,
+            })}
           </>
         ) : null}
       </p>
 
       {effectiveDiffStat ? <pre className="planned-note automation-diff-stat">{effectiveDiffStat}</pre> : null}
 
-      <nav className="review-scopes" aria-label="Automation run output">
+      <nav className="review-scopes" aria-label={text("runOutput")}>
         <button className={tab === "message" ? "selected" : ""} aria-pressed={tab === "message"} onClick={() => setTab("message")}>
-          Last message
+          {text("runLastMessage")}
         </button>
         <button className={tab === "diff" ? "selected" : ""} aria-pressed={tab === "diff"} onClick={() => setTab("diff")}>
-          Diff
+          {text("runDiff")}
         </button>
       </nav>
 
@@ -136,12 +162,12 @@ export function AutomationRunBanner(props: AutomationRunBannerProps) {
         ) : run.error ? (
           <p className="planned-note">{run.error}</p>
         ) : (
-          <p className="empty small">The run left no final message.</p>
+          <p className="empty small">{text("runNoMessage")}</p>
         )
       ) : unread !== null ? (
-        <p className="planned-note" role="alert">The changes could not be read: {unread}</p>
+        <p className="planned-note" role="alert">{words("runUnread", { reason: unread })}</p>
       ) : diffData === null ? (
-        <p className="empty small">Reading diff…</p>
+        <p className="empty small">{text("runReading")}</p>
       ) : diffData.diff ? (
         <pre className="diff night-diff">
           {diffData.diff.split("\n").map((line, idx) => (
@@ -163,7 +189,7 @@ export function AutomationRunBanner(props: AutomationRunBannerProps) {
           ))}
         </pre>
       ) : (
-        <p className="empty small">No diff changes.</p>
+        <p className="empty small">{text("runNoChanges")}</p>
       )}
 
       {feedback ? <pre className="info-pre night-card-said">{feedback}</pre> : null}
@@ -173,10 +199,10 @@ export function AutomationRunBanner(props: AutomationRunBannerProps) {
           <button
             className="primary"
             disabled={busy}
-            title="Write this run's worktree changes into your project checkout as uncommitted changes"
+            title={text("runApplyNote")}
             onClick={runApply}
           >
-            Apply
+            {text("runApply")}
           </button>
         ) : null}
         {canWorktree ? (
@@ -184,17 +210,17 @@ export function AutomationRunBanner(props: AutomationRunBannerProps) {
             disabled={busy || run.pinned}
             title={
               run.pinned
-                ? "Pinned runs keep their worktrees; unpin first to discard"
-                : "Save a snapshot under refs/ragon/snapshots/ and remove the worktree and branch"
+                ? text("runPinnedNote")
+                : words("runDiscardNote", { folder: "refs/ragon/snapshots/" })
             }
             onClick={runDiscard}
           >
-            Discard
+            {text("runDiscard")}
           </button>
         ) : null}
-        <button onClick={() => mark("pin", !run.pinned)}>{run.pinned ? "Unpin" : "Pin"}</button>
-        <button onClick={() => mark("archive", !run.archived)}>{run.archived ? "Unarchive" : "Archive"}</button>
-        {props.onOpenScheduled ? <button onClick={props.onOpenScheduled}>Open Scheduled</button> : null}
+        <button onClick={() => mark("pin", !run.pinned)}>{text(run.pinned ? "unpin" : "pin")}</button>
+        <button onClick={() => mark("archive", !run.archived)}>{text(run.archived ? "unarchive" : "runArchive")}</button>
+        {props.onOpenScheduled ? <button onClick={props.onOpenScheduled}>{text("runOpenScheduled")}</button> : null}
       </div>
     </section>
   );

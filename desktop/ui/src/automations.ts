@@ -122,6 +122,8 @@ export interface AutomationDiscardResult {
   discarded: boolean;
   snapshot: string | null;
   snapshot_ref: string | null;
+  /** Where what was staged is kept, when something was; an older `ragon web` does not send it. */
+  staged_snapshot_ref?: string | null;
   run: AutomationRun;
 }
 
@@ -151,10 +153,10 @@ export function isNightAutomation(view?: AutomationView | null, run?: Automation
 /** The last part of a folder's path. */
 export const folderName = (folder: string): string => folder.split(/[\\/]/).filter(Boolean).pop() ?? folder;
 
-/** A time in words (UTC), or nothing for none. */
-export function stampWords(ms: number | null | undefined): string {
+/** A time in this computer's time zone, written the way of the language, or nothing for none. */
+export function stampWords(ms: number | null | undefined, locale?: string | null): string {
   const at = new Date(ms ?? NaN);
-  return Number.isNaN(at.getTime()) ? "" : at.toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC");
+  return Number.isNaN(at.getTime()) ? "" : new Intl.DateTimeFormat(locale ?? undefined, { dateStyle: "medium", timeStyle: "short" }).format(at);
 }
 
 /** Timestamp used to order runs newest-first. */

@@ -14,6 +14,7 @@ import {
   type RunMode,
 } from "./automations";
 import * as bridge from "./bridge";
+import { useDesktopText } from "./i18n/desktop";
 import { Icon } from "./icons";
 import { buildPresetRrule, previewRrule, WEEKDAY_CODES, WEEKDAY_LABELS, type SchedulePreset, type WeekdayCode } from "./rrule";
 
@@ -42,6 +43,7 @@ export interface AutomationFormProps {
 
 export function AutomationForm(props: AutomationFormProps) {
   const { editing, permissions, notice } = props;
+  const { text } = useDesktopText();
   const file = editing?.file ?? null;
   const [name, setName] = useState(file?.name ?? "");
   const [prompt, setPrompt] = useState(file?.prompt ?? "");
@@ -396,7 +398,7 @@ export function AutomationForm(props: AutomationFormProps) {
             </select>
           </label>
           {(file?.model && !model.trim()) || (file?.reasoning_effort && !effort) ? (
-            <p className="planned-note">Left empty, the model and the effort are the default ones.</p>
+            <p className="planned-note">{text("autoEmptyModel")}</p>
           ) : null}
           <label className="schedule-row">
             <span>Notify</span>
