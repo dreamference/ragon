@@ -1561,6 +1561,7 @@ def test_undo_waits_for_no_one_and_keeps_its_receipt_until_off_is_confirmed(
     assert state.read_text() == "off\n"
     assert not receipt.exists()
 
+
 @pytest.mark.parametrize("variable", ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "SUDO_USER"])
 def test_undo_is_refused_where_it_could_cut_the_session_it_runs_in(
     tmp_path, release_server, remote_login, variable
