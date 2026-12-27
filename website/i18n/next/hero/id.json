@@ -1,4 +1,5 @@
 {
+  "hero.api_support": "Dukungan API berbeda menurut endpoint dan kolom.",
   "hero.title": "Setara Anthropic dan OpenAI di perangkat milik Anda sendiri.",
   "hero.lede": "Secara bawaan, tidak ada telemetri yang keluar dari mesin.",
   "hero.install": "Instal",

@@ -1,4 +1,5 @@
 {
+  "hero.api_support": "La prise en charge de l’API varie selon le point de terminaison et le champ.",
   "hero.title": "Rivalisez avec Anthropic et OpenAI sur votre propre matériel.",
   "hero.lede": "Par défaut, aucune télémétrie ne quitte la machine.",
   "hero.install": "Installer",

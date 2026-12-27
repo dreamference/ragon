@@ -1,4 +1,5 @@
 {
+  "hero.api_support": "La compatibilidad de la API varía según el endpoint y el campo.",
   "hero.title": "Iguale a Anthropic y OpenAI en hardware que usted posee.",
   "hero.lede": "Por defecto, ninguna telemetría sale del equipo.",
   "hero.install": "Instalar",

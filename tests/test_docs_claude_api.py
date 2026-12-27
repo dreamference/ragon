@@ -90,3 +90,21 @@ def test_every_requirement_of_the_api_spec_stands_on_its_own_line():
     assert not [line[:80] for line in lines if line.count("- **CL-") > 1]
     assert any(line.startswith("- **CL-45 as built (row CA9):** ") for line in lines)
     assert any(line.startswith("- **CL-46.** ") for line in lines)
+
+
+def test_public_introductions_link_the_api_limits_beside_the_product_claim():
+    """Readers of each introduction can follow the claim to the endpoint and field table."""
+    links = {
+        "README.md": "https://ragon.dreamference.ai/docs/reference/claude-api/",
+        "docs/index.md": "reference/claude-api.md",
+    }
+    for name, url in links.items():
+        intro = (ROOT / name).read_text(encoding="utf-8").split("Fully compatible", 1)[1][:600]
+        assert "API support varies by endpoint and field" in intro, name
+        assert f"[compatibility table]({url})" in intro, name
+    pages = [ROOT / "website/index.html"]
+    for locale in (ROOT / "website/i18n/next/hero").glob("*.json"):
+        pages.append(ROOT / "website" / locale.stem / "index.html")
+    for page in pages:
+        hero = page.read_text(encoding="utf-8").split('class="hero-label"', 1)[1]
+        assert 'href="/docs/reference/claude-api/"' in hero.split("</div>", 1)[0], page
