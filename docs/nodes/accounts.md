@@ -357,7 +357,7 @@ machine the primary. The nodes accept it without being paired again. Each comput
 1. **On the primary**, open Backups in [Admin mode](../apps/admin.md). Choose the destination, set
    the passphrase and back up now. The result names anything that is not in the backup. A primary
    that was updated from an older version needs its passphrase set once more.
-2. **Turn the old primary off.** Two machines must not both be the primary.
+2. **Turn the old primary off.** When the new machine was never paired and receives a copied backup, the old primary has no authenticated peer to ask about the restore. Keep it off until it rejoins as a secondary.
 3. **On the new machine** (Linux), install Ragon. Do not pair any node with it. Then run:
 
     ```bash
