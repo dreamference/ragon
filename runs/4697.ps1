@@ -1,5 +1,5 @@
 # Run script of #4697: the installer removes a node tree that holds a private key file.
-# est_minutes=1
+# est_minutes=1 needs=none platform=windows kit=none scope=platform-specific
 # Windows only; no elevation, no model, no install.
 $Repo = Split-Path -Parent $PSScriptRoot
 $Head = (& git -C $Repo rev-parse HEAD 2>$null)
