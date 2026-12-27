@@ -618,3 +618,23 @@ def test_legacy_account_backup_cannot_open_an_offline_writer():
         (backup.own_folder / name).unlink()
     with pytest.raises(AccountsError, match="Cannot confirm"):
         AccountsStore()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the service fixture needs Linux")
+def test_nightly_backup_allows_an_unattended_primary_restart(tmp_path):
+    """The source still signs in its existing user after a backup and a power cycle."""
+    fixture = Path(__file__).resolve().parents[1] / "scripts/qa/emergency_browser_fixture.py"
+    source = tmp_path / "primary"
+    subprocess.run(
+        [
+            sys.executable, "-I", str(fixture), "prepare-return",
+            "22222222-2222-4222-8222-222222222222", "11111111-1111-4111-8111-111111111111",
+        ],
+        env={"HOME": str(tmp_path), "PATH": os.defpath},
+        stdout=subprocess.DEVNULL,
+        check=True,
+        timeout=45,
+    )
+    helpers = runpy.run_path(str(fixture))
+    with helpers["_accounts"](source, tmp_path / "root" / "bin") as port:
+        assert helpers["_sign_in"](port, "fixture")[0] == 200
