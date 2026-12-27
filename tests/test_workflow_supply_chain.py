@@ -8,12 +8,14 @@ same name, and the step must never bundle it.
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
 import shutil
 import stat
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -31,13 +33,44 @@ def workflow_files() -> list[Path]:
     return sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
 
 
+def workflow_listings(source: str) -> Counter[str]:
+    """How often `source` globs each YAML ending in a folder that leads to the workflows."""
+    tree = ast.parse(source)
+    workflow_names: set[str] = set()
+
+    def leads_there(node: ast.AST) -> bool:
+        return bool(re.search(r"workflows|\.github", ast.unparse(node), re.IGNORECASE)) or any(
+            isinstance(part, ast.Name) and part.id in workflow_names for part in ast.walk(node)
+        )
+
+    assigned = [node for node in ast.walk(tree) if isinstance(node, ast.Assign)]
+    found = True
+    while found:  # a name may be bound from another such name
+        found = False
+        for node in assigned:
+            names = {t.id for t in node.targets if isinstance(t, ast.Name)} - workflow_names
+            if names and leads_there(node.value):
+                workflow_names.update(names)
+                found = True
+    endings: Counter[str] = Counter()
+    for node in ast.walk(tree):
+        match node:
+            case ast.Call(
+                func=ast.Attribute(value=folder, attr="glob" | "rglob"),
+                args=[ast.Constant(value=str(pattern)), *_],
+            ) if pattern.endswith((".yml", ".yaml")) and leads_there(folder):
+                endings[pattern.rpartition(".")[2]] += 1
+    return endings
+
+
 def one_sided_listings(tests: Path) -> list[str]:
-    """The test files under `tests` that list more `.yml` than `.yaml` files."""
+    """The test files under `tests` that list the workflows' `.yml` files more than `.yaml`."""
     return [
         path.name
         for path in sorted(tests.rglob("test_*.py"))
-        if len(re.findall(r'glob\("\*\.yml"\)', text := path.read_text(encoding="utf-8")))
-        > len(re.findall(r'glob\("\*\.yaml"\)', text))
+        # Parsing every test file is slow: only one that writes the ending can be one-sided.
+        if ".yml" in (text := path.read_text(encoding="utf-8"))
+        and (endings := workflow_listings(text))["yml"] > endings["yaml"]
     ]
 
 
