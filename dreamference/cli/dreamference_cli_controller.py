@@ -278,8 +278,7 @@ def _set_up_forge(args: argparse.Namespace) -> bool:
     from dreamference.forge.forge_service import REFUSED, ForgeService
     from dreamference.forge.forge_settings import ForgeSettings
 
-    if ForgeSettings.enabled():
-        ForgeBackupQuestion.ask(yes=args.yes)
+    ForgeBackupQuestion.ask(yes=args.yes or not ForgeSettings.enabled())
     ForgeService.last_outcome = ""
     if args.forge_record is not None:
         ForgeService.setup(record=(args.forge_record, args.forge_record_name))
