@@ -385,3 +385,10 @@ def test_the_amd_facts_are_read_with_a_named_encoding(tmp_path: Path) -> None:
         check=False,
     )
     assert probe.returncode == 0, probe.stderr
+
+
+def test_meminfo_that_is_not_utf8_gives_zero_for_what_cannot_be_read(tmp_path, monkeypatch):
+    fake_machine(tmp_path, monkeypatch)
+    (tmp_path / "meminfo").write_bytes(b"MemTotal: 2 kB\nMemAvailable: \xff kB\n# \xff\n")
+    memory = read_strix_memory()
+    assert (memory.mem_total, memory.mem_available) == (2048, 0)
