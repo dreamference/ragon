@@ -1,4 +1,5 @@
-# The second reading and the scheduled task of `ragon server setup` on Windows (host_setup_windows.rs).
+# The second reading, the scheduled task and the way back of `ragon server setup` on Windows
+# (host_setup_windows.rs). The way back changes a value only while it is the one Ragon gave it.
 # As in network_setup_windows.ps1, $setupInput holds the request and the caller runs this with Windows
 # PowerShell, without profiles. A network is found here also while it is not connected.
 $ErrorActionPreference = 'Stop'
@@ -59,6 +60,22 @@ switch ($request.operation) {
     'TaskOn' {
         if ((Get-SetupTask) -ne 'off') { throw 'A scheduled task has the name already.' }
         Register-ScheduledTask -TaskPath '\' -TaskName $request.task -Xml $request.xml | Out-Null
+        $answer = Get-SetupTask
+    }
+    'Public' {
+        $network = Get-SetupNetwork
+        if (!$network -or [int]$network.GetCategory() -ne 1) { throw 'The network is not marked Private any more.' }
+        $network.SetCategory(0) | Out-Null
+        $answer = 'Public'
+    }
+    'NoRule' {
+        if ((Get-SetupRule) -cne $request.words) { throw 'The firewall rule is not as Ragon made it any more.' }
+        Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object Name -eq $request.ruleName | Remove-NetFirewallRule
+        $answer = Get-SetupRule
+    }
+    'TaskOff' {
+        if ((Get-SetupTask) -ne 'on') { throw 'The scheduled task is not as Ragon made it any more.' }
+        Unregister-ScheduledTask -TaskPath '\' -TaskName $request.task -Confirm:$false
         $answer = Get-SetupTask
     }
     default { throw 'Invalid Windows setup operation.' }

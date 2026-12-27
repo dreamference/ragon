@@ -50,8 +50,9 @@ pub fn read_saved(folder: &Folder, writer: u32) -> std::io::Result<Option<Vec<(S
 }
 
 /// Puts back the settings [`write_saved`] wrote in the folder (`saved` names the file there) through
-/// `pmset`, and takes the file away, whether that worked or not: the uninstall goes on. What to
-/// print of it.
+/// `pmset`, and takes the file away, whether that worked or not: the uninstall goes on. A setting that
+/// is no longer the node's in `now` (what `pmset -g custom` says) was changed since and stays. What
+/// to print of it.
 ///
 /// # Errors
 /// The settings could not be read or not be restored; the message has what to run by hand.
@@ -60,20 +61,34 @@ pub fn restore_saved(
     folder: &Folder,
     saved: &Path,
     writer: u32,
+    now: impl FnOnce() -> Result<String, String>,
     pmset: impl FnOnce(&[String]) -> Result<(), String>,
 ) -> Result<Option<String>, String> {
     let not = |why: String| format!("power settings not restored: {why}");
     let said = match read_saved(folder, writer) {
-        Ok(Some(values)) => match restore_args(&values) {
-            Some(args) => {
-                let words = args.join(" ");
-                match pmset(&args) {
-                    Ok(()) => Ok(Some(format!("power on mains restored: pmset {words}"))),
-                    Err(why) => Err(not(format!("{why}; run it by hand: sudo pmset {words}"))),
+        Ok(Some(values)) if values.is_empty() => Ok(None),
+        Ok(Some(values)) => {
+            let words = |values: &[(String, String)]| restore_args(values).map(|args| args.join(" ")).unwrap_or_default();
+            let by_hand = |why: String, values: &[(String, String)]| not(format!("{why}; run it by hand: sudo pmset {}", words(values)));
+            match now().map(|text| parse_custom_ac(&text)) {
+                Err(why) => Err(by_hand(why, &values)),
+                Ok(now) if now.is_empty() => Err(by_hand("pmset named no settings for mains power".into(), &values)),
+                Ok(now) => {
+                    let ours = |key: &str| now.iter().any(|(name, value)| name == key && NODE_SETTINGS.contains(&(key, value.as_str())));
+                    let (back, stay): (Vec<_>, Vec<_>) = values.into_iter().partition(|(key, _)| ours(key));
+                    let stays = stay.iter().fold(String::new(), |text, (key, before)| {
+                        format!("{text}power on mains: {key} was changed since the set-up and stays (it was {before} before Ragon)\n")
+                    });
+                    match restore_args(&back) {
+                        None => Ok(Some(stays.trim_end().into())),
+                        Some(args) => match pmset(&args) {
+                            Ok(()) => Ok(Some(format!("{stays}power on mains restored: pmset {}", words(&back)))),
+                            Err(why) => Err(by_hand(why, &back)),
+                        },
+                    }
                 }
             }
-            None => Ok(None),
-        },
+        }
         Ok(None) if saved.symlink_metadata().is_ok() => {
             Ok(Some(not(format!("{} is not the file the install wrote", saved.display()))))
         }
@@ -435,6 +450,32 @@ displaysleep         10\n";
         std::fs::remove_dir_all(&state).unwrap();
     }
 
+    /// What `pmset -g custom` says of a Mac as the node set it.
+    #[cfg(unix)]
+    const NODE: &str = "AC Power:\n sleep 0\n autorestart 1\n womp 1\n";
+
+    /// #4443: what the person has changed since is theirs; what cannot be told is left and said.
+    #[cfg(unix)]
+    #[test]
+    fn a_setting_changed_since_the_set_up_stays_at_the_uninstall() {
+        let (state, folder, me) = a_state_folder("changed-since");
+        let saved = state.join(SAVED_FILE);
+        std::fs::write(&saved, "sleep 10\nwomp 0\n").unwrap();
+        let mut ran = Vec::new();
+        let now = NODE.replace("sleep 0", "sleep 45");
+        let said = restore_saved(&folder, &saved, me, || Ok(now), |args| {
+            ran = args.to_vec();
+            Ok(())
+        });
+        let said = said.unwrap().unwrap();
+        assert_eq!(ran, ["-c", "womp", "0"]);
+        assert!(said.contains("sleep was changed since the set-up and stays (it was 10 before Ragon)"), "{said}");
+        std::fs::write(&saved, "sleep 10\n").unwrap();
+        let why = restore_saved(&folder, &saved, me, || Err("pmset is not there".into()), |_| panic!("nothing is known of now")).unwrap_err();
+        assert!(why.contains("pmset is not there") && why.contains("sudo pmset -c sleep 10"), "{why}");
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
     /// #1947: the uninstall says that it restored nothing and takes the file away.
     #[cfg(unix)]
     #[test]
@@ -442,7 +483,7 @@ displaysleep         10\n";
         let (state, folder, me) = a_state_folder("uninstall");
         let saved = state.join(SAVED_FILE);
         std::fs::write(&saved, NO_TEXT).unwrap();
-        let said = restore_saved(&folder, &saved, me + 1, |_| panic!("nothing of that file reaches pmset"));
+        let said = restore_saved(&folder, &saved, me + 1, || Ok(NODE.into()), |_| panic!("nothing of that file reaches pmset"));
         let said = said.unwrap().unwrap();
         assert!(said.starts_with("power settings not restored: "), "{said}");
         assert!(!saved.exists());
@@ -457,7 +498,7 @@ displaysleep         10\n";
         let (state, folder, me) = a_state_folder("failing");
         let saved = state.join(SAVED_FILE);
         std::fs::write(&saved, "sleep 10\n").unwrap();
-        let why = restore_saved(&folder, &saved, me, |_| Err("pmset says no".into())).unwrap_err();
+        let why = restore_saved(&folder, &saved, me, || Ok(NODE.into()), |_| Err("pmset says no".into())).unwrap_err();
         assert!(why.contains("pmset says no") && why.contains("pmset -c sleep 10"), "{why}");
         assert!(!saved.exists());
         let _socket = std::os::unix::net::UnixListener::bind(&saved).unwrap();

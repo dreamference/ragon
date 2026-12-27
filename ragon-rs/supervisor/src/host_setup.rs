@@ -13,7 +13,7 @@ use std::io::{IsTerminal, Write};
 use crate::json::{self, Value};
 use crate::memory_setup::{self, Computer, DONE, Decision, FAILED, NOT_YET, REFUSED};
 
-pub const USAGE: &str = "usage: server setup [--plan [--readings FILE] | --yes]";
+pub const USAGE: &str = "usage: server setup [--plan [--readings FILE] | --yes]\n       server setup --restore [--plan | --yes]";
 
 /// One thing the node needs, as it is now.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +59,11 @@ pub trait Node {
     /// Held while the settings are changed, against another run of this.
     fn lock(&mut self) -> Result<Box<dyn Any>, String> {
         Ok(Box::new(()))
+    }
+    /// Whether this setting would change others again: it goes back first, and as long as it cannot,
+    /// nothing else does.
+    fn guards(&self, _id: &str) -> bool {
+        false
     }
     /// Why this run may not change anything; `None` when it may.
     fn no_rights(&mut self) -> Option<String>;
@@ -117,6 +122,17 @@ pub fn parse(words: &[String]) -> Result<Form, String> {
     }
 }
 
+/// `server setup`, and `server setup --restore` for `true`.
+pub fn parse_all(words: &[String]) -> Result<(bool, Form), String> {
+    match words {
+        [first, rest @ ..] if first == "--restore" => match parse(rest)? {
+            Form::Plan(Some(_)) => Err(format!("--readings is not for --restore\n{USAGE}")),
+            form => Ok((true, form)),
+        },
+        _ => Ok((false, parse(words)?)),
+    }
+}
+
 /// The settings that change, each with its value now and its value after.
 pub(crate) fn changes(settings: &[Setting]) -> Vec<(&Setting, &str)> {
     settings.iter().filter_map(|setting| if let State::Change(wanted) = &setting.state { Some((setting, wanted.as_str())) } else { None }).collect()
@@ -167,7 +183,7 @@ pub fn run(form: &Form, node: &mut dyn Node, console: &mut dyn Console) -> i32 {
         console.say(if missing { "Nothing was changed: Ragon cannot set what is missing." } else { "Everything is right. Nothing to do." });
         return ended(missing);
     }
-    console.say("Every old value is written down before it is changed.");
+    console.say("Every old value is written down before it is changed. Removing the node puts back what you have not changed since.");
     let again = format!("To set it later, run {}.", node.command());
     if let Form::Plan(_) = form {
         console.say("Nothing was changed.");
@@ -251,6 +267,179 @@ fn keep_before(rows: &mut Vec<Row>, setting: &Setting, after: &str) {
     }
 }
 
+/// What a row of the record finds.
+enum Found {
+    /// Ragon's value is still there.
+    Ours,
+    /// The old value is there already.
+    Old,
+    /// Somebody has changed it since: it stays.
+    Changed(String),
+    /// What it was a setting of is gone.
+    Gone,
+    Unread(String),
+}
+
+fn find(row: &Row, node: &mut dyn Node) -> Found {
+    match node.read(&row.id) {
+        Ok(None) => Found::Gone,
+        Ok(Some(now)) if now == row.after => Found::Ours,
+        Ok(Some(now)) if now == row.before => Found::Old,
+        Ok(Some(now)) => Found::Changed(now),
+        Err(why) => Found::Unread(why),
+    }
+}
+
+/// The rows in the order in which they go back: the last change first, but a setting that would change
+/// others again before all.
+fn way_back(node: &mut dyn Node) -> Result<Vec<Row>, String> {
+    let mut rows = node.record()?;
+    rows.reverse();
+    rows.sort_by_key(|row| !node.guards(&row.id));
+    Ok(rows)
+}
+
+fn found_line(row: &Row, found: &Found) -> String {
+    let Row { name, before, .. } = row;
+    match found {
+        Found::Ours => format!("  back     {name}: {} now, {before} after", row.after),
+        Found::Old => format!("  right    {name}: {before}, as before Ragon"),
+        Found::Changed(now) => format!("  stays    {name}: {now}; it was changed since, and was {before} before Ragon"),
+        Found::Gone => format!("  gone     {name}"),
+        Found::Unread(why) => format!("  missing  {name}: could not be read: {why}"),
+    }
+}
+
+/// Puts back every recorded setting that still has Ragon's value, without a question: whoever calls this
+/// has the yes. The memory of a Windows PC, which needs a restart, is not in it. A row leaves the record
+/// once nothing of Ragon's is left of it. Whether all of them did.
+pub fn put_back(node: &mut dyn Node, console: &mut dyn Console) -> bool {
+    let _held = match node.lock() {
+        Ok(held) => held,
+        Err(why) => {
+            console.say(&format!("Nothing was put back: {why}."));
+            return false;
+        }
+    };
+    let rows = match way_back(node) {
+        Ok(rows) => rows,
+        Err(why) => {
+            console.say(&format!("Nothing was put back: the old values cannot be read: {why}."));
+            return false;
+        }
+    };
+    let (mut left, mut stopped) = (Vec::new(), false);
+    for row in rows {
+        if stopped {
+            left.push(row);
+            continue;
+        }
+        // Looked at again: the question may have stood for hours.
+        let found = find(&row, node);
+        let failed = match &found {
+            Found::Ours => {
+                let written = node.write(&row.id, &row.before);
+                match (node.read(&row.id), written) {
+                    (Ok(Some(now)), _) if now == row.before => None,
+                    (read, written) => Some(written.err().or(read.err()).unwrap_or_else(|| "it is not so after it was written".into())),
+                }
+            }
+            Found::Unread(why) => Some(why.clone()),
+            _ => None,
+        };
+        match failed {
+            None if matches!(found, Found::Ours) => console.say(&format!("  put back {}: {}", row.name, row.before)),
+            None => console.say(&found_line(&row, &found)),
+            Some(why) => {
+                console.say(&format!("  not back {}: {why}. It was {} before Ragon", row.name, row.before));
+                stopped = node.guards(&row.id);
+                left.push(row);
+            }
+        }
+    }
+    let all = left.is_empty();
+    left.reverse();
+    if let Err(why) = node.keep(&left) {
+        console.say(&format!("The record of the old values could not be brought up to date: {why}."));
+        return false;
+    }
+    all
+}
+
+/// `ragon server setup --restore` on `node`; the exit code.
+pub fn restore(form: &Form, node: &mut dyn Node, console: &mut dyn Console) -> i32 {
+    let unread = |console: &mut dyn Console, why: &str| {
+        console.say(&format!("Nothing was put back: the old values cannot be read: {why}."));
+        FAILED
+    };
+    let rows = match way_back(node) {
+        Ok(rows) => rows,
+        Err(why) => return unread(console, &why),
+    };
+    let memory = match node.memory().map_or(Ok(None), memory_setup::look_back) {
+        Ok(memory) => memory,
+        Err(why) => return unread(console, &why),
+    };
+    if rows.is_empty() && memory.is_none() {
+        console.say("Ragon has changed no setting of this computer.");
+        return DONE;
+    }
+    console.say("What Ragon changed on this computer:");
+    let mut missing = false;
+    let mut back = false;
+    for row in &rows {
+        let found = find(row, node);
+        missing |= matches!(found, Found::Unread(_));
+        back |= matches!(found, Found::Ours);
+        console.say(&found_line(row, &found));
+    }
+    let mut memory_goes = false;
+    if let Some(memory) = &memory {
+        memory.lines().iter().for_each(|line| console.say(line));
+        let waits = *form == Form::Yes && memory.restarts() && memory.windows_waits;
+        if waits {
+            console.say("           Not in this run: Windows waits for a restart of its own. Restart this PC first.");
+        }
+        memory_goes = memory.changes() && memory.hindered.is_empty() && !waits;
+        missing |= !memory.hindered.is_empty() || waits;
+    }
+    let again = format!("To put it back later, run {} with --restore.", node.command());
+    if let Form::Plan(_) = form {
+        console.say("Nothing was changed.");
+        if back || memory_goes {
+            console.say(&again);
+            return NOT_YET;
+        }
+        return if missing { REFUSED } else { DONE };
+    }
+    if let Some(why) = node.no_rights() {
+        console.say(&format!("Nothing was changed: {why}."));
+        return REFUSED;
+    }
+    if back || memory_goes {
+        let restarts = memory_goes && memory.as_ref().is_some_and(memory_setup::Back::restarts);
+        let question = if restarts { "Type yes to put this back now and restart: " } else { "Type yes to put this back now: " };
+        if *form != Form::Yes && !console.ask(question).is_some_and(|answer| answer.trim().eq_ignore_ascii_case("yes")) {
+            console.say("Nothing was changed.");
+            console.say(&again);
+            return NOT_YET;
+        }
+    }
+    if !rows.is_empty() && !put_back(node, console) {
+        // The computer is not restarted over something that needs a look.
+        return FAILED;
+    }
+    if let (Some(memory), Some(pc)) = (memory, node.memory())
+        && (memory_goes || !memory.changes() && memory.hindered.is_empty())
+    {
+        let code = memory_setup::carry_back(&memory, pc);
+        if code != DONE {
+            return code;
+        }
+    }
+    if missing { REFUSED } else { DONE }
+}
+
 /// The record as text, and back.
 pub fn record_text(rows: &[Row]) -> String {
     let row = |row: &Row| {
@@ -280,8 +469,8 @@ pub fn run_cli(words: &[String]) -> i32 {
     if words == [crate::host_setup_windows::CONNECTED] {
         return crate::host_setup_windows::connected(&mut crate::host_setup_windows::this_pc(), &mut Terminal);
     }
-    let form = match parse(words) {
-        Ok(form) => form,
+    let (back, form) = match parse_all(words) {
+        Ok(read) => read,
         Err(message) => {
             eprintln!("{message}");
             return 2;
@@ -297,12 +486,18 @@ pub fn run_cli(words: &[String]) -> i32 {
             }
         };
     }
-    #[cfg(windows)]
-    return run(&form, &mut crate::host_setup_windows::this_pc(), &mut Terminal);
-    #[cfg(target_os = "macos")]
-    return run(&form, &mut crate::host_setup_mac::this_mac(), &mut Terminal);
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        #[cfg(windows)]
+        let mut node = crate::host_setup_windows::this_pc();
+        #[cfg(target_os = "macos")]
+        let mut node = crate::host_setup_mac::this_mac();
+        let act = if back { restore } else { run };
+        act(&form, &mut node, &mut Terminal)
+    }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
+        let _ = back;
         eprintln!("`server setup` is for Mac and Windows nodes (here: `ragon-admin host setup`); only --plan --readings FILE runs here.");
         2
     }

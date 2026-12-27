@@ -351,6 +351,8 @@ pub trait Computer {
     /// Sets the graphics driver's option of this size. The driver restarts the computer at once.
     fn set_graphics(&mut self, mib: u64) -> Result<(), String>;
     fn restart(&mut self) -> Result<(), String>;
+    /// The old values are back and the node is gone: what only the way back needed may go too.
+    fn tidy(&mut self) {}
     /// The answer to the question; `None` where nobody can be asked.
     fn ask(&mut self, question: &str) -> Option<String>;
     fn say(&mut self, line: &str);
@@ -377,6 +379,18 @@ fn record_text(earlier: Option<&str>, readings: &Readings, change: &Change, now:
         return Err("it does not hold the old values".into());
     }
     let wanted = &change.wanted;
+    // What Ragon itself has set, for the way back: also what an earlier run did and this one leaves.
+    let earlier = |key: &str| all.get("set").and_then(|set| set.get(key)).cloned().unwrap_or(Value::Null);
+    let graphics = change.graphics.map_or_else(|| earlier("graphics_option_mib"), |(_, want)| numbers(Some(want)));
+    let page_files = change.page.as_ref().map_or_else(|| earlier("page_files"), |page| Value::Array(page.new.iter().map(Value::str).collect()));
+    if let (Some((have, _)), Some(before)) = (change.graphics, all.get("before"))
+        && before.get("graphics_option_mib").is_none_or(Value::is_null)
+    {
+        // The driver did not answer the run that wrote the old values.
+        let mut before = before.clone();
+        before.set("graphics_option_mib", numbers(Some(have)));
+        all.set("before", before);
+    }
     all.set(
         "set",
         Value::Object(vec![
@@ -385,6 +399,8 @@ fn record_text(earlier: Option<&str>, readings: &Readings, change: &Change, now:
             ("page_total_mib".into(), numbers(Some(wanted.page_total))),
             ("page_system_mib".into(), numbers(Some(wanted.page_system))),
             ("planned_mib".into(), numbers(Some(wanted.planned))),
+            ("graphics_option_mib".into(), graphics),
+            ("page_files".into(), page_files),
         ]),
     );
     Ok(all.to_json_pretty())
@@ -586,6 +602,123 @@ fn apply(change: &Change, rule: &Rule, readings: &Readings, earlier: Option<&str
         )),
     }
     FAILED
+}
+
+/// The way back: what of Ragon's is still set, and the value from before it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Back {
+    /// The page file's setting now and before.
+    page: Option<(Vec<String>, Vec<String>)>,
+    /// The graphics memory's option now and before.
+    graphics: Option<(u64, u64)>,
+    /// What somebody has changed since: it is only said.
+    stays: Vec<String>,
+    /// Why it cannot be put back now.
+    pub hindered: Vec<String>,
+    pub windows_waits: bool,
+}
+
+impl Back {
+    pub fn changes(&self) -> bool {
+        self.page.is_some() || self.graphics.is_some()
+    }
+
+    /// The driver restarts Windows when the graphics memory is set. A page file waits for the next start.
+    pub fn restarts(&self) -> bool {
+        self.graphics.is_some()
+    }
+
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if let Some((have, old)) = self.graphics {
+            lines.push(format!("  back     graphics memory: {} now, {} after; Windows restarts once and closes open programs", gb(have), gb(old)));
+        }
+        if let Some((have, old)) = &self.page {
+            lines.push(format!("  back     page file: {} now, {} after the next start of Windows", have.join(", "), old.join(", ")));
+        }
+        lines.extend(self.stays.iter().map(|line| format!("  stays    {line}")));
+        lines.extend(self.hindered.iter().map(|why| format!("  missing  graphics memory and page file: {why}")));
+        lines
+    }
+}
+
+/// Reads what can go back; `None` where Ragon has set nothing. A value that is no longer the one Ragon
+/// gave it is the person's, and stays.
+///
+/// # Errors
+/// The record cannot be read, so nothing is known of the old values.
+pub fn look_back(pc: &mut dyn Computer) -> Result<Option<Back>, String> {
+    let Some(text) = pc.record()? else { return Ok(None) };
+    let all = json::parse(&text)?;
+    let (Some(before), Some(set)) = (all.get("before"), all.get("set")) else { return Err("it does not hold the old values".into()) };
+    let readings = pc.read();
+    let mut back = Back { windows_waits: readings.restart_pending == Some(true), ..Back::default() };
+    if let Some(ours) = set.get("page_files").and_then(strings) {
+        let old = before.get("page_files").and_then(strings).ok_or("it does not hold the old page file setting")?;
+        match readings.page_files {
+            None => back.hindered.push("the page file's setting could not be read".into()),
+            Some(now) if now == ours => back.page = Some((ours, old)),
+            Some(now) if now == old => {}
+            Some(now) => back.stays.push(format!("page file: {}; it was changed since, and was {} before Ragon", now.join(", "), old.join(", "))),
+        }
+    }
+    if let Some(ours) = set.get("graphics_option_mib").and_then(Value::as_u64) {
+        let old = before.get("graphics_option_mib").and_then(Value::as_u64).ok_or("it does not hold the old graphics memory")?;
+        match readings.graphics {
+            None => back.hindered.push(format!(
+                "the graphics driver does not answer. Choose {} under Variable Graphics Memory in AMD Software: Adrenalin Edition, which restarts Windows, then run this again",
+                gb(old)
+            )),
+            Some((now, _)) if now == old => {}
+            Some((now, options)) if now == ours => {
+                if !options.contains(&old) {
+                    back.hindered.push(format!("the graphics driver no longer offers the {} from before", gb(old)));
+                }
+                match readings.encryption_on {
+                    Some(false) => {}
+                    Some(true) => back.hindered.push("BitLocker protection is on for the system drive: have the recovery key at hand and suspend the protection first".into()),
+                    None => back.hindered.push("whether the system drive is encrypted could not be read".into()),
+                }
+                back.graphics = Some((now, old));
+            }
+            Some((now, _)) => back.stays.push(format!("graphics memory: {}; it was changed since, and was {} before Ragon", gb(now), gb(old))),
+        }
+    }
+    Ok(Some(back))
+}
+
+/// Puts back what [`look_back`] found, after the yes; the page file first, because the graphics driver
+/// restarts Windows at once. The record goes when nothing of Ragon's is left.
+pub fn carry_back(back: &Back, pc: &mut dyn Computer) -> i32 {
+    let now = look_back(pc);
+    if !matches!(&now, Ok(Some(now)) if now.page == back.page && now.graphics == back.graphics && now.hindered.is_empty()) {
+        pc.say("The graphics memory and the page file are not put back: they have changed since the question. Run this again.");
+        return FAILED;
+    }
+    let mut result = back.page.as_ref().map_or(Ok(()), |(_, old)| pc.set_page_files(old).map_err(|why| format!("the page file: {why}")));
+    if let (Ok(()), Some((_, old))) = (&result, back.graphics) {
+        result = pc.set_graphics(old).map_err(|why| format!("the graphics memory: {why}"));
+        if result.is_err()
+            && let Some((ours, _)) = &back.page
+        {
+            // Both or neither: the two sizes belong together.
+            let _ = pc.set_page_files(ours);
+        }
+    }
+    if let Err(why) = result {
+        pc.say(&format!("Not put back: {why}. The old values stay written down."));
+        return FAILED;
+    }
+    if let Err(why) = pc.write_record(None) {
+        pc.say(&format!("The old values are back, but their record could not be removed: {why}."));
+    }
+    pc.tidy();
+    if back.restarts() {
+        pc.say("The old graphics memory is set. If Windows does not restart within a minute, restart it yourself.");
+    } else if back.page.is_some() {
+        pc.say("The old page file setting is back; Windows uses it after its next start.");
+    }
+    DONE
 }
 
 /// `server memory`, from the command line.

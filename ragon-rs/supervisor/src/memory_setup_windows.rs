@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FreeLibrary, HANDLE};
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
-use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
 use windows_sys::Win32::System::Registry::{
@@ -77,10 +77,10 @@ fn protected(program: &Path) -> Result<Command, String> {
 /// The installed node's own copy, whichever `ragon.exe` runs: its folder is closed to users.
 fn graphics_program(words: &[&str]) -> Result<String, String> {
     let drive = system_drive().ok_or("Windows did not name its folder")?;
-    let program = PathBuf::from(format!(r"{drive}\Program Files\Ragon\current\engine\ragon-graphics-memory.exe"));
-    if !program.is_file() {
-        return Err("this node has no program for it".into());
-    }
+    // The uninstall keeps a copy beside the old values until they are back: administrators' alone too.
+    let installed = PathBuf::from(format!(r"{drive}\Program Files\Ragon\current\engine\ragon-graphics-memory.exe"));
+    let kept = settings_folder().map(|folder| folder.join("ragon-graphics-memory.exe"));
+    let program = [Some(installed), kept].into_iter().flatten().find(|program| program.is_file()).ok_or("this node has no program for it")?;
     let out = protected(&program)?.args(words).output().map_err(|e| format!("{}: {e}", program.display()))?;
     let said = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if out.status.success() { Ok(said) } else { Err(format!("{} ({})", said.lines().last().unwrap_or("no answer"), out.status)) }
@@ -367,6 +367,19 @@ impl Computer for ThisPc {
             .output()
             .map_err(|e| format!("shutdown.exe: {e}"))?;
         if out.status.success() { Ok(()) } else { Err(format!("shutdown.exe: {}", String::from_utf8_lossy(&out.stderr).trim())) }
+    }
+
+    /// After the uninstall this program itself runs from the settings folder: Windows deletes it and the
+    /// graphics program at its next start.
+    fn tidy(&mut self) {
+        let Some(folder) = settings_folder() else { return };
+        if !std::env::current_exe().is_ok_and(|exe| exe.parent() == Some(&folder)) {
+            return;
+        }
+        for path in ["ragon.exe", "ragon-graphics-memory.exe", "host.lock"].map(|name| folder.join(name)).iter().chain([&folder]) {
+            // SAFETY: the name ends with a zero, and no new name deletes the file at the next start.
+            unsafe { MoveFileExW(wide(&path.display().to_string()).as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) };
+        }
     }
 
     fn ask(&mut self, question: &str) -> Option<String> {

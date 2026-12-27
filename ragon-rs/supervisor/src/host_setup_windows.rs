@@ -172,6 +172,12 @@ impl<M, R: FnMut(&str) -> Result<String, String>> WindowsNode<M, R> {
         }
     }
 
+    /// The rule is found by its name also when the service is gone.
+    fn rule_name(&self, connection: &ConnectionId) -> Vec<(String, Value)> {
+        let service = self.service.as_ref().map_or(crate::cli::DEFAULT_SERVICE_NAME, |rule| rule.service());
+        vec![("ruleName".into(), Value::str(rule_name(service, connection)))]
+    }
+
     fn record_file(&self) -> PathBuf {
         self.folder.join(RECORD)
     }
@@ -203,9 +209,8 @@ impl<M: Computer, R: FnMut(&str) -> Result<String, String>> Node for WindowsNode
         match named(id)? {
             Named::Network(network) => self.ask("Network", vec![("network".into(), Value::str(network))]),
             Named::Rule(connection) => {
-                let service = self.service.as_ref().map_or(crate::cli::DEFAULT_SERVICE_NAME, |rule| rule.service());
-                let name = rule_name(service, &connection);
-                self.ask("Rule", vec![("ruleName".into(), Value::str(name))])
+                let fields = self.rule_name(&connection);
+                self.ask("Rule", fields)
             }
             Named::Later => {
                 let fields = self.task();
@@ -222,6 +227,19 @@ impl<M: Computer, R: FnMut(&str) -> Result<String, String>> Node for WindowsNode
                 let mut fields = self.task();
                 fields.push(("xml".into(), Value::str(task_xml(&self.program))));
                 self.ask("TaskOn", fields).map(|_| ())
+            }
+            // The way back, each only from the value that Ragon gave (the script looks again).
+            (Named::Network(network), "Public") => self.ask("Public", vec![("network".into(), Value::str(network))]).map(|_| ()),
+            (Named::Rule(connection), NO_RULE) => {
+                let rows = self.record()?;
+                let words = rows.iter().find(|row| row.id == id).map(|row| row.after.clone()).ok_or("the record does not name the rule")?;
+                let mut fields = self.rule_name(&connection);
+                fields.push(("words".into(), Value::str(words)));
+                self.ask("NoRule", fields).map(|_| ())
+            }
+            (Named::Later, "off") => {
+                let fields = self.task();
+                self.ask("TaskOff", fields).map(|_| ())
             }
             _ => Err(format!("{value} is not a value that Ragon sets")),
         }
@@ -254,6 +272,10 @@ impl<M: Computer, R: FnMut(&str) -> Result<String, String>> Node for WindowsNode
             }
         }
         Err("another set-up is running".into())
+    }
+
+    fn guards(&self, id: &str) -> bool {
+        id == LATER
     }
 
     fn no_rights(&mut self) -> Option<String> {
@@ -341,6 +363,27 @@ pub fn from_file(all: &Value) -> Result<impl Node + use<>, String> {
         program: String::new(),
         folder: PathBuf::new(),
     })
+}
+
+/// The uninstall's part: the networks, the rules and the task go back. The memory needs a restart, which
+/// the installer offers last (`server setup --restore`). Whether nothing is left to put back.
+#[cfg(windows)]
+pub fn uninstalled() -> bool {
+    /// The installer shows the lines that begin so.
+    struct Said;
+    impl Console for Said {
+        fn ask(&mut self, _: &str) -> Option<String> {
+            None
+        }
+        fn say(&mut self, line: &str) {
+            println!("set-up: {}", line.trim_start());
+        }
+    }
+    let mut node = this_pc();
+    match node.record() {
+        Ok(rows) if rows.is_empty() => true,
+        _ => crate::host_setup::put_back(&mut node, &mut Said),
+    }
 }
 
 #[cfg(windows)]

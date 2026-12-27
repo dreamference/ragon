@@ -54,7 +54,7 @@ pub const STALE_AFTER_S: u64 = 15;
 const USAGE: &str = "usage: server <start|stop|status|run|install|uninstall> [--name N] [--state-dir D] \
 [--host H] [--port P] [--wait S] [--start-timeout S] [--account A] [--service] [--jobs-dir D] \
 [--advertise NODE_ID] [--launchd daemon|agent] [--sidecars-dir D] [--windows-four-session-batch] \
-[-- <engine> [args...]]\n       server job <verb> ... (server job --help)\n       server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar <firewall|prepare> [--name N] [--state-dir D] [--sidecars-dir D]\n       server memory [--plan | --set-and-restart]   (Windows)\n       server setup [--plan | --yes]   (what the node needs of this computer; asks once)";
+[-- <engine> [args...]]\n       server job <verb> ... (server job --help)\n       server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar <firewall|prepare> [--name N] [--state-dir D] [--sidecars-dir D]\n       server memory [--plan | --set-and-restart]   (Windows)\n       server setup [--plan | --yes]   (what the node needs of this computer; asks once)\n       server setup --restore [--plan | --yes]   (puts back what it changed)";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -1567,6 +1567,8 @@ fn uninstall(opts: &Options) -> i32 {
         if let Err(e) = &rules {
             eprintln!("server uninstall: {e}");
         }
+        // What `server setup` changed for this node, where the value is still the one it set (tracker #4443).
+        let set_up = opts.name != DEFAULT_SERVICE_NAME || crate::host_setup_windows::uninstalled();
         // The membership goes too, also when the service is already gone (its SID is computed).
         let counters = crate::counters::revoke(&opts.name);
         if let Err(e) = &counters {
@@ -1607,7 +1609,7 @@ fn uninstall(opts: &Options) -> i32 {
         for service in &own {
             service_profile::message(&root, service, &service_profile::remove(service)).iter().for_each(|line| println!("{line}"));
         }
-        if rules.is_ok() && counters.is_ok() && beside.iter().all(|(_, removed)| removed.is_ok()) { 0 } else { 1 }
+        if set_up && rules.is_ok() && counters.is_ok() && beside.iter().all(|(_, removed)| removed.is_ok()) { 0 } else { 1 }
     }
     #[cfg(target_os = "macos")]
     {
@@ -1930,7 +1932,8 @@ mod mac {
         match crate::held_folder::Folder::open(&opts.state_dir) {
             Ok(folder) => {
                 let saved = opts.state_dir.join(power::SAVED_FILE);
-                match power::restore_saved(&folder, &saved, 0, |args| run("pmset", args)) {
+                let now = || output("pmset", &["-g".into(), "custom".into()]).ok_or("pmset -g custom failed".to_string());
+                match power::restore_saved(&folder, &saved, 0, now, |args| run("pmset", args)) {
                     Ok(Some(said)) => println!("{said}"),
                     Ok(None) => {}
                     Err(why) => {
