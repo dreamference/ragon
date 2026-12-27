@@ -9,8 +9,8 @@
 # Homebrew's ICU, PCRE2 and nlohmann-json.
 #
 # Signing follows the clients (docs/dev/macos-signing.md): when a release asks for it (`sign`) and
-# the Apple secrets are in the `release` environment, the serve and its libraries are signed with
-# the Developer ID and the hardened runtime and the tarball's contents notarised; with no secret the
+# the Apple secrets are in the `release` environment, a job of its own signs the built serve and its
+# libraries with the Developer ID and the hardened runtime and has the tarball's contents notarised; with no secret the
 # files stay signed ad hoc, which still runs on the machine that unpacks them. SHA256SUMS lists the
 # tarball because release.yml sums every file the builds upload.
 name: Mac engine
@@ -80,10 +80,9 @@ jobs:
     needs: [pin]
     if: ${{ needs.pin.outputs.staged != 'true' }}
     runs-on: ${{ fromJSON((inputs.macos_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.MACOS_RUNNER) || '"macos-26"') }}
-    # The Apple secrets live only in the release environment (main and release/* only); asked for
-    # only when signing is.
-    environment: ${{ inputs.sign && 'release' || '' }}
     timeout-minutes: 120
+    outputs:
+      sha256: ${{ steps.sum.outputs.sha256 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # The engine commit: `engine_ref`, else the commit this repository pins as its submodule.
@@ -114,8 +113,68 @@ jobs:
       # engine's own script builds its pinned release under ~/ragon-deps/xgrammar, where CMake looks.
       - name: XGrammar
         run: JOBS="$(sysctl -n hw.ncpu)" engine-src/scripts/build_xgrammar.sh
+      - name: Sidecar runtime
+        run: |
+          python3 scripts/mac_sidecars_bundle.py build --out sidecars-bundle
+          test -x sidecars-bundle/python/bin/python3
+      # Builds the Metal ragon-serve, bundles the libraries it loads, signs them ad hoc, packs and
+      # verifies the tarball, and writes its SHA256SUMS line beside it.
+      - name: Build and pack the engine
+        env:
+          CMAKE_GENERATOR: Ninja
+          INPUT_VERSION: ${{ inputs.version }}
+          SIGN: ${{ inputs.sign }}
+        run: |
+          if [[ "$SIGN" == "true" && -z "$INPUT_VERSION" ]]; then
+            echo "::error::a release build needs a version for the tarball's name."
+            exit 1
+          fi
+          version="${INPUT_VERSION:-0.0.0-dev}"
+          python3 scripts/mac_engine_tarball.py build --engine-src engine-src --sidecars sidecars-bundle --version "$version" --out dist
+          ls -l dist
+      - name: Sum of the built tarball
+        id: sum
+        run: echo "sha256=$(shasum -a 256 dist/ragon-engine-macos-arm64-*.tar.gz | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+      # Only the tarball: SHA256SUMS lists it with every other release file.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ragon-engine-macos-arm64
+          path: dist/ragon-engine-macos-arm64-*.tar.gz
+          if-no-files-found: error
+
+  # Signs exactly the tarball the build made. Only this job may use the release environment, and it runs
+  # the checkout's scripts and macOS's own tools and nothing else: it installs nothing, builds nothing and
+  # starts no program of the tarball. The formulae, crates and packages of the build are locked by nobody
+  # here, and whatever runs beside the identity can use it (tracker #3944). It always runs, so a release
+  # cannot pass without it; with no secret it changes nothing.
+  sign:
+    name: Mac engine (signing)
+    needs: [build]
+    runs-on: ${{ fromJSON((inputs.macos_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.MACOS_RUNNER) || '"macos-26"') }}
+    # The Apple secrets live only in the release environment (main and release/* only); asked for
+    # only when signing is.
+    environment: ${{ inputs.sign && 'release' || '' }}
+    # Notarisation waits on Apple.
+    timeout-minutes: 130
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ragon-engine-macos-arm64
+          path: dist
+      # The bytes the build job summed, or nothing: an artifact another job touched is refused.
+      - name: The built tarball, by its sum
+        env:
+          BUILT_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$BUILT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::no sum from the build"; exit 1; }
+          [[ "$(shasum -a 256 dist/* | awk '{print $1}')" == "$BUILT_SHA256" ]] \
+            || { echo "::error::the tarball is not the one the build made"; exit 1; }
       # Signed or not (scripts/macos/signing_gate.sh): signing asked for and all six Apple secrets
-      # set. Before the build, so the tarball's files are signed as they are packed.
+      # set.
       - name: Apple signing
         id: apple
         env:
@@ -134,28 +193,11 @@ jobs:
           APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: scripts/macos/import_identity.sh
-      - name: Sidecar runtime
-        run: |
-          python3 scripts/mac_sidecars_bundle.py build --out sidecars-bundle
-          test -x sidecars-bundle/python/bin/python3
-      # Builds the Metal ragon-serve, bundles the libraries it loads, signs them (ad hoc, or with the
-      # identity import_identity.sh put in MAC_SIGN_IDENTITY), packs and verifies the tarball, and
-      # writes its SHA256SUMS line beside it.
-      - name: Build and pack the engine
-        env:
-          CMAKE_GENERATOR: Ninja
-          INPUT_VERSION: ${{ inputs.version }}
-          SIGN: ${{ inputs.sign }}
-        run: |
-          if [[ "$SIGN" == "true" && -z "$INPUT_VERSION" ]]; then
-            echo "::error::a release build needs a version for the tarball's name."
-            exit 1
-          fi
-          version="${INPUT_VERSION:-0.0.0-dev}"
-          python3 scripts/mac_engine_tarball.py build --engine-src engine-src --sidecars sidecars-bundle --version "$version" --out dist
-          ls -l dist
+      - name: Sign the engine
+        if: ${{ steps.apple.outputs.sign == 'true' }}
+        run: python3 scripts/mac_engine_tarball.py sign dist/ragon-engine-macos-arm64-*.tar.gz
       # Apple's notary knows each file from here on. Notarising does not change the files, so the
-      # tarball built above is the one released; a bare binary cannot carry a stapled ticket.
+      # tarball signed above is the one released; a bare binary cannot carry a stapled ticket.
       - name: Notarise the engine
         if: ${{ steps.apple.outputs.sign == 'true' }}
         env:
@@ -169,22 +211,43 @@ jobs:
           ditto -c -k --keepParent "$staging" "$staging.zip"
           scripts/macos/notarize.sh "$staging.zip"
           rm -rf "$staging" "$staging.zip"
-      # Only the tarball: SHA256SUMS lists it with every other release file.
+      # In the place of the unsigned one, so that no release can hold both or take the wrong one.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ steps.apple.outputs.sign == 'true' }}
         with:
           name: ragon-engine-macos-arm64
           path: dist/ragon-engine-macos-arm64-*.tar.gz
           if-no-files-found: error
+          overwrite: true
       - name: Remove the Developer ID
         if: ${{ always() && steps.apple.outputs.sign == 'true' }}
         run: scripts/macos/remove_identity.sh
+
+  # The file that ships, unpacked and started: the hardened runtime of a signed program can refuse what
+  # the ad hoc one was allowed. Apart from the signing, because it runs the built program; on the build's
+  # runner, because an engine built for a newer macOS does not start on an older one.
+  start:
+    name: Mac engine (shipped file)
+    needs: [sign]
+    runs-on: ${{ fromJSON((inputs.macos_runner != 'github' && !startsWith(github.event_name, 'pull_request') && vars.MACOS_RUNNER) || '"macos-26"') }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ragon-engine-macos-arm64
+          path: dist
+      - name: The shipped engine starts
+        run: python3 scripts/mac_engine_tarball.py verify dist/ragon-engine-macos-arm64-*.tar.gz
 
   # The tarball's own sidecar Python runs the Image-search daemon with ONNX Runtime and both ports, as
   # launchd starts it (tracker #849). A job of its own: it installs test packages, which must not
   # come near the signing key, and it checks the file that ships. A skipped test fails here.
   image-daemon:
     name: Image-search daemon (packed runtime)
-    needs: [build]
+    needs: [sign]
     runs-on: macos-26
     timeout-minutes: 20
     steps:
