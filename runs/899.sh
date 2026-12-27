@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=4 needs=none platform=spark,linux scope=shared
+# est_minutes=4 needs=none platform=spark scope=shared
 # covers: The six desktop rows in the packaged app with its real app-server, each with its switch on and off.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
@@ -40,7 +40,7 @@ for _ in {1..100}; do [[ -s $fixture/display ]] && break; sleep 0.1; done
 [[ -s $fixture/display ]] || { echo 'The virtual display did not start'; exit 1; }
 DISPLAY=":$(< "$fixture/display")"
 export DISPLAY
-# On the desktop session's own bus the app's window waits for that session, so it gets no bus.
+# With the session bus of a logged-in desktop, the specs time out waiting for the app's page. They run without it.
 unset WAYLAND_DISPLAY XAUTHORITY DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR
 # The kit is unpacked, not installed, so it has no profile for Chromium's own sandbox. The specs also ask
 # the app for its version without RAGON_E2E_APP_ARGS, so the flag is given here.
