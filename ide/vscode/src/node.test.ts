@@ -567,6 +567,64 @@ describe("AppServer (Requester + PolicyFilter)", () => {
     }
   });
 
+  describe("an answer that allows a host while airgapped is on", () => {
+    interface HostCase { name: string; method?: string; answer: { decision: unknown }; allows: boolean }
+    const { hosts } = JSON.parse(readFileSync(new URL("../../../ragon-rs/web/vectors/approval-answers.json", import.meta.url), "utf8")) as { hosts: HostCase[] };
+    const rule = hosts.find(({ allows, method }) => allows && !method)!.answer;
+    const params = (method?: string) => method
+      ? { conversationId: "t1", callId: "c1", approvalId: null, command: ["curl"], cwd: "/work", reason: null, parsedCmd: [] }
+      : { threadId: "t1", turnId: "u1", itemId: "c1", command: "curl", proposedExecpolicyAmendment: ["curl"], proposedNetworkPolicyAmendments: ["allow", "deny"].map((action) => ({ host: "example.com", action })) };
+    /** A server with one command request that waits, and the answer its card gives. */
+    const asked = (options: Record<string, unknown>, method?: string) => {
+      const child = fakeSpawn();
+      const shown: Record<string, unknown>[] = [];
+      const server = new AppServer(
+        { message: (m) => shown.push(m as Record<string, unknown>), protocolError: () => undefined, stderr: () => undefined, exit: () => undefined },
+        { spawn: child.spawn as never, env: { CODEX_HOME: "/tmp/no-home" }, ...options },
+      );
+      server.start({ path: "/opt/ragon/bin/ragon", via: "path" });
+      child.emitLine({ method: "thread/started", params: { thread: { id: "t1", cwd: "/work" } } });
+      child.emitLine({ id: 7, method: method ?? "item/commandExecution/requestApproval", params: params(method) });
+      const { arrival, method: named, params: sent } = shown.at(-1)!;
+      return { server, child, answer: (result: unknown) => ({ id: 7, result, seen: { arrival, method: named, params: sent, item: null } }) };
+    };
+
+    it.each(hosts)("$name", async ({ method, answer, allows }) => {
+      const levels: unknown[][] = [];
+      const { server, child, answer: say } = asked({ airgappedOn: async (...args: unknown[]) => (levels.push(args), true) }, method);
+      const sending = server.send(say(answer));
+      if (allows) {
+        await expect(sending).rejects.toThrow(/airgapped/);
+        expect(child.written).toEqual([]);
+        // The level is the one of the request's own thread, in its own folder.
+        expect(levels.map(([, thread, folder]) => [thread, folder])).toEqual([["t1", "/work"]]);
+        await server.send({ id: 7, result: { decision: method ? { denied: { rejection: "no" } } : "decline" } });
+        expect(child.written).toHaveLength(1);
+      } else {
+        await sending.catch((error: Error) => expect(error.message).not.toMatch(/airgapped/));
+      }
+    });
+
+    it("is sent while airgapped is off, and refused when the level cannot be asked", async () => {
+      const off = asked({ airgappedOn: async () => false });
+      await off.server.send(off.answer(rule));
+      expect(off.child.written).toEqual([{ id: 7, result: rule }]);
+      const broken = asked({ airgappedOn: async () => { throw new Error("no level"); } });
+      await expect(broken.server.send(broken.answer(rule))).rejects.toThrow("no level");
+      expect(broken.child.written).toEqual([]);
+    });
+
+    it("is refused when the request was withdrawn while the level was asked", async () => {
+      let release: (on: boolean) => void = () => undefined;
+      const { server, child, answer } = asked({ airgappedOn: () => new Promise<boolean>((resolve) => (release = resolve)) });
+      const sending = server.send(answer(rule));
+      child.emitLine({ method: "serverRequest/resolved", params: { threadId: "t1", requestId: 7 } });
+      release(false);
+      await expect(sending).rejects.toThrow();
+      expect(child.written).toEqual([]);
+    });
+  });
+
   it.skipIf(process.platform === "win32")("counts a workspace folder that is gone as airgapped on", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-gone-"));
     try {

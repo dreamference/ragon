@@ -83,7 +83,7 @@ class ApprovalOrdersTest {
         val sent = ArrayList<Pair<Any, Any>>()
         val c = ApprovalCoordinator(
             object : ApprovalHost {
-                override fun sendResponse(id: Any, decision: Any): Boolean = sent.add(id to decision)
+                override fun sendResponse(id: Any, decision: Any, seen: Map<String, Any?>): Boolean = sent.add(id to decision)
                 override fun requestServer(method: String, params: Map<String, Any?>) = Unit
             },
             object : BufferState { override fun isDirty(fsPath: String) = false },

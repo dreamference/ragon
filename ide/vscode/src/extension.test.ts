@@ -254,6 +254,23 @@ interface StandInChild {
   exit: (code: number | null) => void;
 }
 
+/** Counts the watches and passes on a change only when the test names it. */
+function countedWatch() {
+  const open = new Set<(name: string | null) => void>();
+  let created = 0;
+  const watch: Watch = (_folder, listener) => {
+    created += 1;
+    open.add(listener);
+    return { close: () => void open.delete(listener) };
+  };
+  return {
+    watch,
+    open: () => open.size,
+    created: () => created,
+    fire: (name: string) => [...open].forEach((listener) => listener(name)),
+  };
+}
+
 function createHarness(overrides: {
   codexHome?: string;
   homeExists?: () => boolean;
@@ -568,6 +585,65 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
     expect(events).toHaveLength(1);
   });
 
+  test("a sign-in watch that could not start, or that broke, is started again and what it missed is read", async () => {
+    vi.useFakeTimers();
+    let status: unknown = SIGNED_IN_ADA;
+    const harness = createHarness({
+      status: () => status,
+      onChildWrite: (child, frame) => {
+        if (frame.method === "account/logout") child.emit({ id: frame.id, result: {} });
+      },
+    });
+    const working = harness.options.watch!;
+    let tries = 0;
+    let refused = true;
+    let broke: (() => void) | undefined;
+    // What fs.watch does while other programs hold every watch of the user.
+    harness.options.watch = (folder, listener, lost?: () => void) => {
+      tries += 1;
+      if (refused) throw Object.assign(new Error("EMFILE: too many open files, watch"), { code: "EMFILE" });
+      broke = lost;
+      return working(folder, listener);
+    };
+    harness.options.authWatchRetryMs = 1000;
+
+    activate(context, harness.options);
+    const view = openSidebarView();
+    const { bridge, events } = connectPreload(view.webview);
+    await bridge.sendMessageFromView({ type: "work/start" });
+    await bridge.sendMessageFromView({ type: "account/state" });
+    expect(harness.watches).toHaveLength(0);
+
+    // Somebody signs out in a terminal, and then a watch is to be had again. Nobody touches the panel.
+    status = SIGNED_OUT;
+    const before = tries;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(tries).toBe(before + 1);
+    refused = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(harness.watches).toHaveLength(1);
+    expect(harness.children[0].written.map((m) => m.method)).toEqual(["account/logout"]);
+    expect(events).toEqual([ACCOUNT_UPDATED_FRAME]);
+
+    // The same for one that worked and then broke.
+    broke!();
+    expect(harness.watches[0].closed()).toBe(1);
+    status = SIGNED_IN_ADA;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(harness.watches).toHaveLength(2);
+    expect(events).toEqual([ACCOUNT_UPDATED_FRAME, ACCOUNT_UPDATED_FRAME]);
+
+    // One that works is not started twice, and a closed window tries no more.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(harness.watches).toHaveLength(2);
+    broke!();
+    const last = tries;
+    view.dispose();
+    for (const sub of subscriptions) sub.dispose();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(tries).toBe(last);
+  });
+
   test("manages independent watchers per panel/editor-tab window over a real CODEX_HOME directory with zero leaked watchers", async () => {
     const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-i8w-"));
     try {
@@ -579,29 +655,17 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
           if (frame.method === "account/logout") child.emit({ id: frame.id, result: {} });
         },
       });
-      // Use the real fs.watch-backed watchFolder over tmpHome, tracking open/close counts.
-      let openWatches = 0;
-      const realWatch = (await import("./account")).watchFolder;
-      harness.options.watch = (folder, listener) => {
-        const inner = realWatch(folder, listener);
-        openWatches += 1;
-        let closed = false;
-        return {
-          close() {
-            if (closed) return;
-            closed = true;
-            openWatches -= 1;
-            inner.close();
-          },
-        };
-      };
+      // The machine may have no watch left to give (inotify is shared by every program of a user), so the real
+      // one is tried in account.test.ts alone; here the watches are counted.
+      const watching = countedWatch();
+      harness.options.watch = watching.watch;
 
       activate(context, harness.options);
       const view = openSidebarView();
       registered.commands.get(OPEN_TAB_COMMAND)!();
       const tab = registered.panels[0];
 
-      expect(openWatches).toBe(2);
+      expect(watching.open()).toBe(2);
 
       const viewConn = connectPreload(view.webview);
       const tabConn = connectPreload(tab.webview);
@@ -609,17 +673,18 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
       await tabConn.bridge.sendMessageFromView({ type: "work/start" });
       await viewConn.bridge.sendMessageFromView({ type: "account/state" });
       await tabConn.bridge.sendMessageFromView({ type: "account/state" });
-      expect(openWatches).toBe(2);
+      expect(watching.open()).toBe(2);
 
       // Disposing the editor tab closes only the tab's watcher and child; sidebar keeps watching.
       tab.dispose();
-      expect(openWatches).toBe(1);
+      expect(watching.open()).toBe(1);
       expect(harness.children[1].running()).toBe(false);
       expect(harness.children[0].running()).toBe(true);
 
-      // Real auth.json write in CODEX_HOME notifies the remaining sidebar window.
+      // A write of auth.json in CODEX_HOME notifies the remaining sidebar window.
       status = SIGNED_OUT;
       fs.writeFileSync(path.join(tmpHome, "auth.json"), "{}\n");
+      watching.fire("auth.json");
       for (let i = 0; i < 100 && viewConn.events.length === 0; i++) {
         await new Promise((r) => setTimeout(r, 20));
       }
@@ -629,7 +694,7 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
 
       // Disposing extension subscriptions closes the remaining watcher with zero leaks.
       for (const sub of subscriptions) sub.dispose();
-      expect(openWatches).toBe(0);
+      expect(watching.open()).toBe(0);
       expect(harness.children[0].running()).toBe(false);
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
@@ -649,59 +714,45 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
           if (frame.method === "account/logout") child.emit({ id: frame.id, result: {} });
         },
       });
-      // Exercise production fs.statSync directory tracking and real fs.watch over home.
+      // Exercise production fs.statSync directory tracking over home.
       harness.options.dirExists = undefined;
-      let openWatches = 0;
-      let createdWatches = 0;
-      const realWatch = (await import("./account")).watchFolder;
-      harness.options.watch = (folder, listener) => {
-        const inner = realWatch(folder, listener);
-        openWatches += 1;
-        createdWatches += 1;
-        let closed = false;
-        return {
-          close() {
-            if (closed) return;
-            closed = true;
-            openWatches -= 1;
-            inner.close();
-          },
-        };
-      };
+      const watching = countedWatch();
+      harness.options.watch = watching.watch;
 
       activate(context, harness.options);
       const view = openSidebarView();
       const { bridge, events } = connectPreload(view.webview);
 
-      expect(openWatches).toBe(1);
-      expect(createdWatches).toBe(1);
+      expect(watching.open()).toBe(1);
+      expect(watching.created()).toBe(1);
 
       await bridge.sendMessageFromView({ type: "work/start" });
       await bridge.sendMessageFromView({ type: "account/state" });
-      expect(openWatches).toBe(1);
-      expect(createdWatches).toBe(1);
+      expect(watching.open()).toBe(1);
+      expect(watching.created()).toBe(1);
 
       // Remove CODEX_HOME: when missing, old watcher is closed and cleared.
       fs.rmSync(home, { recursive: true });
       await bridge.sendMessageFromView({ type: "work/target" });
-      expect(openWatches).toBe(0);
+      expect(watching.open()).toBe(0);
 
       // Recreate CODEX_HOME: next check re-arms watchAuth cleanly.
       fs.mkdirSync(home, { recursive: true });
       await bridge.sendMessageFromView({ type: "work/target" });
-      expect(openWatches).toBe(1);
-      expect(createdWatches).toBe(2);
+      expect(watching.open()).toBe(1);
+      expect(watching.created()).toBe(2);
 
       // Also remove and immediately recreate CODEX_HOME back-to-back before the next check.
       fs.rmSync(home, { recursive: true });
       fs.mkdirSync(home, { recursive: true });
       await bridge.sendMessageFromView({ type: "account/state" });
-      expect(openWatches).toBe(1);
-      expect(createdWatches).toBe(3);
+      expect(watching.open()).toBe(1);
+      expect(watching.created()).toBe(3);
 
       // Writing auth.json in the recreated CODEX_HOME triggers refresh -> account/updated frame posted to webview.
       status = SIGNED_OUT;
       fs.writeFileSync(path.join(home, "auth.json"), "{}\n");
+      watching.fire("auth.json");
       for (let i = 0; i < 100 && events.length === 0; i++) {
         await new Promise((r) => setTimeout(r, 20));
       }
@@ -709,7 +760,7 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
       expect(harness.children[0].written.map((m) => m.method)).toEqual(["account/logout"]);
 
       for (const sub of subscriptions) sub.dispose();
-      expect(openWatches).toBe(0);
+      expect(watching.open()).toBe(0);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
@@ -2042,6 +2093,35 @@ describe("native IDE diffs and undo", () => {
       await run(DECLINE_DIFF_COMMAND);
       expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
     }));
+
+    test.each([[true], [false]])("a newest list that cannot be read is said in the diff, which takes a decline only (by address: %s)", (byAddress) =>
+      surface(async (fixture) => {
+        local(fixture, "file.txt");
+        fixture.start();
+        fixture.item([update("file.txt")], false);
+        ask(fixture, 7);
+        await run(OPEN_DIFF_COMMAND);
+        const sides = [registered.tabs[0].input.original!, registered.tabs[0].input.modified!];
+        const texts = () => sides.map((side) => registered.providers.get(side.scheme)!.provideTextDocumentContent(side));
+        expect(offered()).toEqual([[sides[1].toString()], true]);
+
+        patched(fixture, [{ ...update("file.txt"), kind: { type: "swapped" } }], "patch");
+        expect(texts()).toEqual([STRINGS.nativeDiffUnread, STRINGS.nativeDiffUnread]);
+        expect(offered()).toEqual([[], false]);
+        expect(await pressAccept(byAddress)).toEqual([STRINGS.approvalGone]);
+        expect(answers(fixture.child)).toEqual([]);
+
+        // A list that can be read again takes the text's place, and is what an Accept is for.
+        patched(fixture, [update("file.txt")], "patch");
+        expect(texts()).toEqual(["before\n", "after\n"]);
+        expect(offered()).toEqual([[sides[1].toString()], true]);
+
+        patched(fixture, [{ ...update("file.txt"), kind: { type: "swapped" } }], "patch");
+        registered.warnings.length = 0;
+        await run(DECLINE_DIFF_COMMAND, ...(byAddress ? [sides[1]] : []));
+        expect(registered.warnings).toEqual([]);
+        expect(answers(fixture.child)).toEqual([{ id: 7, result: { decision: "decline" } }]);
+      }));
 
     test.each(["threadId", "turnId", "itemId"])("a request that does not name its %s is refused, not accepted, in the panel", (field) =>
       surface(async (fixture) => {

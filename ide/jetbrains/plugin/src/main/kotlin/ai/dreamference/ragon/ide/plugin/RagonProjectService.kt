@@ -107,7 +107,7 @@ class RagonProjectService(private val project: Project) : Disposable {
     private fun createIx4c(session: AppServerSession, generation: Int): Ix4c {
         val coordinator = ApprovalCoordinator(
             object : ApprovalHost {
-                override fun sendResponse(id: Any, decision: Any): Boolean =
+                override fun sendResponse(id: Any, decision: Any, seen: Map<String, Any?>): Boolean =
                     session.send(mapOf("id" to id, "result" to mapOf("decision" to decision)), generation) == null
 
                 override fun requestServer(method: String, params: Map<String, Any?>) {

@@ -8,8 +8,11 @@ interface BufferState {
 
 /** What the coordinator needs of its host. */
 interface ApprovalHost {
-    /** Writes `{ id, result: { decision } }` to the child; false when it could not be written. */
-    fun sendResponse(id: Any, decision: Any): Boolean
+    /**
+     * Writes `{ id, result: { decision }, seen }` to the bridge; false when it could not be written. `seen`: what the
+     * card showed, which the bridge compares with the request that waits (ragon-rs/web/src/approvals.rs) and takes off.
+     */
+    fun sendResponse(id: Any, decision: Any, seen: Map<String, Any?>): Boolean
     /** Sends a request (`review/start`) to the child. */
     fun requestServer(method: String, params: Map<String, Any?>)
     /** Tells the panel; called from whichever thread changed state. */
@@ -805,7 +808,7 @@ class ApprovalCoordinator(
             (stale() ?: refused() ?: moved())?.let { return it }
             // Out of the pending set before the write: a second answer finds nothing and loses.
             pendingFiles.remove(k)
-            if (!host.sendResponse(entry.requestId, decision)) {
+            if (!host.sendResponse(entry.requestId, decision, emptyMap())) {
                 pendingFiles[k] = entry
                 host.notify(ApprovalEvent.Updated(fileCard(entry)))
                 return AnswerResult.Lost("sendFailed")
@@ -871,7 +874,7 @@ class ApprovalCoordinator(
             if (card != now) return AnswerResult.Lost("staleCard", message = ApprovalText.STALE_CARD)
             refusal(entry, decision)?.let { return AnswerResult.Lost(it) }
             pendingCommands.remove(k)
-            if (!host.sendResponse(entry.requestId, decision)) {
+            if (!host.sendResponse(entry.requestId, decision, emptyMap())) {
                 pendingCommands[k] = entry
                 return AnswerResult.Lost("sendFailed")
             }

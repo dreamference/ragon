@@ -63,7 +63,10 @@ class DiffToolbarTest {
         private var told = 0
 
         /** What the bridge read after the start of the session: the answers. */
-        fun sent(): List<Map<String, Any?>> = File(dir, "sent").readLines().map { Json.asObject(Json.parse(it))!! }.filter { it["method"] == null }
+        fun sent(): List<Map<String, Any?>> = answers().map { it - "seen" }
+
+        /** The same with what each says its card showed. */
+        fun answers(): List<Map<String, Any?>> = File(dir, "sent").readLines().map { Json.asObject(Json.parse(it))!! }.filter { it["method"] == null }
 
         /** The server says this; back once the plugin has read it. */
         fun server(vararg messages: Map<String, Any?>) {
@@ -173,6 +176,10 @@ class DiffToolbarTest {
         press(action(open().single(), "decline"))
         waitFor("the last answer") { sent().any { Json.stringify(it["id"]) == "8" } }
         assertEquals(Json.stringify(listOf(answer("accept"), answer("decline") + ("id" to 8L))), Json.stringify(sent()))
+        // The bridge passes an approval on only with the request and the files its window showed.
+        val seen = mapOf("method" to "item/fileChange/requestApproval", "params" to ids,
+            "item" to mapOf("changes" to listOf(mapOf("path" to "a.txt", "kind" to mapOf("type" to "update")))))
+        assertEquals(Json.stringify(Json.ordered(seen)), Json.stringify(Json.ordered(answers().first()["seen"])))
     }
 
     @Test fun aWindowThatDoesNotShowTheWholeRequestHasNoAccept() = inTheIde {

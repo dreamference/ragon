@@ -23,7 +23,7 @@ class ApprovalAnswerTest {
         val ids = mapOf<String, Any?>("threadId" to "t1", "turnId" to "u1", "itemId" to "i1", "startedAtMs" to 1)
         val c = ApprovalCoordinator(
             object : ApprovalHost {
-                override fun sendResponse(id: Any, decision: Any): Boolean = !broken && sent.add(id to decision)
+                override fun sendResponse(id: Any, decision: Any, seen: Map<String, Any?>): Boolean = !broken && sent.add(id to decision)
                 override fun requestServer(method: String, params: Map<String, Any?>) = Unit
                 override fun notify(event: ApprovalEvent) { events.add(event) }
             },

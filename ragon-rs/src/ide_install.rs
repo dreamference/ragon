@@ -948,4 +948,108 @@ mod tests {
         unlisted.insert(asset.clone(), b"the extension".to_vec());
         assert!(format!("{:#}", fetch(&unlisted, &trusted, &asset).await.unwrap_err()).contains("has no checksum"));
     }
+
+    /// A release server on this machine. It keeps the head of every request; the thread ends with the process.
+    fn serve(listener: std::net::TcpListener, tag: &str, files: HashMap<String, Vec<u8>>) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+        use std::io::Read;
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let assets: Vec<_> = files
+            .keys()
+            .map(|name| serde_json::json!({ "name": name, "url": format!("{base}/api/{name}"), "browser_download_url": format!("{base}/web/{name}") }))
+            .collect();
+        let release = serde_json::json!({ "tag_name": tag, "draft": false, "prerelease": false, "assets": assets }).to_string();
+        let heads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = heads.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut head = Vec::new();
+                let mut byte = [0u8];
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap() == 1 {
+                    head.push(byte[0]);
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let path = head.split(' ').nth(1).unwrap_or_default().to_string();
+                kept.lock().unwrap().push(head);
+                let body = match path.rsplit_once('/') {
+                    Some(("/api" | "/web", name)) => files.get(name).cloned(),
+                    _ if path.starts_with("/repos/fixture/ragon/releases/") => Some(release.clone().into_bytes()),
+                    _ => None,
+                };
+                let status = if body.is_some() { "200 OK" } else { "404 Not Found" };
+                let body = body.unwrap_or_default();
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(&body);
+            }
+        });
+        heads
+    }
+
+    /// The whole download against a release server of this machine: the address it comes from changes nothing about
+    /// the checks, a server that is not GitHub never gets the token, and airgapped on connects to nothing.
+    #[test]
+    fn ide_install_checks_a_package_from_another_address_like_one_from_github() {
+        crate::update::tests::with_update_fixture(
+            "ide_install::tests::ide_install_checks_a_package_from_another_address_like_one_from_github",
+            || {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+                let download = |listener: &std::net::TcpListener| {
+                    let api = format!("http://{}/", listener.local_addr().unwrap());
+                    crate::update::TEST_RELEASE_API.with(|base| *base.borrow_mut() = Some(api));
+                    let staging = staging_tempdir().unwrap();
+                    let result = runtime.block_on(async {
+                        tokio::time::timeout(Duration::from_secs(20), download_vsix(staging.path()))
+                            .await
+                            .unwrap_or_else(|_| Err(anyhow::anyhow!("no answer in 20 seconds: not the address of the test")))
+                    });
+                    let left = std::fs::read_dir(staging.path()).unwrap().count();
+                    let bytes = result.map(|path| std::fs::read(path).unwrap()).map_err(|error| format!("{error:#}"));
+                    assert_eq!(left, usize::from(bytes.is_ok()), "a refused package was left behind");
+                    bytes
+                };
+                let key = SigningKey::from_bytes(&[1; 32]);
+                release_signature::testing::TEST_KEYS
+                    .with(|keys| *keys.borrow_mut() = release_signature::parse_keys(&key_line(&key)).unwrap());
+                let tag = RAGON_VERSION.map_or("v0.9.99".to_string(), |version| format!("v{}", version.trim_start_matches('v')));
+                let asset = vsix_asset(tag.trim_start_matches('v'));
+                let bind = || std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+
+                let silent = bind();
+                silent.set_nonblocking(true).unwrap();
+                // SAFETY: this process runs only this test, and no other thread of it is running yet.
+                unsafe { std::env::set_var(ragon_airgapped::ENV_VAR, "on") };
+                let error = download(&silent).unwrap_err();
+                unsafe { std::env::set_var(ragon_airgapped::ENV_VAR, "off") };
+                assert!(error.contains("airgapped is on"), "{error}");
+                assert_eq!(silent.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+
+                let good = release(&key, &[(&asset, b"the extension")]);
+                let mut altered = good.clone();
+                altered.insert(asset.clone(), b"something else".to_vec());
+                let mut unsigned = good.clone();
+                unsigned.remove(release_signature::SIGNATURE_ASSET);
+                let mut unlisted = release(&key, &[("ragon-x.gz", b"other")]);
+                unlisted.insert(asset.clone(), b"the extension".to_vec());
+                let stranger = release(&SigningKey::from_bytes(&[9; 32]), &[(&asset, b"the extension")]);
+                for (name, files, refusal) in [
+                    ("signed", good, None),
+                    ("altered", altered, Some("does not match its checksum")),
+                    ("unsigned", unsigned, Some("not signed")),
+                    ("signed by a key nobody trusts", stranger, Some("signature check")),
+                    ("not in the signed list", unlisted, Some("has no checksum")),
+                ] {
+                    let listener = bind();
+                    let heads = serve(listener.try_clone().unwrap(), &tag, files);
+                    let got = download(&listener);
+                    match refusal {
+                        None => assert_eq!(got.as_deref(), Ok(b"the extension".as_slice()), "{name}"),
+                        Some(text) => assert!(got.as_ref().is_err_and(|error| error.contains(text)), "{name}: {got:?}"),
+                    }
+                    let heads = heads.lock().unwrap();
+                    assert!(heads.len() > usize::from(name != "unsigned"), "{name}: {} requests", heads.len());
+                    assert!(!heads.iter().any(|head| head.to_ascii_lowercase().contains("authorization")), "{name}: the token was sent");
+                }
+            },
+        );
+    }
 }

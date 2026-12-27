@@ -18,7 +18,7 @@ class ApprovalsTest {
         val sent = ArrayList<Pair<Any, Any>>()
         val requests = ArrayList<Pair<String, Map<String, Any?>>>()
         val events = ArrayList<ApprovalEvent>()
-        override fun sendResponse(id: Any, decision: Any): Boolean { if (ok) sent.add(id to decision); return ok }
+        override fun sendResponse(id: Any, decision: Any, seen: Map<String, Any?>): Boolean { if (ok) sent.add(id to decision); return ok }
         override fun requestServer(method: String, params: Map<String, Any?>) { requests.add(method to params) }
         override fun notify(event: ApprovalEvent) { events.add(event) }
     }
