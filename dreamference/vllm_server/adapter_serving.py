@@ -13,7 +13,8 @@ holds, and writes the verified list the gate loads from. Adapters need the gate:
 import json
 import os
 import secrets
-from pathlib import Path, PurePosixPath
+from contextlib import suppress
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, ClassVar, Final
 
 from dreamference.hardware.adapter_installer import AdapterInstaller
@@ -34,10 +35,15 @@ from dreamference.vllm_server.model_gate_adapters import (
 from dreamference.vllm_server.ragon_serve_launch_builder import RagonServeLaunchBuilder
 from dreamference.vllm_server.sglang_runtime_patcher import SGLangRuntimePatcher
 
+BACKSLASH: Final[str] = "\\"
+DEFAULT_MAX_LOADED: Final[int] = 8
 FILE_MODE: Final[int] = 0o600
 GIB: Final[float] = float(1024**3)
-DEFAULT_MAX_LOADED: Final[int] = 8
 LIBRARY_PREFIX: Final[str] = "lora."
+LINKS_FILE: Final[str] = "library-links.json"
+MODELS_PREFIX: Final[str] = "models--"
+PARENT_PART: Final[str] = ".."
+SLASH: Final[str] = "/"
 WINDOWS_OS: Final[str] = "nt"
 
 
@@ -202,25 +208,137 @@ class AdapterServing:
         ragon-serve takes one name per adapter and loads only what resolves inside
         `--lora-library`. A snapshot sits two folders down and its files link to `blobs` beside
         them, so the library has to be the hub and each adapter needs a name at its top. The links
-        are relative, so they resolve in the container as they do here; links of adapters no longer
-        served go first.
+        are relative, so they resolve in the container as they do here; only links `link_library()`
+        owns are removed or replaced.
 
         Args:
             adapters: The adapters this start serves.
 
         Raises:
-            OSError: A link cannot be made, or a snapshot is outside the hub the container sees.
+            OSError: A link or the ownership record cannot be used, or a snapshot is outside the
+                hub the container sees.
         """
+        planned = cls._planned_links(adapters)
         hub = ModelDownloader.get_hf_cache_dir()
-        for stale in hub.glob(f"{LIBRARY_PREFIX}*"):
-            if stale.is_symlink():
-                stale.unlink()
+        hub_key = str(hub)
+        records = cls._read_links()
+        owned = dict(records.get(hub_key, {}))
+        kept = cls._sweep_library(hub, planned, owned)
+        records[hub_key] = dict(kept)
+        cls._write_links(records)
+        for name, target in planned.items():
+            if name in kept:
+                continue
+            records[hub_key][name] = target
+            cls._write_links(records)
+            try:
+                (hub / name).symlink_to(target, target_is_directory=True)
+            except BaseException:
+                records[hub_key].pop(name, None)
+                with suppress(OSError):
+                    cls._write_links(records)
+                raise
+
+    @classmethod
+    def _planned_links(cls, adapters: list[dict[str, object]]) -> dict[str, str]:
+        """Maps each served adapter's hub link name to its relative snapshot target."""
+        planned: dict[str, str] = {}
         for entry in adapters:
             snapshot = str(entry["snapshot"])
             if Path(snapshot).is_absolute() or PurePosixPath(snapshot).is_absolute():
                 raise OSError(f"{entry['name']} is outside the hub")
-            target = str(Path(snapshot)) if os.name == WINDOWS_OS else snapshot
-            (hub / cls.library_name(entry)).symlink_to(target, target_is_directory=True)
+            planned[cls.library_name(entry)] = (
+                str(Path(snapshot)) if os.name == WINDOWS_OS else snapshot
+            )
+        return planned
+
+    @classmethod
+    def _sweep_library(
+        cls, hub: Path, planned: dict[str, str], owned: dict[str, str]
+    ) -> dict[str, str]:
+        """Unlinks stale `link_library()` symlinks in `hub` and returns owned links still current."""
+        kept: dict[str, str] = {}
+        for existing in hub.glob(f"{LIBRARY_PREFIX}*"):
+            if not existing.is_symlink() or not cls._is_own_link(existing, owned):
+                continue
+            target = planned.get(existing.name)
+            if target is not None and target == owned.get(existing.name):
+                kept[existing.name] = target
+            else:
+                existing.unlink()
+        return kept
+
+    @classmethod
+    def _is_own_link(cls, link: Path, owned: dict[str, str]) -> bool:
+        """Whether a hub symlink was created by `link_library()`."""
+        try:
+            target = str(link.readlink())
+        except OSError:
+            return False
+        expected = owned.get(link.name)
+        if expected is not None:
+            return target == expected
+        return cls._is_dangling_snapshot_link(link, target)
+
+    @staticmethod
+    def _is_dangling_snapshot_link(link: Path, target: str) -> bool:
+        """Whether an unrecorded symlink is a broken relative `models--*` hub link."""
+        if PurePosixPath(target).is_absolute() or PureWindowsPath(target).is_absolute():
+            return False
+        parts = PurePosixPath(target.replace(BACKSLASH, SLASH)).parts
+        if not parts or PARENT_PART in parts or not parts[0].startswith(MODELS_PREFIX):
+            return False
+        try:
+            link.stat()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        return False
+
+    @classmethod
+    def _read_links(cls) -> dict[str, dict[str, str]]:
+        """Reads the hub symlinks earlier starts created, keyed by hub path."""
+        path = cls.gate_dir() / LINKS_FILE
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except ValueError as error:
+            raise OSError(f"{LINKS_FILE} is not valid") from error
+        if not isinstance(raw, dict):
+            raise OSError(f"{LINKS_FILE} is not valid")
+        return {cls._str_key(hub_key): cls._str_map(mapping) for hub_key, mapping in raw.items()}
+
+    @staticmethod
+    def _str_key(value: object) -> str:
+        """Validates a string key in the link ownership record."""
+        if not isinstance(value, str):
+            raise OSError(f"{LINKS_FILE} is not valid")
+        return value
+
+    @classmethod
+    def _str_map(cls, value: object) -> dict[str, str]:
+        """Validates a `{link_name: target}` mapping in the link ownership record."""
+        if not isinstance(value, dict):
+            raise OSError(f"{LINKS_FILE} is not valid")
+        return {cls._str_key(name): cls._str_key(target) for name, target in value.items()}
+
+    @classmethod
+    def _write_links(cls, records: dict[str, dict[str, str]]) -> None:
+        """Replaces the link ownership record whole, 0600 from its first byte."""
+        path = cls.gate_dir() / LINKS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        staging = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+        descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump(records, handle, indent=2, sort_keys=True)
+            staging.replace(path)
+        except BaseException:
+            with suppress(OSError):
+                staging.unlink(missing_ok=True)
+            raise
 
     @classmethod
     def ragon_args(
