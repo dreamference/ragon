@@ -748,6 +748,8 @@ def test_the_patches_stay_small():
     # Tracker #2824: 0084 asks ragon-rs/sandbox-network before the Windows sandbox's shared network
     # is opened, and before an air-gapped command starts. Its allowance is its own size.
     assert sizes.pop("0084-sandbox-network-record.patch") <= 4_728
+    # Tracker #4168: 0085 writes down which passwords file a setup made. Its allowance is its own size.
+    assert sizes.pop("0085-sandbox-passwords-record.patch") <= 836
     # The join of 0.9.13's fixes; each new patch's allowance is its own size. #5678, #5689:
     # `exec` reports a last message it could not write.
     assert sizes.pop("0083-exec-last-message-write.patch") <= 3_348
@@ -829,6 +831,18 @@ def test_the_windows_sandbox_network_is_asked_about_before_it_changes_and_before
         text = after[name]
         assert text.index(start) < text.index("drop(starting);")
         assert runs in text
+
+
+def test_the_windows_setup_writes_down_its_passwords_before_the_file_is_there():
+    # Tracker #4168: sharing takes only a file the machine's record names (ragon-rs/src/sandbox_share.rs).
+    patch = Path(
+        next(p for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0085-"))
+    ).read_text(encoding="utf-8")
+    lines = [line[1:].strip() for line in patch.splitlines() if line[:1] in {"+", " "}]
+    text = "\n".join(lines)
+    assert text.index("ragon_sandbox_network::passwords_made(&users_json)") < text.index(
+        "let write_result = match mode {"
+    )
 
 
 def test_an_airgapped_windows_command_cannot_start_with_loopback_open():
