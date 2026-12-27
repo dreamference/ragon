@@ -93,14 +93,21 @@ fn paired_record(dir: &std::path::Path, peer: &str) -> Result<serde_json::Value>
 }
 
 /// Where the paired node of `record` is reached: what the network `found` for its id, else what
-/// the record says.
+/// the record says. The node's name on the overlay, when it resolves, comes before its bare host
+/// name: a node paired over remote access has no `address`.
 fn address_of(
     record: &serde_json::Value,
-    _resolves: impl Fn(&str) -> bool,
+    resolves: impl Fn(&str) -> bool,
     found: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
     found()
         .or_else(|| record["address"].as_str().map(str::to_owned))
+        .or_else(|| {
+            record["overlay_name"]
+                .as_str()
+                .filter(|name| !name.is_empty() && resolves(name))
+                .map(str::to_owned)
+        })
         .or_else(|| record["name"].as_str().map(str::to_owned))
 }
 
