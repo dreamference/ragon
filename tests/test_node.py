@@ -4356,20 +4356,25 @@ def test_job_sender_run_handles_dirty_tree_unreachable_node_push_failure_drop_an
 
     # 4. Successful job-submit with --out fetches branch, fetches out files, and marks job-fetched.
     calls = []
-    monkeypatch.setattr(
-        NodePairing,
-        "run",
-        classmethod(
-            lambda cls, rec, req, capture=True, input_text=None: (
-                calls.append(req) or subprocess.CompletedProcess([], 0, "", "")
-            )
-        ),
-    )
+    job_id = "20151002-1200-abc"
+    monkeypatch.setattr(NodeJobSender, "new_id", staticmethod(lambda: job_id))
+
+    def answer(node, req, capture=True):
+        calls.append(req)
+        row = {"id": job_id, "status": "done", "branch": f"job/{job_id}", "out_files": 1}
+        return subprocess.CompletedProcess([], 0, json.dumps(row) if req == "job-list" else "", "")
+
+    monkeypatch.setattr(NodePairing, "run", staticmethod(answer))
     monkeypatch.setattr(NodeJobSender, "_fetch_branch", classmethod(lambda cls, jid, **kw: True))
     monkeypatch.setattr(NodeJobSender, "_fetch_out", classmethod(lambda cls, jid, **kw: True))
     assert NodeJobSender.run("spark-2", ["true"], cwd=str(repo), out="ckpt") == 0
     assert any(req.startswith("job-submit ") for req in calls)
     assert any(req.startswith("job-fetched ") for req in calls)
+    calls.clear()
+    monkeypatch.setattr(NodeJobSender, "_fetch_out", classmethod(lambda cls, jid, **kw: False))
+    assert NodeJobSender.run("spark-2", ["true"], cwd=str(repo), out="ckpt") != 0
+    assert not any(req.startswith("job-fetched ") for req in calls)
+    assert f"node fetch {job_id}" in capsys.readouterr().out
     assert SafeGit is not None
 
 
@@ -4443,7 +4448,15 @@ def test_job_sender_jobs_logs_cancel_and_fetch_branches(tmp_path, monkeypatch, c
         "run",
         classmethod(
             lambda cls, rec, req, capture=True, input_text=None: (
-                sent_reqs.append(req) or subprocess.CompletedProcess([], 0, "", "")
+                sent_reqs.append(req)
+                or subprocess.CompletedProcess(
+                    [],
+                    0,
+                    json.dumps(
+                        {"id": job_id, "status": "done", "branch": f"job/{job_id}", "out_files": 0}
+                    ),
+                    "",
+                )
             )
         ),
     )
@@ -4767,6 +4780,7 @@ def test_failed_result_save_keeps_the_job_files(job_node, monkeypatch, failure):
 
         monkeypatch.setattr(NodeJob, "_git", staticmethod(fail_status))
     if failure == "out":
+
         def fail_out(*args):
             raise OSError("output storage unavailable")
 
@@ -4781,6 +4795,8 @@ def test_failed_result_save_keeps_the_job_files(job_node, monkeypatch, failure):
     assert code != 0 and record["status"] == "failed"
     assert str(tree) in record["note"]
     assert (tree / "result.txt").read_text().strip() == "result"
+    assert not NodeJob.mark_fetched(job_id)
+    assert not NodeJob.read(job_id).get("fetched")
 
 
 @pytest.mark.parametrize("failure", ["branch", "short", "truncated", "none"])
@@ -4795,14 +4811,18 @@ def test_fetch_acknowledges_only_complete_results(tmp_path, monkeypatch, capsys,
     NodeJobSender._remember(job_id, record, str(tmp_path), "repo")
     monkeypatch.setattr(NodePairing, "find", staticmethod(lambda *a, **kw: record))
     calls = []
-    row = dict(id=job_id, status="done", branch=f"job/{job_id}", out_files=2)
+    row = {"id": job_id, "status": "done", "branch": f"job/{job_id}", "out_files": 2}
 
     def answer(node, request):
         calls.append(request)
-        return subprocess.CompletedProcess([], 0, json.dumps(row) if request == "job-list" else "", "")
+        return subprocess.CompletedProcess(
+            [], 0, json.dumps(row) if request == "job-list" else "", ""
+        )
 
     monkeypatch.setattr(NodePairing, "run", staticmethod(answer))
-    monkeypatch.setattr(NodeJobSender, "_fetch_branch", staticmethod(lambda *a, **kw: failure != "branch"))
+    monkeypatch.setattr(
+        NodeJobSender, "_fetch_branch", staticmethod(lambda *a, **kw: failure != "branch")
+    )
     stream = tmp_path / "out.tar"
     with tarfile.open(stream, "w") as archive:
         for i in range(1 if failure == "short" else 2):
@@ -4812,10 +4832,16 @@ def test_fetch_acknowledges_only_complete_results(tmp_path, monkeypatch, capsys,
     if failure == "truncated":
         stream.write_bytes(stream.read_bytes()[:1536])
     monkeypatch.setattr(
-        NodePairing, "ssh_command", staticmethod(lambda *args: [
-            sys.executable, "-c", "import pathlib,sys;sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())",
-            str(stream),
-        ])
+        NodePairing,
+        "ssh_command",
+        staticmethod(
+            lambda *args: [
+                sys.executable,
+                "-c",
+                "import pathlib,sys;sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())",
+                str(stream),
+            ]
+        ),
     )
     code = NodeJobSender.fetch(job_id)
     assert calls.count(f"job-fetched {job_id}") == int(failure == "none")
