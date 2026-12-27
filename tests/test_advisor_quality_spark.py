@@ -27,8 +27,10 @@ ITEMS = NIGHT[375:]
 NEW = NIGHT[385:]
 FACTS = {
     "hold_s": 60, "restore_s": 25, "pause_s": 0, "lock_s": [5, 5], "listen_s": 15, "load_s": 0,
-    "last_question_s": 0, "silent_s": 3, "available_mb": 0, "disk_mb": 1, "idle_s": 1, "memory_s": 5,
+    "last_question_s": 0, "silent_s": 10, "available_mb": 0, "disk_mb": 1, "idle_s": 1, "memory_s": 5,
 }  # fmt: skip
+# Silence ends a hold after 10 s here (90 s in the kit): on a loaded runner with six workers one heartbeat came
+# more than 3 s late and ended a healthy hold.
 
 # The far end runs in its own session. Killed, this end closes both pipes; stopped (SIGSTOP), it is a silent link.
 SSH = """#!{python}
@@ -538,14 +540,14 @@ def test_a_lost_network(pair: Spark) -> None:
     assert len(links) == 2
     for pid in links:
         os.kill(pid, signal.SIGSTOP)
-    pair.back(20)  # long before the hold's own end
+    pair.back(FACTS["silent_s"] + 20)  # before the hold's own end (60 s)
     before = set(pair.kept())
     made = {row["prompt_id"] for row in records.rows(pair.root / "spark0/quality/answers.jsonl")}
     assert before <= made
     pair.act()
     (pair.root / "down").unlink()
     assert driver.wait(150) == 0, (pair.root / "said").read_text()
-    assert "silent for 3 s" in (pair.root / "said").read_text()
+    assert f"silent for {FACTS['silent_s']} s" in (pair.root / "said").read_text()
     assert [n for n in made if pair.asked().count(n) != 1] == [], (
         "answers made without a link were lost"
     )
@@ -623,7 +625,7 @@ def test_an_answer_that_is_not_the_programs_ends_the_booking(pair: Spark, fault:
     row = pair.rows[name.split()[0]]
     row |= change | ({"digests": ["1" * 16] * len(row["ids"])} if fault == "repeat" else {})
     (pair.root / "spark0/quality/rows.json").write_text(json.dumps(pair.rows))
-    pair.act(each=0.05)
+    pair.act(each=0.25)  # 60 questions take 15 s, longer than a loaded runner may keep a hold waiting
     code, said = pair.run()
     assert code == 1 and f"WRONG {name}: " in said, said
     assert len(pair.asked()) < 60, "the hold went on"
@@ -761,7 +763,8 @@ def test_a_program_without_its_libraries_stops_no_server(pair: Spark) -> None:
 
 
 def test_a_box_that_waits_for_its_memory_is_not_silent(pair: Spark) -> None:
-    pair.times(available_mb=10**9, memory_s=6)
+    wait = FACTS["silent_s"] + 5  # longer than the silence that ends a hold, and within the time to listen
+    pair.times(available_mb=10**9, memory_s=wait, listen_s=wait + FACTS["listen_s"])
     assert pair("ship")[0] == 0
     code, said = pair.run()
     assert code == 0, said
