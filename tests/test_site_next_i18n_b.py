@@ -307,7 +307,7 @@ ENGLISH_FUNCTION_WORDS = re.compile(
     r"\b(the|and|with|your|are|from|you|this|that|will|or|here|more|which|when)\b", re.IGNORECASE
 )
 KEPT_ENGLISH_NAMES = re.compile(
-    r"Ask and Work|Do Not Track|Global Privacy Control|Natively local|NVIDIA Container Toolkit"
+    r"Ask and Work|Do Not Track|Global Privacy Control|Natively local|NVIDIA Container Toolkit|AGPL-3\.0-or-later"
 )
 
 
