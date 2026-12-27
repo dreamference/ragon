@@ -144,9 +144,11 @@ if (process.argv[2] === "desk" && process.argv[3] === "undo") {
 if (process.argv[2] === "desk") process.exit(0);
 if (process.argv[2] === "airgapped") { console.log('{"level":"' + (fs.existsSync(${JSON.stringify(path.join(home, "airgapped-on"))}) ? "on" : "off") + '","tier":"default","source":"default","invalid":[]}'); process.exit(0); }
 if (process.argv[2] === "prompt") { process.stdout.write("THE ASK PROMPT"); process.exit(0); }
-// Neither signed in nor with an advisor: an end at once, as the app takes a call past its limit. Reading on would hold
+// A node without accounts, as the launcher says it: the app acts only once it is confirmed who is in (tracker #4645).
+if (process.argv[2] === "login" && process.argv[3] === "status") { console.log('{"lang":"en","text":{},"reachable":true,"accounts":false,"setup":false,"local":true,"node":"stub-node","primary":"stub-node","primaryId":"stub-node-id","signedIn":false,"user":null,"role":null,"apiKey":false,"error":null}'); process.exit(0); }
+// No advisor: an end at once, as the app takes a call past its limit. Reading on would hold
 // the chat's folder until then, and Windows deletes no folder a process works in (tracker #2712).
-if (process.argv[2] === "advise" || (process.argv[2] === "login" && process.argv[3] === "status")) process.exit(1);
+if (process.argv[2] === "advise") process.exit(1);
 if (process.argv[2] === "docs") {
   // When RAGON_DOCS_BIN names the real ragon-docs binary, delegate straight to it over the scratch home (it
   // indexes with the installed model, "ragon-admin docs setup", or RAGON_DOCS_LIB_DIR and RAGON_DOCS_MODEL_DIR);
@@ -279,6 +281,8 @@ const hookOf = (key, base) => {
   return { ...base, key, enabled: state.enabled !== false, trustStatus };
 };
 let asked = false;
+// The turns that wait for the answer to an approval, by its request: a turn does not end while its approval waits.
+const held = {};
 // Ephemeral threads: never listed, still known by id (an incognito question's folder).
 const unlisted = {};
 let next = 1;
@@ -309,7 +313,13 @@ const remoteStatus = () => ({
 require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
   fs.appendFileSync(log, line + "\\n");
   const m = JSON.parse(line);
-  if (m.id === undefined || !m.method) return;
+  if (m.id === undefined) return;
+  if (!m.method) {
+    // The answer to an approval: its turn goes on.
+    const goOn = held[m.id];
+    delete held[m.id];
+    return goOn && goOn();
+  }
   const p = m.params || {};
   const answer = (result) => say({ id: m.id, result });
   switch (m.method) {
@@ -547,6 +557,15 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
             say({ id: "approve-rule", method: "item/commandExecution/requestApproval", params: { threadId: p.threadId, turnId: id, itemId: "c" + id, command: "cargo test -p fetcher",
               proposedExecpolicyAmendment: ["cargo", "test"], proposedNetworkPolicyAmendments: [{ host: "crates.io", action: "allow" }] } });
           }
+          // Two commands that can only be denied: a list with an answer nobody can read, and two places that read the same (tracker #4062).
+          if (asked.includes("with an unreadable answer")) {
+            say({ id: "approve-unreadable", method: "item/commandExecution/requestApproval", params: { threadId: p.threadId, turnId: id, itemId: "c" + id, command: "cargo publish -p fetcher",
+              availableDecisions: ["accept", 7, "decline"] } });
+          }
+          if (asked.includes("with places alike")) {
+            say({ id: "approve-alike", method: "item/commandExecution/requestApproval", params: { threadId: p.threadId, turnId: id, itemId: "c" + id, command: "cargo clean -p fetcher",
+              additionalPermissions: { fileSystem: { entries: [{ path: { type: "path", path: "/tmp" }, access: "read" }, { path: { type: "special", value: { kind: "slash_tmp" } }, access: "write" }] } } } });
+          }
           // An MCP tool call with its arguments, progress and result (DESKTOP §16 B11).
           if (asked.includes("with a tool")) {
             const call = { type: "mcpToolCall", id: "t" + id, server: "tickets", tool: "create_ticket", status: "inProgress", arguments: { title: "Retry swallows errors", team: "web" }, appContext: null, mcpAppUi: null, pluginId: null, readOnlyHint: null, result: null, error: null, durationMs: null };
@@ -579,6 +598,7 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
           if (asked.includes("with a command")) {
             say({ method: "item/completed", params: { threadId: p.threadId, turnId: id, item: { type: "commandExecution", id: "c" + id, command: "pytest -q", cwd: fetcher, processId: null, status: "completed", commandActions: [], exitCode: 0, durationMs: 900, aggregatedOutput: "3 passed in 0.9s" } } });
           }
+          const finish = () => {
           const answerItem = { type: "agentMessage", id: "m" + id, text: asked.includes("with a diagram")
             ? "The retry, drawn:\\n\\n\u0060\u0060\u0060mermaid\\nflowchart LR\\n  A[Request] --> B{Failed?}\\n  B -- yes --> C[Wait, then retry]\\n  B -- no --> D[Answer]\\n\u0060\u0060\u0060\\n"
             : asked.includes("with a source")
@@ -590,6 +610,10 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
           if (kept) kept.turns = [...(kept.turns || []), { id, status: "completed", error: null, items: [{ type: "userMessage", id: "u" + id, content: p.input || [] }, answerItem] }];
           // As ragon sends it: the completed turn lists the answer alone, not what the turn streamed.
           say({ method: "turn/completed", params: { threadId: p.threadId, turn: { id, items: [answerItem], status: "completed", error: null } } });
+          };
+          const approval = asked.includes("with a rule") ? "approve-rule" : asked.includes("with an unreadable answer") ? "approve-unreadable" : asked.includes("with places alike") ? "approve-alike" : null;
+          if (approval) held[approval] = finish;
+          else finish();
         }, planned ? 4000 : 300);
       }
       // A side chat (DESKTOP §16 B37): unkept and read-only, known by the recap its first message carries; its turns stream.

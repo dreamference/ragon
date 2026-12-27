@@ -24,3 +24,23 @@ test("B8: a command's approval offers to always allow its prefix, answered with 
     await close();
   }
 });
+
+for (const [what, prompt, id, command] of [
+  ["whose list holds an answer it cannot read", "Publish the crate with an unreadable answer.", "approve-unreadable", "cargo publish -p fetcher"],
+  ["whose two places read the same", "Clean the crate with places alike.", "approve-alike", "cargo clean -p fetcher"],
+] as const) {
+  test(`#4062: a command's approval ${what} offers only Deny`, async () => {
+    const { app, page, home, close } = await open();
+    try {
+      await startWork(app, page, home, prompt);
+      const card = page.locator(".approval", { hasText: command });
+      const deny = card.getByRole("button", { name: "Deny" });
+      await expect(deny).toBeEnabled();
+      await expect(card.getByRole("button", { name: /allow|approve/i })).toHaveCount(0);
+      await deny.click();
+      await expect.poll(() => received(home).find((m) => m.id === id)?.result).toEqual({ decision: "decline" });
+    } finally {
+      await close();
+    }
+  });
+}
