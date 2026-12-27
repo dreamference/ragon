@@ -45,13 +45,13 @@ A PC that carries one half of the Advisor needs 96 GB of graphics memory and a l
 If the graphics driver does not let Ragon set the graphics memory, nothing changes and the installer tells you what to choose under **Variable Graphics Memory** in AMD Software: Adrenalin Edition. To set both later, run in PowerShell as administrator:
 
 ```powershell
-ragon server memory          # says what will change, asks, sets it and restarts
-ragon server memory --plan   # only says what would change
+ragon server setup          # says what this PC needs, asks once and sets it; new memory restarts it
+ragon server setup --plan   # only says what would change
 ```
 
 It also changes nothing, and gives the reason, when the PC has less than 128 GB of memory, the system drive has too little free space or is protected by BitLocker, or a value cannot be read. `ragon server status` says after the restart whether both values hold.
 
-An installation that nobody watches changes nothing and does not restart. Add `-SetMemory` to `install.ps1 -Role node` to allow both. The old values are in `Ragon-Node-Settings\memory.json` in the Program Files folder and stay there when you uninstall the node.
+An installation that nobody watches changes nothing and does not restart. Add `-HostSetup` to `install.ps1 -Role node` to allow both. The old values are in `Ragon-Node-Settings\memory.json` in the Program Files folder and stay there when you uninstall the node.
 
 ## SSH for pairing
 

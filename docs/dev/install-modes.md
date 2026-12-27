@@ -34,7 +34,9 @@ GB10 node, the memory checks and the kernel floors: [Linux node on Strix Halo](a
 
 `install.ps1 -Role node` installs the Windows node from Ragon 0.9.10.1 (spec `specs/DREAMFERENCE_WINDOWS_NODE.md`). In 0.9.10 the role was refused with one line, "the Windows node comes in Ragon 0.9.10.1" (owner ruling 2026-12-15), and the node's own box proofs set `RAGON_WINDOWS_NODE_EARLY=1`; the refusal and that variable are gone. Tests: `tests/windows/install-fit.tests.ps1`, `tests/test_install_node_ps1.py`.
 
-Graphics memory and page file for the Advisor (tracker #4440): the installer's last step runs `ragon server memory` from the installed node folder.
+What a Windows node needs of its PC and a Mac node of its Mac (tracker #4442): at its end the installer runs `ragon server setup` from the installed node folder. `ragon-rs/supervisor/src/host_setup.rs` holds the report, the one question, the order (old values in the record first, then the change, then a second reading) and the exit codes, for both systems; `host_setup_windows.rs` and `host_setup_mac.rs` read and change. Both installers run it with `--plan` when nobody can be asked, and with `--yes` for `-HostSetup` or `--host-setup`. `ragon server setup --plan --readings FILE` reports on readings from a file (`"system": "mac"` or `"windows"`). Linux nodes keep `ragon-admin host setup`.
+
+Graphics memory and page file for the Advisor (tracker #4440) are in that report and come last, because they restart the PC. `ragon server memory` sets them alone.
 
 - **Decision, question, order and check** are in `ragon-rs/supervisor/src/memory_setup.rs`, which runs on every system. `ragon server memory --plan --readings FILE` decides on readings from a file.
 - **The numbers** are the Advisor planner's, in `ragon-rs/vectors/advisor/windows-node-memory.json`. `tests/test_windows_node_memory.py` holds them to the planner and to the sizes the engine names. The engine stops at the graphics memory before it names a page file size, so the rule is asked with the memory Windows will have after the change.

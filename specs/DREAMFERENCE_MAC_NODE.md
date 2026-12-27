@@ -111,7 +111,7 @@ Each row has a default; the work proceeds on it until the owner answers (owner r
 
 **The first host probe [?]:** does a process started by launchd at boot, in the system domain, with nobody logged in, get a Metal device, allocate up to the working-set cap and run a compute pipeline? (Compute needs no window server, but this is unmeasured.) It decides MN4 and is the Mac twin of Windows' session-0 probe. A second probe: is the GPU's memory returned to the system when the engine is killed with work in flight?
 
-**Power** (`pmset`, set once at install, restored at uninstall):
+**Power** (`pmset`; the installer's `ragon server setup` names what differs and sets it after a yes or with `--host-setup`, restored at uninstall):
 
 - On mains: `sleep 0` (no system sleep), display sleep allowed, `autorestart 1` (start after a power failure, on desktops that support it), `womp 1` (wake for network access).
 - The engine holds no power assertion of its own on a node; the setting above replaces the Metal spec's per-request assertion, which stays for clients.
