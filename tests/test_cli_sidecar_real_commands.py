@@ -246,6 +246,27 @@ def test_server_start_repairs_a_running_speech_server_without_its_model(
     assert len([argv for argv in docker.argv() if argv[0] == "run"]) == 1
 
 
+def test_review_repair_targets_the_active_speech_revision(
+    docker, speech_server, model_hub, monkeypatch
+):
+    """An interrupted update can leave the old snapshot complete and the current one empty."""
+    from dreamference.node.node_identity import NodeIdentity
+
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: "node-1"))
+    subprocess.run(["docker", "run", "-d", "--name", STT_CONTAINER_NAME, STT_IMAGE], check=True)
+    model_hub.put(STT_MODEL, *STT_FILES)
+    place = model_hub.cache / ("models--" + STT_MODEL.replace("/", "--"))
+    current = place / "snapshots" / "1"
+    current.rename(current.with_name("0"))
+    model_hub.put(STT_MODEL, "README.md")
+    (place / "refs").mkdir(exist_ok=True)
+    (place / "refs" / "main").write_text("1", encoding="utf-8")
+
+    assert SpeechSidecar.ensure_on_node() is None
+    assert docker.detached_exit() == 0
+    assert (current / "model.bin").is_file(), "active speech snapshot still lacks model.bin"
+
+
 class _Health(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
