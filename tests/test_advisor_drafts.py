@@ -93,7 +93,7 @@ def refused_as_in_status(pair: list[AdvisorBox]) -> None:
 
 
 def finds_nobody(pair: list[AdvisorBox]) -> None:
-    """A front without drafts goes on as it did before they existed: its stage starts, and nobody is there."""
+    """A front without drafts that cannot learn of a difference: its stage starts, and nobody is there."""
     before = len(started(pair[0]))
     whole, streamed = post(pair, False), post(pair, True)
     assert whole == (503, "application/json", json.dumps({"error": "the stage program exited 1"}))
@@ -215,7 +215,7 @@ def test_a_pair_with_drafts_on_one_half_only_does_not_answer_and_says_why(boxes,
         here, there = ("on", "off") if box.half == on else ("off", "on")
         assert f"has drafts {here} and {NODES[1 - box.half]} has them {there}, so" in said
         assert SWITCH in said and "setup again on both" in said
-    (finds_nobody if on else refused_as_in_status)(boxes)
+    refused_as_in_status(boxes)
     switch(boxes[1 - on], True)
     assert set_up(boxes[1 - on])[0] == 0
     assert _verdicts(boxes) == (0, "ready", 0)
@@ -233,7 +233,7 @@ def test_halves_that_differ_only_after_the_ready_check_do_not_answer(
     assert _verdicts(boxes) == (0, "ready", 0)
     switch(boxes[half], False)
     assert set_up(boxes[half])[0] == 0
-    (refused_as_in_status if half else finds_nobody)(boxes)
+    refused_as_in_status(boxes)
 
 
 def test_a_pair_with_drafts_has_a_stage_link_of_its_own(boxes) -> None:  # noqa: F811
