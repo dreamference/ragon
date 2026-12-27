@@ -115,6 +115,7 @@ for part in $parts; do
             rm "$work/crates/ragon-rs/Cargo.toml" || failed=1
         check "#1048 the web policy" crate web --lib policy::
         have every_conformance_vector_holds
+        check "the web interface's use of both" crate web --test public_policy --test automations_primary --test automations_heartbeat
         check "#1264 the scheduler" crate automations-sched
         have a_patch_with_null_clears_the_model_and_one_without_keeps_it
         for folder in automations automations-cli; do check "$folder" crate "$folder"; done
@@ -123,6 +124,7 @@ for part in $parts; do
         check "the exported workspace" export_workspace
         check "#1193 the launcher's sign-in" launcher --test auth_device --test auth_commands
         have the_signin_rpc_says_how_long_the_server_pauses_sign_in
+        check "the launcher's own sign-in tests" launcher --lib auth::
         ;;
     *) echo "unknown part: $part" >&2; failed=1 ;;
     esac
