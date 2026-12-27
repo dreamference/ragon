@@ -1836,14 +1836,20 @@ def test_the_hardware_answers_are_quoted_in_telugu(site: SiteIndex, title: str) 
     ("english", "telugu", "same"),
     [
         ("A Mac with 48 GB or more.", "Mac 48 GB+.", True),
-        ("By hand on M5 from 32 GB; full speed.", "M5: 32 GB+ \u0c1a\u0c47\u0c24\u0c4d\u0c24\u0c4b; full speed.", True),
+        (
+            "By hand on M5 from 32 GB; full speed.",
+            "M5: 32 GB+ \u0c1a\u0c47\u0c24\u0c4d\u0c24\u0c4b; full speed.",
+            True,
+        ),
         ("A Mac with 48 GB.", "Mac 48 GB+.", False),
         ("A Mac with 48 GB or less.", "Mac 48 GB+.", False),
         ("Models from 32 GB to 64 GB.", "Models 32 GB+, 64 GB.", False),
         ("It takes 48 hours or more.", "It takes 48+ hours.", False),
     ],
 )
-def test_a_plus_stands_only_for_a_lower_bound_of_memory(english: str, telugu: str, same: bool) -> None:
+def test_a_plus_stands_only_for_a_lower_bound_of_memory(
+    english: str, telugu: str, same: bool
+) -> None:
     import figures
 
     styles = SiteIndex.styles(ROOT)
