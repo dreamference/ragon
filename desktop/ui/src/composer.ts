@@ -3,8 +3,7 @@
 // skills, `/` commands), what choosing an entry writes back, the slash commands and what each needs,
 // the prompt history ↑ walks, what Enter does, and the answers Enter and Esc give an open approval.
 
-import { desktopLabel } from "./i18n/desktop";
-import type { DesktopMessage } from "./i18n/desktopMessages";
+import { desktopMessages, type DesktopMessage } from "./i18n/desktopMessages";
 import type { ServerRequest } from "./protocol/ServerRequest";
 import type { Model } from "./protocol/v2/Model";
 import type { SkillMetadata } from "./protocol/v2/SkillMetadata";
@@ -94,7 +93,7 @@ export const BROWSER_CHIP: Record<BrowserUse, DesktopMessage> = {
 };
 
 export function browserChipText(state: BrowserUse): string {
-  return desktopLabel(BROWSER_CHIP[state], null);
+  return desktopMessages.en[BROWSER_CHIP[state]];
 }
 
 /** What the view a command runs in must offer. */

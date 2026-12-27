@@ -80,14 +80,6 @@ function installBridge(): void {
   } as unknown as typeof window.electronBridge;
 }
 
-/** Opens the window on Work. */
-async function openWindow(): Promise<void> {
-  window.location.hash = "#work";
-  root = createRoot(host);
-  await act(async () => root.render(<App />));
-  await vi.waitFor(() => expect(host.querySelector(".work.view-work .composer textarea")).not.toBeNull());
-}
-
 beforeEach(() => {
   localStorage.clear();
   requests = [];
