@@ -1073,7 +1073,13 @@ class RemoteAccess:
         failed = False
         with RemoteHooks.lock():
             record = RemoteSettings.read()
-            if record is None or not (
+            fault = None
+            if record and not record.get("hooks_name"):
+                fault = RemoteHooks.nameless_fault(record)
+            if fault:
+                print(f"❌ {fault}.")
+                failed = True
+            elif record is None or not (
                 record.get("public_certificate")
                 or record.get("relay_name")
                 or record.get("hooks_name")
@@ -1697,7 +1703,7 @@ class RemoteAccess:
         Returns:
             int: The exit status.
         """
-        if not os.path.lexists(RemoteSettings.folder()):
+        if cls._nothing_to_remove(purge):
             print("Remote access is not set up.")
             return 0
         what = "the box's relay and haproxy, the tunnel" + (
@@ -1713,8 +1719,6 @@ class RemoteAccess:
                 print("Nothing changed.")
                 return 1
             status, left = cls._remove_parts(purge, yes)
-        if purge:
-            left = left or cls._remove_folder()
         if left:
             print(f"❌ Not removed: {', '.join(left)}.")
             return 1
@@ -1819,13 +1823,20 @@ class RemoteAccess:
         return left
 
     @staticmethod
-    def _remove_folder() -> list[str]:
-        """The last of `--purge`, once the lock is released: the lock's file and the folder."""
+    def _nothing_to_remove(purge: bool) -> bool:
+        """Whether this machine has no remote access.
+
+        A purge leaves the lock's file in the folder, and may leave the tunnel or, outside the
+        folder, what only another purge removes.
+        """
         folder = RemoteSettings.folder()
-        with contextlib.suppress(OSError):
-            (folder / LOCK_FILE).unlink(missing_ok=True)
-            folder.rmdir()
-        return [str(folder)] if os.path.lexists(folder) else []
+        if not os.path.lexists(folder):
+            return True
+        try:
+            names = {path.name for path in folder.iterdir()}
+        except OSError:
+            return False
+        return not purge and names == {LOCK_FILE} and RemoteTunnel.state() == ABSENT
 
     @classmethod
     def summary(cls) -> dict[str, Any]:

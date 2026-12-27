@@ -75,6 +75,8 @@ SETTINGS_FILE: Final[str] = "hooks.json"
 RECORD_TYPES: Final[tuple[str, ...]] = ("A", "AAAA", "CAA")  # what a hooks name has in the DNS
 LOCK_FILE: Final[str] = "hooks.lock"
 SETTINGS_KEYS: Final[frozenset[str]] = frozenset({"enabled", "name", "port"})
+# The ports the native listener accepts in it.
+LISTENER_PORTS: Final[range] = range(1024, 65536)
 SETTINGS_LIMIT: Final[int] = 4096  # bytes; the listener reads no more (ragon-rs/chat/src/hooks.rs)
 # Nested arrays and objects: its JSON reader (serde_json) takes no more.
 SETTINGS_DEPTH: Final[int] = 127
@@ -327,7 +329,7 @@ class RemoteHooks:
 
     @classmethod
     def _switch(cls) -> HooksSwitch:
-        """What the listener's switch says; one that cannot be read does not say closed."""
+        """What the listener's switch says; one that cannot be used does not say closed."""
         try:
             data = cls._read_bytes(RemoteSettings.path(SETTINGS_FILE), SETTINGS_LIMIT)
             settings = stored_json.loads(data.decode("utf-8"))
@@ -338,7 +340,7 @@ class RemoteHooks:
             return HooksSwitch(closed=False)
         if not isinstance(settings, dict):
             return HooksSwitch(closed=False)
-        if settings.get("enabled", False) is False:
+        if cls._switch_field(settings) is None and settings.get("enabled", False) is False:
             return HooksSwitch(closed=True)
         name = settings.get("name")
         return HooksSwitch(closed=False, name=name if isinstance(name, str) and name else None)
@@ -650,19 +652,54 @@ class RemoteHooks:
         fault = cls._switch_fault() or cls._secret_fault()
         return f"{fault}; `ragon-admin remote hooks off` closes the name" if fault else None
 
-    @staticmethod
-    def _switch_fault() -> str | None:
+    @classmethod
+    def _switch_fault(cls) -> str | None:
         """Why the listener's switch cannot be used; None when it can or there is none."""
+        path = RemoteSettings.path(SETTINGS_FILE)
         try:
-            RemoteRecord.json_object(RemoteSettings.path(SETTINGS_FILE))
+            settings = RemoteRecord.json_object(path)
         except RemoteRecordError as error:
             return str(error)
-        return None
+        field = cls._switch_field(settings) if settings else None
+        return f"{field} in {path} is malformed" if field else None
+
+    @staticmethod
+    def _switch_field(settings: dict[str, Any]) -> str | None:
+        """The first field of the switch that is there and not what the listener reads; None if sound.
+
+        `null` for `enabled` is sound: `_write_switch_unconfirmed` writes it.
+        """
+        sound = {
+            "enabled": lambda value: value is None or isinstance(value, bool),
+            "name": lambda value: isinstance(value, str),
+            "port": lambda value: type(value) is int and value in LISTENER_PORTS,
+        }
+        return next((k for k, ok in sound.items() if k in settings and not ok(settings[k])), None)
 
     @staticmethod
     def _open_without_name(record: dict[str, Any]) -> bool:
         """Whether the cleanup record says open while no open name is recorded."""
         return bool((record.get(JOURNAL) or {}).get("active")) and not record.get(RECORD_KEY)
+
+    @classmethod
+    def nameless_fault(cls, record: dict[str, Any] | None) -> str | None:
+        """What a renewal must not pass over when `remote.json` gives no open name.
+
+        Args:
+            record: `remote.json`, or None.
+
+        Returns:
+            str | None: Why the record cannot say that no name is open, or which name its cleanup
+            record says is open; None when nothing is open or a name is recorded.
+        """
+        if not record or (fault := cls._record_fault(record)):
+            return fault if record else None
+        if not cls._open_without_name(record):
+            return None
+        return (
+            f"{JOURNAL} in {RemoteSettings.path('remote.json')} says {record[JOURNAL]['name']} is "
+            f"open, and no {RECORD_KEY} is recorded; `ragon-admin remote hooks off` closes it"
+        )
 
     @staticmethod
     def _recorded_name(record: dict[str, Any]) -> str | None:
@@ -684,10 +721,9 @@ class RemoteHooks:
         journal = record.get(JOURNAL)
         if journal is not None and not journal.get("active"):
             return True
-        try:
-            settings = RemoteRecord.json_object(RemoteSettings.path(SETTINGS_FILE))
-        except RemoteRecordError:
+        if cls._switch_fault():
             return True
+        settings = RemoteRecord.json_object(RemoteSettings.path(SETTINGS_FILE))
         return settings is not None and settings.get("enabled") is not True
 
     @staticmethod
@@ -790,7 +826,9 @@ class RemoteHooks:
     def lock() -> Iterator[None]:
         """The lock of every command that changes the hooks name, `remote setup` among them.
 
-        Not re-entrant: a caller that holds it uses the steps, never `on`, `off` or `renew`.
+        Not re-entrant: a caller that holds it uses the steps, never `on`, `off` or `renew`. Nothing
+        deletes its file, a purge neither: a command that waits for the old file would hold a lock
+        that the next command, with a new file, does not see.
 
         Yields:
             None: While this process holds the lock.
