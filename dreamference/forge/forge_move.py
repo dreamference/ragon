@@ -29,7 +29,14 @@ from typing import Any, Final
 
 from dreamference.forge.forge_backup import SECRET_FILES, SET_NAME, ForgeBackup
 from dreamference.forge.forge_container import ForgeContainer
-from dreamference.forge.forge_settings import ROLE_MIRROR, ROLE_RECORD, UNIT, ForgeSettings
+from dreamference.forge.forge_settings import (
+    ROLE_MIRROR,
+    ROLE_RECORD,
+    SETTLED_RECORD,
+    UNIT,
+    ForgeSettings,
+)
+from dreamference.forge.forge_state_error import ForgeStateError
 
 # A node id is letters, digits and this separator.
 NODE_ID_SEPARATOR: Final[str] = "-"
@@ -82,46 +89,87 @@ class ForgeMove:
             dict[str, Any]: `ok`, `differences` and `error`.
         """
         from dreamference.advisor.serve_only import NO_FORGE, AdvisorServeOnly
-        from dreamference.forge.forge_repositories import ForgeRepositories
         from dreamference.forge.forge_service import ForgeService
 
         if AdvisorServeOnly.on():
             return {"ok": False, "error": NO_FORGE}
-        ForgeService.systemctl("stop", UNIT)
-        manifest, aside = ForgeBackup.install_data(folder)
+        manifest, error = cls._take_set(folder, previous)
         if manifest is None:
-            ForgeService.systemctl("start", UNIT)
-            return {"ok": False, "error": "the set did not restore"}
-        cls.freeze(False)
-        ForgeSettings.update_state(
-            role=ROLE_RECORD,
-            record_node=None,
-            record_name=None,
-            previous_record=previous,
-            record_address_at_start=None,
-            became_record_at=int(time.time()),
-            replaced_data=str(aside) if aside else None,
-        )
+            return {"ok": False, "error": error}
         ForgeService.install_units()
         ForgeService.systemctl("enable", UNIT)
-        if ForgeService.systemctl(
-            "restart", UNIT
-        ).returncode != 0 or not ForgeContainer.wait_until_answering(180):
-            return {"ok": False, "error": "the restored forge did not start"}
-        ForgeContainer.forgejo(["admin", "regenerate", "hooks"], timeout=600)
-        try:
-            ForgeRepositories.install_hooks(mirror_trigger=True)
-        except RuntimeError as error:
-            return {"ok": False, "error": f"hooks: {error}"}
+        error = cls._start_restored()
+        if error:
+            return {"ok": False, "error": error}
         differences = ForgeBackup.compare(
             manifest, ForgeSettings.data_dir() / "git" / "repositories"
         )
-        ForgeService.advertise(ROLE_RECORD)
+        unpublished = ForgeService.publish(ROLE_RECORD)
+        if unpublished:
+            return {"ok": False, "error": unpublished}
         return {
             "ok": not differences,
             "differences": differences[:50],
             "error": f"{len(differences)} refs differ" if differences else "",
         }
+
+    @classmethod
+    def _take_set(cls, folder: Path, previous: str | None) -> tuple[dict[str, Any] | None, str]:
+        """Put a set in the place of this node's data and take the record's role.
+
+        Args:
+            folder: The set.
+            previous: As `restore_here` takes it.
+
+        Returns:
+            tuple[dict[str, Any] | None, str]: The set's manifest, or None and why it was not taken.
+        """
+        from dreamference.forge.forge_service import ForgeService
+
+        try:
+            # Released before the unit starts, which writes the state itself.
+            with ForgeSettings.state_lock():
+                ForgeSettings.kept_state()
+                still = ForgeService.not_stopped()
+                if still:
+                    ForgeService.systemctl("start", UNIT)
+                    return None, f"{still}; nothing was changed"
+                manifest, aside = ForgeBackup.install_data(folder)
+                if manifest is not None:
+                    cls.freeze(False)
+                    ForgeSettings.update_state(
+                        role=ROLE_RECORD,
+                        record_node=None,
+                        record_name=None,
+                        previous_record=previous,
+                        record_address_at_start=None,
+                        became_record_at=int(time.time()),
+                        replaced_data=str(aside) if aside else None,
+                        told_record=None,
+                    )
+        except ForgeStateError as error:
+            return None, str(error)
+        if manifest is None:
+            ForgeService.systemctl("start", UNIT)
+            return None, "the set did not restore"
+        return manifest, ""
+
+    @classmethod
+    def _start_restored(cls) -> str:
+        """Start the forge on the data it was given; say why it does not work, or ""."""
+        from dreamference.forge.forge_repositories import ForgeRepositories
+        from dreamference.forge.forge_service import ForgeService
+
+        if ForgeService.systemctl(
+            "restart", UNIT
+        ).returncode != 0 or not ForgeContainer.wait_until_answering(180):
+            return "the restored forge did not start"
+        ForgeContainer.forgejo(["admin", "regenerate", "hooks"], timeout=600)
+        try:
+            ForgeRepositories.install_hooks(mirror_trigger=True)
+        except RuntimeError as error:
+            return f"hooks: {error}"
+        return ""
 
     @classmethod
     def serve_restore(cls, name: str, previous: str | None) -> int:
@@ -161,9 +209,39 @@ class ForgeMove:
         """
         from dreamference.forge.forge_service import ForgeService
 
-        stopped = ForgeService.systemctl("stop", UNIT)
-        if stopped.returncode not in (0, UNIT_NOT_LOADED):
-            print(f"❌ The forge here did not stop, so it keeps its data: {stopped.stderr.strip()}")
+        try:
+            # Released before the setup, which starts the unit.
+            with ForgeSettings.state_lock():
+                if not cls._set_aside(record_node, record_name):
+                    return False
+        except ForgeStateError as error:
+            print(f"❌ {error}")
+            return False
+        return ForgeService.setup(show_password=False)
+
+    @classmethod
+    def _set_aside(cls, record_node: str, record_name: str) -> bool:
+        """Stop the forge, move its data and secrets aside and keep the mirror role.
+
+        `become_mirror` holds the state lock.
+
+        Args:
+            record_node: The new record's node id.
+            record_name: Its name.
+
+        Returns:
+            bool: False when the forge did not stop.
+
+        Raises:
+            ForgeStateError: The state file cannot be read; nothing was changed.
+        """
+        from dreamference.forge.forge_service import ForgeService
+
+        ForgeSettings.kept_state()
+        still = ForgeService.not_stopped()
+        if still:
+            ForgeService.systemctl("start", UNIT)
+            print(f"❌ {still}, so this node keeps its data and its role.")
             return False
         stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
         data = ForgeSettings.data_dir()
@@ -179,8 +257,9 @@ class ForgeMove:
             record_name=record_name,
             previous_data=str(data.with_name(f"data.record-{stamp}")),
             mirrors_synced_at=None,
+            **{SETTLED_RECORD: record_node},
         )
-        return ForgeService.setup(show_password=False)
+        return True
 
     @staticmethod
     def names_this_node(name: str | None) -> bool:

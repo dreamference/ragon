@@ -18041,6 +18041,16 @@
      "name": "--no-forge",
      "dest": "no_forge",
      "help": "Do not set up the node's forge (Forgejo); `forge on` does it later"
+    },
+    {
+     "name": "--forge-record",
+     "dest": "forge_record",
+     "help": "The node id of the forge of record, or `unknown` (provisioning passes it)"
+    },
+    {
+     "name": "--forge-record-name",
+     "dest": "forge_record_name",
+     "help": "The forge of record's host name"
     }
    ],
    "action": "node.enable"
@@ -18624,8 +18634,36 @@
   {
    "path": "forge on",
    "help": "Turn the forge on (and set it up)",
-   "options": [],
+   "options": [
+    {
+     "name": "--record",
+     "dest": "record",
+     "help": "The node id of the forge of record, `here` for this node, or `unknown` (provisioning passes it)"
+    },
+    {
+     "name": "--record-name",
+     "dest": "record_name",
+     "help": "The forge of record's host name"
+    }
+   ],
    "action": "forge.on"
+  },
+  {
+   "path": "forge follow",
+   "help": "Take a provisioning node's word on who holds the forge of record; a forge that is off stays off",
+   "options": [
+    {
+     "name": "node",
+     "dest": "node",
+     "help": "The node id of the forge of record"
+    },
+    {
+     "name": "--name",
+     "dest": "name",
+     "help": "The forge of record's host name"
+    }
+   ],
+   "action": null
   },
   {
    "path": "forge off",

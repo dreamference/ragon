@@ -289,6 +289,7 @@
 /tests/windows/install-refusals.tests.ps1  @dreamference/release
 /tests/windows/install-setup-checksum.tests.ps1  @dreamference/release
 /tests/windows/night-timer.tests.ps1              @dreamference/release
+/tests/windows/raised-step.tests.ps1              @dreamference/quality
 /tests/windows/signed-release.ps1  @dreamference/release
 /tests/windows/public-tunnel-proof.py            @dreamference/release
 /tests/windows/node-proof.ps1                    @dreamference/quality
@@ -785,6 +786,8 @@
 /dreamference/swe_bench/                        @dreamference/benchmarks
 /scripts/swe_bench_*                            @dreamference/benchmarks
 /scripts/ask_benchmark/                           @dreamference/benchmarks
+/scripts/developer_load/                        @dreamference/benchmarks
+/tests/test_developer_load.py                   @dreamference/benchmarks
 /docs/dev/ask-benchmark.md                      @dreamference/benchmarks
 /tests/test_ask_benchmark.py                    @dreamference/benchmarks
 /scripts/engine_ab_remote.sh                    @dreamference/benchmarks
@@ -1006,6 +1009,10 @@
 /dreamference/forge/                            @dreamference/nodes @dreamference/security
 /forge/windows/                                 @dreamference/nodes @dreamference/security
 /tests/test_forge_native.py                      @dreamference/nodes
+/tests/test_forge_provisioned_role.py              @dreamference/nodes
+/tests/test_node_provision_forge_record.py         @dreamference/nodes
+/tests/fixtures/released_forge_commands.json        @dreamference/nodes
+/tests/fixtures/released_forge_driver.py            @dreamference/nodes
 /tests/test_forge_windows_scripts.py              @dreamference/nodes
 /ragon-rs/node-locator/                          @dreamference/nodes
 /ragon-rs/node-package/                          @dreamference/release
@@ -1680,6 +1687,7 @@
 /tests/test_codex_daemon_lifecycle.py        @dreamference/quality
 /tests/test_ragon_removed_commands.py             @dreamference/quality
 /tests/test_install_ps1_binary_checksum.py        @dreamference/quality
+/tests/test_install_ps1_raised_step.py            @dreamference/quality
 /tests/test_accounts_page_phone_and_must_change_browser.py  @dreamference/web
 /tests/accounts_page_flows_driver.js  @dreamference/web
 /tests/coverage/mutation_sample.json        @dreamference/quality

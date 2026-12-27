@@ -255,6 +255,34 @@ def _matrix_start_words(argv: list[str]) -> list[str]:
     return []
 
 
+def _refuse_forge_record(args: argparse.Namespace) -> None:
+    """Ends `node enable` before it advertises anything when its `--forge-record` cannot be taken."""
+    if args.no_forge or args.forge_record is None:
+        return
+    from dreamference.forge.forge_service import ForgeService
+
+    refusal = ForgeService.record_refusal(args.forge_record)
+    if refusal:
+        sys.exit(f"❌ {refusal}")
+
+
+def _set_up_forge(args: argparse.Namespace) -> bool:
+    """Sets the node's forge up for `node enable`, with the record it was told of, if any.
+
+    Returns:
+        bool: False when the forge refused, to keep its role and data. One that waits for the
+        record, is off or did not start is reported and leaves the node enabled: it works without.
+    """
+    from dreamference.forge.forge_service import REFUSED, ForgeService
+
+    ForgeService.last_outcome = ""
+    if args.forge_record is not None:
+        ForgeService.setup(record=(args.forge_record, args.forge_record_name))
+    else:
+        ForgeService.setup()
+    return ForgeService.last_outcome != REFUSED
+
+
 def _start_node_monitor() -> None:
     """Start the node monitor after `node enable` and say so when it does not run."""
     from dreamference.node.node_monitor_service import NodeMonitorService
@@ -3037,6 +3065,14 @@ class DreamferenceCLIController:
             "--no-forge",
             action="store_true",
             help="Do not set up the node's forge (Forgejo); `forge on` does it later",
+        )
+        node_enable_parser.add_argument(
+            "--forge-record",
+            metavar="NODE",
+            help="The node id of the forge of record, or `unknown` (provisioning passes it)",
+        )
+        node_enable_parser.add_argument(
+            "--forge-record-name", default="", help="The forge of record's host name"
         )
         node_subparsers.add_parser(
             "disable",
@@ -6435,20 +6471,17 @@ class DreamferenceCLIController:
                 sys.exit(AccountsEnterpriseAdmin.run(args))
 
             if args.node_command == _ARG_ENABLE:
+                _refuse_forge_record(args)
                 try:
                     enabled = NodeAdvertiser.enable(no_web=args.no_web, yes=args.yes)
                 except AirgapRefusalError as refusal:
                     sys.exit(str(refusal))
-                if enabled and not args.no_forge:
-                    # The forge is part of the node (FORGEJO O1); a node works without it, so its
-                    # failure is reported and does not fail the enable.
-                    from dreamference.forge.forge_service import ForgeService
-
-                    ForgeService.setup()
+                # The forge is part of the node (FORGEJO O1).
+                forge_done = not enabled or args.no_forge or _set_up_forge(args)
                 if enabled:
                     # On by default on every node (MONITORING O11); a failure does not fail the enable.
                     _start_node_monitor()
-                sys.exit(0 if enabled else 1)
+                sys.exit(0 if enabled and forge_done else 1)
             if args.node_command == _ARG_DISABLE:
                 disabled = NodeAdvertiser.disable()
                 if disabled:

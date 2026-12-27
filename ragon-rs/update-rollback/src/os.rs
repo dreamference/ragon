@@ -2,6 +2,8 @@
 
 use std::fs::{self, File, Metadata};
 use std::io;
+#[cfg(unix)]
+use std::path::Component;
 use std::path::Path;
 
 #[cfg(unix)]
@@ -25,6 +27,45 @@ pub fn only_administrators_write(itself: &Path) -> crate::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Open the plain file `itself` when nobody but `owner` (root, or a test's own user) and root can have
+/// changed it, or put it or a folder above it there. The way is judged from `/` down and leads through no
+/// link. Others may add to a folder further up when only its owner removes (`/tmp`), not to the file's own.
+#[cfg(unix)]
+pub fn open_owned_file(itself: &Path, owner: u32, write: bool) -> crate::Result<File> {
+    use std::os::unix::fs::MetadataExt;
+    let refused = |path: &Path| {
+        format!(
+            "{} can be changed without administrator rights, so Ragon does not use it",
+            path.display()
+        )
+    };
+    let plain = |part| matches!(part, Component::RootDir | Component::Normal(_));
+    if !itself.is_absolute() || !itself.components().all(plain) {
+        return Err(refused(itself));
+    }
+    let way: Vec<&Path> = itself.ancestors().collect();
+    for (above, path) in way.iter().enumerate().rev() {
+        let data = fs::symlink_metadata(path).map_err(|error| crate::files::at(path, error))?;
+        let kind = if above == 0 {
+            data.is_file()
+        } else {
+            data.is_dir()
+        };
+        if !kind || !owned_by(path, &data, owner, above > 1) {
+            return Err(refused(path));
+        }
+    }
+    let seen = fs::symlink_metadata(itself).map_err(|error| crate::files::at(itself, error))?;
+    let file = open_plain(itself, write).map_err(|error| crate::files::at(itself, error))?;
+    let opened = file
+        .metadata()
+        .map_err(|error| crate::files::at(itself, error))?;
+    if !opened.is_file() || (opened.dev(), opened.ino()) != (seen.dev(), seen.ino()) {
+        return Err(refused(itself));
+    }
+    Ok(file)
 }
 
 /// Replace `path` with `new`. Returns only when the new name survives loss of power.
@@ -80,6 +121,15 @@ mod unix {
         OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+    }
+
+    /// As [`open_not_followed`], to write as well if `write`. A pipe does not wait for its other end.
+    pub(super) fn open_plain(path: &Path, write: bool) -> io::Result<File> {
+        OpenOptions::new()
+            .read(true)
+            .write(write)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)
     }
 
@@ -668,7 +718,14 @@ mod unix {
         data: &Metadata,
         _above: bool,
     ) -> io::Result<bool> {
-        Ok(data.uid() == root() && data.mode() & 0o022 == 0 && no_list_opens(path))
+        Ok(owned_by(path, data, root(), false))
+    }
+
+    /// Root's or `owner`'s, and nobody else may write; with `shared` others may add to a folder in which
+    /// each can move only what is their own.
+    pub(super) fn owned_by(path: &Path, data: &Metadata, owner: u32, shared: bool) -> bool {
+        let closed = data.mode() & 0o022 == 0 || (shared && data.mode() & 0o1000 != 0);
+        (data.uid() == root() || data.uid() == owner) && closed && no_list_opens(path)
     }
 
     /// Whether no access list lets another account change this; a Mac keeps one beside the mode.

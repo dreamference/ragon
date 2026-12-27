@@ -3297,6 +3297,7 @@ class AdminRunner:
     @classmethod
     def _forge_repositories(cls, running: bool) -> tuple[list[dict[str, Any]], bool]:
         """Reads non-secret repository descriptors when the Forge container runs."""
+        from dreamference.forge.forge_mirrors import ForgeMirrors
         from dreamference.forge.forge_repositories import ForgeRepositories
 
         if not running:
@@ -3321,7 +3322,7 @@ class AdminRunner:
                 "name": full_name,
                 "private": ForgeRepositories.never_mirrored(dict(repo)),
                 "archived": bool(repo.get("archived")),
-                "mirror": bool(repo.get("mirror")),
+                "mirror": ForgeMirrors.working(dict(repo)),
             }
             for repo in entries
             if _FORGE_REPO_NAME.fullmatch(full_name := str(repo.get("full_name") or ""))

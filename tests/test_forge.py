@@ -322,8 +322,12 @@ def test_an_empty_secret_reads_as_none_and_an_odd_state_as_none_set_up():
     assert ForgeSettings.read_secret("admin-token") is None
     ForgeSettings.write_secret("state.json", '["record"]')
     assert ForgeSettings.state() == {} and ForgeSettings.role() is None
-    ForgeSettings.update_state(role="writer")
+    ForgeSettings.write_secret("state.json", '{"role": "writer"}')
     assert ForgeSettings.role() is None
+    # Neither is written over: the node may hold the forge of record.
+    with pytest.raises(OSError, match="cannot be read"):
+        ForgeSettings.update_state(role="record")
+    assert ForgeSettings.read_secret("state.json") == '{"role": "writer"}'
 
 
 def test_a_forge_systemd_would_not_stop_is_not_reported_off(monkeypatch, capsys):
@@ -355,17 +359,20 @@ def test_secrets_are_private_and_the_role_is_kept():
     assert "record_node" not in ForgeSettings.state()
 
 
-def test_the_first_node_is_the_record_and_a_found_record_makes_a_mirror(monkeypatch):
-    monkeypatch.setattr(ForgeService, "find_record", classmethod(lambda cls: None))
+def test_the_first_node_is_the_record_and_one_beside_a_record_waits_to_be_told(monkeypatch):
+    def announced(value):
+        monkeypatch.setattr(ForgeService, "record_announced", classmethod(lambda cls: value))
+        monkeypatch.setattr(ForgeService, "asked_record", classmethod(lambda cls: (value, None)))
+
+    announced(False)
     assert ForgeService.decide_role() == "record"
     ForgeSettings.state_path().unlink()
-    monkeypatch.setattr(
-        ForgeService,
-        "find_record",
-        classmethod(lambda cls: {"node": "n-1", "name": "gx10-1a2b", "role": "record"}),
-    )
+    announced(True)
+    assert ForgeService.decide_role() is None and ForgeSettings.role() is None
+    announced(False)
+    assert ForgeService.decide_role() is None, "a browse that misses the record never promotes"
+    ForgeSettings.update_state(told_record={"node": "n-1", "name": "gx10-1a2b"})
     assert ForgeService.decide_role() == "mirror"
-    monkeypatch.setattr(ForgeService, "find_record", classmethod(lambda cls: None))
     assert ForgeService.decide_role() == "mirror", "a browse that misses the record never promotes"
 
 
@@ -1781,7 +1788,12 @@ def test_a_mirror_node_pulls_each_shared_repository_with_the_read_token(monkeypa
     def api(cls, method, path, token, body=None, timeout=30):
         calls.append((method, path, body))
         if method == "GET" and path == "/repos/dreamference/ragon":
-            return 200, {}
+            return 200, {
+                "full_name": "dreamference/ragon",
+                "mirror": True,
+                "original_url": "http://forge-record:3200/dreamference/ragon.git",
+                "mirror_interval": "10m0s",
+            }
         if method == "GET":
             return 404, None
         return 201, {}
@@ -2544,6 +2556,7 @@ def test_rows_41_43_57_forge_on_starts_the_user_unit_and_names_why_when_it_canno
     from dreamference.admin.runner import AdminRunner
 
     calls = []
+    ForgeSettings.update_state(role="record")
 
     def run(command, **kwargs):
         calls.append((tuple(command), kwargs.get("env")))

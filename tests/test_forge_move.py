@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.forge import ForgeBackup, ForgeSettings
+from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_move import ForgeMove
 from dreamference.forge.forge_service import ForgeService
 from dreamference.forge.forge_settings import ROLE_MIRROR, ROLE_RECORD
@@ -43,6 +44,8 @@ def _no_systemd(monkeypatch):
         classmethod(lambda cls, *a: calls.append(a) or subprocess.CompletedProcess(a, 0, "", "")),
     )
     monkeypatch.setattr(ForgeService, "host_name", classmethod(lambda cls: "node-a"))
+    monkeypatch.setattr(ForgeContainer, "stopped", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: True))
     return calls
 
 
