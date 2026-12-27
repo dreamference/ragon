@@ -116,6 +116,25 @@ fn lost_claim_update_and_release_work_in_the_same_second() {
 }
 
 #[test]
+fn a_corrected_clock_can_update_and_release_the_held_name() {
+    let (wire, zone) = Wire::new();
+    let dir = tmp("corrected-clock");
+    let node = node(&dir, &wire);
+    node.claim_with("alpha", A1, NOW, |_| Ok(())).unwrap();
+    node.update(A2, NOW).unwrap();
+
+    let error = node.update(A1, NOW + 86_400).unwrap_err();
+    assert!(error.contains("400") && error.contains("clock"), "{error}");
+    assert_eq!(zone.lookup("alpha").unwrap().0.to_string(), A2);
+
+    let reopened = NodeNames { dir, transport: &wire, airgapped_on: false };
+    reopened.update(A1, NOW).unwrap();
+    assert_eq!(zone.lookup("alpha").unwrap().0.to_string(), A1);
+    reopened.release(NOW).unwrap();
+    assert!(zone.names().is_empty());
+}
+
+#[test]
 fn a_pending_claim_is_given_up_by_a_release_and_another_name_can_be_claimed() {
     // The service took the claim and the answer was lost: giving it up frees the name there too.
     let (w, z) = Wire::new();
