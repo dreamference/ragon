@@ -247,9 +247,7 @@ class RemoteHooks:
             current = cls._read_file(secret_path, 45, private=True).strip()
         except (OSError, UnicodeError):
             current = ""
-        if len(current) == SECRET_LENGTH and all(
-            c.isalnum() or c in URLSAFE_EXTRA for c in current
-        ):
+        if cls._well_formed(current):
             return current
         if os.name == WINDOWS_OS:
             try:
@@ -263,6 +261,34 @@ class RemoteHooks:
         if not is_private_path(secret_path):
             raise OSError("hooks file has unsafe permissions or type")
         return secret
+
+    @staticmethod
+    def _well_formed(secret: str) -> bool:
+        return len(secret) == SECRET_LENGTH and all(
+            c.isalnum() or c in URLSAFE_EXTRA for c in secret
+        )
+
+    @classmethod
+    def _secret_fault(cls) -> str | None:
+        """Why the path secret cannot be used; None when it can, or there is none.
+
+        A link and a file others can read are no fault: `make_secret` replaces an exposed secret.
+        """
+        path = RemoteSettings.path(SECRET_FILE)
+        try:
+            mode = path.lstat().st_mode
+            if not stat.S_ISREG(mode) or (hasattr(os, "getuid") and mode & 0o077):
+                return None
+            if cls._well_formed(cls._read_file(path, 45).strip()):
+                return None
+            why = "is cut off or damaged"
+        except FileNotFoundError:
+            return None
+        except UnicodeError:
+            why = "is cut off or damaged"
+        except OSError as error:
+            why = f"cannot be read ({error.strerror or type(error).__name__})"
+        return f"{path} {why}" if is_private_path(path) else None
 
     @classmethod
     def _depth(cls, value: object) -> int:
@@ -621,7 +647,7 @@ class RemoteHooks:
     @classmethod
     def _files_fault(cls) -> str | None:
         """Why this machine's files of a hooks name cannot be used, with the way out; None if they can."""
-        fault = cls._switch_fault()
+        fault = cls._switch_fault() or cls._secret_fault()
         return f"{fault}; `ragon-admin remote hooks off` closes the name" if fault else None
 
     @staticmethod
@@ -1142,6 +1168,10 @@ class RemoteHooks:
             return 1
         _say(f"hooks: on, {name}")
         secret = RemoteSettings.path(SECRET_FILE)
+        damaged = cls._secret_fault()
+        if damaged:
+            _say(f"  path secret: {damaged}: run `ragon-admin remote hooks off`, then on.")
+            return 1
         private = not secret.is_symlink() and secret.is_file() and is_private_path(secret)
         _say(f"  path secret: {'present, private' if private else 'missing or readable by others'}")
         tunnel_unit = RemoteTunnel.unit_path()
