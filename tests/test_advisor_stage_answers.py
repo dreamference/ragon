@@ -14,7 +14,8 @@ from pathlib import Path
 import pytest
 
 RUN = {
-    "build": "b" * 64, "model": {"config": "c" * 64, "index": "d" * 64}, "stages": 3, "chunk": 512, "stop": [2],
+    "build": "b" * 64, "model": {"config": "c" * 64, "index": "d" * 64}, "stages": 3, "chunk": 512,
+    "stop": [248046, 248044],
 }  # fmt: skip
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 # The engine's program as far as this script sees it: the agreed options only, a port that is said once the next
@@ -323,6 +324,22 @@ def test_what_would_waste_the_night_is_refused_first(box: Path, missing: str, sa
     assert code == 2
     assert lines[-1].endswith(said)
     assert not (box / "ckpt/pids").exists()
+
+
+@pytest.mark.parametrize("text", ["{}", '{"eos_token_id": null}', '{"eos_token_id": 248044}'])
+def test_a_stop_set_without_the_end_of_a_turn_is_refused_first(box: Path, text: str) -> None:
+    """The file is there, but <|im_end|> is not in it: the program would write past the end of its answer."""
+    (box / "ckpt/generation_config.json").write_text(text)
+    code, lines = _record(box)
+    assert code == 2
+    assert lines[-1].endswith("answers would not end at the end of a turn")
+    assert not (box / "ckpt/pids").exists()
+
+
+def test_one_stop_token_that_ends_a_turn_is_enough(box: Path) -> None:
+    (box / "ckpt/generation_config.json").write_text('{"eos_token_id": 248046}')
+    assert _record(box, "--minutes", "0")[0] == 2
+    assert len(_rows(box)) == 1
 
 
 def test_stages_that_run_elsewhere_are_asked(box: Path) -> None:

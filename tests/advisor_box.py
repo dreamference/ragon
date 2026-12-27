@@ -23,7 +23,7 @@ RUN = {  # what the program says of a run beside its build
     "model": {"config": "c" * 64, "index": "d" * 64},
     "stages": 3,
     "chunk": 512,
-    "stop": [2],
+    "stop": [248046, 248044],
 }
 PLAIN = "[features]\nadvisor_drafts = false\nadvisor_8bit_weights = false\n"
 NODES = ("a" * 32, "b" * 32)
