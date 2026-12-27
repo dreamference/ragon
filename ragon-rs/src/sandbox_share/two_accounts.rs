@@ -30,6 +30,7 @@ use super::tests::OLD;
 use super::tests::OPEN;
 use super::tests::marker;
 use super::tests::secrets;
+use super::tests::setup_ends;
 use super::tests::texts;
 
 const PROFILES: &str = r"HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
@@ -143,6 +144,7 @@ impl Machine {
     }
 
     fn share(&self) -> (usize, Vec<String>) {
+        setup_ends(&self.home(&self.bob));
         share(&self.root.join("p"), &self.home(&self.bob))
     }
 }

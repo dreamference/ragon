@@ -283,6 +283,18 @@ fn same_file(a: &Path, b: &Path) -> bool {
 thread_local! {
     /// What another program does to a file's folder just before that file is written.
     static MEANWHILE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+    /// Stands in for what a setup wrote down about itself on this machine.
+    static RECORDED: std::cell::RefCell<Recorded> = std::cell::RefCell::default();
+}
+
+/// What the last setup on this machine wrote down, where only an administrator can write.
+#[cfg(test)]
+#[derive(Clone, Default)]
+struct Recorded {
+    /// The accounts' network settings, as they stand in a marker.
+    network: Option<serde_json::Value>,
+    /// The SHA-256 of the passwords file, in hexadecimal digits.
+    passwords: Option<String>,
 }
 
 /// Brings `account`'s marker in `home`, below `profiles`, up to the network settings of `source`, the marker of
@@ -400,7 +412,60 @@ mod tests {
     }
 
     fn share(profiles: &Path, codex_home: &Path) -> (usize, Vec<String>) {
+        setup_ends(codex_home);
         share_by(&rules(), profiles, codex_home)
+    }
+
+    /// The setup in `home` ends: this machine's record says what its files say now.
+    pub(super) fn setup_ends(home: &Path) {
+        use sha2::Digest;
+        let read = |file| std::fs::read(below(home, file)).ok();
+        let passwords = read(SECRETS_FILE).map(|text| sha2::Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect());
+        let network = read(MARKER_FILE).and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()).map(|marker| {
+            serde_json::json!({ "proxy_ports": marker["proxy_ports"], "allow_local_binding": marker["allow_local_binding"] })
+        });
+        RECORDED.set(Recorded { network, passwords });
+    }
+
+    /// Between the setup's end and the sharing, its own user can write its files (tracker #4168).
+    #[test]
+    fn passwords_changed_after_the_setup_are_not_shared() {
+        let (dir, alice, _) = two_users();
+        let profiles = dir.path().join("p");
+        let bob = profiles.join("bob");
+        setup_ends(&bob.join(".ragon"));
+        secrets(&bob, &FILE.replace("bmV3", "Zm9yZ2Vk"));
+        let before = texts(&alice);
+        let (written, failed) = share_by(&rules(), &profiles, &bob.join(".ragon"));
+        assert_eq!((written, failed.len()), (0, 1), "{failed:?}");
+        assert!(failed[0].contains("not what the setup wrote"), "{failed:?}");
+        assert_eq!(texts(&alice), before);
+    }
+
+    #[test]
+    fn a_marker_changed_after_the_setup_does_not_say_what_the_network_is() {
+        let (dir, alice, _) = two_users();
+        let profiles = dir.path().join("p");
+        let bob = profiles.join("bob");
+        setup_ends(&bob.join(".ragon"));
+        // The network is open for a proxy; the other user must not be told that it is closed.
+        marker(&bob, CLOSED);
+        assert_eq!(share_by(&rules(), &profiles, &bob.join(".ragon")), (1, vec![]));
+        let [passwords, known] = texts(&alice);
+        assert_eq!(passwords, FILE);
+        let known: serde_json::Value = serde_json::from_str(&known).unwrap();
+        assert_eq!(known["proxy_ports"], serde_json::json!([3128]));
+    }
+
+    #[test]
+    fn a_setup_that_wrote_nothing_down_shares_nothing() {
+        let (dir, alice, _) = two_users();
+        let profiles = dir.path().join("p");
+        RECORDED.set(Recorded::default());
+        let before = texts(&alice);
+        let (written, failed) = share_by(&rules(), &profiles, &profiles.join("bob").join(".ragon"));
+        assert_eq!((written, failed.len()), (0, 1), "{failed:?}");
+        assert_eq!(texts(&alice), before);
     }
 
     /// The files that would get the passwords.
