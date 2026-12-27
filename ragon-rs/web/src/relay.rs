@@ -206,14 +206,17 @@ const TURN_REQUESTS: [&str; 4] = ["turn/start", "review/start", "thread/queue/ad
 const TURNS_FULL: &str = "Too many turns are running for this account. Wait for one to finish.";
 
 /// The choices of a request that the public access log names (PW-47, §7.1): Full Access in any of
-/// its spellings, and "never ask".
+/// its spellings, and "never ask". A read-only request that never asks is the page's own side chat,
+/// not a choice of the person's.
 fn logged_choices(params: &Value) -> Vec<&'static str> {
     let text = |key: &str| params.get(key).and_then(Value::as_str);
     let full = text("sandbox") == Some("danger-full-access")
         || params.pointer("/sandboxPolicy/type").and_then(Value::as_str) == Some("dangerFullAccess")
         || text("permissions") == Some(":danger-full-access")
         || text("permissionProfile") == Some(":danger-full-access");
-    let never = text("approvalPolicy") == Some("never");
+    let read_only = text("sandbox") == Some("read-only")
+        || params.pointer("/sandboxPolicy/type").and_then(Value::as_str) == Some("readOnly");
+    let never = text("approvalPolicy") == Some("never") && !read_only;
     [(full, "full-access"), (never, "never-ask")].into_iter().filter_map(|(on, name)| on.then_some(name)).collect()
 }
 
