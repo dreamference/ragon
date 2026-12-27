@@ -51,6 +51,7 @@ pub mod model_inbox;
 pub mod named_pipe;
 pub mod network_setup_windows;
 pub mod node_home;
+pub mod node_state_folder;
 pub mod night_service;
 pub mod private_file;
 pub mod probe;

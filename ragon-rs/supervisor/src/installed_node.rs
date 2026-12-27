@@ -105,7 +105,7 @@ pub fn among(services: &[Service]) -> Result<Option<FoundNode>, Unsure> {
     among_guarded(&crate::start_guard::rescue(), services)
 }
 
-fn among_guarded(rescue: &str, services: &[Service]) -> Result<Option<FoundNode>, Unsure> {
+pub(crate) fn among_guarded(rescue: &str, services: &[Service]) -> Result<Option<FoundNode>, Unsure> {
     let entry = |(name, line): &Service| {
         let line = match line {
             Ok(line) => line,
