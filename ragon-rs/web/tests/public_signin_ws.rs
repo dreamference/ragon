@@ -1062,6 +1062,9 @@ async fn full_access_and_never_ask_from_the_internet_are_written_to_the_access_l
         files.map(|file| std::fs::read_to_string(file.path()).unwrap_or_default()).collect::<String>()
     };
     assert_eq!(turn(&mut tab, "th-1").await, None);
+    // A side chat's own request (read-only, never asks) is nobody's choice.
+    let side = json!({ "threadId": "th-3", "input": [], "approvalPolicy": "never", "sandboxPolicy": { "type": "readOnly" } });
+    asked(&mut tab, "turn/start", side).await;
     assert!(!read().contains("choice="), "{}", read());
     asked(&mut tab, "turn/start", json!({ "threadId": "th-2", "input": [], "approvalPolicy": "never", "sandboxPolicy": { "type": "dangerFullAccess" } })).await;
     let text = read();
