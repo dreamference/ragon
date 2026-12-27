@@ -713,22 +713,33 @@ def test_a_release_without_the_telemetry_exporter_installs_over_an_older_node(
     assert "ragon-telemetry-export" not in (tmp_path / "mac/lib/ragon-install-record").read_text()
 
 
-# Writes `other bytes` over every file that $OTHER names (a pattern each, one a line) before the first
+# Writes `other bytes`, or the file of the same name in $OTHER_FILES, over every file that $OTHER names (a
+# pattern each, one a line) before the first
 # root command that writes in the node's folder: the user's folders are the user's to change.
 CHANGING_SUDO = """
 if [ -n "$OTHER" ] && [ ! -e "$HOME/changed.log" ]; then case "$*" in *"ls -lden"*) ;; *"$RAGON_MAC_PREFIX"*)
     printf '%s\\n' "$OTHER" | while IFS= read -r pattern; do
         for file in $pattern; do
             [ -f "$file" ] || continue
-            printf '%s' "$OTHER_BYTES" > "$file" && echo "$file" >> "$HOME/changed.log"
+            if [ -f "$OTHER_FILES/${file##*/}" ]; then cat "$OTHER_FILES/${file##*/}" > "$file"
+            else printf '%s' "$OTHER_BYTES" > "$file"; fi && echo "$file" >> "$HOME/changed.log"
         done
     done;;
 esac; fi
 """
 
 
-def installed_while_files_change(tmp_path, release_server, monkeypatch, *patterns, model=False):
-    """A node install during which the files of `patterns` get other bytes, once root's part began."""
+def installed_while_files_change(
+    tmp_path, release_server, monkeypatch, *patterns, model=False, files=None
+):
+    """A node install during which the files of `patterns` get other bytes, once root's part began.
+
+    `files` has the bytes by file name; a file that it does not name gets `other bytes`.
+    """
+    others = tmp_path / "other-files"
+    others.mkdir()
+    for name, body in (files or {}).items():
+        (others / name).write_bytes(body)
     monkeypatch.setitem(base.FAKE_TOOLS, "sudo", CHANGING_SUDO + MAC_SUDO)
     # macOS's own mktemp makes the download folder in the system's place for this user, not in $TMPDIR.
     in_tmpdir = '[ "$*" != -d ] || set -- -d "$TMPDIR/tmp.XXXXXXXX"\nexec /usr/bin/mktemp "$@"'
@@ -743,6 +754,7 @@ def installed_while_files_change(tmp_path, release_server, monkeypatch, *pattern
         TMPDIR=str(work),
         OTHER="\n".join(str(tmp_path / pattern) for pattern in patterns),
         OTHER_BYTES="other bytes",
+        OTHER_FILES=str(others),
         **(serve_model(tmp_path) if model else {}),
     )
     # The model's list is in no file; every other file of these tests is there to be changed.
@@ -789,6 +801,83 @@ def test_root_uses_no_download_that_changed_after_its_check(
     assert f"{asset} changed after it was checked" in result.stdout
     assert "node daemon: not installed" in result.stdout
     assert not list((tmp_path / "mac/lib").glob(".step*"))
+
+
+def signed_sums_without(release, asset):
+    """The release's SHA256SUMS without the line of `asset`, and its signature by the release key."""
+    lines = release["SHA256SUMS"].decode().splitlines(keepends=True)
+    left = [line for line in lines if line.split()[1] != asset]
+    assert len(left) == len(lines) - 1, asset
+    sums = "".join(left).encode()
+    return {"SHA256SUMS": sums, "SHA256SUMS.sig": base.ssh_sign(sums)}
+
+
+@pytest.mark.parametrize("name", ["ragon", "ragon-telemetry-export"])
+def test_root_takes_no_program_that_the_signed_sums_do_not_name(tmp_path, release_server, name):
+    """#4170: the sums of the target name it, which root never verified; that is no substitute."""
+    asset = f"{name}-{MAC_TARGET}.gz"
+    release = mac_release(also=("ragon-telemetry-export",))
+    release.update(signed_sums_without(release, asset))
+    result = installed(tmp_path, release_server, "--no-model", release=release)
+    assert result.returncode != 0, result.stdout
+    assert not (tmp_path / "mac/lib/bin" / name).exists()
+    assert f"{asset} is not in the SHA256SUMS that root checked" in result.stdout
+    assert "node daemon: not installed" in result.stdout
+    assert not list((tmp_path / "mac/lib").glob(".step*"))
+
+
+@pytest.mark.parametrize(
+    ("asset", "placed"), [(ENGINE, "engine"), (f"ragon-{MAC_TARGET}.gz", "bin/ragon")]
+)
+def test_root_takes_nothing_that_its_own_signed_sums_do_not_name(
+    tmp_path, release_server, monkeypatch, asset, placed
+):
+    """#4170, #4203: another list with a good signature takes the place of the checked one."""
+    release = mac_release(also=("ragon-telemetry-export",))
+    result = installed_while_files_change(
+        tmp_path,
+        release_server,
+        monkeypatch,
+        "tmp/*/SHA256SUMS",
+        "tmp/*/SHA256SUMS.sig",
+        files=signed_sums_without(release, asset),
+    )
+    changed = logged(tmp_path, "changed.log")
+    assert "/SHA256SUMS\n" in changed and "/SHA256SUMS.sig" in changed
+    assert result.returncode != 0, result.stdout
+    assert not (tmp_path / "mac/lib" / placed).exists()
+    assert f"{asset} is not in the SHA256SUMS that root checked" in result.stdout
+    assert "node daemon: not installed" in result.stdout
+
+
+def test_a_bundle_without_a_signature_still_makes_a_node(tmp_path, release_server, monkeypatch):
+    """#4170: a node's own build has no release signature; root compares with the checked sums."""
+    release = mac_release(also=("ragon-telemetry-export",))
+    del release["SHA256SUMS.sig"]
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    for name, body in release.items():
+        (bundle / name).write_bytes(body)
+    (bundle / "VERSION").write_text("this-fixture\n", encoding="utf-8")
+    # `ragon-admin node provision` writes the sum of the bundle's fit check into the installer it copies.
+    text = base.KEYS["installer"].read_text(encoding="utf-8")
+    assert text.count('\nCHECKOUT_FIT_SHA256=""\n') == 1
+    installer = bundle / "install.sh"
+    installer.write_text(
+        text.replace(
+            'CHECKOUT_FIT_SHA256=""', f'CHECKOUT_FIT_SHA256="{sha(release["fit.sh"])}"', 1
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setitem(base.KEYS, "installer", installer)
+    result = installed(
+        tmp_path, release_server, "--no-model", "--from", str(bundle), release=release
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "checked against its checksums only" in result.stdout
+    prefix = tmp_path / "mac/lib"
+    assert (prefix / "engine/bin/ragon-serve").is_file()
+    assert (prefix / "bin/ragon").is_file() and (prefix / "bin/ragon-telemetry-export").is_file()
 
 
 EVERYONE = "ABCDEFAB-CDEF-ABCD-EFAB-CDEF0000000C"
