@@ -2514,6 +2514,16 @@ Get-NetIPAddress -AddressFamily IPv6 -AddressState Preferred -PolicyStore Active
         dir
     }
 
+    #[test]
+    fn phone_reports_the_local_listener_and_node_door_separately() {
+        let state = tempfile::tempdir().unwrap();
+        std::fs::write(state.path().join(crate::phone::PAGE_MARKER), "").unwrap();
+        let health = serde_json::json!({"lan": false});
+        let lines = super::phone_lines(state.path(), 3101, Some(&health));
+        assert!(lines.contains("Port 3101 answers on this machine only"), "{lines}");
+        assert!(lines.contains("443"), "{lines}");
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_phone_button_runs_the_ragon_admin_the_installer_put_there_or_is_not_offered() {
