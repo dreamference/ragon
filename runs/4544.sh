@@ -15,6 +15,7 @@ for name in \
     no_unfilled_place_enters_the_index \
     the_passages_follow_the_builders_values \
     a_question_on_the_price_gets_both_halves \
+    no_word_of_the_model_is_ever_shown \
     prices_are_compared_as_values_by_plan_and_period_in_every_language \
     a_translation_with_a_wrong_price_falls_back_to_english \
     a_translation_with_swapped_digits_in_a_measurement_falls_back_to_english \
