@@ -99,3 +99,16 @@ def test_nightly_requires_native_results_on_its_tip():
         'cargo test --release --no-fail-fast --manifest-path "ragon-rs/$crate/Cargo.toml"'
         in step["run"]
     )
+
+
+def test_the_windows_sidecar_workflow_runs_every_test_of_the_forge_crate():
+    # Bug #4296: a list of `--test` names left the unit tests and new files out of CI.
+    runs = [
+        line.strip()
+        for step in jobs("windows-sidecars")["programs"]["steps"]
+        for line in step.get("run", "").splitlines()
+        if "cargo test" in line and "forge/windows/ragon-forge/Cargo.toml" in line
+    ]
+    assert len(runs) == 1, runs
+    picked = {"--test", "--tests", "--lib", "--bin", "--bins", "--"}
+    assert not picked & set(runs[0].split()), runs[0]
