@@ -6,6 +6,7 @@ Everything is mocked: no server, no VS Code and no home folder is touched.
 import errno
 import json
 import os
+import shutil
 import stat
 import subprocess
 
@@ -136,7 +137,7 @@ def _install_enospc_after_open(monkeypatch, path_cls, *, fail_on: str) -> None:
     monkeypatch.setattr(path_cls, "open", enospc_open)
 
 
-@pytest.mark.parametrize("fail_on", ["write", "flush"])
+@pytest.mark.parametrize("fail_on", ["write", "flush", "fsync"])
 def test_failed_write_preserves_valid_settings(runner, tmp_path, monkeypatch, fail_on):
     user_file = tmp_path / ".continue" / "config.json"
     user_file.parent.mkdir(parents=True)
@@ -148,7 +149,14 @@ def test_failed_write_preserves_valid_settings(runner, tmp_path, monkeypatch, fa
     user_file.write_bytes(original_bytes)
     if os.name != "nt":
         user_file.chmod(0o640)
-    _install_enospc_after_open(monkeypatch, type(user_file), fail_on=fail_on)
+    if fail_on == "fsync":
+        monkeypatch.setattr(
+            os,
+            "fsync",
+            lambda _fd: (_ for _ in ()).throw(OSError(errno.ENOSPC, "Disk quota exceeded")),
+        )
+    else:
+        _install_enospc_after_open(monkeypatch, type(user_file), fail_on=fail_on)
 
     with pytest.raises(OSError) as exc_info:
         runner.ensure_continue_config()
@@ -159,6 +167,52 @@ def test_failed_write_preserves_valid_settings(runner, tmp_path, monkeypatch, fa
     if os.name != "nt":
         assert stat.S_IMODE(user_file.stat().st_mode) == 0o640
     assert [entry.name for entry in user_file.parent.iterdir()] == ["config.json"]
+
+
+def test_successful_merge_preserves_existing_permissions(runner, tmp_path):
+    user_file = tmp_path / ".continue" / "config.json"
+    user_file.parent.mkdir(parents=True)
+    user_file.write_text(
+        json.dumps({"models": [{"title": "old"}], "userKey": 42}), encoding="utf-8"
+    )
+    if os.name != "nt":
+        user_file.chmod(0o640)
+
+    runner.ensure_continue_config()
+
+    data = json.loads(user_file.read_text(encoding="utf-8"))
+    assert data["userKey"] == 42
+    assert data["models"][0]["model"] == "example.invalid/node-a-27b"
+    if os.name != "nt":
+        assert stat.S_IMODE(user_file.stat().st_mode) == 0o640
+    assert [entry.name for entry in user_file.parent.iterdir()] == ["config.json"]
+
+
+def test_failed_backup_preserves_unparseable_file_and_previous_backup(
+    runner, tmp_path, monkeypatch
+):
+    user_file = tmp_path / ".continue" / "config.json"
+    user_file.parent.mkdir(parents=True)
+    backup_file = tmp_path / ".continue" / "config.json.bak"
+    user_file.write_text("// newest comments\n", encoding="utf-8")
+    backup_file.write_text("// older backup\n", encoding="utf-8")
+
+    def enospc_copy2(_src, dst, *args, **kwargs):
+        type(user_file)(dst).write_bytes(b"// part")
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(shutil, "copy2", enospc_copy2)
+
+    with pytest.raises(OSError) as exc_info:
+        runner.ensure_continue_config()
+
+    assert exc_info.value.errno == errno.ENOSPC
+    assert user_file.read_text(encoding="utf-8") == "// newest comments\n"
+    assert backup_file.read_text(encoding="utf-8") == "// older backup\n"
+    assert sorted(entry.name for entry in user_file.parent.iterdir()) == [
+        "config.json",
+        "config.json.bak",
+    ]
 
 
 def test_failed_write_in_run_session_preserves_valid_settings(runner, tmp_path, monkeypatch):
