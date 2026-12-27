@@ -338,14 +338,14 @@ class AccountsService:
     def await_primary(cls, node_id: str) -> str:
         """The pinned primary's gate URL, looked for until it is advertised, with growing pauses."""
         pause = PRIMARY_FIRST_PAUSE_S
-        said = 0.0
+        said = False
         while (url := AccountsSecondary.find_primary(node_id)) is None:
-            if pause != said:  # once per new pause: the longest one says it once
+            if not said:  # one line for the whole outage, however long it lasts
                 cls.log(
-                    f"The primary {node_id} is not advertised on this network:"
-                    f" looking again in {pause:.0f} s"
+                    f"The primary {node_id} is not advertised on this network: looking again"
+                    f" until it is, at least every {PRIMARY_LONGEST_PAUSE_S / 60:.0f} minutes"
                 )
-                said = pause
+                said = True
             time.sleep(pause)
             pause = min(pause * 2, PRIMARY_LONGEST_PAUSE_S)
         return url
