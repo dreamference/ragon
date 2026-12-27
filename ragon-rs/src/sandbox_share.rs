@@ -23,7 +23,12 @@
 //! The accounts' network filters are the machine's too, and each user's `.sandbox\setup_marker.json`
 //! says which ones that user's Codex believes in place. So the new settings go into the marker first:
 //! an air-gapped command then sees that they are not its own and has them closed again (tracker
-//! #2833). A user whose marker cannot be checked and brought up to date does not get the passwords either, and
+//! #2833).
+//!
+//! The setup's own user can write its files too, also between the setup's end and the sharing. So the
+//! setup writes down for the whole PC, where only an administrator can write, which passwords file it
+//! made and what network it left (`ragon_sandbox_network`): any other passwords file is not shared, and
+//! the network settings come from there, not from the marker (tracker #4168). A user whose marker cannot be checked and brought up to date does not get the passwords either, and
 //! so cannot log on past a filter nobody told them about.
 
 use std::fs::File;
@@ -34,6 +39,8 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 
+use ragon_sandbox_network::Network;
+use ragon_sandbox_network::Recorded;
 use rights::Rules;
 
 mod rights;
@@ -44,9 +51,8 @@ pub const CHILD_ENV: &str = "DREAMFERENCE_RAGON_SANDBOX_SETUP_CHILD";
 /// The passwords file, relative to a `CODEX_HOME`.
 const SECRETS_FILE: [&str; 2] = [".sandbox-secrets", "sandbox_users.json"];
 
-/// What a setup last did, relative to a `CODEX_HOME`, and its fields for the accounts' network filters.
+/// What a setup last did, relative to a `CODEX_HOME`.
 const MARKER_FILE: [&str; 2] = [".sandbox", "setup_marker.json"];
-const NETWORK_FIELDS: [&str; 2] = ["proxy_ports", "allow_local_binding"];
 
 /// Whether `user_args`, with the subcommand at `index`, are an elevated sandbox setup.
 pub fn is_elevated_setup(user_args: &[String], index: usize) -> bool {
@@ -288,40 +294,44 @@ thread_local! {
 }
 
 /// What the last setup on this machine wrote down, where only an administrator can write.
-#[cfg(test)]
-#[derive(Clone, Default)]
-struct Recorded {
-    /// The accounts' network settings, as they stand in a marker.
-    network: Option<serde_json::Value>,
-    /// The SHA-256 of the passwords file, in hexadecimal digits.
-    passwords: Option<String>,
+fn recorded() -> io::Result<Recorded> {
+    #[cfg(test)]
+    return Ok(RECORDED.with_borrow(Clone::clone));
+    #[cfg(all(windows, not(test)))]
+    return ragon_sandbox_network::recorded();
+    #[cfg(all(not(windows), not(test)))]
+    Err(io::ErrorKind::Unsupported.into())
 }
 
-/// Brings `account`'s marker in `home`, below `profiles`, up to the network settings of `source`, the marker of
-/// the setup that just ran. A home without a marker needs none: its next command runs the setup anyway.
-fn share_network(rules: &Rules, source: Option<&serde_json::Value>, profiles: &Path, home: &Path, account: &str) -> io::Result<()> {
+/// Brings `account`'s marker in `home`, below `profiles`, up to `network`, which the
+/// setup that just ran left. A home without a marker needs none: its next command runs the setup anyway.
+fn share_network(rules: &Rules, network: Option<&Network>, profiles: &Path, home: &Path, account: &str) -> io::Result<()> {
     let why = |err: io::Error| io::Error::new(err.kind(), format!("its setup marker cannot be used: {err}"));
     let Some(mut held) = Held::open(rules, profiles, &below(home, MARKER_FILE), account, For::Writing).map_err(why)? else { return Ok(()) };
     let mut marker: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&held.read().map_err(why)?).map_err(|err| why(err.into()))?;
     let before = marker.clone();
-    for field in NETWORK_FIELDS {
-        let value = source.and_then(|source| source.get(field)).ok_or_else(|| io::Error::other("this setup's network settings could not be read"))?;
-        marker.insert(field.to_string(), value.clone());
-    }
+    let network = network.ok_or_else(|| io::Error::other("this setup's network settings are not written down, or another setup is running"))?;
+    marker.insert("proxy_ports".to_string(), network.proxy_ports.clone().into());
+    marker.insert("allow_local_binding".to_string(), network.allow_local_binding.into());
     if marker == before {
         return Ok(());
     }
     held.write(rules, &serde_json::to_vec_pretty(&marker)?)
 }
 
-/// The passwords file and the marker that the setup in `codex_home` just made, both held and checked
-/// before either is read. `None` for one that is not there.
-fn just_made(rules: &Rules, codex_home: &Path) -> io::Result<[Option<Vec<u8>>; 2]> {
+/// The passwords file that the setup in `codex_home` just made, and the network it left. Both files
+/// are held and checked before the passwords are read. `None` where there is no passwords file.
+fn just_made(rules: &Rules, codex_home: &Path) -> io::Result<Option<(Vec<u8>, Option<Network>)>> {
     let account = rules.account_above(codex_home)?;
     let open = |file: [&str; 2]| Held::open(rules, codex_home, &below(Path::new(""), file), &account, For::Reading);
-    let [mut passwords, mut marker] = [open(SECRETS_FILE)?, open(MARKER_FILE)?];
-    let read = |held: &mut Option<Held>| held.as_mut().map(Held::read).transpose();
-    Ok([read(&mut passwords)?, read(&mut marker)?])
+    let (passwords, _marker) = (open(SECRETS_FILE)?, open(MARKER_FILE)?);
+    let Some(mut passwords) = passwords else { return Ok(None) };
+    let text = passwords.read()?;
+    let recorded = recorded()?;
+    if recorded.passwords != Some(ragon_sandbox_network::digest(&text)) {
+        return Err(io::Error::other("the passwords file is not what the setup wrote"));
+    }
+    Ok(Some((text, recorded.network)))
 }
 
 /// Gives what the setup in `codex_home` just made to every other user under `profiles` set up before.
@@ -335,23 +345,22 @@ fn share_by(rules: &Rules, profiles: &Path, codex_home: &Path) -> (usize, Vec<St
     if others.is_empty() || !below(codex_home, SECRETS_FILE).exists() {
         return (0, Vec::new());
     }
-    let (source, marker) = match just_made(rules, codex_home) {
-        Ok([Some(source), marker]) => (source, marker),
-        Ok([None, _]) => return (0, Vec::new()),
+    let (source, network) = match just_made(rules, codex_home) {
+        Ok(Some(made)) => made,
+        Ok(None) => return (0, Vec::new()),
         // Nobody can be told what they need, so each of them hears it.
         Err(err) => {
             let line = |profile: &PathBuf| format!("{}: this setup's own files cannot be used: {err}", profiles.join(profile).join(".ragon").display());
             return (0, others.iter().map(line).collect());
         }
     };
-    let marker = marker.and_then(|text| serde_json::from_slice(&text).ok());
     let mut written = 0;
     let (found, mut failed) = targets(rules, profiles, &others, &source);
     for mut passwords in found {
         // `<home>/.sandbox-secrets/sandbox_users.json`.
         let home = passwords.path.ancestors().nth(SECRETS_FILE.len()).and_then(|home| home.strip_prefix(profiles).ok());
         let Some(home) = home.map(Path::to_path_buf) else { continue };
-        match share_network(rules, marker.as_ref(), profiles, &home, &passwords.account).and_then(|()| passwords.write(rules, &source)) {
+        match share_network(rules, network.as_ref(), profiles, &home, &passwords.account).and_then(|()| passwords.write(rules, &source)) {
             Ok(()) => written += 1,
             Err(err) => failed.push(format!("{}: {err}", passwords.path.display())),
         }
@@ -418,11 +427,11 @@ mod tests {
 
     /// The setup in `home` ends: this machine's record says what its files say now.
     pub(super) fn setup_ends(home: &Path) {
-        use sha2::Digest;
         let read = |file| std::fs::read(below(home, file)).ok();
-        let passwords = read(SECRETS_FILE).map(|text| sha2::Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect());
-        let network = read(MARKER_FILE).and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()).map(|marker| {
-            serde_json::json!({ "proxy_ports": marker["proxy_ports"], "allow_local_binding": marker["allow_local_binding"] })
+        let passwords = read(SECRETS_FILE).map(|text| ragon_sandbox_network::digest(&text));
+        let network = read(MARKER_FILE).and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()).map(|marker| Network {
+            proxy_ports: serde_json::from_value(marker["proxy_ports"].clone()).unwrap(),
+            allow_local_binding: marker["allow_local_binding"].as_bool().unwrap(),
         });
         RECORDED.set(Recorded { network, passwords });
     }

@@ -31,6 +31,10 @@ pub use windows::Starting;
 #[cfg(windows)]
 pub use windows::forget;
 #[cfg(windows)]
+pub use windows::passwords_made;
+#[cfg(windows)]
+pub use windows::recorded;
+#[cfg(windows)]
 pub use windows::setup_begins;
 #[cfg(windows)]
 pub use windows::setup_done;
@@ -71,6 +75,21 @@ pub trait Machine {
     fn starting(&self) -> io::Result<bool>;
     /// The processes of the offline account.
     fn running(&self) -> io::Result<Vec<Running>>;
+}
+
+/// What the last setup on this machine wrote down. A part that is not known is `None`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Recorded {
+    /// The network it left; `None` too while another setup is at work.
+    pub network: Option<Network>,
+    /// The [`digest`] of the passwords file it made.
+    pub passwords: Option<String>,
+}
+
+/// The SHA-256 of a file's text, in hexadecimal digits.
+pub fn digest(text: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(text).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// What a record says; `None` for one that says nothing certain.

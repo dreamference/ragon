@@ -65,6 +65,7 @@ ragon-automations-sched = { path = "automations-sched" }
 ragon-desk = { path = "desk" }
 # Host-side git with the program-running config keys turned off (src/*.rs that run git in a checkout).
 ragon-safegit = { path = "safegit" }
+ragon-sandbox-network = { path = "sandbox-network" }
 # The loop guard's detector: three checks on streamed text (src/loop_guard.rs).
 ragon-loop-guard = { path = "loop-guard" }
 # `ragon advise`: the hooks that consult an advisor node (src/advise.rs).

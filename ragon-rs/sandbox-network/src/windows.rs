@@ -59,6 +59,7 @@ use crate::Running;
 /// Below `HKEY_LOCAL_MACHINE\SOFTWARE`, where every user reads and only an administrator writes.
 const KEY: &str = r"SOFTWARE\Ragon\WindowsSandbox";
 const NETWORK_VALUE: &str = "Network";
+const PASSWORDS_VALUE: &str = "Passwords";
 /// Exists while an air-gapped command starts, in any session.
 const STARTING_EVENT: &str = r"Global\RagonAirgappedCommandStarting";
 /// The right to wait for an event, which is all that anyone needs here.
@@ -309,6 +310,19 @@ pub fn setup_begins(offline_username: &str, proxy_ports: &[u16], allow_local_bin
 pub fn setup_done(offline_username: &str, proxy_ports: &[u16], allow_local_binding: bool) -> io::Result<()> {
     let network = Network { proxy_ports: proxy_ports.to_vec(), allow_local_binding };
     crate::done(&Setup { offline_username }, &network)
+}
+
+/// Writes down, for the elevated setup, which passwords file it is about to make. The passwords
+/// themselves stay in that file.
+pub fn passwords_made(users_json: &[u8]) -> io::Result<()> {
+    write_value(PASSWORDS_VALUE, &crate::digest(users_json))
+}
+
+/// What the last setup wrote down. The network is read first: a setup says that it changes the network
+/// before it makes new passwords, so a known network with a file's own digest belongs to that file.
+pub fn recorded() -> io::Result<crate::Recorded> {
+    let network = crate::network(read_value(NETWORK_VALUE)?.as_deref());
+    Ok(crate::Recorded { network, passwords: read_value(PASSWORDS_VALUE)? })
 }
 
 /// Before the filters are removed: nothing is known of the network any more.
