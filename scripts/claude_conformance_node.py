@@ -33,6 +33,7 @@ from urllib.parse import urlsplit
 TESTS: Final = Path(__file__).resolve().parents[1] / "tests"
 sys.path[:0] = [str(TESTS / "fixtures"), str(TESTS / "claude_api")]
 import conformance  # noqa: E402
+import public_table  # noqa: E402
 from conformance import (  # noqa: E402
     ASK,
     KEY,
@@ -405,30 +406,46 @@ def key_of(file: Path) -> str:
         raise SetupError(f"Set RAGON_API_KEY, or give --key-file: {file} cannot be read.") from None
 
 
-def run(suite: NodeConformance, counts: int) -> dict[str, Any]:
+def run(suite: NodeConformance, counts: int, platform: str | None = None) -> dict[str, Any]:
     """Puts every row and check to the node; the report as a record."""
     begun = time.monotonic()
     rules = conformance.load_rules()
-    verdicts: dict[tuple[str, ...], tuple[str, str]] = {}
+    verdicts: dict[tuple[str, ...], tuple[str, str, bool]] = {}
     tally: Counter[str] = Counter()
+    observed: set[public_table.Key] = set()
+    unobserved: set[public_table.Key] = set()
     for row in conformance.load_rows():
         key = (row.place, row.scope, row.kind, row.plain, row.target)
         if key not in verdicts:
             rule = next((rule for rule in rules if rule.match(row)), None)
             seen = suite.verdict(rule, row) if rule else ""
             problem = rule.problem(row, seen) if rule else f"{row}: no rule in cases.toml"
-            verdicts[key] = (seen, "" if seen == UNSEEN else problem)
-        seen, problem = verdicts[key]
+            matches_status = bool(rule and (not rule.today or seen == rule.today))
+            verdicts[key] = (seen, "" if seen == UNSEEN else problem, matches_status)
+        seen, problem, matches_status = verdicts[key]
+        if platform:
+            if seen != UNSEEN and not problem and matches_status:
+                observed.add(public_table.field_key(row))
+            else:
+                unobserved.add(public_table.field_key(row))
         tally["disagree" if problem else UNSEEN if seen == UNSEEN else "agree"] += 1
     checks = suite.checks(counts)
-    return {
+    report: dict[str, Any] = {
         "rows": dict(tally),
-        "disagreements": sorted({problem for _, problem in verdicts.values() if problem}),
+        "disagreements": sorted({problem for _, problem, _ in verdicts.values() if problem}),
         UNSEEN: dict(suite.reasons),
         "checks": checks,
         "requests": suite.sent,
         "seconds": round(time.monotonic() - begun),
     }
+    if platform:
+        report.update(
+            platform=platform,
+            model=suite.model,
+            inventory_sha256=public_table.inventory_digest(),
+            observed_fields=sorted(observed - unobserved),
+        )
+    return report
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -443,10 +460,17 @@ def main(argv: list[str] | None = None) -> int:
         "--counts", type=int, default=100, help="prompts to compare token counts on"
     )
     parser.add_argument("--out", type=Path, help="write the whole report here, as JSON")
+    parser.add_argument(
+        "--platform",
+        choices=public_table.PLATFORMS,
+        help="record observed fields for the native proof column",
+    )
     args = parser.parse_args(argv)
+    if args.platform and not args.out:
+        parser.error("--platform requires --out for the native proof record")
     try:
         suite = NodeConformance(args.url, key_of(args.key_file), tls_of(args.url, args.ca))
-        report = run(suite, args.counts)
+        report = run(suite, args.counts, args.platform)
     except SetupError as error:
         print(error, file=sys.stderr)
         return 2
