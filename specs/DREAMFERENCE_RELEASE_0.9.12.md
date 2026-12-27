@@ -9,6 +9,10 @@ final; the release job makes `en.md` from this file.
 
 **Ragon 0.9.12 updates node browser isolation and scheduled task phone reports.**
 
+### What you get
+
+- **When you sign out of the web page, you stay signed out.** In 0.9.11 a sign-in refresh that was still on its way could bring the session back. The other sign-in refresh limits of 0.9.11 are fixed too: an old copy of a browser's refresh token stops working about 30 seconds after its replacement, and a refresh that answers for another account ends the session. A short outage of the accounts service while the page renews your sign-in does not sign you out.
+
 ### Before and after you update
 
 - **A Linux machine that you added with `ragon-admin node add` now answers only its primary and itself.** Before, it still answered everybody on your network. Its own web page, desktop app and `ragon` keep working on the machine itself. If you added it with 0.9.11 or earlier, run `ragon-admin node add` again on the primary once both machines have this version.
