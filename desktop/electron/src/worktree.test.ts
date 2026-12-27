@@ -55,6 +55,22 @@ function repo(): { source: string; root: string } {
 }
 
 describe("managed worktrees", () => {
+  it("keeps the original bytes through hand-off, restore and bring my changes (#4770)", async () => {
+    const { source, root } = repo();
+    const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    const bytes = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a]);
+    const file = "notes.txt";
+    fs.writeFileSync(path.join(created.root, file), bytes);
+    const { snapshot } = await worktree.handOff("toLocal", created.root, source, root, "thread");
+    expect(fs.readFileSync(path.join(source, file))).toEqual(bytes);
+    expect(fs.existsSync(path.join(created.root, file))).toBe(false);
+    const restored = await worktree.restore(source, snapshot!, root);
+    const copied = await worktree.create({ sourceCwd: source, base: null, withChanges: true, worktreeRoot: root });
+    for (const checkout of [restored.root, copied.root]) expect(fs.readFileSync(path.join(checkout, file))).toEqual(bytes);
+    await worktree.handOff("toWorktree", created.root, source, root, "thread");
+    expect(fs.readFileSync(path.join(created.root, file))).toEqual(bytes);
+  }, 30_000);
+
   it("follow the codex-worktree contract and copy only what .worktreeinclude names", async () => {
     const { source, root } = repo();
     const created = await worktree.create({ sourceCwd: path.join(source, "src"), base: null, withChanges: false, worktreeRoot: root });
