@@ -20,10 +20,13 @@ for name in the_public_log_records_signin_results_without_credentials the_public
     TMPDIR="$cargo_tmp" CARGO_INCREMENTAL=0 cargo test --manifest-path ragon-rs/web/Cargo.toml -j 4 --test public_signin "$name" -- --exact | tee "$RUN_EVIDENCE/$name.log"
     expect_cargo_pass "$RUN_EVIDENCE/$name.log" "$name"
 done
-for name in public_log::tests::rotated_history_preserves_counts_and_distinct_actions public_log::tests::only_a_private_regular_log_accepts_records; do
+for name in public_log::tests::critical_records_rotate_and_restore_after_the_day_file_fills public_log::tests::routine_rows_share_a_budget_and_leave_room_for_security_events chat_repos::tests::full_access_typed_confirmation_grant_refusals_and_workspace_reset public_log::tests::rotated_history_preserves_counts_and_distinct_actions public_log::tests::only_a_private_regular_log_accepts_records; do
     TMPDIR="$cargo_tmp" CARGO_INCREMENTAL=0 cargo test --manifest-path ragon-rs/web/Cargo.toml -j 4 --lib "$name" -- --exact | tee "$RUN_EVIDENCE/${name##*::}.log"
     expect_cargo_pass "$RUN_EVIDENCE/${name##*::}.log" "$name"
 done
+name=the_public_socket_logs_permission_choices_and_refusals
+TMPDIR="$cargo_tmp" CARGO_INCREMENTAL=0 cargo test --manifest-path ragon-rs/web/Cargo.toml -j 4 --test public_signin_ws "$name" -- --exact | tee "$RUN_EVIDENCE/socket-actions.log"
+expect_cargo_pass "$RUN_EVIDENCE/socket-actions.log" "$name"
 name=the_public_log_names_the_dispatched_admin_action
 TMPDIR="$cargo_tmp" CARGO_INCREMENTAL=0 cargo test --manifest-path ragon-rs/web/Cargo.toml -j 4 --test admin "$name" -- --exact | tee "$RUN_EVIDENCE/admin-action.log"
 expect_cargo_pass "$RUN_EVIDENCE/admin-action.log" "$name"
