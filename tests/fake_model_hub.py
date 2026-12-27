@@ -25,7 +25,10 @@ def snapshot_download(model, cache_dir, allow_patterns):
         time.sleep(60)
     if how == "down":
         raise OSError("The model hub cannot be reached")
-    folder = pathlib.Path(cache_dir) / ("models--" + model.replace("/", "--")) / "snapshots" / "1"
+    repo = pathlib.Path(cache_dir) / ("models--" + model.replace("/", "--"))
+    (repo / "refs").mkdir(parents=True, exist_ok=True)
+    (repo / "refs" / "main").write_text("1")
+    folder = repo / "snapshots" / "1"
     folder.mkdir(parents=True, exist_ok=True)
     for name in sorted(allow_patterns, key=lambda name: name != "README.md"):
         if how == "lacks " + name:
@@ -82,7 +85,10 @@ class FakeModelHub:
 
     def put(self, model: str, *names: str) -> None:
         """Leaves files of a model in the server's cache."""
-        folder = self.cache / ("models--" + model.replace("/", "--")) / "snapshots" / "1"
+        repo = self.cache / ("models--" + model.replace("/", "--"))
+        (repo / "refs").mkdir(parents=True, exist_ok=True)
+        (repo / "refs" / "main").write_text("1", encoding="utf-8")
+        folder = repo / "snapshots" / "1"
         folder.mkdir(parents=True)
         for name in names:
             (folder / name).write_text("x")
