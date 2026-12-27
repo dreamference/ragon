@@ -313,7 +313,7 @@ def test_platform_and_machine_labels_are_plain_supported_names() -> None:
         (WEBSITE / "i18n" / "next" / "platforms" / "en.json").read_text(encoding="utf-8")
     )
     assert plat_en["platforms.type1"] == (
-        "Apple silicon Mac (M3 or later with 48 GB or more; by hand on M5 from 32 GB; "
+        "Apple silicon Mac (M2 or later with 48 GB or more; by hand on M5 from 32 GB; "
         "full speed on M5; macOS 27.2+)"
     )
     assert plat_en["platforms.type2"] == (
@@ -486,15 +486,15 @@ def test_the_installer_guides_give_the_macs_and_memory_the_installer_takes() -> 
     """The developer guide asked for an M5 and the install page for an M5 Max or Pro (#3361)."""
     guide = (ROOT / "docs/dev/install-modes.md").read_text(encoding="utf-8")
     guide = guide[guide.index("## The Mac node") :].split("\n## ")[0]
-    assert "an Apple M3 or later chip (an M1 or M2 is refused" in guide
-    assert "M3 and M4 need at least 48 GB" in guide
+    assert "an Apple M2 or later chip (an M1 is refused" in guide
+    assert "M2, M3 and M4 need at least 48 GB" in guide
     assert "from 32 GB to below 48 GB" in guide
     assert "an Apple M5 or later (" not in guide and "less refused" not in guide
     page = (ROOT / "docs/get-started/installation.md").read_text(encoding="utf-8")
     node = next(
         line for line in page.splitlines() if line.startswith("- **Apple silicon Mac node**")
     )
-    assert "**Apple M3 or later** chip" in node and "**48 GB or more" in node
+    assert "**Apple M2 or later** chip" in node and "**48 GB or more" in node
     assert "M5 Max or M5 Pro** chip" not in node
 
 

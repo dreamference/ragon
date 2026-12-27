@@ -22,8 +22,8 @@ FIT_TABLE='
 "families": [
 {"id": "nvidia-gb10", "match": {"os": "linux", "gpu_pci": "10de:2e12", "gpu_name": "GB10"}, "engine": true},
 {"id": "apple-m5", "match": {"os": "macos", "cpu_brand_re": "^Apple M([5-9]|[1-9][0-9])"}, "engine": true, "min_os": "27.2", "speed": "full", "warn_memory_gb": 48},
-{"id": "apple-silicon", "match": {"os": "macos", "cpu_brand_re": "^Apple M[34]"}, "engine": true, "min_os": "27.2", "speed": "slower", "min_memory_gb": 48, "warn_memory_gb": 48},
-{"id": "apple-m1-m2", "match": {"os": "macos", "cpu_brand_re": "^Apple M[12]"}, "engine": false, "reason": "needs_m3"},
+{"id": "apple-silicon", "match": {"os": "macos", "cpu_brand_re": "^Apple M[234]"}, "engine": true, "min_os": "27.2", "speed": "slower", "min_memory_gb": 48, "warn_memory_gb": 48},
+{"id": "apple-m1", "match": {"os": "macos", "cpu_brand_re": "^Apple M1"}, "engine": false, "reason": "needs_m2"},
 {"id": "amd-gfx1151", "match": {"cpu_brand_re": "Ryzen AI Max\\+? 395"}, "engine": true}
 ],
 "rows": [
@@ -281,7 +281,7 @@ decide() { # sets TIER, REASON, and ROW
         REASON=fc.client_chip
         case "$(jstr reason "$FAM")" in
             chip_generation) REASON=fc.client_chip_generation ;;
-            needs_m3)        REASON=fc.client_chip_m3 ;; # Apple M1 and M2: the engine does not start there
+            needs_m2)        REASON=fc.client_chip_m2 ;; # Apple M1 is client only
         esac
         return 0
     fi
@@ -376,7 +376,7 @@ sentence() {
             if [ "$MEM_TIER" = entry ]; then after="After an update it runs Ragon as an entry node."; fi
             if [ "$TIGHT" = 1 ]; then after="After an update it runs Ragon as an entry node, with little room for a long conversation."; fi
             echo "The Mac engine needs macOS ${MIN_OS} or later; $have. $after" ;;
-        fc.client_chip_m3) echo "A Mac node needs an Apple M3 or later chip; $noun_l can use Ragon as a client of a node." ;;
+        fc.client_chip_m2) echo "A Mac node needs an Apple M2 or later chip; $noun_l can use Ragon as a client of a node." ;;
         fc.client_chip_generation) echo "Ragon has not yet been checked on this chip generation ($CHIP); for now it can use Ragon as a client of a node." ;;
         *) echo "Ragon's model server does not run on this chip yet; $noun_l can use Ragon as a client of a node." ;;
     esac
@@ -406,7 +406,7 @@ print_text() {
         printf '  This Mac can still be installed as a node by hand (install.sh --role node), for one short conversation at a time.\n\n'
     fi
     if [ "$TIER" != client ] && [ "$SPEED" = slower ]; then
-        printf '  Supported, slower: M5 runs at full speed; M3 and M4 with enough memory are supported, slower (expected, not proven).\n\n'
+        printf '  Supported, slower: M5 runs at full speed; M2, M3 and M4 with enough memory are supported, slower (expected, not proven).\n\n'
     fi
     if [ "$TIER" != client ]; then
         date=$(jstr date "$ROW")

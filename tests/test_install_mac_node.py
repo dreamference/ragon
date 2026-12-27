@@ -327,11 +327,11 @@ def test_a_mac_node_installs_without_a_preview_variable(tmp_path, release_server
         ),
         (
             {"FAKE_CHIP": "Apple M1", "FAKE_MEM_GB": "64"},
-            "❌ Apple M1: a Mac node needs an Apple M3 or later chip",
+            "❌ Apple M1: a Mac node needs an Apple M2 or later chip",
         ),
         (
-            {"FAKE_CHIP": "Apple M2 Ultra", "FAKE_MEM_GB": "192"},
-            "❌ Apple M2 Ultra: a Mac node needs an Apple M3 or later chip",
+            {"FAKE_CHIP": "Apple M1 Ultra", "FAKE_MEM_GB": "192"},
+            "❌ Apple M1 Ultra: a Mac node needs an Apple M2 or later chip",
         ),
         ({"FAKE_CHIP": "Intel(R) Core(TM) i9"}, "the chip is unknown"),
         ({"FAKE_CHIP": "Apple"}, "the chip is unknown"),
@@ -368,7 +368,7 @@ def test_older_apple_silicon_with_enough_memory_is_admitted_as_slower(tmp_path, 
     result = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M3 Ultra", FAKE_MEM_GB="192")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "✅ Apple M3 Ultra (supported, slower" in result.stdout
-    assert "M3 and M4 with enough memory: supported, slower (expected, not proven)" in result.stdout
+    assert "M2, M3 and M4 with enough memory: supported, slower (expected, not proven)" in result.stdout
     assert "❌" not in result.stdout
 
 
@@ -534,8 +534,8 @@ def test_the_fit_check_and_the_installer_give_one_answer(tmp_path, release_serve
     warned = re.search(r"⚠️  memory: \d+ GB\. (.*)", result.stdout)
     assert (warned.group(1) if warned else None) == fit.get("warning")
     if fit["tier"] == "client":
-        assert "needs an Apple M3 or later chip" in result.stdout
-        assert fit["reason_key"] == "fc.client_chip_m3"
+        assert "needs an Apple M2 or later chip" in result.stdout
+        assert fit["reason_key"] == "fc.client_chip_m2"
 
 
 @pytest.mark.parametrize("chip", ["M1", "M2", "M3", "M4 Pro"])

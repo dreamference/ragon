@@ -75,4 +75,4 @@ def test_the_memory_pages_offer_a_mac_by_hand_only_where_the_installer_does(page
 def test_the_requirements_page_names_the_mac_that_is_a_node_below_64_gb() -> None:
     """The fit check calls a 48 GB Mac an entry node (#3012)."""
     text = (REPO / "docs" / "get-started" / "system-requirements.md").read_text(encoding="utf-8")
-    assert "below 64 GB on every platform, except a 48 GB Mac with an M3 or later chip" in text
+    assert "below 64 GB on every platform, except a 48 GB Mac with an M2 or later chip" in text

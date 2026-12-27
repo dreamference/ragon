@@ -51,9 +51,9 @@ CASES = {
         0,
     ),
     "m4pro-24-macos15": ("client", "fc.client_os", 24, None, "fc.next_client", 0),
-    "m2ultra-128-macos26": ("client", "fc.client_chip_m3", 128, None, "fc.next_client", 0),
-    "m2ultra-192-macos26": ("client", "fc.client_chip_m3", 192, None, "fc.next_client", 0),
-    "m1-16-macos26": ("client", "fc.client_chip_m3", 16, None, "fc.next_client", 0),
+    "m2ultra-128-macos26": ("full", "fc.full", 128, {}, "fc.next_node", 0),
+    "m2ultra-192-macos26": ("full", "fc.full", 192, {}, "fc.next_node", 0),
+    "m1-16-macos26": ("client", "fc.client_chip_m2", 16, None, "fc.next_client", 0),
     "m3-16-macos27": ("client", "fc.client_memory", 16, None, "fc.next_client", 0),
     "m3max-48-macos27": ("entry", "fc.entry_48", 48, {}, "fc.next_node", 0),
     "m3max-64-macos27": ("entry", "fc.entry", 64, {}, "fc.next_node", 0),
@@ -80,8 +80,8 @@ CASES = {
 
 # The one warning of a 48 GB Mac; install.sh says the same words (tests/test_install_mac_node.py).
 WARNING_48 = "This Mac has 48 GB of memory: the model fits, but there is little room for a long conversation."
-CHIP_M3 = (
-    "A Mac node needs an Apple M3 or later chip; this Mac can use Ragon as a client of a node."
+CHIP_M2 = (
+    "A Mac node needs an Apple M2 or later chip; this Mac can use Ragon as a client of a node."
 )
 
 SHELLS = [s for s in ("sh", "dash") if shutil.which(s)]
@@ -199,8 +199,7 @@ def test_client_sentences(tmp_path):
     assert "macOS 27.2 or later" in _run("m4pro-24-macos15", tmp_path).stdout
     assert "needs at least 48 GB" in _run("m3-16-macos27", tmp_path).stdout
     slower = _run("m3ultra-192-macos27", tmp_path).stdout
-    assert "Supported, slower" in slower and "M3 and M4 with enough memory" in slower
-    assert "M2" not in slower
+    assert "Supported, slower" in slower and "M2, M3 and M4 with enough memory" in slower
     assert "Supported, slower" not in _run("m5max-128-macos26", tmp_path).stdout
     assert "does not run on this chip yet" in _run("x86-linux-32", tmp_path).stdout
 
@@ -375,11 +374,11 @@ def test_older_apple_silicon_below_the_floor_says_why_in_one_clean_sentence(tmp_
     assert "needs at least" not in none["text"]
 
 
-def test_an_m1_or_m2_is_a_client_at_any_memory_and_macos(tmp_path):
-    """The release's engine does not start on M1 or M2: the installer refuses them at any memory."""
+def test_an_m1_is_a_client_at_any_memory_and_macos(tmp_path):
+    """M1 remains client only even with enough memory and a supported OS."""
     gib = 1073741824
     i = 0
-    for chip in ("Apple M1", "Apple M1 Ultra", "Apple M2", "Apple M2 Max", "Apple M2 Ultra"):
+    for chip in ("Apple M1", "Apple M1 Ultra"):
         for gb in (16, 48, 64, 192):
             for macos in ("15.1", "27.2"):
                 i += 1
@@ -391,14 +390,14 @@ def test_an_m1_or_m2_is_a_client_at_any_memory_and_macos(tmp_path):
                     sw_vers=macos + "\n",
                 )
                 assert got["json"]["tier"] == "client", (chip, gb, macos)
-                assert got["json"]["reason_key"] == "fc.client_chip_m3", (chip, gb, macos)
-                assert CHIP_M3 in got["text"], (chip, gb, macos)
+                assert got["json"]["reason_key"] == "fc.client_chip_m2", (chip, gb, macos)
+                assert CHIP_M2 in got["text"], (chip, gb, macos)
                 assert "After an update" not in got["text"], (chip, gb, macos)
 
 
-def test_a_48_gb_mac_is_a_node_with_the_same_warning_from_m3_on(tmp_path):
+def test_a_48_gb_mac_is_a_node_with_the_same_warning_from_m2_on(tmp_path):
     gib = 1073741824
-    for i, chip in enumerate(("Apple M3 Max", "Apple M4 Pro", "Apple M5 Pro", "Apple M6 Pro")):
+    for i, chip in enumerate(("Apple M2 Max", "Apple M3 Max", "Apple M4 Pro", "Apple M5 Pro", "Apple M6 Pro")):
         got = _variant(
             "m3-16-macos27", tmp_path / f"c{i}", cpu_brand=chip + "\n", memsize=str(48 * gib) + "\n"
         )
