@@ -139,16 +139,11 @@ class OpenHandsRunner:
         environment = os.environ.copy()
         connection: list[str] = []
         if local:
-            if not key:
-                return self._refuse(
-                    "The local model gate needs a readable service key.",
-                    "Restore the node service key before launching OpenHands.",
-                )
             ca = ModelGateTls.directory() / CA_CERT
-            if not ca.is_file():
+            if not key or not ca.is_file():
                 return self._refuse(
-                    "The local model gate needs its CA certificate.",
-                    "Start the node with TLS before launching OpenHands.",
+                    "The local model gate needs a readable service key and its CA certificate.",
+                    "Restore the node service key and start the node with TLS before launching OpenHands.",
                 )
             name = ModelGateTls.names()[0]
             api_base = f"https://{name}:{urlsplit(host).port or 8000}/v1"
