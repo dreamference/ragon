@@ -991,6 +991,71 @@ async fn status_json_of_a_node_without_accounts_says_so() {
     assert_eq!((&doc["primaryId"], &doc["error"]), (&Value::Null, &Value::Null));
 }
 
+/// The 404 above confirms reachability only for an endpoint that was never known as Ragon's. A
+/// remembered HTTPS primary that answers 404 for its info route stays not reachable (#4663).
+#[test]
+async fn status_json_of_a_remembered_https_primary_answering_404_is_unreachable() {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut params = CertificateParams::new(Vec::new()).unwrap();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let key = KeyPair::generate().unwrap();
+    let ca = params.clone().self_signed(&key).unwrap().pem();
+    let issuer = rcgen::Issuer::new(params, key);
+    let key = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap().signed_by(&key, &issuer).unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf.der().clone()], rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into())
+        .unwrap();
+    let tls = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate = format!("https://{}", listener.local_addr().unwrap());
+    let gone = Arc::new(AtomicBool::new(false));
+    let not_found = Arc::new(AtomicUsize::new(0));
+    let (now_gone, answered) = (gone.clone(), not_found.clone());
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (tls, ca, gone, answered) = (tls.clone(), ca.clone(), now_gone.clone(), answered.clone());
+            tokio::spawn(async move {
+                let Ok(mut stream) = tls.accept(stream).await else { return };
+                let mut buf = vec![0u8; 16384];
+                let Ok(n) = stream.read(&mut buf).await else { return };
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let route = request.split_whitespace().nth(1).unwrap_or("");
+                let (status, body) = match route {
+                    "/ragon/v1/info" if !gone.load(Ordering::SeqCst) => {
+                        ("200 OK", json!({"node_id": "11111111-aaaa", "node_name": "box", "accounts": false}).to_string())
+                    }
+                    "/ragon/v1/ca.pem" if !gone.load(Ordering::SeqCst) => ("200 OK", ca),
+                    _ => ("404 Not Found", String::new()),
+                };
+                if route == "/ragon/v1/info" && status.starts_with("404") {
+                    answered.fetch_add(1, Ordering::SeqCst);
+                }
+                let reply = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(reply.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let home = tempdir("status-json-remembered-404");
+    let first = commands::status_json(&gate, &home, Lang::En).await;
+    assert_eq!((&first["reachable"], &first["error"]), (&json!(true), &Value::Null), "the primary is met and remembered: {first}");
+
+    gone.store(true, Ordering::SeqCst);
+    let doc = commands::status_json(&gate, &home, Lang::En).await;
+    // Two answers: the first contact's question and the one over the remembered certificate.
+    assert_eq!(not_found.load(Ordering::SeqCst), 2, "the 404 was received over the remembered certificate");
+    assert_eq!((&doc["reachable"], &doc["primaryId"], &doc["error"]), (&json!(false), &Value::Null, &Value::Null), "{doc}");
+}
+
 /// The desktop app's tests draw the window from `tests/fixtures/account-text.json`: the string
 /// table in every language. It must be the table itself; `RAGON_WRITE_FIXTURES=1` rewrites it.
 #[test]
