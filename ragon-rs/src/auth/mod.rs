@@ -1422,7 +1422,7 @@ async fn answers_by_name(gate: &str, pem: &str, home: &Path, node_id: &str) -> a
 
 // This feature uses the user configuration tier shared with node settings.
 pub(crate) fn node_pairing_v2() -> bool {
-    ragon_airgapped::user_config_file().is_some_and(|config| primary_only::node_pairing_v2(&config))
+    ragon_airgapped::user_config_file().is_some_and(|config| ragon_web_server::primary_only::node_pairing_v2(&config))
 }
 
 /// Whether the user's own `config.toml` turns NAME on under `[features]`; a workspace cannot.
