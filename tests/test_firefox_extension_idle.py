@@ -55,6 +55,30 @@ def _needs_firefox(request: pytest.FixtureRequest):
         if os.environ.get("RAGON_REQUIRE_FIREFOX") == "1":
             pytest.fail(f"not installed: {', '.join(MISSING)}")
         pytest.skip(f"not installed: {', '.join(MISSING)}")
+    if not MISSING and request.node.originalname in (
+        "test_a_paired_firefox_stays_paired_while_no_command_comes",
+        "test_a_background_page_ended_by_firefox_leaves_no_agent_window",
+    ):
+        refusal = _snap_refusal()
+        if refusal:
+            if os.environ.get("RAGON_REQUIRE_FIREFOX") == "1":
+                pytest.fail(refusal)
+            pytest.skip(refusal)
+
+
+def _snap_refusal() -> str | None:
+    """Why a snap's launcher cannot start here, or None: it starts, or something else is wrong.
+
+    The build runner's scope takes away a right `snap-confine` needs, so even `--version` fails.
+    """
+    for name in ("firefox", "geckodriver"):
+        run = subprocess.run(
+            [name, "--version"], capture_output=True, text=True, errors="replace", timeout=120
+        )
+        said = run.stdout + run.stderr
+        if run.returncode != 0 and "snap-confine" in said:
+            return f"the snap launcher cannot start ({name}): {said.strip()[:200]}"
+    return None
 
 
 # Pastes the code into the extension's own popup and presses Connect once, as the user does.
