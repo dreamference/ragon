@@ -175,6 +175,24 @@ pub(super) fn create_file(dir: &File, name: &OsStr) -> io::Result<File> {
     .into())
 }
 
+// Named streams are a thing of Windows: nothing here has one, and none is ever opened or made.
+
+pub(super) fn streams(_: &File) -> io::Result<Vec<(Vec<u8>, u64)>> {
+    Ok(Vec::new())
+}
+
+pub(super) fn streams_at(_: &File, _: &OsStr) -> io::Result<Vec<(Vec<u8>, u64)>> {
+    Ok(Vec::new())
+}
+
+pub(super) fn open_stream(_: &File, _: &[u8]) -> io::Result<File> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+pub(super) fn create_stream(_: &File, _: &[u8]) -> io::Result<File> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// Makes a directory that nothing had, for this user alone.
 pub(super) fn make_private_dir(dir: &File, name: &OsStr) -> io::Result<()> {
     Ok(mkdirat(dir, name, Mode::RWXU)?)

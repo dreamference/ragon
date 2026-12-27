@@ -103,7 +103,10 @@ pub fn run_hook_with_io(
         .is_ok()
         && let Ok(input) = serde_json::from_str::<Value>(&raw)
     {
-        if let Attempt::Unavailable(reason) = attempt(
+        // The hook never blocks the tool call (Codex's own approval and sandbox run unchanged),
+        // but a desk folder whose snapshot cannot be kept is said so: the user must not believe
+        // Undo covers this change. So are named streams that are not kept, once and not at each call.
+        let message = match attempt(
             &input,
             codex_home,
             cwd_fallback,
@@ -112,17 +115,29 @@ pub fn run_hook_with_io(
             desk_task_env,
             limits,
         ) {
-            // The hook never blocks the tool call (Codex's own approval and sandbox run unchanged),
-            // but a desk folder whose snapshot cannot be kept is said so: the user must not believe
-            // Undo covers this change.
-            let answer = serde_json::json!({
-                "systemMessage": format!("Undo is unavailable for this change: {reason} Changes made by this tool call cannot be undone."),
-            });
+            Attempt::Unavailable(reason) => Some(format!(
+                "Undo is unavailable for this change: {reason} Changes made by this tool call cannot be undone."
+            )),
+            Attempt::Taken(outcome) => unkept_message(&outcome.new_unkept_streams),
+            Attempt::Skipped => None,
+        };
+        if let Some(message) = message {
+            let answer = serde_json::json!({ "systemMessage": message });
             let _ = writeln!(stdout, "{answer}");
         }
     }
     let _ = stdout.flush();
     0
+}
+
+/// Says which named streams are not kept, the first three by name.
+fn unkept_message(paths: &[String]) -> Option<String> {
+    const NAMED: usize = 3;
+    let mut lines: Vec<_> = paths.iter().take(NAMED).map(|path| undo::unkept_streams_notice(path)).collect();
+    if let more @ 1.. = paths.len().saturating_sub(NAMED) {
+        lines.push(format!("The same holds for {more} more."));
+    }
+    (!lines.is_empty()).then(|| lines.join(" "))
 }
 
 /// Evaluates one `PreToolUse` hook event and captures a snapshot when applicable.
@@ -765,6 +780,38 @@ mod tests {
         assert_eq!(fs::read(&fx.document).unwrap(), b"before");
         fx.undo();
         fx.assert_whole();
+    }
+
+    /// Undo does not bring back the streams of a folder. The user hears it before the tool runs, once,
+    /// and again from the undo.
+    #[cfg(windows)]
+    #[test]
+    fn windows_undo_says_that_the_named_streams_of_a_folder_are_not_kept() {
+        let fx = Marked::new();
+        let folder = fx.desk.join("pictures");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a"), b"a").unwrap();
+        let mut path = folder.clone().into_os_string();
+        path.push(":color");
+        fs::write(&path, b"red").unwrap();
+
+        let (code, out) = run_bash_hook(&fx.desk, &fx.home, &fx.codex_home);
+        assert_eq!(code, 0);
+        let answer: Value = serde_json::from_str(out.trim()).expect("one JSON object on stdout");
+        let message = answer["systemMessage"].as_str().unwrap();
+        assert!(message.contains("named streams of pictures"), "{message}");
+        assert!(!message.contains(fx.home.to_str().unwrap()), "no path in the message");
+        fs::remove_file(&fx.document).unwrap();
+        assert_eq!(run_bash_hook(&fx.desk, &fx.home, &fx.codex_home), (0, String::new()));
+
+        fs::remove_dir_all(&folder).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let env = Some(fx.codex_home.as_os_str());
+        let code = undo::run_cli_with_io(&[], Some(&fx.desk), env, Some(&fx.home), None, None, &mut out, &mut err);
+        let err = String::from_utf8(err).unwrap();
+        assert_eq!(code, 0, "{err}");
+        assert!(err.contains("Note: The named streams of pictures"), "{err}");
+        assert_eq!(fs::read(folder.join("a")).unwrap(), b"a");
     }
 
     /// A desk folder whose snapshot cannot be kept is said so on stdout (one `systemMessage`), the

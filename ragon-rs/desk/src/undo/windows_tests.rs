@@ -319,3 +319,151 @@ fn odd_names_and_long_paths_come_back() {
         assert_eq!(fs::read(doc).unwrap(), b"before", "{}", doc.display());
     }
 }
+
+fn stream(file: &Path, name: &str) -> PathBuf {
+    let mut path = file.as_os_str().to_os_string();
+    path.push(format!(":{name}"));
+    path.into()
+}
+
+/// The names of the streams, as Windows itself lists them.
+fn stream_names(file: &Path) -> Vec<String> {
+    let list = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); \
+                Get-Item -Force -LiteralPath $env:LISTED -Stream * | ForEach-Object { $_.Stream }";
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", list])
+        .env("LISTED", file)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    let mut names: Vec<_> = text.lines().filter(|name| *name != ":$DATA").map(str::to_string).collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn every_named_stream_comes_back_with_a_read_only_or_private_document() {
+    let fx = Fixture::new();
+    let (locked, secret) = (fx.folder.join("locked"), fx.folder.join("secret"));
+    // More names than the first buffer holds, a name with a space and one outside ASCII.
+    let mut names: Vec<String> = (0..60).map(|n| format!("a rather long name of a stream, number {n:03}")).collect();
+    names.extend(["empty".to_string(), "Größe 😀".to_string()]);
+    names.sort();
+    fs::write(&locked, b"text").unwrap();
+    for name in &names {
+        fs::write(stream(&locked, name), if name == "empty" { "" } else { name.as_str() }).unwrap();
+    }
+    let big: Vec<u8> = (0..3_000_000u32).map(|n| (n % 251) as u8).collect();
+    fs::write(&secret, b"").unwrap();
+    fs::write(stream(&secret, "big"), &big).unwrap();
+    icacls(&secret, &["/inheritance:r", "/grant:r", &format!("{}:(F)", me())]);
+    let mut rights = fs::metadata(&locked).unwrap().permissions();
+    rights.set_readonly(true);
+    fs::set_permissions(&locked, rights.clone()).unwrap();
+    assert_eq!(stream_names(&locked), names);
+
+    let store = fx.open().unwrap();
+    store.snapshot_at(Some("t"), None, 1).unwrap();
+    #[allow(clippy::permissions_set_readonly_false)]
+    rights.set_readonly(false);
+    fs::set_permissions(&locked, rights).unwrap();
+    fs::remove_file(&locked).unwrap();
+    fs::remove_file(&secret).unwrap();
+    store.undo_at(UndoTarget::Latest, 2).unwrap();
+
+    assert_eq!(stream_names(&locked), names);
+    for name in &names {
+        let kept = fs::read_to_string(stream(&locked, name)).unwrap();
+        assert_eq!(kept, if name == "empty" { "" } else { name.as_str() });
+    }
+    assert_eq!(fs::read(stream(&secret, "big")).unwrap(), big);
+    let entries = access(&secret);
+    assert!(entries.len() == 2 && entries.iter().all(|e| !e.contains("(I)")), "{entries:?}");
+}
+
+#[test]
+fn an_undo_of_the_undo_brings_the_other_streams_back() {
+    let fx = Fixture::new();
+    let doc = fx.folder.join("doc");
+    fs::write(&doc, b"text").unwrap();
+    fs::write(stream(&doc, "one"), b"1").unwrap();
+    let store = fx.open().unwrap();
+    store.snapshot_at(Some("t"), None, 1).unwrap();
+    // Only the streams change.
+    fs::remove_file(stream(&doc, "one")).unwrap();
+    fs::write(stream(&doc, "two"), b"2").unwrap();
+    assert!(store.snapshot_if_changed_at(Some("t"), None, 2).unwrap().snapshot.id == 2);
+    assert!(store.snapshot_if_changed_at(Some("t"), None, 3).unwrap().snapshot.id == 2);
+
+    store.undo_at(UndoTarget::Change(1), 4).unwrap();
+    assert_eq!(stream_names(&doc), ["one"]);
+    store.undo_at(UndoTarget::Latest, 5).unwrap();
+    assert_eq!(stream_names(&doc), ["two"]);
+    assert_eq!(fs::read(stream(&doc, "two")).unwrap(), b"2");
+    assert_eq!(fs::read(&doc).unwrap(), b"text");
+}
+
+/// The store drops old snapshots and what only they held, and nothing a kept one needs.
+#[test]
+fn streams_are_kept_as_long_as_their_snapshot() {
+    let fx = Fixture::new();
+    let doc = fx.folder.join("doc");
+    fs::write(&doc, b"text").unwrap();
+    fs::write(stream(&doc, "mark"), b"old").unwrap();
+    let store = fx.open().unwrap();
+    let old = store.snapshot_at(Some("t"), None, 1).unwrap().snapshot;
+    fs::write(stream(&doc, "mark"), b"new").unwrap();
+    let taken = store.snapshot_at(Some("t"), None, MAX_AGE_SECS + 2).unwrap();
+    assert_eq!(taken.dropped_ids, [old.id]);
+    let gone = git_store::run_git_checked(store.store_dir(), &["cat-file", "-e", &old.streams.unwrap()], &[]);
+    assert!(gone.is_err());
+
+    fs::remove_file(&doc).unwrap();
+    store.undo_at(UndoTarget::Latest, MAX_AGE_SECS + 3).unwrap();
+    assert_eq!(fs::read(stream(&doc, "mark")).unwrap(), b"new");
+}
+
+#[test]
+fn a_lost_list_of_streams_stops_the_undo_before_any_change() {
+    let fx = Fixture::new();
+    let doc = fx.folder.join("doc");
+    fs::write(&doc, b"text").unwrap();
+    fs::write(stream(&doc, "mark"), b"1").unwrap();
+    let store = fx.open().unwrap();
+    store.snapshot_at(Some("t"), None, 1).unwrap();
+    git_store::run_git_checked(store.store_dir(), &["update-ref", "-d", "refs/streams/1"], &[]).unwrap();
+    git_store::prune_unreachable_objects(store.store_dir()).unwrap();
+
+    // Another stream too: the state saved before the undo would write the same list again.
+    fs::write(&doc, b"after").unwrap();
+    fs::write(stream(&doc, "mark"), b"2").unwrap();
+    assert!(store.undo_at(UndoTarget::Change(1), 2).is_err());
+    assert_eq!(fs::read(&doc).unwrap(), b"after");
+    assert_eq!(fs::read(stream(&doc, "mark")).unwrap(), b"2");
+}
+
+/// A stream over the limit is not stored, so its file is left alone and named, never removed.
+#[test]
+fn a_document_with_a_stream_over_the_limit_is_left_in_place_and_named() {
+    let fx = Fixture::new();
+    let limits = Limits { max_file_bytes: 100, ..Limits::default() };
+    let store = SnapshotStore::open_with_home_check(&fx.home, &fx.folder, limits, None).unwrap();
+    fs::write(fx.folder.join("other"), b"before").unwrap();
+    store.snapshot_at(Some("t"), None, 1).unwrap();
+
+    fs::write(fx.folder.join("other"), b"after").unwrap();
+    let doc = fx.folder.join("doc");
+    fs::write(&doc, b"text").unwrap();
+    fs::write(stream(&doc, "large"), [7u8; 97]).unwrap();
+    let taken = store.snapshot_at(Some("t"), None, 2).unwrap();
+    assert_eq!(taken.snapshot.oversized, [OversizedFile { path: "doc".into(), bytes: 101 }]);
+    assert_eq!(taken.new_unkept_streams, ["doc"]);
+    assert!(taken.notices().iter().any(|line| line.contains("named streams of doc")));
+
+    let undone = store.undo_at(UndoTarget::Change(1), 3).unwrap();
+    assert_eq!(undone.preserved_oversized, ["doc"]);
+    assert_eq!(fs::read(fx.folder.join("other")).unwrap(), b"before");
+    assert_eq!(fs::read(&doc).unwrap(), b"text");
+    assert_eq!(fs::read(stream(&doc, "large")).unwrap(), [7u8; 97]);
+}

@@ -27,11 +27,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use git_store::{
-    StoreLock, delete_snapshot_ref, directory_bytes, ensure_bare_repo,
+    StoreLock, delete_snapshot_refs, directory_bytes, ensure_bare_repo,
     prune_unreachable_objects,
-    read_private_file, read_snapshot_tree, reset_index_empty, resolve_candidate_inside_folder,
+    read_private_file, read_snapshot, read_snapshot_tree, reset_index_empty, resolve_candidate_inside_folder,
     sync_index_to_snapshot, tree_exists,
-    write_private_file_atomic, write_snapshot_tree,
+    write_private_file_atomic, write_snapshot_tree, write_streams,
 };
 
 #[cfg(unix)]
@@ -115,6 +115,12 @@ pub struct SnapshotRecord {
     pub empty_dirs: Vec<String>,
     #[serde(default)]
     pub oversized: Vec<OversizedFile>,
+    /// The Git tree with the named streams of the files (Windows), when any file has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub streams: Option<String>,
+    /// Folders, links and too large files with named streams, which are not kept (Windows).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unkept_streams: Vec<String>,
     /// Set when a `--latest-for-task` undo took this snapshot: the snapshot it went back to. The next
     /// one goes on from there, one change further back, instead of bringing this state back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,11 +133,23 @@ pub struct SnapshotOutcome {
     pub snapshot: SnapshotRecord,
     pub store_bytes: u64,
     pub dropped_ids: Vec<u64>,
+    /// Those of the snapshot's `unkept_streams` that the one before it did not have.
+    #[serde(skip)]
+    pub new_unkept_streams: Vec<String>,
+}
+
+/// What the user is told of an entry whose named streams are not kept.
+pub(crate) fn unkept_streams_notice(path: &str) -> String {
+    format!(
+        "The named streams of {} (extra data, such as the mark of a download) are not stored for Undo.",
+        printable(path)
+    )
 }
 
 impl SnapshotOutcome {
-    /// User-facing warning lines for files over the per-file limit (200 MiB) that were not stored.
-    pub fn oversized_notices(&self) -> Vec<String> {
+    /// User-facing warning lines for what was not stored: files over the per-file limit (200 MiB),
+    /// and named streams that Undo cannot bring back.
+    pub fn notices(&self) -> Vec<String> {
         self.snapshot
             .oversized
             .iter()
@@ -141,6 +159,7 @@ impl SnapshotOutcome {
                     printable(&f.path)
                 )
             })
+            .chain(self.snapshot.unkept_streams.iter().map(|path| unkept_streams_notice(path)))
             .collect()
     }
 }
@@ -454,19 +473,24 @@ impl SnapshotStore {
             && last.task_id == task
             && last.empty_dirs == walk.empty_dirs
             && last.oversized == walk.oversized
+            && last.unkept_streams == walk.unkept
             && tree_exists(&self.store_dir, last.id)
-            && read_snapshot_tree(&self.store_dir, last.id).is_ok_and(|prev| prev == walk.entries)
+            && read_snapshot(&self.store_dir, last).is_ok_and(|prev| prev == walk.entries)
         {
             return Ok(SnapshotOutcome {
                 snapshot: last.clone(),
                 store_bytes: directory_bytes(&self.store_dir)?,
                 dropped_ids: Vec::new(),
+                new_unkept_streams: Vec::new(),
             });
         }
 
         let id = meta.next_id;
         meta.next_id = id_after(meta.next_id)?;
         let tree = write_snapshot_tree(&self.store_dir, id, &walk.entries)?;
+        let streams = write_streams(&self.store_dir, id, &walk.entries)?;
+        let told = meta.snapshots.last().map_or(&[][..], |last| &last.unkept_streams);
+        let new_unkept_streams = walk.unkept.iter().filter(|path| !told.contains(path)).cloned().collect();
 
         let task_start = meta.started_tasks.len() < MAX_TRACKED_TASKS
             && !meta.started_tasks.iter().any(|t| t == &task)
@@ -484,6 +508,8 @@ impl SnapshotStore {
             label: label.map(printable),
             empty_dirs: walk.empty_dirs,
             oversized: walk.oversized,
+            streams,
+            unkept_streams: walk.unkept,
             stepped_to: None,
         };
         meta.snapshots.push(record.clone());
@@ -502,6 +528,7 @@ impl SnapshotStore {
             snapshot: record,
             store_bytes,
             dropped_ids,
+            new_unkept_streams,
         })
     }
 
@@ -543,8 +570,9 @@ impl SnapshotStore {
         let present_id = meta.next_id;
         meta.next_id = id_after(meta.next_id)?;
         let present_tree = write_snapshot_tree(&self.store_dir, present_id, &present_walk.entries)?;
+        let streams = write_streams(&self.store_dir, present_id, &present_walk.entries)?;
 
-        git_store::sync_recovery(&self.store_dir, present_id)?;
+        git_store::sync_recovery(&self.store_dir, present_id, streams.is_some())?;
 
         let mut saved_present = SnapshotRecord {
             id: present_id,
@@ -556,6 +584,8 @@ impl SnapshotStore {
             label: Some(format!("before undo to #{}", target_record.id)),
             empty_dirs: present_walk.empty_dirs.clone(),
             oversized: present_walk.oversized.clone(),
+            streams,
+            unkept_streams: present_walk.unkept.clone(),
             stepped_to: None,
         };
 
@@ -779,7 +809,7 @@ fn select_target(
                 if !tree_exists(store_dir, record.id) {
                     return Err(UndoError::SnapshotNotFound(record.id));
                 }
-                if read_snapshot_tree(store_dir, record.id)? != present.entries
+                if read_snapshot(store_dir, record)? != present.entries
                     || present.folders_differ(record)?
                 {
                     return Ok(record.clone());
@@ -826,7 +856,7 @@ fn enforce_retention(
     for snap in meta.snapshots.drain(..) {
         let expired = now_secs.saturating_sub(snap.created_at) > limits.max_age_secs;
         if expired && Some(snap.id) != pinned_id {
-            let _ = delete_snapshot_ref(store_dir, snap.id);
+            let _ = delete_snapshot_refs(store_dir, &snap);
             dropped_ids.push(snap.id);
         } else {
             kept.push(snap);
@@ -851,7 +881,7 @@ fn enforce_retention(
             break;
         };
         let removed = meta.snapshots.remove(pos);
-        let _ = delete_snapshot_ref(store_dir, removed.id);
+        let _ = delete_snapshot_refs(store_dir, &removed);
         dropped_ids.push(removed.id);
         if !index_cleared_for_cap {
             reset_index_empty(store_dir)?;
@@ -1238,6 +1268,11 @@ pub(crate) fn run_cli_with_io(
                     "Note: {} is over 200 MiB and was left in place.",
                     printable(path)
                 );
+            }
+            let unkept: BTreeSet<&String> =
+                [&outcome.restored, &outcome.saved_present].into_iter().flat_map(|r| &r.unkept_streams).collect();
+            for path in unkept {
+                let _ = writeln!(stderr, "Note: {}", unkept_streams_notice(path));
             }
             if json {
                 match serde_json::to_string_pretty(&outcome) {

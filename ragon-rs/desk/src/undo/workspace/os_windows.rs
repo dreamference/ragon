@@ -22,7 +22,8 @@ use windows_sys::Wdk::Storage::FileSystem::{
     FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile, NtSetInformationFile,
 };
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES,
+    ERROR_ACCESS_DENIED, ERROR_HANDLE_EOF, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER,
+    ERROR_MORE_DATA, ERROR_NO_MORE_FILES,
     ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ,
     GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree, PSID, RtlNtStatusToDosError,
     UNICODE_STRING,
@@ -49,9 +50,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     ExtendedFileIdType, FILE_ID_128, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, FILE_ID_INFO,
     FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
     FILE_REMOTE_PROTOCOL_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_STANDARD_INFO, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FileAttributeTagInfo, FileBasicInfo,
+    FILE_STANDARD_INFO, FILE_STREAM_INFO, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FileAttributeTagInfo, FileBasicInfo,
     FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileIdInfo, FileRemoteProtocolInfo,
-    FileStandardInfo, GetFileInformationByHandleEx, OpenFileById, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, READ_CONTROL,
+    FileStandardInfo, FileStreamInfo, GetFileInformationByHandleEx, OpenFileById, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, READ_CONTROL,
     SYNCHRONIZE, WRITE_DAC,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
@@ -275,7 +276,19 @@ fn entry_with(
     how: u32,
     rights: *const SECURITY_DESCRIPTOR,
 ) -> Result<File> {
-    let mut wide = single(name)?;
+    open_in(dir, &mut single(name)?, access, share, make, how, rights)
+}
+
+/// Opens `wide` relative to an open folder, or a stream of an open file by `:name:type`.
+fn open_in(
+    base: &File,
+    wide: &mut [u16],
+    access: u32,
+    share: u32,
+    make: u32,
+    how: u32,
+    rights: *const SECURITY_DESCRIPTOR,
+) -> Result<File> {
     let bytes =
         u16::try_from(wide.len() * 2).map_err(|_| Error::from(ErrorKind::InvalidFilename))?;
     if bytes == 0 {
@@ -289,7 +302,7 @@ fn entry_with(
     };
     let what = OBJECT_ATTRIBUTES {
         Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
-        RootDirectory: raw(dir),
+        RootDirectory: raw(base),
         ObjectName: &unicode,
         Attributes: ANY_CASE,
         SecurityDescriptor: rights.cast(),
@@ -528,6 +541,100 @@ pub(super) fn open_file(dir: &File, name: &OsStr) -> Result<File> {
 pub(super) fn create_file(dir: &File, name: &OsStr) -> Result<File> {
     let access = FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES | WRITE_DAC;
     entry(dir, name, access, SHARED, FILE_CREATE, FILE_NON_DIRECTORY_FILE)
+}
+
+// Named streams. A file can have more data than what a program reads by its name: the mark of a
+// download (`Zone.Identifier`), and what other programs keep beside the text. A stream is listed and
+// opened by the handle of its file, so its name leads to no other entry.
+
+/// The type every stream here has, behind its name.
+const DATA: &str = ":$DATA";
+
+/// The named streams of an open file, folder or link, each with its length.
+pub(super) fn streams(file: &File) -> Result<Vec<(Vec<u8>, u64)>> {
+    let mut buffer = vec![0u64; 512];
+    loop {
+        let size = size_of_val(&buffer[..]) as u32;
+        // SAFETY: the buffer is as long as said and aligned as the entries ask.
+        let read = unsafe {
+            GetFileInformationByHandleEx(raw(file), FileStreamInfo, buffer.as_mut_ptr().cast(), size)
+        };
+        if read != 0 {
+            break;
+        }
+        let e = Error::last_os_error();
+        let is = |codes: &[u32]| codes.iter().any(|code| is_error(&e, *code));
+        if is(&[ERROR_MORE_DATA]) {
+            buffer = vec![0; buffer.len() * 2];
+        } else if is(&[
+            // No stream at all, as on most folders, or a file system that has none.
+            ERROR_HANDLE_EOF,
+            ERROR_INVALID_PARAMETER,
+            ERROR_INVALID_FUNCTION,
+            ERROR_NOT_SUPPORTED,
+        ]) {
+            return Ok(Vec::new());
+        } else {
+            return Err(e);
+        }
+    }
+    let mut found = Vec::new();
+    let mut at = buffer.as_ptr().cast::<u8>();
+    loop {
+        // SAFETY: the system wrote whole entries, each saying where the next one starts and how long
+        // its name is.
+        let (next, size, wide) = unsafe {
+            let one = at.cast::<FILE_STREAM_INFO>();
+            let letters = (&raw const (*one).StreamName).cast::<u16>();
+            let length = (*one).StreamNameLength as usize / 2;
+            (
+                (*one).NextEntryOffset as usize,
+                (*one).StreamSize as u64,
+                std::slice::from_raw_parts(letters, length),
+            )
+        };
+        let full = encode(wide);
+        let name = full
+            .strip_prefix(b":")
+            .and_then(|rest| rest.strip_suffix(DATA.as_bytes()))
+            .ok_or_else(|| Error::new(ErrorKind::InvalidData, "a stream of an unknown type"))?;
+        // The one without a name is what every program reads.
+        if !name.is_empty() {
+            found.push((name.to_vec(), size));
+        }
+        if next == 0 {
+            found.sort();
+            return Ok(found);
+        }
+        // SAFETY: as above.
+        at = unsafe { at.add(next) };
+    }
+}
+
+/// [`streams`] of the entry `name` itself, a link and not what it leads to.
+pub(super) fn streams_at(dir: &File, name: &OsStr) -> Result<Vec<(Vec<u8>, u64)>> {
+    streams(&entry(dir, name, FILE_READ_ATTRIBUTES, SHARED, FILE_OPEN, 0)?)
+}
+
+fn stream(file: &File, name: &[u8], access: u32, make: u32) -> Result<File> {
+    if name.is_empty() || !valid_name(name) {
+        return Err(Error::from(ErrorKind::InvalidFilename));
+    }
+    let name = decode(name).ok_or_else(|| Error::from(ErrorKind::InvalidFilename))?;
+    let mut wide = vec![u16::from(b':')];
+    wide.extend(name);
+    wide.extend(DATA.encode_utf16());
+    open_in(file, &mut wide, access, SHARED, make, FILE_NON_DIRECTORY_FILE, null())
+}
+
+/// Opens a named stream of an open file to read it.
+pub(super) fn open_stream(file: &File, name: &[u8]) -> Result<File> {
+    patient(|| stream(file, name, FILE_GENERIC_READ, FILE_OPEN))
+}
+
+/// Makes a named stream that the open file did not have, open to write.
+pub(super) fn create_stream(file: &File, name: &[u8]) -> Result<File> {
+    stream(file, name, FILE_GENERIC_WRITE, FILE_CREATE)
 }
 
 /// Makes a folder that nothing had, for this user alone.
