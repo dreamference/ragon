@@ -5179,6 +5179,8 @@ class DreamferenceCLIController:
         from dreamference.node.service_key import ServiceKey
 
         api_key = ServiceKey.read() if ServiceKey.local_endpoint(vllm_host) else None
+        if api_key:
+            session.trust_env = False
 
         model_name, max_model_len = cls._inspect_resolve_model(session, vllm_host, config.model)
 

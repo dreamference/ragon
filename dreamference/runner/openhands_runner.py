@@ -138,7 +138,12 @@ class OpenHandsRunner:
         key = ServiceKey.read() if local else None
         environment = os.environ.copy()
         connection: list[str] = []
-        if key:
+        if local:
+            if not key:
+                return self._refuse(
+                    "The local model gate needs a readable service key.",
+                    "Restore the node service key before launching OpenHands.",
+                )
             ca = ModelGateTls.directory() / CA_CERT
             if not ca.is_file():
                 return self._refuse(
@@ -158,12 +163,12 @@ class OpenHandsRunner:
                 "SSL_CERT_FILE=/tmp/ragon-model-roots.pem",
                 "-e",
                 "REQUESTS_CA_BUNDLE=/tmp/ragon-model-roots.pem",
-                "-e",
-                "LLM_API_KEY",
             ]
             environment["LLM_API_KEY"] = key
         else:
             api_base = DockerBridge.container_vllm_url(host)
+            # LiteLLM requires a value even for an unauthenticated OpenAI-compatible server.
+            environment["LLM_API_KEY"] = "unused"
 
         # Remove stale container if present
         subprocess.run(
@@ -185,6 +190,8 @@ class OpenHandsRunner:
             "-e",
             f"LLM_BASE_URL={api_base}",
             *connection,
+            "-e",
+            "LLM_API_KEY",
             "-e",
             f"WORKSPACE_BASE={cwd}",
             # For the libraries in it; OpenHands itself reads none of these names.
