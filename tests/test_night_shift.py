@@ -4,6 +4,7 @@ A scripted agent drives the unit tests. The release-binary test explicitly opts 
 the real launcher against CI's loopback model double. Every test owns its queue and repository.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -18,7 +19,7 @@ import textwrap
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
-from threading import Thread
+from threading import Barrier, BrokenBarrierError, Event, Thread, current_thread
 from types import SimpleNamespace
 from typing import ClassVar
 
@@ -2781,6 +2782,87 @@ def test_a_night_with_only_tasks_on_other_nodes_still_waits_for_them(setup, fake
         == 0
     )
     assert waits and waits[-1] == (True, [elsewhere])
+
+
+def test_overlapping_runs_preserve_both_morning_reports(setup, fake_host, monkeypatch):
+    """A run waiting for another node holds no `runner.lock`, so a second one ends beside it (#4836)."""
+    from dreamference.night_shift import NightShiftRemote
+
+    elsewhere = {"id": "20151001-0100-a99", "status": "sent", "on": "spark-2"}
+    first_waits = Event()
+    both_wait, both_looked = Barrier(2), Barrier(2)
+    codes: dict[str, int] = {}
+
+    def collect(cls, night_dir, sent, end, notes, wait):
+        if wait:
+            notes.append(f"Only {current_thread().name} knows this.")
+            first_waits.set()
+            both_wait.wait(timeout=60)
+
+    exists = Path.exists
+
+    def look(path, **options):
+        # Whoever looks for a free name first is held until the other run has looked too.
+        found = exists(path, **options)
+        if path.parent == setup["night"] / "reports" and not found:
+            with contextlib.suppress(BrokenBarrierError):
+                both_looked.wait(timeout=5)
+        return found
+
+    monkeypatch.setattr(
+        NightShiftRemote, "sent_tasks", classmethod(lambda cls, night_dir: [elsewhere])
+    )
+    monkeypatch.setattr(
+        NightShiftRemote, "hand_off", classmethod(lambda cls, night_dir, pending, notes: [])
+    )
+    monkeypatch.setattr(NightShiftRemote, "collect", classmethod(collect))
+    monkeypatch.setattr(Path, "exists", look)
+
+    def night_run():
+        codes[current_thread().name] = NightShiftRunner.run(
+            minutes=5,
+            idle_minutes=0,
+            night_dir=setup["night"],
+            ragon_bin=setup["ragon"],
+            vllm_host="http://x",
+            settings=NightShiftSettings({}),
+        )
+
+    first, second = Thread(target=night_run, name="run-1"), Thread(target=night_run, name="run-2")
+    first.start()
+    assert first_waits.wait(timeout=60)
+    second.start()
+    first.join(timeout=90)
+    second.join(timeout=90)
+
+    assert codes == {"run-1": 0, "run-2": 0}
+    reports = [
+        path.read_text(encoding="utf-8") for path in (setup["night"] / "reports").glob("*.md")
+    ]
+    kept = [sum(f"Only {name} knows this." in text for text in reports) for name in codes]
+    assert (len(reports), kept) == (2, [1, 1]), reports
+
+
+def test_many_reports_written_at_once_are_all_kept(tmp_path):
+    started = datetime(2015, 10, 21, 22, 0, tzinfo=UTC)
+    writers = 8
+    for night in (tmp_path / str(number) for number in range(20)):
+        together = Barrier(writers)
+        written: dict[Path, str] = {}
+
+        def write(text, night=night, together=together, written=written):
+            together.wait(timeout=60)
+            written[NightShiftReport.write(night, started, text)] = text
+
+        threads = [Thread(target=write, args=(f"report {n} é\n",)) for n in range(writers)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+        names = {"2015-10-21.md"} | {f"2015-10-21-{n}.md" for n in range(2, writers + 1)}
+        assert {path.name for path in written} == names
+        assert {path: path.read_bytes().decode() for path in written} == written
 
 
 def test_a_repeating_task_not_queued_on_an_empty_night_still_reaches_a_report(tmp_path):
