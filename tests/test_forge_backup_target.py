@@ -203,3 +203,21 @@ def test_nobody_is_asked_when_it_is_unattended_or_not_a_single_node(single, monk
         monkeypatch.setattr(NodePrimaryOnly, "on", classmethod(lambda cls: True))
     single.enable(*{"yes": ["--yes"], "no forge": ["--no-forge"]}.get(case, []))
     assert "asked" not in single.events
+
+
+# -- what the status says --------------------------------------------------------------------------
+
+
+def test_the_status_says_plainly_that_a_disk_failure_loses_the_backup(tmp_path):
+    from dreamference.forge.forge_command import ForgeCommand
+
+    ForgeSettings.update_state(role="record")
+    ForgeSettings.data_dir().mkdir(parents=True, exist_ok=True)
+    code, said = ForgeBackup.destination_warning()
+    assert code == "missing" and "does not protect against a disk failure" in said
+    folder = tmp_path / "same"
+    folder.mkdir()
+    ForgeBackup.configure(folder=folder)
+    code, said = ForgeBackup.destination_warning()
+    assert code == "same_disk" and "does not protect against a disk failure" in said
+    assert any("does not protect" in line for line in ForgeCommand.record_lines())
