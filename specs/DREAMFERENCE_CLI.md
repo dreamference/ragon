@@ -175,7 +175,7 @@ ragon-admin run "PROMPT" [--model MODEL] [--draft-model DRAFT_MODEL] [--agent â€
    - while a server runs (also one that is loading or too busy for the health check), its engine in the words of `main-model inspect`: ragon-serve with the ragon-engine commit, SGLang or vLLM with the image; read from the running container, and `unknown (...)` with the reason when that cannot be read or the server is on another machine;
    - active agent runner (default CODEX), configured model, tensorize status, draft model;
    - HF token presence;
-   - prefix caching / chunked prefill, multi-step scheduling, KV cache dtype (`from model recipe` unless overridden), tool-call parser;
+   - prefix caching / chunked prefill, KV cache dtype (`from model recipe` unless overridden), tool-call parser;
    - install state of each agent (Cline, Continue, OpenHands, Codex);
    - the Ragon config path.
 3. **Context Engine Index Status:** indexed files, AST symbols, index path, SQLite store path. Shown only when an index exists.
