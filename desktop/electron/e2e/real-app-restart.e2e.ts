@@ -15,7 +15,7 @@ import type { Page } from "playwright";
 import { mode } from "./apps";
 import { activePortFiles, launchInHome, stopApp } from "./debug-port";
 import { homeEnv } from "./node-bin";
-import { appEnv, packagedExe } from "./real-app-session";
+import { appEnv, packagedExe, packagedRagon } from "./real-app-session";
 import { startStub, type Stub } from "./real-stub";
 
 test.skip(process.env.RAGON_REAL_E2E !== "1", "the packaged-app specs only (RAGON_REAL_E2E=1, after `npm run package`)");
@@ -129,7 +129,7 @@ test("both versions of an edited message reopen with their own history after a r
 /** Makes a project through a real app-server of its own, then stops it: a project of two folders is
  * one made before each project got its own folder, and no dialog makes or changes its folders. */
 async function seedProject(home: string, url: string, params: Record<string, unknown>): Promise<void> {
-  const child = spawn(path.join(path.dirname(packagedExe()), "resources", "ragon"), ["app-server"], { cwd: home, env: scratchEnv(home, url), stdio: ["pipe", "pipe", "ignore"] });
+  const child = spawn(packagedRagon(), ["app-server"], { cwd: home, env: scratchEnv(home, url), stdio: ["pipe", "pipe", "ignore"] });
   const lines = readline.createInterface({ input: child.stdout });
   const waiting = new Map<number, (message: { result?: unknown; error?: unknown }) => void>();
   lines.on("line", (line) => {
