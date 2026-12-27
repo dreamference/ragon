@@ -217,6 +217,77 @@ async fn password_stdin_signs_in_and_status_names_the_user() {
     assert_eq!(doctor(&home), "signed in as ann (user)");
 }
 
+/// An id token of the primary `org`.
+fn issued_by(org: &str) -> String {
+    let payload = json!({"preferred_username": "bob", "https://ragon.dev/auth": {"org": org}});
+    format!("e30.{}.sig", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload.to_string()))
+}
+
+/// Writes `auth.json` in the old layout, one entry and no `version`, and answers that entry.
+fn old_layout(home: &PathBuf, entry: Value) -> Value {
+    std::fs::write(home.join("auth.json"), entry.to_string()).unwrap();
+    entry
+}
+
+/// Bug #4769: the old layout's one entry was dropped by a sign-in at another primary.
+#[test]
+async fn a_sign_in_at_a_second_primary_keeps_the_old_layouts_entry() {
+    let (stub, home) = (stub(&[]), tempdir("old-layout"));
+    let first = old_layout(&home, ragon_launcher::auth::token_entry(&issued_by("p0"), "at-0", "rt-0"));
+    let (outcome, out) = run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    assert_eq!(outcome.code, 0, "{out}");
+    let state = switcher::read_state(&home).unwrap();
+    assert_eq!(state.active.as_deref(), Some("p1"));
+    assert_eq!(state.entries["p1"]["tokens"]["refresh_token"], "rt");
+    assert_eq!(state.entries.get("p0"), Some(&first), "the first primary's sign-in stays as it was");
+    assert_eq!(state.entries.len(), 2);
+    // At its own primary the old entry is the one that is replaced.
+    old_layout(&home, ragon_launcher::auth::token_entry(&issued_by("p1"), "at-0", "rt-0"));
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    let state = switcher::read_state(&home).unwrap();
+    assert_eq!((state.entries.len(), state.entries["p1"]["tokens"]["refresh_token"].as_str()), (1, Some("rt")));
+}
+
+/// Bug #4769, the first-run form: the start selects the primary, then the form's tokens are saved.
+#[test]
+async fn the_sign_in_form_at_a_second_primary_keeps_the_old_layouts_entry() {
+    use ragon_launcher::auth::screen::{Tokens, save};
+    let home = tempdir("old-layout-form");
+    let tokens = Tokens { id_token: issued_by("p1"), access_token: "at-1".into(), refresh_token: "rt-1".into() };
+    let first = old_layout(&home, ragon_launcher::auth::token_entry(&issued_by("p0"), "at-0", "rt-0"));
+    switcher::set_active(&home, "p1").unwrap();
+    let selected = switcher::read_state(&home).unwrap();
+    assert_eq!((selected.active.as_deref(), selected.entries.get("p0")), (Some("p1"), Some(&first)));
+    save(&home, &tokens).unwrap();
+    let state = switcher::read_state(&home).unwrap();
+    assert_eq!(state.active.as_deref(), Some("p1"));
+    assert_eq!(state.entries.get("p0"), Some(&first));
+    assert_eq!(state.entries["p1"]["tokens"]["refresh_token"], "rt-1");
+    // An entry that names no primary, such as an API key, is kept too.
+    let key = old_layout(&home, json!({"auth_mode": "apikey", "OPENAI_API_KEY": "key-of-nobody"}));
+    switcher::set_active(&home, "p1").unwrap();
+    assert_eq!(std::fs::read_to_string(home.join("auth.json")).unwrap(), key.to_string(), "it still serves any node");
+    save(&home, &tokens).unwrap();
+    let state = switcher::read_state(&home).unwrap();
+    assert_eq!((state.active.as_deref(), state.entries.get("unnamed")), (Some("p1"), Some(&key)));
+    assert_eq!(state.entries["p1"]["tokens"]["refresh_token"], "rt-1");
+}
+
+#[test]
+async fn a_write_never_takes_an_unknown_file_for_an_empty_one() {
+    let home = tempdir("unknown-layout");
+    for text in [r#"{"version":3,"accounts":{"p0":{}}}"#, r#"{"version":2,"active":"p0","entries":[{}]}"#, "[]"] {
+        std::fs::write(home.join("auth.json"), text).unwrap();
+        assert!(switcher::save_entry(&home, "p1", json!({})).is_err(), "{text}");
+        assert!(switcher::remove_entry(&home, "p1").is_err(), "{text}");
+        assert_eq!(std::fs::read_to_string(home.join("auth.json")).unwrap(), text);
+    }
+    let first = old_layout(&home, ragon_launcher::auth::token_entry(&issued_by("p0"), "at-0", "rt-0"));
+    switcher::remove_entry(&home, "p1").unwrap();
+    let state = switcher::read_state(&home).unwrap();
+    assert_eq!((state.active.as_deref(), state.entries.get("p0")), (Some("p0"), Some(&first)));
+}
+
 /// Sets fields of the stored entry's tokens, as an older launcher or a revoked session left them.
 fn edit_tokens(home: &PathBuf, fields: Value) {
     let mut entry = switcher::read_state(home).unwrap().entries["p1"].clone();
