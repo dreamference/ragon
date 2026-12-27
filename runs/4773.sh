@@ -30,7 +30,7 @@ check() {
     mkdir -p "$fixture/ragon-rs" || return 1
     (cd "$repo" && tar --exclude=node_modules --exclude=target -cf - desktop ragon-rs/web) | tar -xf - -C "$fixture" || return 1
     local electron ui failed=0
-    suite electron src/worktree.test.ts 19 & electron=$!
+    suite electron src/worktree.test.ts 20 & electron=$!
     suite ui src/appWorktrees.test.tsx 5 & ui=$!
     wait "$electron" || failed=1
     wait "$ui" || failed=1
