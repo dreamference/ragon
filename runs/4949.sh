@@ -23,15 +23,17 @@ trap finish EXIT
 trap 'exit 1' TERM HUP INT
 evidence=${RUN_EVIDENCE:-$fixture/evidence}
 mkdir -p "$evidence"
-export CI=1 TZ=UTC CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}"
+export TZ=UTC CARGO_INCREMENTAL=0 CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$fixture/target}"
 export PATH="$PATH:$HOME/.cargo/bin:$HOME/.nvm/versions/node/v24.19.0/bin"
 
 mkdir "$fixture/source"
-(cd "$repo" && tar --exclude=node_modules --exclude=target --exclude=dist -cf - ide/vscode desktop ragon-rs contracts) |
+(cd "$repo" && tar --exclude=node_modules --exclude=target --exclude=dist -cf - ide/vscode desktop ragon-rs contracts website/src/languages.json) |
     tar -xf - -C "$fixture/source"
 cd "$fixture/source"
 
-# The extension: every test of it, none skipped away, and by name the ones this package added.
+# The extension: every test of it, and by name the ones this package added. No package is built here, so the
+# checks of a packed one skip themselves (they fail instead when CI is set).
+unset CI GITHUB_ACTIONS
 (cd desktop/ui && npm ci --ignore-scripts --no-audit --no-fund) > "$evidence/ui-deps.log" 2>&1
 (cd ide/vscode && npm ci --ignore-scripts --no-audit --no-fund) > "$evidence/editor-deps.log" 2>&1
 (cd ide/vscode && npm run typecheck) > "$evidence/typecheck.log" 2>&1 || { tail -n 20 "$evidence/typecheck.log"; exit 1; }
