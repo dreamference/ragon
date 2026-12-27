@@ -215,7 +215,7 @@ def legacy_pairing(pairing_switch_config, monkeypatch):
 def test_a_legacy_pairing_command_still_works_and_names_its_replacement(
     legacy_pairing, capsys, argv, replacement
 ):
-    code, calls = legacy_pairing(None, *argv)
+    code, calls = legacy_pairing("false", *argv)
     before = capsys.readouterr()
     assert calls and "0.9.13" not in before.out + before.err
     assert legacy_pairing("false", *argv) == (code, calls)

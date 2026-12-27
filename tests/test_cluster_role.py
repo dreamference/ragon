@@ -14,6 +14,7 @@ from dreamference.accounts.accounts_service import UNIT, AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.groups import GROUPS_FILE
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.node.cluster_archive import MANIFEST, ClusterArchive
 from dreamference.node.cluster_archive_error import ClusterArchiveError
 from dreamference.node.cluster_door_setup import ClusterDoorSetup
@@ -526,6 +527,9 @@ def test_without_the_switch_only_an_own_open_request_opens_the_pairing(made_by, 
         )
         return NodeSettings.path().with_name("pairing-completion.lock").exists()
 
+    config = ConfigPathResolver.user_path()
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("[features]\nnode_pairing_v2 = false\n")
     if made_by:  # what a machine that was set up again finds
         record(made_by)
     assert NodeServe.serve(INFO_OPERATION, probe) == 2 and not complete()

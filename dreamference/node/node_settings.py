@@ -405,7 +405,8 @@ class NodeSettings:
         """
         from dreamference.config.config_path_resolver import ConfigPathResolver
 
-        return {NODE_PAIRING_V2: cls._on_unless_refused(ConfigPathResolver.user_path(), NODE_PAIRING_V2)}
+        enabled = cls._on_unless_refused(ConfigPathResolver.user_path(), NODE_PAIRING_V2)
+        return {NODE_PAIRING_V2: enabled}
 
     @classmethod
     def _on_unless_refused(cls, path: Path, name: str) -> bool:

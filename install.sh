@@ -480,9 +480,17 @@ mac_change_remote_login() (
     mac_root rmdir "$MAC_SSH_RECEIPT"
 )
 
+# Pairing that is on by default is offered until this Mac has answered what it is: one that works alone by
+# its own answer, or follows a primary, is not asked again at every run. A user who names the switch is.
+mac_pairing_open() {
+    mac_pairing_enabled || return 1
+    ! grep -q 'node_pairing_v2' "$NODE_CONFIG/config.toml" 2>/dev/null || return 0
+    [ ! -e "$NODE_CONFIG/install-kind" ] && ! has_role && ! mac_daemon_pinned
+}
+
 mac_offer_remote_login() {
     [ "$HOST_SETUP" = 1 ] || return 0
-    [ "$INSTALL_KIND" = join ] || mac_pairing_enabled || return 0
+    [ "$INSTALL_KIND" = join ] || mac_pairing_open || return 0
     [ "$(mac_remote_login_state)" = off ] || return 0
     if mac_ssh_consent \
         "macOS Remote Login (SSH) lets accounts allowed by macOS sign in over the network." \
@@ -503,7 +511,7 @@ mac_offer_remote_login() {
 # into the install log, and whatever comes of it the node stays installed.
 mac_offer_pairing() {
     [ "$HOST_SETUP" = 1 ] || return 0
-    mac_pairing_enabled || return 0
+    mac_pairing_open || return 0
     ( : < /dev/tty ) 2>/dev/null || return 0 # nobody to ask
     if [ "$(mac_remote_login_state)" != on ]; then
         step todo "pairing: a primary reaches this Mac over Remote Login (SSH). To ask one, switch it on in $MAC_SSH_SETTINGS, then run \`ragon node request\`."

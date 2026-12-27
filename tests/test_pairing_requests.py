@@ -926,7 +926,7 @@ def test_completion_switch_is_checked_on_both_nodes(completion_pair, monkeypatch
         pytest.fail("The disabled installer adapter contacted the primary.")
 
     with _node_home(monkeypatch, pair.secondary_home):
-        ConfigPathResolver.user_path().unlink()  # The default is off.
+        _switch(False)
         assert not PairingCompletion(pair.primary_id, unexpected_post).complete(
             request_id=pair.fields["id"],
             receipt=pair.fields["receipt"],
@@ -1961,6 +1961,7 @@ def test_messenger_switch_and_comparison_code(service: AccountsOauth, kind: str)
     _signin(service, "fixture-admin")
     authorization = _messenger(service, "fixture-admin", kind, "fixture-sender")
     fields = {"kind": kind, "identity": "fixture-sender"}
+    _switch(False)
     assert _request(service, PAIRING_MESSENGER_PATH, fields, authorization)[0] == 404
     _switch(True)
     status, secondary = _request(service, PAIRING_REQUESTS_PATH, _fields(1, _key()))

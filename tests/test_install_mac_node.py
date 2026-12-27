@@ -1470,7 +1470,7 @@ def test_mac_remote_login_consent_and_undo(tmp_path, release_server, remote_logi
 @pytest.mark.parametrize(
     "scenario",
     [
-        pytest.param((None, "off", "y\n", (), False), id="default-off"),
+        pytest.param((None, "off", "n\n", (), True), id="default-on"),
         pytest.param(("false", "off", "y\n", (), False), id="explicit-off"),
         pytest.param(('"true"', "off", "y\n", (), False), id="wrong-type"),
         pytest.param(("true", "off", "n\n", (), True), id="decline"),
