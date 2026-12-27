@@ -16,8 +16,24 @@ TABLE = public_table.statuses(public_table.load_rows(), public_table.load_rules(
 
 def test_page_and_full_list_are_what_the_case_table_says():
     hint = "run tests/claude_api/public_table.py"
-    assert public_table.fields_file(TABLE, public_table.native_proof()) == FIELDS, hint
-    assert public_table.rendered(PAGE, TABLE) == PAGE, hint
+    proof = public_table.native_proof()
+    assert public_table.fields_file(TABLE, proof) == FIELDS, hint
+    assert public_table.rendered(PAGE, TABLE, proof) == PAGE, hint
+
+
+def test_public_summary_requires_proof_for_every_nested_field():
+    route = public_table.SERVED["messages"]
+    child_a = (route, "body", "metadata.user_id")
+    child_b = (route, "body", "metadata.other")
+    table = {
+        **{(name, "route", "-"): "Works" for name in public_table.SERVED.values()},
+        child_a: "Works",
+        child_b: "Partly",
+    }
+    proof = {child_a: ["linux-amd", "macos"], child_b: ["macos"]}
+    page = public_table.rendered(PAGE, table, proof)
+    assert "| `metadata` | Partly | macos |" in page
+    assert "| `POST /v1/messages` | Works | - |" in page
 
 
 def test_every_row_of_the_case_table_is_listed():
