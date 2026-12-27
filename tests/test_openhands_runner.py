@@ -109,3 +109,57 @@ def test_exit_code_is_propagated(env):
     env.sub.call.return_value = 7
     with patch("dreamference.chat.docker_bridge.DockerBridge.container_vllm_url", return_value="u"):
         assert OpenHandsRunner(CONFIG).run_session() == 7
+
+
+@pytest.fixture
+def docker_sessions(env, monkeypatch):
+    """Model Docker's exclusive name and its container-local storage."""
+    containers = {}
+    name = "dreamference-openhands"
+
+    def run(cmd, **kwargs):
+        if cmd[1] == "ps":
+            return SimpleNamespace(
+                returncode=0,
+                stdout="".join(
+                    f"{cid}\n" for cid, item in containers.items() if item.state == "exited"
+                ),
+            )
+        assert cmd[1] == "rm"
+        for cid, item in list(containers.items()):
+            if cmd[-1] in (name, cid):
+                if item.state != "running" or "-f" in cmd or "--force" in cmd:
+                    del containers[cid]
+                    return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=1)
+
+    def launch(cmd):
+        assert cmd[:2] == ["docker", "run"] and cmd[cmd.index("--name") + 1] == name
+        if containers:
+            return 125
+        containers["new-id"] = SimpleNamespace(state="running", marker=None)
+        return 0
+
+    env.sub.run.side_effect = run
+    env.sub.call.side_effect = launch
+    monkeypatch.setattr(
+        "dreamference.chat.docker_bridge.DockerBridge.container_vllm_url", lambda host: "u"
+    )
+    return containers
+
+
+@pytest.mark.parametrize("state", ["running", "created"])
+def test_second_launch_preserves_active_container(env, docker_sessions, state):
+    # A simultaneous docker run can have reserved its name before it starts.
+    first = SimpleNamespace(state=state, marker=b"first workspace data")
+    docker_sessions["first-id"] = first
+    rc = OpenHandsRunner(CONFIG).run_session()
+    assert docker_sessions.get("first-id") is first
+    assert first.marker == b"first workspace data"
+    assert rc != 0
+
+
+def test_launch_replaces_exited_container(env, docker_sessions):
+    docker_sessions["stale-id"] = SimpleNamespace(state="exited", marker=None)
+    assert OpenHandsRunner(CONFIG).run_session() == 0
+    assert list(docker_sessions) == ["new-id"]
