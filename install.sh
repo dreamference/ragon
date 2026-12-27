@@ -986,14 +986,20 @@ mac_step_end() {
     mac_root rm -rf "$MAC_STEP" && MAC_STEP=""
 }
 mac_copy() { $SUDO sh -c 'umask 077; cat "$1" > "$2"' sh "$WORK/$1" "$MAC_STEP/$1" 2>> "$LOG" < /dev/null; }
-# mac_take <asset>: root's own copy of a download, in $MAC_STEP. The sum is the signed one, or, of a
-# release or bundle without a signature, the one it was checked against (CHECKED_SUMS).
+# mac_take <asset>: root's own copy of a download, in $MAC_STEP. The sum is the one in the signed list
+# that root verified, and a file that this list does not name is refused. Only a release or bundle without
+# a signature has no such list: there it is the sum the file was checked against (CHECKED_SUMS).
 mac_take() {
-    local sum
+    local sum sums="$CHECKED_SUMS"
     [ "$MAC_STEP_ON" = 1 ] || return 1
-    sum="$(printf '%s\n%s\n' "$MAC_SUMS" "$CHECKED_SUMS" \
+    [ "$RELEASE_SIGNED" = 0 ] || sums="$MAC_SUMS"
+    sum="$(printf '%s\n' "$sums" \
         | awk -v file="$1" '{ f = $2; sub(/^\*/, "", f); if (f == file && !seen) { print $1; seen = 1 } }')"
-    [ -n "$sum" ] && mac_copy "$1" || return 1
+    if [ -z "$sum" ]; then
+        say "   ❌ $1 is not in the SHA256SUMS that root checked; it was not used."
+        return 1
+    fi
+    mac_copy "$1" || return 1
     if [ "$(mac_sha "$MAC_STEP/$1")" != "$sum" ]; then
         mac_root rm -f "$MAC_STEP/$1"
         say "   ❌ $1 changed after it was checked; it was not used. Run this again."
