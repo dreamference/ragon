@@ -280,7 +280,7 @@ To pin another pack, run `python -m dreamference.cli.advisor_windows_weights pac
 - Speed: TODO(P-speed report): tokens per second as measured on our own pair. No figure is claimed before that
   report, and none is compared with a public result unless we ran the same test ourselves (D-claims).
 - Sessions use the advisor by default after setup. To remove it, run `ragon-admin advisor remove`.
-- The Spark pair carries the Preview label until the speed, quality, streaming and 90-second gates pass. Set `[features] advisor_out_of_preview = true` in the release configuration to remove the label. The product site reads the same TOML setting at build time from `DREAMFERENCE_CONFIG_PATH` or the checkout’s `dreamference.toml`. The setting defaults to false.
+- The DGX Spark pair is a product feature and carries no Preview label. Three Macs and Windows keep theirs. `[features] advisor_out_of_preview = false` brings the label back: `ragon-admin advisor` reads it from the Dreamference config, and the product site reads it at build time from `DREAMFERENCE_CONFIG_PATH` or the checkout’s `dreamference.toml`.
 
 ## 0.9.11 security review
 
