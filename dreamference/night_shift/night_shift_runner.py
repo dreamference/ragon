@@ -114,7 +114,7 @@ class NightShiftRunner:
                     auto_ctx, skipped_reason="another night run holds runner.lock"
                 )
                 return 1
-            cls.compactions = cls.audit_compactions(night_dir, settings)
+            cls.compactions = compactions = cls.audit_compactions(night_dir, settings)
             # Repeating tasks due tonight become ordinary queued tasks first (night_shift_recurring.py);
             # what they did goes into the morning report's notes.
             # Autofill (night_shift_autofill.py) follows when `[night] autofill` is on: up to five
@@ -125,7 +125,8 @@ class NightShiftRunner:
             sent = cls.remote.sent_tasks(night_dir)
             if not pending and not sent:
                 print(  # noqa: T201 - CLI output
-                    f"✅ Night Shift: nothing queued.{cls._audit_only_report(night_dir, started, repeating)}"
+                    f"✅ Night Shift: nothing queued."
+                    f"{cls._audit_only_report(night_dir, started, repeating, compactions)}"
                 )
                 cls._settle_automation_window(auto_ctx, summary="Night Shift: nothing queued.")
                 return 0
@@ -176,7 +177,7 @@ class NightShiftRunner:
         # lock: `server start`, `codex build` and `index` refuse while that is held.
         cls.remote.collect(night_dir, sent, end, notes, wait=True)
         final = cls._reread(night_dir, looked_at)
-        path = cls._write_report(night_dir, started, final, notes)
+        path = cls._write_report(night_dir, started, final, notes, compactions=compactions)
         summary = cls._summary(final)
         cls._finish_automation_round(
             auto_ctx, final, admission_refusal if not sent else None, summary
@@ -838,28 +839,43 @@ class NightShiftRunner:
             return [f"The audit could not run: {error}."]
 
     @classmethod
-    def _audit_only_report(cls, night_dir: Path, started: datetime, notes: list[str]) -> str:
+    def _audit_only_report(
+        cls,
+        night_dir: Path,
+        started: datetime,
+        notes: list[str],
+        compactions: list[str] | None = None,
+    ) -> str:
         """Writes a taskless report, when the compaction audit or the night's notes have something to say.
 
         Args:
             night_dir: Night Shift's folder.
             started: When the run started.
             notes: What repeating tasks and autofill said; a repeating task not queued is one.
+            compactions: This run's compaction audit lines; defaults to `cls.compactions`.
 
         Returns:
             str: Where it went, as a sentence for the console line; "" when nothing was written.
         """
+        audit_lines = cls.compactions if compactions is None else compactions
         notes = [note for note in notes if note != NO_FINDINGS]
-        if not cls.compactions and not notes:
+        if not audit_lines and not notes:
             return ""
-        return f" Report: {cls._write_report(night_dir, started, [], notes)}"
+        report = cls._write_report(night_dir, started, [], notes, compactions=audit_lines)
+        return f" Report: {report}"
 
     @classmethod
     def _write_report(
-        cls, night_dir: Path, started: datetime, tasks: list[dict[str, Any]], notes: list[str]
+        cls,
+        night_dir: Path,
+        started: datetime,
+        tasks: list[dict[str, Any]],
+        notes: list[str],
+        compactions: list[str] | None = None,
     ) -> Path | None:
         """Writes the morning report; None when the disk refuses it (the tasks stay in the queue)."""
-        text = NightShiftReport.render(started, tasks, notes, compactions=cls.compactions)
+        audit_lines = cls.compactions if compactions is None else compactions
+        text = NightShiftReport.render(started, tasks, notes, compactions=audit_lines)
         try:
             return NightShiftReport.write(night_dir, started, text)
         except OSError as error:

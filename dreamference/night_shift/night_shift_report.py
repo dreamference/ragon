@@ -4,6 +4,7 @@ One `## <repository>` section per repository, so `/night report` can print just 
 repository it is asked from, and the general notes after them.
 """
 
+import contextlib
 import re
 import shlex
 from datetime import datetime
@@ -301,10 +302,26 @@ class NightShiftReport:
         """
         reports = night_dir / "reports"
         reports.mkdir(parents=True, exist_ok=True)
-        path = reports / f"{started:%Y-%m-%d}.md"
-        counter = 2
-        while path.exists():
-            path = reports / f"{started:%Y-%m-%d}-{counter}.md"
+        stem = f"{started:%Y-%m-%d}"
+        counter = 1
+        while True:
+            name = f"{stem}.md" if counter == 1 else f"{stem}-{counter}.md"
+            path = reports / name
+            if cls._write_exclusive(path, text):
+                return path
             counter += 1
-        path.write_text(text, encoding="utf-8", newline="\n")
-        return path
+
+    @staticmethod
+    def _write_exclusive(path: Path, text: str) -> bool:
+        try:
+            handle = path.open("x", encoding="utf-8", newline="\n")
+        except FileExistsError:
+            return False
+        try:
+            with handle:
+                handle.write(text)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                path.unlink()
+            raise
+        return True
