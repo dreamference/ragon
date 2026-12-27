@@ -404,6 +404,25 @@ describe.skipIf(process.platform === "win32")("a turn sent through the app-serve
     }
   });
 
+  it("sends every ending with the status of the shared cases", async () => {
+    const where = path.join(dir, "w");
+    const writer = await new StandInWriter().listen(where);
+    const producer = new Producer(endpoint(where, "app"));
+    const endings = (["error", "cancelled", "disconnected"] as const).map((outcome) => ({ outcome, ...spanCase(`a span that ended ${outcome}`) }));
+    try {
+      const { record } = spanCase("a span at the first and the last time there is");
+      record.duration_ns = 9;
+      for (const { outcome } of endings) producer.emit({ ...record, outcome });
+      producer.close();
+      await until(() => writer.ended === 1);
+      const status = (payload: unknown) => (wireSpan(payload) as WireSpan & { status: object }).status;
+      expect(writer.got.map(status)).toEqual(endings.map(({ payload }) => status(payload)));
+    } finally {
+      producer.close();
+      await writer.close();
+    }
+  });
+
   it("keeps extra text fields off the producer wire", async () => {
     const where = path.join(dir, "w");
     const writer = await new StandInWriter().listen(where);
