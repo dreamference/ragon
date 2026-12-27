@@ -178,6 +178,12 @@ teams = ["agent"]
 package = "ragon-delegate"
 paths = ["ragon-rs/delegate/src/"]
 
+[rust."rust:ragon-deny-read"]
+class = "S"
+teams = ["agent"]
+package = "ragon-deny-read"
+paths = ["ragon-rs/deny-read/src/"]
+
 [rust."rust:ragon-desk"]
 class = "P"
 teams = ["agent"]

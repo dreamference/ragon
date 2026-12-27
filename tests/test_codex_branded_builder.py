@@ -750,6 +750,9 @@ def test_the_patches_stay_small():
     assert sizes.pop("0084-sandbox-network-record.patch") <= 4_728
     # Tracker #4168: 0085 writes down which passwords file a setup made. Its allowance is its own size.
     assert sizes.pop("0085-sandbox-passwords-record.patch") <= 836
+    # Tracker #1256: 0086 has ragon-rs/deny-read take a read denial off once nothing relies on it. Its
+    # allowance is its own size.
+    assert sizes.pop("0086-windows-lift-deny-read.patch") <= 6_318
     # The join of 0.9.13's fixes; each new patch's allowance is its own size. #5678, #5689:
     # `exec` reports a last message it could not write.
     assert sizes.pop("0083-exec-last-message-write.patch") <= 3_348
@@ -831,6 +834,43 @@ def test_the_windows_sandbox_network_is_asked_about_before_it_changes_and_before
         text = after[name]
         assert text.index(start) < text.index("drop(starting);")
         assert runs in text
+
+
+def test_a_sandboxed_command_holds_its_read_denials_from_before_the_setup_to_its_last_process():
+    # Tracker #1256. What comes off is tested in ragon-rs/deny-read; this holds where it is asked.
+    patch = Path(
+        next(p for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0086-"))
+    ).read_text(encoding="utf-8")
+    after = {}
+    for part in patch.split("diff --git ")[1:]:
+        name = part.splitlines()[0].rsplit(" b/codex-rs/windows-sandbox-rs/", 1)[1]
+        after[name] = [line[1:].strip() for line in part.splitlines()[3:] if line[:1] in {"+", " "}]
+    assert "ragon_deny_read::sync(" in after["src/setup_provisioning.rs"]
+    assert "sync_persistent_deny_read_acls(" not in after["src/setup_provisioning.rs"]
+    # The lease is there before the setup looks for one, and the runner waits until it is in its job.
+    begin = "let lease = ragon_deny_read::Lease::begin(codex_home, &deny_read_paths_override)?;"
+    for name, setup in {
+        "src/elevated_impl.rs": "let sandbox_creds = require_logon_sandbox_creds(",
+        "src/unified_exec/backends/elevated.rs": "let elevated = prepare_elevated_spawn_context_for_permissions(",
+    }.items():
+        assert after[name].index(begin) < after[name].index(setup), name
+        assert "lease.as_ref()," in after[name]
+    runner = after["src/elevated/runner_client.rs"]
+    suspended = next(line for line in runner if "CREATE_SUSPENDED" in line)
+    assert suspended.startswith("| if lease.is_some() {")
+    startup = runner.index("let startup_result = (|| -> Result<()> {")
+    assert runner[startup + 1 : startup + 3] == [
+        "if let Some(lease) = lease {",
+        "lease.contain(pi.hProcess, pi.hThread)?;",
+    ]
+    # A session's result is told after its lease has ended, so the next command finds none.
+    session = after["src/unified_exec/backends/elevated.rs"]
+    told = [
+        "let code = exit_rx.blocking_recv();",
+        "drop(lease);",
+        "let _ = code.map(|code| told_tx.send(code));",
+    ]
+    assert session[session.index(told[0]) :][:3] == told
 
 
 def test_the_windows_setup_writes_down_its_passwords_before_the_file_is_there():
