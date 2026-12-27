@@ -141,7 +141,7 @@ fn the_record_keeps_what_a_rerun_must_and_says_how_far_the_peer_got() {
     assert_eq!(confirmed.get("relay_name").and_then(Value::as_str), Some("relay.example.org"));
     assert!(confirmed.get("public_certificate").is_some());
     assert!(confirmed.get("relay_pushed").is_none(), "false is not kept");
-    assert!(confirmed.get("stray").is_none());
+    assert_eq!(confirmed.get("stray"), Some(&Value::num(1)), "a field this version does not know is kept");
     assert_eq!(confirmed.get("node_peer"), Some(&Value::Bool(true)));
     assert_eq!(confirmed.get("overlay_name").and_then(Value::as_str), Some(own.as_str()));
     assert_eq!(confirmed.get("netbird_version").and_then(Value::as_str), Some("0.80.0"));
@@ -161,6 +161,67 @@ fn the_record_keeps_what_a_rerun_must_and_says_how_far_the_peer_got() {
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(dirs.record()).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn a_rerun_on_the_same_box_keeps_the_fields_it_does_not_write() {
+    let (home, dirs) = scratch("unknown-fields");
+    let others = [
+        ("hooks_name", r#""hooks.example.org""#),
+        ("hooks_cleanup", r#"{"active": true, "marker": "m", "name": "hooks.example.org", "removed": {"7": {"ttl": 300}}}"#),
+        ("future_option", r#"{"values": [false, null, 0, 1234567890]}"#),
+        ("future_off", "false"),
+    ];
+    let extra: String = others.iter().map(|(key, value)| format!(r#", "{key}": {value}"#)).collect();
+    let existing = json::parse(&format!(
+        r#"{{"dns_name": "remote.example.org", "ssh": "old-alias", "box_only": true, "peer_check_pending": true, "set_up": "before"{extra}}}"#
+    ))
+    .unwrap();
+    let run = ok(&dirs, "remote.example.org", Some("remote.example.org"), Some(&existing));
+    let own = run.overlay_name.clone();
+    for peer in [PeerOutcome::NotJoined, PeerOutcome::Pending(own.clone()), PeerOutcome::Confirmed(own)] {
+        write_record(&dirs, &record(Some(&existing), &run, &peer, "now")).unwrap();
+        let back = json::parse(&std::fs::read_to_string(dirs.record()).unwrap()).unwrap();
+        for (key, value) in others {
+            assert_eq!(back.get(key), Some(&json::parse(value).unwrap()), "{key} after {peer:?}");
+        }
+        assert_eq!(back.get("set_up"), Some(&Value::str("now")));
+        assert!(back.get("box_only").is_none() && back.get("ssh").is_none(), "setup's own fields are written anew");
+        assert_eq!(back.get("peer_check_pending").is_some(), !matches!(peer, PeerOutcome::Confirmed(_)));
+    }
+    let text = std::fs::read_to_string(dirs.record()).unwrap();
+    assert!(text.contains("1234567890") && !text.contains("1234567890.") && text.contains("300"), "{text}");
+    let moved = ok(&dirs, "other.example.org", None, Some(&existing));
+    let moved = record(Some(&existing), &moved, &PeerOutcome::NotJoined, "now");
+    for (key, _) in others {
+        assert!(moved.get(key).is_none(), "{key} belongs to the other box");
+    }
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn a_rerun_writes_the_numbers_it_does_not_know_digit_for_digit() {
+    let (home, dirs) = scratch("unknown-numbers");
+    // Compared as text, not through the parser under test: an `f64` holds none of them.
+    let numbers: Vec<_> = include_str!("../tests/fixtures/extension-numbers.txt")
+        .lines()
+        .collect();
+    let fields: String = numbers.iter().enumerate().map(|(i, n)| format!(r#", "future_{i}": {n}"#)).collect();
+    let text = format!(r#"{{"dns_name": "remote.example.org"{fields}, "nested": {{"ids": [{}]}}}}"#, numbers.join(", "));
+    std::fs::create_dir_all(&dirs.state).unwrap();
+    std::fs::write(dirs.record(), text).unwrap();
+    for run in 1..=2 {
+        let existing = json::parse(&std::fs::read_to_string(dirs.record()).unwrap()).unwrap();
+        let inputs = ok(&dirs, "remote.example.org", None, Some(&existing));
+        write_record(&dirs, &record(Some(&existing), &inputs, &PeerOutcome::NotJoined, "now")).unwrap();
+        let written = std::fs::read_to_string(dirs.record()).unwrap();
+        for (i, number) in numbers.iter().enumerate() {
+            assert!(written.contains(&format!("\"future_{i}\": {number},\n")), "{number} after run {run}: {written}");
+        }
+        let nested: Vec<&str> = written.split_once("\"ids\": [").unwrap().1.split_once(']').unwrap().0.split(',').map(str::trim).collect();
+        assert_eq!(nested, numbers, "after run {run}");
     }
     let _ = std::fs::remove_dir_all(home);
 }

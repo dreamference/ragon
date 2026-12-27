@@ -4,7 +4,8 @@ import contextlib
 import subprocess
 import sys
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Final
 
@@ -25,6 +26,7 @@ from dreamference.advisor.link_binding import (
     PEERS_NAME,
     LinkBinding,
 )
+from dreamference.advisor.model_changed_error import ModelChangedError
 from dreamference.advisor.model_hash_error import ModelHashError
 from dreamference.advisor.native_model_server import NATIVE_SERVER, NativeModelServer
 from dreamference.advisor.native_node import WINDOWS_LATER
@@ -35,13 +37,16 @@ from dreamference.advisor.registered_stage import RegisteredStage
 from dreamference.advisor.serve_only import RECORD_HERE, UNREADABLE, AdvisorServeOnly
 from dreamference.advisor.setup_signals import SetupSignals
 from dreamference.advisor.setup_snapshot import SetupSnapshot
-from dreamference.advisor.stage_layout import PAIR
+from dreamference.advisor.stage_layout import MAC_CHAIN, PAIR
 from dreamference.advisor.stage_record import StageRecord
+from dreamference.advisor.stage_refused_error import StageRefusedError
 from dreamference.advisor.state import PEER_RE, AdvisorState
-from dreamference.advisor.store import CHANGED, ModelStore
+from dreamference.advisor.store import ModelStore
 from dreamference.advisor.system import TEXT_TARGET
+from dreamference.advisor.what_stays import WhatStays
 from dreamference.advisor.windows_pair_files import SERVES, STARTING, STOPPED, WindowsPairFiles
 from dreamference.advisor.windows_service_manager import LINK_RULE, WindowsServiceManager
+from dreamference.advisor.windows_stage_load import WindowsStageLoad
 
 WINDOWS_DISABLED: Final = f"{WINDOWS_LATER} Nothing was changed."
 _STOP: Final = "stop"
@@ -54,6 +59,14 @@ PURGE_LEFT: Final = (
     "❌ Advisor removed, but not all of the model could be deleted: {folder}. Close the programs that "
     f"use it, then run: {REMOVE_HINT} --purge"
 )
+PURGE_REFUSED: Final = (
+    "❌ Nothing was removed: a setup that may be running cannot be told that its model goes: "
+    "{error}. Without --purge the Advisor is removed and the model is kept."
+)
+PURGE_NOT_BEGUN: Final = (
+    "❌ Advisor removed, but the model was kept: a setup that may be running cannot be told that it "
+    "goes: {error}."
+)
 REMOVE_FIRST: Final = (
     "Remove the current Advisor stage before changing its half, peer, or model directory."
 )
@@ -63,6 +76,20 @@ MODEL_UNKNOWN: Final = (
     "access of the service's account to that folder."
 )
 PEER_CHANGED: Final = "the pairing with that node changed while this setup ran; run the setup again"
+NOT_STARTED: Final = (
+    "❌ Advisor setup failed: {error}. The stage was not started. " + WITHOUT_ADVICE
+)
+STAGE_STOPPED: Final = "The stage is stopped again, so nothing is set up on this box."
+STAGE_GONE: Final = "No stage is registered on this box, so nothing is set up on it."
+STAGE_RUNS: Final = (
+    "❌ The stage still runs: {error} Nothing is recorded as set up on this box. Run: "
+    + REMOVE_HINT
+)
+STAGE_UNKNOWN: Final = (
+    "❌ Whether the stage still runs is not known: {error} Nothing is recorded as set up on this box. "
+    "Run: " + REMOVE_HINT
+)
+NOT_FINISHED: Final = "The setup of this stage did not finish. Run the setup again."
 OTHER_KIND: Final = (
     "The Advisor set up on this machine has another number of machines. Remove it first: "
     f"{REMOVE_HINT}."
@@ -95,6 +122,7 @@ CUT_OFF: Final = (
 )
 READINGS: Final = 2  # a service that was restarted or replaced during a reading is read once more
 STEP_ERRORS = (RuntimeError, OSError, subprocess.SubprocessError)
+WINDOWS_ERRORS = (RuntimeError, OSError, ValueError)
 
 
 DESKTOP_GOES: Final = (
@@ -117,7 +145,11 @@ class AdvisorService:
     def __init__(self, env: AdvisorEnv, say: Callable[[str], None] = print) -> None:
         """Binds the seams and the output line."""
         self.env = env
-        self.say = say
+        if env.layout.stages == MAC_CHAIN.stages:
+            home = f"{Path.home()}/"
+            self.say = lambda line: say(line.replace(home, "~/"))
+        else:
+            self.say = say
         self.store = ModelStore(env.root, env.manifest_sha256)
 
     def setup(
@@ -134,12 +166,32 @@ class AdvisorService:
             keep_desktop: Keep the desktop loaded on Linux.
 
         Returns:
-            int: 0 once this box's half listens; 1 when a step failed, with the boot target, the
-                pairing's files and an earlier setup put back.
+            int: 0 once this box's half listens; 1 when a step failed. Elsewhere than on Windows the
+                boot target, the pairing's files and an earlier setup are put back then. On Windows
+                a setup that failed after its first change leaves nothing set up, its stage stopped.
         """
-        if self.env.windows:
-            return self._windows_setup(half, peer)
-        return self._set_up(half, [peer, ""] if half else ["", peer], keep_desktop)
+        with self._what_stays_is_told():
+            if self.env.windows:
+                return self._windows_setup(half, peer)
+            return self._set_up(half, [peer, ""] if half else ["", peer], keep_desktop)
+
+    @contextlib.contextmanager
+    def _what_stays_is_told(self) -> Iterator[None]:
+        """Ends a setup that got as far as the model folder with the list of what stays."""
+        try:
+            yield
+        finally:
+            if self.store.used:
+                with (
+                    OptionalOutput.of_this_program()
+                ):  # the session may be gone: nothing ends there
+                    self._say_what_stays()
+
+    def _say_what_stays(self) -> None:
+        """Names every entry that the Advisor has on this box now."""
+        box = WindowsServiceManager.machine_path if self.env.windows else None
+        for line in WhatStays(self.env.root, self.store.dir, box).lines():
+            self.say(line)
 
     def setup_chain(self, machines: list[str]) -> int:
         """Sets up the stage of this machine out of three; the same command runs on each of them.
@@ -164,7 +216,8 @@ class AdvisorService:
             return 1
         here = mine[0]
         places = [name if stage != here else "" for stage, name in enumerate(machines)]
-        return self._set_up(here, places, keep_desktop=True, own_name=machines[here])
+        with self._what_stays_is_told():
+            return self._set_up(here, places, keep_desktop=True, own_name=machines[here])
 
     def _set_up(
         self, half: int, places: list[str], keep_desktop: bool, *, own_name: str = ""
@@ -235,12 +288,15 @@ class AdvisorService:
         """
         return self.env.peer_id(peer) if self.env.peer_id else ""
 
-    def _fetch(self, half: int, beside: list[str]) -> tuple[str, int] | None:
+    def _fetch(
+        self, half: int, beside: list[str], before: Callable[[], None] = lambda: None
+    ) -> tuple[str, int] | None:
         """The measured links and the number of files fetched; None when a step refused.
 
         Args:
             half: The stage of this machine.
             beside: The machines that its stage is linked with.
+            before: Runs before the first change of the model folder, if there is one to make.
         """
         links = []
         for peer in beside:
@@ -251,7 +307,7 @@ class AdvisorService:
                 return None
             links.append(f"{reading.rtt_ms:.1f} ms, {reading.mbit_s:.0f} Mbit/s")
         try:
-            fetched = self.store.fetch(self.env.source, half, self.say)
+            fetched = self.store.fetch(self.env.source, half, self.say, before)
         except ModelHashError as error:
             self.say(f"❌ Model download refused: {error}. Nothing was kept.")
             return None
@@ -264,7 +320,8 @@ class AdvisorService:
         """Whether the fetched files are still here; asked under the lock that a purge takes too."""
         if self.store.intact():
             return True
-        self.say(f"❌ Advisor setup failed: {CHANGED}. Nothing was switched.")
+        changed = ModelChangedError(self.store.dir)
+        self.say(f"❌ Advisor setup failed: {changed}. Nothing was switched.")
         return False
 
     def _say_model(self, half: int, fetched: int) -> None:
@@ -286,6 +343,8 @@ class AdvisorService:
             before = SetupSnapshot.take(self.env.root, None if keep_desktop else self.env.system)
         except RuntimeError as error:
             self.say(KEYS_FAILED.format(error=error))
+            return 1
+        if not self._unchanged():  # the steps above took their time
             return 1
         self._say_model(state.half or 0, fetched)
         state.installed = False  # until this half listens
@@ -367,14 +426,25 @@ class AdvisorService:
     def _load(self, half: int) -> None:
         """Loads this machine's part of the model, unless a model server holds the memory.
 
+        Never with files that nobody verified: the folder is proved before the load, and again
+        after it, for an exchange during the load means that what it read was not verified.
+
         Raises:
-            RuntimeError: A model server still runs, or nobody can tell.
+            RuntimeError: A model server still runs, or nobody can tell; or the model is not the
+                verified one.
         """
         AdvisorServeOnly(self.env.root, self.say).refuse_beside_a_server()
         self.say(
             f"Starting {self.env.layout.called(half)}; loading the model can take some minutes."
         )
+        self.store.require_intact()
         self.env.engine.load(self.store.dir, half)
+        try:
+            self.store.require_intact()
+        except ModelChangedError:
+            with contextlib.suppress(*STEP_ERRORS):
+                self.env.engine.unload()  # it must not go on running on what nobody verified
+            raise
 
     def _undo(self, before: SetupSnapshot, error: BaseException, failed: AdvisorState) -> None:
         """Puts this box back as it was before a setup that failed, an earlier engine included.
@@ -557,6 +627,12 @@ class AdvisorService:
             self.say(WINDOWS_DISABLED)
             return 0
         with LinkAuthorization.lock(self.env.root) as box_held:
+            if purge:
+                try:
+                    self.store.announce_purge()
+                except OSError as error:
+                    self.say(PURGE_REFUSED.format(error=error))
+                    return 1
             return self._remove(purge, box_held=box_held)
 
     def _remove(self, purge: bool, *, box_held: bool) -> int:
@@ -586,15 +662,26 @@ class AdvisorService:
             (self.env.root / name).unlink(missing_ok=True)
         state.forget_setup()
         state.write(self.env.root)
-        gone = not purge or self.store.purge()
-        if not gone:
-            self.say(PURGE_LEFT.format(folder=self.store.dir))
-        elif purge:
-            self.say("✅ Advisor removed; the model was deleted.")
-        else:
+        gone = self._purge() if purge else True
+        if not purge:
             self.say("✅ Advisor removed; the model is kept (delete it with --purge).")
         AdvisorServeOnly(self.env.root, self.say).turn_on_again()
+        self._say_what_stays()
         return 0 if gone else 1
+
+    def _purge(self) -> bool:
+        """Deletes the model and says how that ended; False when some of it is left."""
+        try:
+            gone = self.store.purge(self.say)
+        except OSError as error:
+            self.say(PURGE_NOT_BEGUN.format(error=error))
+            return False
+        self.say(
+            "✅ Advisor removed; the model was deleted."
+            if gone
+            else PURGE_LEFT.format(folder=self.store.dir)
+        )
+        return gone
 
     def _windows_setup(self, half: int, peer: str) -> int:
         """Setup of a Windows stage: the service manager runs it, not this program's engine.
@@ -605,62 +692,115 @@ class AdvisorService:
         until the stage has started. This box offers its
         half before it asks the peer: each of the two boxes needs the other's key, so the first of
         the two setups ends at the peer that offers nothing yet and is run again after the second.
+
+        One rule holds for a setup over an earlier one: the record says that nothing is set up before
+        the first step that changes anything, and says otherwise only after the load is proved.
+        """
+        try:
+            started = self._windows_setup_steps(half, peer)
+        except ModelChangedError as error:
+            started = None
+            self.say(NOT_STARTED.format(error=error))
+        except WINDOWS_ERRORS as error:
+            started = None
+            self.say(f"❌ {error} {WITHOUT_ADVICE}")
+        if started is None:  # an earlier stage may run on; whether it still counts is said here
+            state = AdvisorState.read(self.env.root)
+            if state.half is not None and not state.installed:
+                self.say(NOT_FINISHED)
+        return 0 if started else 1
+
+    def _windows_setup_steps(self, half: int, peer: str) -> bool | None:
+        """The steps of the setup; what refuses one of them raises, or has said why.
+
+        Returns:
+            bool | None: Whether the stage was started and has loaded; None when it did not get as
+                far as the stage.
         """
         root = self.env.root
-        try:
-            manager = self._windows_manager(peer)
-            self._windows_setup_allowed(manager, half, peer)
-            with LinkAuthorization.lock(root, installing=True):
-                peer_node, _ = self._windows_setup_allowed(manager, half, peer)
-                WindowsPairFiles(manager).offer(self.env.keys.own_public())
-            prepared = self._fetch(half, [peer])
-            if prepared is None:
-                return 1
-            link, fetched = prepared
-            peer_key = self.env.keys.peer_public(peer_node or peer)
-            with LinkAuthorization.lock(root, installing=True):
-                if not self._unchanged():
-                    return 1
-                self._say_model(half, fetched)
-                now, registered = self._windows_setup_allowed(manager, half, peer)
-                if now != peer_node:
-                    raise ValueError(PEER_CHANGED)
-                state = AdvisorState.read(root)
-                state.begin_setup(half, peer, peer_node, link)
-                state.files = self.store.inventory()
-                state.manifest = self.env.stage_manifest or self.env.manifest_sha256 or ""
-                self._register_windows_stage(manager, state, peer_key, registered)
-                self._start_windows_stage(state, registered)
-        except (RuntimeError, OSError, ValueError) as error:
-            self.say(f"❌ {error} {WITHOUT_ADVICE}")
-            return 1
+        manager = self._windows_manager(peer)
+        if not self._model_folder_can_be_looked_at():
+            return None
+        self._windows_setup_allowed(manager, half, peer)
+        with LinkAuthorization.lock(root, installing=True):
+            peer_node, _ = self._windows_setup_allowed(manager, half, peer)
+            pair, own = WindowsPairFiles(manager), self.env.keys.own_public()
+            if not (AdvisorState.read(root).installed and pair.offers(own)):
+                self._nothing_is_set_up()
+                pair.offer(own)
+        prepared = self._fetch(half, [peer], self._nothing_is_set_up)
+        if prepared is None:
+            return None
+        link, fetched = prepared
+        peer_key = self.env.keys.peer_public(peer_node or peer)
+        with LinkAuthorization.lock(root, installing=True):
+            if not self._unchanged():
+                return None
+            self._say_model(half, fetched)
+            now, registered = self._windows_setup_allowed(manager, half, peer)
+            if now != peer_node:
+                raise ValueError(PEER_CHANGED)
+            state = AdvisorState.read(root)
+            state.begin_setup(half, peer, peer_node, link)
+            state.files = self.store.inventory()
+            state.manifest = self.env.stage_manifest or self.env.manifest_sha256 or ""
+            self.store.require_intact()
+            keep = registered and self._stage_may_run_on(state, manager, peer_key)
+            self._nothing_is_set_up()
+            state.installed = False
+            if self._start_windows_stage(manager, state, peer_key, registered, keep=keep):
+                return False
         self.say(f"✅ Advisor is set up (half {half}, link {link}).")
         self.say(PREVIEW_NOTE)
-        return 0
+        return True
 
-    def _start_windows_stage(self, state: AdvisorState, registered: bool) -> None:
-        """Stop the native model before starting the stage registered under the box lock."""
-        others = AdvisorServeOnly(self.env.root, self.say)
-        checked = False
-        with SetupSignals() as signals:
-            try:
-                if NativeModelServer.here():
-                    others.turn_off(state)
-                    others.refuse_beside_a_server()
-                checked = True
-                if self.windows_control("start"):
-                    raise OSError("The Windows Advisor stage did not start.")
-            except BaseException:
-                signals.hold_off()
-                undo = not checked or NATIVE_SERVER in state.services_off
-                if undo and not registered:
-                    self._undo_new_windows_stage(state)
-                raise
+    def _model_folder_can_be_looked_at(self) -> bool:
+        """Whether the system lets this program look at the model folder; it says why if not.
 
-    def _undo_new_windows_stage(self, state: AdvisorState) -> None:
-        """Remove the new stage before its displaced model server can restart."""
-        with OptionalOutput.of_this_program():
-            self._windows_remove(state, False, box_held=True)
+        A folder that was exchanged for one the system does not trust (WinError 448) is refused at
+        the first look; the refusal is told like the one of a download, and what stays is listed.
+        """
+        try:
+            self.store.dir.resolve()
+            self.store.dir.is_dir()
+        except OSError as error:
+            self.store.used = True  # the list of what stays is told, as after a fetch
+            self.say(f"❌ The model could not be fetched: {error}. Nothing was switched.")
+            return False
+        return True
+
+    def _nothing_is_set_up(self) -> None:
+        """Writes it into the record of an earlier setup, of which nothing else changes.
+
+        Raises:
+            OSError: It could not be written, so the setup may change nothing.
+        """
+        root = self.env.root
+        with LinkAuthorization.lock(root):
+            state = AdvisorState.read(root)
+            if state.installed:
+                state.installed = False
+                state.write(root)
+
+    def _stage_may_run_on(
+        self, state: AdvisorState, manager: WindowsServiceManager, peer_key: str
+    ) -> bool:
+        """Whether the registered stage was proved to load just what this setup would start.
+
+        Only a finished setup proves that. The record of any other one, or of one that had to replace
+        a file that the stage may have read, says by now that nothing is set up.
+
+        Raises:
+            RuntimeError: The pairing's key could not be read.
+        """
+        root = self.env.root
+        _, engine = manager.programs()
+        before = InstalledStage(root, str(engine)).record()
+        if before is None or before.manifest != state.manifest:
+            return False
+        new = replace(state, build=before.build, split=WINDOWS_SPLIT, program=str(engine))
+        own = self.env.keys.private_key().read_bytes()
+        return WindowsPairFiles(manager).has_stage(new, own, peer_key)
 
     def _windows_manager(self, peer: str) -> WindowsServiceManager:
         """The service manager, once all that needs no look at the box allows a setup.
@@ -704,8 +844,125 @@ class AdvisorService:
         manager.check_model_access(self.store.dir.resolve())
         return node, stage.registered is not None
 
+    def _start_windows_stage(
+        self,
+        manager: WindowsServiceManager,
+        state: AdvisorState,
+        peer_key: str,
+        registered: bool,
+        *,
+        keep: bool,
+    ) -> int:
+        """Registers and starts the stage, and waits until it has loaded the verified model alone.
+
+        The model is held from the start on and looked at once more after the load. The record says
+        that nothing is set up until all of that is proved, so a setup that is killed leaves no other
+        word. Whatever else ends it, the stage is stopped: the error of a stop or a start does not
+        tell whether the service manager had accepted it.
+
+        Args:
+            manager: Has the service.
+            state: What to record.
+            peer_key: The public key of the other half's node.
+            registered: This profile's stage is registered already.
+            keep: Let that one run on, as it would read the same again.
+
+        Returns:
+            int: 0; 1 when a step failed, which it then has said.
+        """
+        ran: list[str] = []  # gets a word once the native model server is out of the way
+        made = False
+        with SetupSignals() as signals:
+            try:
+                self._register_windows_stage(manager, state, peer_key, registered, keep=keep)
+                made = True  # a failure before is of the registration, which has undone its own
+                self._start_and_prove(manager, state, ran)
+                state.installed = True
+                state.write(self.env.root)
+            except BaseException as error:
+                signals.hold_off()
+                self._end_windows_setup(manager, state, error)
+                if made and not registered and (not ran or NATIVE_SERVER in state.services_off):
+                    self._undo_new_windows_stage(state)
+                if isinstance(error, WINDOWS_ERRORS):
+                    return 1
+                raise
+        self.say("The stage has loaded its half of the model.")
+        return 0
+
+    def _start_and_prove(
+        self, manager: WindowsServiceManager, state: AdvisorState, ran: list[str]
+    ) -> None:
+        """Stops the native model server, starts the stage, and waits until it has loaded the model.
+
+        The folder is held from the first change on and looked at right before the start and again
+        after the load, so what the service read is what was verified.
+
+        Args:
+            manager: Has the service.
+            state: What the setup records; the stop of a native server goes on it.
+            ran: Gets a word once the native server is out of the way.
+
+        Raises:
+            RuntimeError: A model server still runs, or the stage did not load the model.
+            OSError: The service manager refused.
+            ModelChangedError: The model is not the verified one any more.
+        """
+        others = AdvisorServeOnly(self.env.root, self.say)
+        with self.store.held():
+            if NativeModelServer.here():
+                others.turn_off(state)  # on record before it is stopped
+                others.refuse_beside_a_server()
+            ran.append("checked")
+            self._act_on_windows_stage(manager, "start", self.store.require_intact)
+            self.say("The stage loads its half of the model; that can take some minutes.")
+            WindowsStageLoad(manager, state).wait()
+            self.store.require_intact()
+
+    def _undo_new_windows_stage(self, state: AdvisorState) -> None:
+        """Remove the new stage before its displaced model server can restart."""
+        with OptionalOutput.of_this_program():
+            self._windows_remove(state, False, box_held=True)
+
+    def _end_windows_setup(
+        self, manager: WindowsServiceManager, state: AdvisorState, error: BaseException
+    ) -> None:
+        """Says why the setup failed, stops its stage, and says what is left of it."""
+        why = "it was interrupted" if isinstance(error, KeyboardInterrupt) else str(error)
+        self.say(f"❌ Advisor setup failed: {(why or type(error).__name__).rstrip('.')}.")
+        try:
+            if state.installed:  # the interruption came as this was being written
+                state.installed = False
+                state.write(self.env.root)
+        except OSError as problem:
+            self.say(f"❌ Not everything could be put back: {problem}. Run: {REMOVE_HINT}")
+        self.say(f"{self._stop_own_windows_stage(manager)} {WITHOUT_ADVICE}")
+
+    def _stop_own_windows_stage(self, manager: WindowsServiceManager) -> str:
+        """Stops the stage of this profile's setup and no other; what the user has to know of it."""
+        try:
+            stage = OwnStage(self.env.root, manager)
+            if not stage.registered:
+                return STAGE_GONE
+            if not stage.ours():
+                return self._not_ours(stage)
+            manager.stop()
+        except OSError as problem:
+            try:
+                runs = manager.running_start() != ""
+            except OSError:
+                runs = False
+            return (STAGE_RUNS if runs else STAGE_UNKNOWN).format(error=problem)
+        return STAGE_STOPPED
+
     def _register_windows_stage(
-        self, manager: WindowsServiceManager, state: AdvisorState, peer_key: str, registered: bool
+        self,
+        manager: WindowsServiceManager,
+        state: AdvisorState,
+        peer_key: str,
+        registered: bool,
+        *,
+        keep: bool,
     ) -> None:
         """Records how a removal finds the stage, registers it if it is a new one, and hands it its files.
 
@@ -713,33 +970,42 @@ class AdvisorService:
         service's account exists only from the registration on, so all that is granted to it comes
         after that, each time: a setup that was cut off there is completed by the next. A stage
         that runs keeps what it read when it started, so it is stopped before any of that changes:
-        a setup that ends half way then leaves none running on what is no longer there.
+        a setup that ends half way then leaves none running on what is no longer there. The caller
+        has recorded before that nothing is set up.
+
+        Args:
+            manager: Has the service.
+            state: What to record.
+            peer_key: The public key of the other half's node.
+            registered: This profile's stage is registered already.
+            keep: Let that one run on.
 
         Raises:
             RuntimeError: The pairing's key could not be read.
             OSError: A step failed.
+            ModelChangedError: The model is not the verified one any more.
         """
-        root, model, half = self.env.root, self.store.dir, state.half or 0
+        root, half = self.env.root, state.half or 0
         host, engine = manager.programs()
         own = self.env.keys.private_key().read_bytes()
         if not registered:
             state.setup_id = uuid.uuid4().hex
-        whole = InstalledStage(root, str(engine)).record() is not None
         state.program, state.split = str(engine), WINDOWS_SPLIT
         state.build = InstalledStage(root, state.program).build()
-        pair = WindowsPairFiles(manager)
-        if registered and not (whole and pair.has_stage(state, own, peer_key)):
+        if registered and not keep:
             manager.stop()
+            state.write(root)
         state.url = f"http://{HOST}:{DEFAULT_PORT}" if half == 0 else ""
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         SetupSnapshot.write_private(root / KEY_NAME, own)
         SetupSnapshot.write_private(root / PEERS_NAME, f"{peer_key}\n".encode())
         LinkBinding.write(root, state.peer, state.url, "")
         state.write(root)
-        if not registered:
-            self._install_windows_stage(manager, state, host)
-        manager.grant_model_access(model.resolve())
-        pair.stage(state, own, peer_key)
+        with self.store.held() as model:  # else the account could get another folder
+            if not registered:
+                self._install_windows_stage(manager, state, host, model)
+            manager.grant_model_access(model)
+        WindowsPairFiles(manager).stage(state, own, peer_key)
         if half == 1:
             self.say(
                 f"Setup opens TCP port {LINK_PORT} in the Windows firewall for the other computer: "
@@ -747,11 +1013,10 @@ class AdvisorService:
                 f"{LINK_RULE}). ragon-admin advisor remove closes it again."
             )
             manager.open_link_port(engine, LINK_PORT)
-        state.installed = True
-        state.write(root)
+        self.store.require_intact()
 
     def _install_windows_stage(
-        self, manager: WindowsServiceManager, state: AdvisorState, host: Path
+        self, manager: WindowsServiceManager, state: AdvisorState, host: Path, model: Path
     ) -> None:
         """Registers the stage, or takes back all that this box has of the setup.
 
@@ -760,7 +1025,6 @@ class AdvisorService:
         Raises:
             OSError: It is not registered.
         """
-        model = self.store.dir
         try:
             manager.install(host, model, state.half or 0, state.peer, state.setup_id)
         except OSError as error:
@@ -824,35 +1088,56 @@ class AdvisorService:
         if manager is None or (operation != _STOP and not self.env.windows_pair_enabled):
             self.say(f"{WINDOWS_DISABLED} {WITHOUT_ADVICE}")
             return 1
-        actions = {"start": manager.start, _STOP: manager.stop, "restart": manager.restart}
         try:
-            if self.windows_has_none(stopping=True):
-                self.say(f"{WINDOWS_DISABLED} {WITHOUT_ADVICE}")
-                return 1
-            with LinkAuthorization.lock(self.env.root):
-                stage = OwnStage(self.env.root, manager)
-                only_offer = not self.env.windows_pair_enabled and not stage.registered
-                refusal = self._not_ours(stage) if stage.registered and not stage.ours() else ""
-                if (not stage.registered and not only_offer) or (
-                    operation != _STOP and not refusal and not stage.state.installed
-                ):
-                    refusal = "Set up the Windows Advisor stage first."
-                if refusal:
-                    self.say(f"{refusal} {WITHOUT_ADVICE}")
-                    return 1
-                if operation != _STOP and NativeModelServer.here():
-                    AdvisorServeOnly(self.env.root, self.say).refuse_beside_a_server()
-                if operation != _STOP:
-                    self._offer_to_peer(manager)
-                if not only_offer:
-                    actions[operation]()
-                if not self.env.windows_pair_enabled:
-                    manager.withdraw()
+            self._act_on_windows_stage(manager, operation)
+        except StageRefusedError as error:
+            self.say(f"{error} {WITHOUT_ADVICE}")
+            return 1
         except OSError as error:
             self.say(f"❌ {error} {WITHOUT_ADVICE}")
             return 1
-        self.say(f"Windows Advisor stage: {operation} complete.")
         return 0
+
+    def _act_on_windows_stage(
+        self,
+        manager: WindowsServiceManager,
+        operation: str,
+        last_look: Callable[[], None] | None = None,
+    ) -> None:
+        """Starts, stops or restarts this profile's own stage.
+
+        Args:
+            manager: Has the service.
+            operation: The action.
+            last_look: Of a setup: asked right before the action, and may refuse it with its error.
+                Without one the stage must be set up already.
+
+        Raises:
+            StageRefusedError: The stage is not this profile's, or is not set up.
+            OSError: The service manager refused or did not answer.
+        """
+        actions = {"start": manager.start, _STOP: manager.stop, "restart": manager.restart}
+        if self.windows_has_none(stopping=True):
+            raise StageRefusedError(WINDOWS_DISABLED)
+        with LinkAuthorization.lock(self.env.root):
+            stage = OwnStage(self.env.root, manager)
+            only_offer = not self.env.windows_pair_enabled and not stage.registered
+            if stage.registered and not stage.ours():
+                raise StageRefusedError(self._not_ours(stage))
+            ready = stage.state.installed or operation == _STOP or last_look is not None
+            if (not stage.registered and not only_offer) or not ready:
+                raise StageRefusedError("Set up the Windows Advisor stage first.")
+            if operation != _STOP and NativeModelServer.here():
+                AdvisorServeOnly(self.env.root, self.say).refuse_beside_a_server()
+            if operation != _STOP:
+                self._offer_to_peer(manager)
+            if last_look:
+                last_look()
+            if not only_offer:
+                actions[operation]()
+            if not self.env.windows_pair_enabled:
+                manager.withdraw()
+        self.say(f"Windows Advisor stage: {operation} complete.")
 
     def _offer_to_peer(self, manager: WindowsServiceManager) -> None:
         """Lets the other half's key ask how this one is.
@@ -929,7 +1214,10 @@ class AdvisorService:
         else:
             other = "`ragon-admin advisor status` there says how it is"
         self.say(f"Stage {1 - half} on {state.peer}: {other}.")
-        if self._say_files(state) and not whole:
+        files = self._say_files(state)
+        if not state.installed:
+            self.say(NOT_FINISHED)
+        elif files and not whole:
             self.say(
                 "The stage program is missing or is not the one that setup recorded. Run the setup again."
             )
