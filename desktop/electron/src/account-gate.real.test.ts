@@ -171,7 +171,8 @@ describe.skipIf(PYTHON === "" || process.platform !== "linux")("first account an
     await seedAccount();
     await confirmed();
     await startServer();
-    expect(await signIn("signIn", `${PASSWORD}-wrong`)).toMatchObject({ ok: false, code: -32001 });
+    // Its answer names the node's own pause and not whether the password was right (#1193).
+    expect(await signIn("signIn", `${PASSWORD}-wrong`)).toMatchObject({ ok: false, code: -32006, message: expect.stringMatching(/paused for \d+ s\./) });
     expect(await state()).toMatchObject({ signedIn: false });
     // The node takes no password for a second after a wrong one (specs/DREAMFERENCE_AUTH.md, web sign-in throttle).
     await expect.poll(() => signIn("signIn"), { timeout: 15_000 }).toMatchObject({ ok: true, username: "ann", role: "admin" });
