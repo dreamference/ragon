@@ -103,6 +103,7 @@ pub mod night_run;
 pub mod night_send;
 pub mod no_new_privs;
 mod destination;
+mod long_folder;
 pub mod node;
 pub mod mac_engine;
 pub mod metal_recipe;
