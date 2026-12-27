@@ -87,7 +87,7 @@ describe("the page of an invite or reset link", () => {
   it.each([
     [400, "invalid_invite", "access.js.inviteInvalid"], [429, "rate_limited", "access.js.inviteLimited"],
     [400, "bad_name", "access.js.inviteName"], [400, "name_taken", "access.js.nameTaken"],
-    [400, "password_refused", "access.js.invitePassword"], [400, "company", "access.js.inviteCompany"],
+    [400, "password_policy", "access.js.invitePassword"], [400, "password_refused", "access.js.invitePasswordBasic"], [400, "company", "access.js.inviteCompany"],
     [502, "server_error", "access.js.requestFailedPlain"],
   ])("says the refusal %s %s in the page's language", async (status, code, key) => {
     const { byId, submit } = await open("#token=t", url => url.endsWith("open") ? [200, { kind: "invite" }] : [status, refusal(code)]);
