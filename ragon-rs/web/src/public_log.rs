@@ -639,6 +639,48 @@ mod tests {
     }
 
     #[test]
+    fn critical_records_rotate_and_restore_after_the_day_file_fills() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("log");
+        let day = 42;
+        let time = day * 86400;
+        let mut log = AccessFile::open(&folder, day).unwrap();
+        let base = folder.join("access-42.jsonl");
+        let previous = folder.join("access-42.older.jsonl");
+        let current = folder.join("access-42.recent.jsonl");
+
+        // Seed a valid, almost-full day and critical segment without sending traffic.
+        let seed = |path: &std::path::Path, size: usize, event: &Event| {
+            let mut row = serde_json::to_vec(event).unwrap();
+            row.resize(size - 1, b' ');
+            row.push(b'\n');
+            fs::write(path, row).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        let limit = 8 * 1024 * 1024;
+        seed(&base, limit, &event(time));
+        let mut signed = event(time + 1);
+        signed.status = 200;
+        signed.reason = Some("Signed".into());
+        log.append(&signed).unwrap();
+        assert_eq!(fs::metadata(&base).unwrap().len(), limit as u64);
+        assert!(current.is_file());
+        seed(&current, limit, &signed);
+        let mut lockout = event(time + 2);
+        lockout.lockout = true;
+        log.append(&lockout).unwrap();
+        let row: Event = serde_json::from_slice(&fs::read(&previous).unwrap()).unwrap();
+        assert_eq!(row.reason.as_deref(), Some("Signed"));
+        let row: Event = serde_json::from_slice(&fs::read(&current).unwrap()).unwrap();
+        assert!(row.lockout);
+        let counts = Counts::default();
+        counts.restore(&folder, time + 2).unwrap();
+        assert_eq!(counts.recent(time + 2), [2, 1]);
+        AccessFile::open(&folder, day + 30).unwrap();
+        assert!(!base.exists() && !previous.exists() && !current.exists());
+    }
+
+    #[test]
     fn only_a_private_regular_log_accepts_records() {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().join("log");
