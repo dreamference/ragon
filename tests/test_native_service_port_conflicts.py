@@ -8,6 +8,8 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
+import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from queue import Queue
@@ -216,6 +218,9 @@ def test_native_sidecar_conflict(service, tmp_path, built_example):
         if service.startswith("web"):
             command = [binary, "web", "serve", "--port", number]
             if service == "web-lan":
+                config = tmp_path / ".config/dreamference/node-advertise.json"
+                config.parent.mkdir(parents=True)
+                config.write_text(json.dumps({"advertise": True, "web": True}))
                 command.append("--lan")
         elif service == "signal":
             command = [binary, "sidecar", "--state", tmp_path, "--port", number]
@@ -396,3 +401,68 @@ def test_native_accounts_forwarder_port_conflict(tmp_path, built_example):
         holder.listen()
         port = holder.getsockname()[1]
         advice(result([binary, "accounts-forward", f"{LOCAL}:{port}"], port, tmp_path), port)
+
+
+def test_web_startup_with_occupied_public_http(tmp_path, built_example):
+    """The CLI owns both the main listener and the optional public page."""
+    binary = executable("RAGON_TEST_BIN", built_example)
+    configure_public_web(tmp_path, "page.example.test")
+    # public_wiring::start uses the enrolled tunnel's fixed HTTP port.
+    with socket.socket() as public, socket.socket() as local:
+        public.bind((LOCAL, 3480))
+        public.listen()
+        local.bind((LOCAL, 0))
+        front = local.getsockname()[1]
+        local.close()
+        output = result([binary, "web", "serve", "--port", str(front)], 3480, tmp_path, front)
+        advice(output, 3480)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="uses systemd's private state directory")
+def test_watchdog_with_occupied_status_port(tmp_path, built_example):
+    """Releasing the held port distinguishes an actual retry from an unrelated startup delay."""
+    binary = executable("RAGON_PRIMARY_WATCHDOG_BINARY", built_example)
+    if os.geteuid() == 0:
+        pytest.skip("watchdog drills run as an ordinary account with repairs unavailable")
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    install = state / "install.json"
+    install.write_text(json.dumps({"home": str(tmp_path)}))
+    install.chmod(0o600)
+    config = tmp_path / ".config/dreamference/config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text("[features]\nprimary_watchdog = true\n")
+    env = dict(os.environ, HOME=str(tmp_path), STATE_DIRECTORY=str(state))
+    with socket.socket() as holder:
+        holder.bind((LOCAL, 3197))
+        holder.listen()
+        with subprocess.Popen(
+            [binary, "run"],
+            cwd=tmp_path,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        ) as child:
+            try:
+                output, _ = child.communicate(timeout=DEADLINE)
+            except subprocess.TimeoutExpired:
+                holder.close()
+                limit = time.monotonic() + DEADLINE
+                try:
+                    while time.monotonic() < limit and child.poll() is None:
+                        if accepting(3197):
+                            raise StillServingError(
+                                "watchdog retried status port 3197 after the holder left"
+                            )
+                        time.sleep(0.1)
+                    pytest.fail(
+                        "watchdog stayed alive but did not serve its status port after release"
+                    )
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                    child.communicate(timeout=DEADLINE)
+        assert child.returncode > 0 and "in use" in output.lower(), output
+        assert not list(tmp_path.rglob("*.pid")) and not list(tmp_path.rglob("*.sock"))
+        advice(output, 3197)
