@@ -1,0 +1,15 @@
+{
+  "about": "What `ragon advise --status` prints for a node that is found and that no session of this machine asks (ragon-rs/advise/tests/resolve.rs writes them, the desktop app reads them).",
+  "node": "box-b",
+  "level": "auto",
+  "cases": [
+    {
+      "set_up": false,
+      "text": "advisor node: box-b (a paired node that advertises advisor=1)\nlevel: auto (moot: the advisor is not set up on this box)\na session does not consult it; set it up with ragon-admin advisor setup"
+    },
+    {
+      "set_up": true,
+      "text": "advisor node: box-b (a paired node that advertises advisor=1)\nlevel: auto (moot: the setup recorded on this box does not name this node)\na session does not consult it; sessions ask only the advisor that ragon-admin advisor setup recorded on this box"
+    }
+  ]
+}
