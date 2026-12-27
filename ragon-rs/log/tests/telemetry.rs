@@ -516,7 +516,7 @@ mod sender_wire {
         assert_eq!(producer.dropped()["unavailable"], 1);
 
         let listener = listen(&p, "web");
-        let mut first_id = None;
+        let mut first_told = None;
         for _ in 0..2 {
             let mut wire = accept(&listener, || {
                 assert!(producer.emit(&record));
@@ -525,12 +525,13 @@ mod sender_wire {
             assert!(producer.flush(Duration::from_secs(3)));
             // A successful delivery does not increment the reported total.
             let report = frame(&mut wire);
-            let id = expected_loss(&report, producer.dropped()["unavailable"]);
+            let lost = producer.dropped()["unavailable"];
+            let told = (expected_loss(&report, lost), lost);
             assert!(frame(&mut wire).get("resourceLogs").is_some());
-            if let Some(first) = &first_id {
-                assert_eq!(&id, first);
-            }
-            first_id = Some(id);
+            // Nothing was lost in between: the second connection is told only because it is a new one.
+            assert_eq!(&told, first_told.get_or_insert(told.clone()));
+            // By now the producer may connect again at once, so the next record is not lost.
+            std::thread::sleep(Duration::from_millis(1_100));
             wire.get_ref().shutdown(std::net::Shutdown::Both).unwrap();
         }
     }
