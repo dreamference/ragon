@@ -4,7 +4,7 @@
 # The fixture is the tests' own: a node home with one checkout, a stand-in forge on loopback with two
 # repositories, and an index that is unreadable, damaged, or damaged while the request runs.
 # Needs cargo and git; no model, node, person or network beyond the crates.
-# est_minutes=8
+# est_minutes=10
 set -u
 cd "$(dirname "$0")/.." || exit 1
 head=$(git rev-parse HEAD 2>/dev/null || echo unknown)
@@ -22,6 +22,15 @@ names=()
 for name in $tests; do names+=("chat_repos::tests::$name"); done
 # The crate is tested outside the Codex workspace, from a copy, so the checkout stays as it is.
 cp -R ragon-rs "$work/ragon-rs"
+cat >"$work/ragon-rs/Cargo.toml" <<'TOML'
+[workspace]
+members = ["web"]
+exclude = ["airgapped", "automations-sched", "safegit", "supervisor"]
+resolver = "3"
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+TOML
 result=FAIL
 if (cd "$work/ragon-rs/web" && cargo test --release --lib --target-dir "${CARGO_TARGET_DIR:-$work/target}" \
     -- --exact "${names[@]}") 2>&1 | tee "$work/log" &&
