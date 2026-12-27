@@ -171,6 +171,7 @@ def test_night_shift_rechecks_after_waiting_for_idle(node_config, clock, tmp_pat
     with (
         patch.object(NightShiftRunner, "pending_tasks", return_value=[{"id": "test"}]),
         patch.object(NightShiftRunner.host, "served_model", return_value=("model", 65536)),
+        patch.object(NightShiftRunner.host, "metrics", return_value={}),
         patch.object(NightShiftRunner.host, "host_safety_ok", return_value=True),
         patch.object(NightShiftRunner.host, "mem_available_bytes", return_value=100 << 30),
         patch.object(NightShiftRunner.host, "heavy_jobs", return_value=[]),
