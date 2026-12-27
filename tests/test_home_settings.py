@@ -30,6 +30,7 @@ OTHER_FILE = {
     *(
         "advisor_drafts",
         "advisor_mac_chain",
+        "advisor_out_of_preview",
         "advisor_windows_pair",
         "ask_typed_reply",
         "chat_kakao_images",
