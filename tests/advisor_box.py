@@ -53,10 +53,11 @@ os.execv({python!r}, [{python!r}, {box!r}, "serve", sys.argv[-1], {tag!r}])
 # seconds later, as the program does that frees its memory; with `silent` it does not end by itself and gives its
 # reason only when it is stopped. `says` is a line it writes before its load; with `ends` it then ends.
 # The one of a pair refuses an option it does not have, as the program does, and adds its command to `argv.jsonl`. With
-# `no_draft` it is a build before `--draft`, with `no_weights` one before `--weights`; with `short` a start with drafts finds too little memory, with
-# `short_plain` any start. One that has
-# enough says what it plans to hold before it loads anything, as the program does. `judges_at` and `loads_at` name a
-# file: a start with drafts waits for it before it judges the memory, and any start of stage 0 waits for it in its load.
+# `no_draft` it is a build before `--draft`, with `no_weights` one before `--weights`; with `short`
+# a start with drafts finds too little memory, with `short_plain` any start. One that has enough
+# says what it plans to hold before it loads anything, as the program does. `judges_at` and
+# `loads_at` name a file: a start with drafts waits for it before it judges the memory, and any
+# start of stage 0 waits for it in its load.
 STAGE = """#!{python}
 import hashlib, json, os, signal, socket, sys, time
 sys.path[:0] = {path!r}
