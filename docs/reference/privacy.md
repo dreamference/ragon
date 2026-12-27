@@ -17,7 +17,9 @@ Ragon sends model requests to your selected node. If the node is on another comp
 
 | When you… | Where the request goes |
 |---|---|
-| Install, update or download a model | The release host or package and model registries needed for that download. |
+| Install, update or download a model | The release host and the package and model registries that download needs. Model files come from Hugging Face, except the files that make answers faster (the drafter and the sparse head): those come from GitHub, as files of a Ragon release. |
+| Set up or use remote access (optional) | Your relay box, the server you rent: your node logs in to it with SSH, and devices that cannot connect directly send their traffic through it, encrypted end to end. Setup downloads NetBird, the software of the private network, from Docker Hub and GitHub. See [Away from home](../nodes/remote.md). |
+| Ask for a public certificate for remote access (optional) | Let's Encrypt, which issues it, and the Cloudflare API, with the node's DNS names. The names then appear in public certificate logs. The certificate program, lego, is downloaded from GitHub. |
 | Ask Ragon to search the web or find images | Your node's search service queries public search engines. Fetching a page or image contacts the site that hosts it. |
 | Let the agent run a command that has network access, such as a package install or a `git fetch` | Whatever the command chooses to contact. You can keep sandboxed commands off the network with [air gap](#air-gapped-sessions) or with the [sandbox network setting](../terminal/permissions.md#the-network). |
 | Turn on telemetry export as an administrator, on a Mac or Windows node (off by default) | The one collector that administrator sets and controls, over HTTPS: records of the node's operations, such as their names, timings and errors. |
