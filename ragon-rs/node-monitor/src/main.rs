@@ -30,6 +30,9 @@ const USAGE: &str =
        ragon-node-monitor watchdog-repair web|index|reporter|chat [--hung] [--restart ID]
        ragon-node-monitor run [--db FILE] [--port N] [--engine-port N] [--root DIR]";
 
+#[cfg(target_os = "linux")]
+mod telemetry_writer;
+
 fn main() {
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|arg| arg == child_probe::COMMAND) {
@@ -41,6 +44,16 @@ fn main() {
 fn run(args: Vec<String>) -> i32 {
     match args.first().map(String::as_str) {
         Some("status") => {}
+        #[cfg(target_os = "linux")]
+        Some(telemetry_writer::COMMAND) if args.len() == 1 => {
+            return match telemetry_writer::worker() {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("telemetry: not started: {error}");
+                    1
+                }
+            };
+        }
         Some("run") => return run_sampler(args),
         Some("history") if args.iter().any(|a| a == "--window" || a == "--item") => {
             return run_history(args);
@@ -423,7 +436,11 @@ fn run_sampler(args: Vec<String>) -> i32 {
         .parent()
         .filter(|_| health_worker.is_some())
         .map(|dir| Reporter::new(dir, format!("{}-{}", now(), std::process::id())));
+    #[cfg(target_os = "linux")]
+    let mut telemetry = telemetry_writer::Owner::default();
     loop {
+        #[cfg(target_os = "linux")]
+        telemetry.tick();
         for worker in [
             &mut fleet_worker,
             &mut health_worker,
