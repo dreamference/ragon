@@ -133,6 +133,7 @@ class ClaudeCall:
     betas: list[str] = field(default_factory=list)
     thinking: Any = None  # the `ModelGateClaudeThinking` of a request that was read
     web: Any = None  # and its `ModelGateClaudeWeb`
+    fetched: dict[str, str] = field(default_factory=dict)  # its images by URL, as data URLs
     user: str = ""
     subject: str | None = None
     status: int = HTTP_OK
@@ -453,10 +454,9 @@ class ModelGateClaudeRoute:
                 claude.INVALID, f"The model this node serves on {system} does not take images."
             )
         self.images.refuse_gif(chat)
-        # Last: a request that is refused fetches nothing. With calls still to run, their results
-        # come first (`with_results`), and the images are in what is made then.
-        if not call.web.pending:
-            await self.images.fill(chat)
+        # Last: a request that is refused fetches nothing. Before any call that is still to run: one
+        # whose images are refused runs none.
+        await self.images.fill(chat, call.fetched)
         return chat
 
     @classmethod
@@ -481,7 +481,7 @@ class ModelGateClaudeRoute:
         """
         call.session = self.session(call.headers, record)
         chat = await self.chat(call, record, version)
-        again = functools.partial(self.with_results, record, version, chat)
+        again = functools.partial(self.with_results, call, record, version, chat)
         if chat["stream"]:
             await self.stream(call, chat, again)
             return None
@@ -502,7 +502,12 @@ class ModelGateClaudeRoute:
     # -- server tools --------------------------------------------------------------------------
 
     async def with_results(
-        self, record: dict[str, Any], version: str, chat: dict[str, Any], messages: list[Any]
+        self,
+        call: ClaudeCall,
+        record: dict[str, Any],
+        version: str,
+        chat: dict[str, Any],
+        messages: list[Any],
     ) -> dict[str, Any]:
         """The chat request with the results of the calls an earlier answer left to this one."""
         made = Claude.to_chat(
@@ -511,7 +516,7 @@ class ModelGateClaudeRoute:
             {chat["model"]: chat["model"]},
             claude.ClaudeNotes(),  # Named already.
         )
-        await self.images.fill(made)
+        await self.images.fill(made, call.fetched)
         return chat | {"messages": made["messages"]}
 
     async def searched(

@@ -127,7 +127,7 @@ pub async fn running_addr(ragon: &Path, state_dir: &Path, id: &str, wait: Durati
         return Some(sidecar.addr());
     }
     let (program, args) = start_command(ragon, state_dir, id);
-    let asked = tokio::process::Command::new(program)
+    let asked = tokio::process::Command::from(ragon_safegit::programs::given(program).ok()?.into_program().ok()?)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

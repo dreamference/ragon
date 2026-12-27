@@ -275,6 +275,23 @@ def test_a_url_that_is_none_is_refused(node, web, url, said):
     assert web.asked == []
 
 
+@pytest.mark.parametrize("scheme", ["http", "https"])
+@pytest.mark.parametrize("port", ["0", "000"])
+def test_port_zero_is_refused_and_never_replaced(node, web, scheme, port):
+    url = f"{scheme}://zero.example:{port}/a.png"
+    assert "it is not a valid URL" in refused(node, url)
+    assert web.asked == []
+    web.pages["/hop"] = (302, {"Location": url}, b"")
+    assert "it is not a valid URL" in refused(node, "http://pictures.example/hop")
+    assert web.asked == ["pictures.example"]
+
+
+@pytest.mark.parametrize(("written", "port"), [("", 80), (":", 80), (":80", 80), (":1", 1)])
+def test_only_a_url_without_a_port_gets_its_schemes(node, web, written, port):
+    assert content(node, image(f"http://pictures.example{written}/a.png")) == [seen()]
+    assert web.dialed == [(PUBLIC, port, None)]
+
+
 # -- the node's own network ------------------------------------------------------------------------
 
 INSIDE = [
@@ -432,6 +449,124 @@ def test_the_whole_request_keeps_its_limit(node, web, monkeypatch):
     assert (status, body["error"]["type"]) == (413, "request_too_large")
     assert web.seen == [("pictures.example", "/a.png")]  # nothing more is fetched
     assert len(node.engine.generated) == before
+
+
+def picture(size):
+    return PNG + bytes(size - len(PNG))
+
+
+def inline(data):
+    source = {"type": "base64", "media_type": "image/png", "data": base64.b64encode(data).decode()}
+    return {"type": "image", "source": source}
+
+
+def length(*pictures):
+    """What pictures count: as the engine is sent them."""
+    return sum(len(seen(data)["image_url"]["url"]) for data in pictures)
+
+
+def too_large(node, *blocks, route="messages"):
+    """A request that is refused for its size before the engine sees any of it."""
+    engine = node.engine
+    before = len(engine.generated), len(engine.counted)
+    status, body = answer(node, *blocks, route=route)
+    assert (status, body["error"]["type"]) == (413, "request_too_large")
+    assert (len(engine.generated), len(engine.counted)) == before
+
+
+def answer(node, *blocks, route="messages"):
+    """A route's status and its body, the events of a stream as bytes."""
+    path, asked = "/v1/messages", {**ASK, "messages": [user(*blocks)]}
+    if route == "count_tokens":
+        path = f"{path}/count_tokens"
+        del asked["max_tokens"]
+    asked |= {"stream": True} if route == "stream" else {}
+    client = http.client.HTTPConnection("127.0.0.1", node.port, timeout=20)
+    client.request("POST", path, json.dumps(asked), OLD)
+    got = client.getresponse()
+    status, body = got.status, got.read()
+    client.close()
+    return status, body if status == 200 else json.loads(body)
+
+
+ROUTES = ["messages", "stream", "count_tokens"]
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("url_first", [False, True])
+@pytest.mark.parametrize("over", [0, 1])
+def test_inline_and_fetched_images_share_the_limit(node, web, monkeypatch, over, url_first, route):
+    sent, fetched = picture(3000), picture(1500)
+    web.pages["/a.png"] = (200, {}, fetched)
+    monkeypatch.setattr(model_gate_claude, "BODY_LIMIT", length(sent, fetched) - over)
+    blocks = [image(), inline(sent)] if url_first else [inline(sent), image()]
+    if over:
+        too_large(node, *blocks, route=route)
+        return
+    assert answer(node, *blocks, route=route)[0] == 200
+    engine = node.engine
+    (got,) = engine.counted if route == "count_tokens" else engine.generated
+    shown = [seen(fetched), seen(sent)] if url_first else [seen(sent), seen(fetched)]
+    assert got["messages"][0]["content"] == shown
+
+
+@pytest.mark.parametrize("over", [0, 1])
+def test_inline_images_alone_keep_the_limit_of_the_body_they_are_in(
+    levelled, web, monkeypatch, over
+):
+    """The body is always longer than its images are for the engine."""
+    blocks = [inline(picture(3000)), inline(picture(1500))]
+    whole = len(json.dumps({**ASK, "messages": [user(*blocks)]}))
+    assert whole > length(picture(3000), picture(1500))
+    monkeypatch.setattr(model_gate_claude, "BODY_LIMIT", whole - over)
+    if over:
+        too_large(levelled, *blocks)
+    else:
+        assert answer(levelled, *blocks)[0] == 200
+    assert levelled.asked == 0 and web.asked == []
+
+
+@pytest.mark.parametrize("over", [0, 1])
+def test_fetched_images_alone_keep_the_limit(node, web, monkeypatch, over):
+    web.pages |= {"/a.png": (200, {}, picture(3000)), "/b.png": (200, {}, picture(1500))}
+    monkeypatch.setattr(
+        model_gate_claude, "BODY_LIMIT", length(picture(3000), picture(1500)) - over
+    )
+    blocks = [image(), image("http://pictures.example/b.png")]
+    if over:
+        too_large(node, *blocks)
+    else:
+        assert content(node, *blocks) == [seen(picture(3000)), seen(picture(1500))]
+
+
+def test_with_the_allowance_used_up_no_other_image_is_asked_for(node, web, monkeypatch):
+    web.pages["/a.png"] = (200, {}, picture(3000))
+    monkeypatch.setattr(model_gate_claude, "BODY_LIMIT", length(picture(3000)))
+    too_large(node, image(), image("http://late.example/b.png"))
+    assert web.asked == ["pictures.example"]
+
+
+@pytest.mark.parametrize("places", [1, 3])
+@pytest.mark.parametrize(
+    ("headers", "start"),
+    [
+        ({"Content-Length": "6000"}, PNG),
+        ({"Transfer-Encoding": "chunked"}, b"1770\r\n" + PNG),
+        ({}, picture(6000)),
+    ],
+    ids=["length", "chunked", "to-the-end"],
+)
+def test_a_download_ends_with_the_allowance(node, web, monkeypatch, headers, start, places):
+    """The rest of the picture never comes: a gate that waits for it gives another answer.
+
+    A picture in three places may have a third of the allowance.
+    """
+    monkeypatch.setattr(images, "FETCH_TIMEOUT_S", 2)
+    web.pages["/a.png"] = (200, headers, [start, 30])
+    sent = picture(3000)
+    cap = length(sent) + length(picture(6000)) * places - 1
+    monkeypatch.setattr(model_gate_claude, "BODY_LIMIT", cap)
+    too_large(node, inline(sent), *[image()] * places)
 
 
 def test_a_slow_server_is_given_up(node, web, monkeypatch):

@@ -226,6 +226,10 @@ tokio-rustls = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 zip = { workspace = true }
 
+# A test file made relative to a held folder (src/sandbox_share/rights.rs's tests).
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.52", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_System_IO"] }
+
 # `ragon update` end to end on a Linux client against a signed two-version loopback release.
 [[test]]
 name = "update_standin_release"
@@ -244,4 +248,19 @@ harness = false
 # A Mac node's swap and rollback with a daemon that really runs (this test executable again).
 [[test]]
 name = "mac_node_update_daemon"
+harness = false
+
+# `ragon airgapped` and `/airgapped` through their real code in a disposable home (this test executable again).
+[[test]]
+name = "airgapped_command"
+harness = false
+
+# `ragon ide install` at the air gap: no download, an editor tool that logs, a loopback proxy that counts requests.
+[[test]]
+name = "ide_install_airgapped"
+harness = false
+
+# `ragon advise` at the air gap in a disposable home (this test executable again).
+[[test]]
+name = "advise_airgapped"
 harness = false

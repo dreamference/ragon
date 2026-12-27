@@ -8,6 +8,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { gitEnv } from "./git";
 import { dismiss, enabled, interrupted, receive, send } from "./handoff";
 
+// What git is asked, in order: each question is a program to start.
+const runs = vi.hoisted(() => [] as string[][]);
+vi.mock("../../shared/server", async (original) => {
+  const real = await original<typeof import("../../shared/server")>();
+  const runProgram: typeof real.runProgram = (file, args, options, callback) => {
+    runs.push([...args]);
+    real.runProgram(file, args, options, callback);
+  };
+  return { ...real, runProgram };
+});
+
 const cleanup: string[] = [];
 const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: gitEnv() }).trim();
 const write = (dir: string, name: string, data: string | Buffer) => fs.writeFileSync(path.join(dir, name), data);
@@ -385,6 +396,22 @@ describe("cross-computer chat handoff", () => {
       vi.spyOn(fsPromises, method).mockImplementation(failing(real) as never);
     }
   };
+
+  it("asks git once, at each look, where the state of an unfinished operation is, and finds it in a linked worktree too", async () => {
+    const { root, a, subA, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    write(subA, "code.txt", "pending\n");
+    runs.length = 0;
+    await send(source.home, source.request, source.id(), subA, file);
+    // Before the running turn is stopped, and after it.
+    expect(runs.filter((args) => args.some((arg) => /^--(?:absolute-)?git-(?:path|dir)$/.test(arg)))).toHaveLength(2);
+
+    const linked = path.join(root, "linked");
+    run(a, "worktree", "add", "-q", "-b", "linked", linked);
+    run(linked, "bisect", "start");
+    const other = appServer(root, "home-linked", path.join(linked, "app"));
+    await expect(send(other.home, other.request, other.id(), path.join(linked, "app"), path.join(root, "linked.ragon-handoff"))).rejects.toThrow("Finish or abort the bisect");
+  });
 
   it.each(["MERGE_HEAD", "BISECT_LOG"])("refuses to send, before it stops a running turn, when it cannot tell whether %s is there", async (marker) => {
     const { root, a, subA, file } = setup();

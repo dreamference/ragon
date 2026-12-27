@@ -169,8 +169,9 @@ jobs:
         if: ${{ inputs.run_tests }}
         run: |
           sudo apt-get install -y -q haproxy bubblewrap openssh-server nftables iproute2 dbus-daemon
-          # Ubuntu 24.04 blocks the unprivileged user namespaces the fence test makes.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # Ubuntu 24.04 blocks the unprivileged user namespaces the fence test makes: a profile
+          # for each program that makes them, the rule left on (tracker #4269).
+          bash scripts/ci/userns_profiles.sh bwrap unshare
       # The suite below runs without root, so the cloud task fence tests that need it run here: a node
       # job under the real `ip netns` fence, and the same fence on a stand-in network. Parallel, as
       # workers must not disturb each other; a skipped test fails the step.
@@ -404,11 +405,23 @@ jobs:
           npm ci
           npm run typecheck
           npm test
+      # bubblewrap and the AppArmor profile that lets it alone create its namespaces, before any test
+      # of the launcher's sandbox: `ragon airgapped default on` refuses, exit 1, where the sandbox
+      # cannot start (tracker #3163, #4629), and the index workers below run under it.
+      - name: The sandbox the launcher runs under
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends bubblewrap systemd dbus-user-session
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
       # The main process's unit tests, the typecheck, then Forge: Vite builds, `package` writes
       # out/Ragon-linux-<arch>/ and flips the fuses, `make` wraps it in the .deb (and a zip).
       - name: Build the app
         working-directory: desktop/electron
         env:
+          # airgapped.real.test.ts fails, rather than expect the refusal, where the sandbox cannot start.
+          RAGON_REQUIRE_SANDBOX: "1"
           RAGON_REAL_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon
           # nodes.discovery.real.test.ts fails, never skips, without the binary.
           RAGON_BIN: ${{ github.workspace }}/desktop/electron/resources/ragon
@@ -445,16 +458,11 @@ jobs:
           # preload or Work's page.
           npm run test:bundles
       # The desktop checks below index as a release does (tracker #4126): the workers under bubblewrap,
-      # with its own AppArmor profile, in memory-capped scopes of a systemd user manager, and the
+      # with its own AppArmor profile (both put in place before "Build the app"), in memory-capped scopes of a systemd user manager, and the
       # pinned PDFium, ONNX Runtime and embedding model, for which nothing stands in (#4127). They
       # fail where the index cannot run.
       - name: What the file index runs with
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends bubblewrap systemd dbus-user-session
-          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
-          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
-          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
           sudo loginctl enable-linger "$(id -un)"
           sudo systemctl start "user@$(id -u).service"
           python -m pip install 'rich>=13.0.0'
@@ -1089,7 +1097,9 @@ jobs:
         run: |
           # bubblewrap is the sandbox; Ubuntu 24.04 blocks unprivileged user namespaces by default.
           sudo apt-get install -y --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          # A profile for bubblewrap and for unshare, the rule left on for every later step
+          # (tracker #4269). Chromium gets its own profile in the next step.
+          bash scripts/ci/userns_profiles.sh bwrap unshare
       - name: Install Chromium for the release tests
         id: chromium
         working-directory: desktop/electron
@@ -1351,7 +1361,7 @@ jobs:
       - name: Workspace-write sandbox against the built ragon
         run: |
           command -v bwrap >/dev/null || sudo apt-get install -y --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bash scripts/ci/userns_profiles.sh bwrap
           export RAGON_SANDBOX_TEST="$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')"
           test -x "$RAGON_SANDBOX_TEST"
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
@@ -1510,7 +1520,7 @@ jobs:
         if: ${{ inputs.check_airgapped_sandbox_network }}
         run: |
           command -v bwrap >/dev/null || sudo apt-get install -y --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bash scripts/ci/userns_profiles.sh bwrap
           export PATH="$HOME/.cargo/bin:$PATH"
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           bash scripts/qa/post_build_airgapped_sandbox_network.sh "$bin/ragon"
@@ -1520,7 +1530,7 @@ jobs:
         if: ${{ inputs.check_sandbox_host_sockets }}
         run: |
           command -v bwrap >/dev/null || { sudo apt-get update -q && sudo apt-get install -y --no-install-recommends bubblewrap; }
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bash scripts/ci/userns_profiles.sh bwrap
           python -m pip install pytest PyYAML
           bin="$(dirname "$(python -c 'from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as B; print(B.executable_path())')")"
           PYTHON=python bash scripts/qa/post_build_sandbox_host_sockets.sh "$bin/ragon"

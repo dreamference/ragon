@@ -968,12 +968,27 @@ async fn status_json_of_an_unreachable_gate_is_still_a_document() {
     assert_eq!(doc["lang"].as_str().map(str::len), Some(2));
 }
 
-/// A node without accounts (every route 404): `accounts` false, so the window shows nothing.
+/// An OpenAI-compatible server has no Ragon info route. Desktop may send once status confirms
+/// that the server answered without accounts (#4663).
 #[test]
 async fn status_json_of_a_node_without_accounts_says_so() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::{method, path}};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "fixture"}]})))
+        .mount(&server).await;
+    Mock::given(method("POST")).and(path("/v1/responses"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server).await;
+    let stub = Stub { gate: server.uri(), seen: Arc::new(Mutex::new(Vec::new())) };
     let home = tempdir("status-json-off");
-    let doc = commands::status_json(&no_accounts_gate(), &home, Lang::En).await;
+    let (outcome, out) = run("login", &["status", "--json"], &stub, &home, "").await;
+    assert_eq!(outcome.code, 0, "{out}");
+    let doc: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(doc["reachable"], true, "the info route answered 404");
     assert_eq!((&doc["accounts"], &doc["setup"], &doc["signedIn"]), (&json!(false), &json!(false), &json!(false)));
+    assert_eq!((&doc["primaryId"], &doc["error"]), (&Value::Null, &Value::Null));
 }
 
 /// The desktop app's tests draw the window from `tests/fixtures/account-text.json`: the string

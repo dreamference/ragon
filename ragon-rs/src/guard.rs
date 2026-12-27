@@ -28,7 +28,9 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
+#[cfg(test)]
 use std::process::Command;
+#[cfg(test)]
 use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::Duration;

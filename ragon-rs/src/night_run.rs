@@ -20,7 +20,7 @@
 //!
 //! Tasks from other machines (`remote`) are worked by the Windows node's `ragon night node`
 //! (night_node.rs), with [`Remote`] set: only those tasks, each attempt's worktree in a folder the
-//! sandbox may write, its `ragon exec` in the unelevated sandbox (the node's service has no elevated
+//! sandbox may write, its `ragon exec` in the unelevated sandbox (a service's account has no elevated
 //! one) with a `CODEX_HOME` of its own under the queue, and the commit made as the sender's author.
 
 use std::fs::File;
@@ -119,6 +119,9 @@ pub struct Remote {
     pub worktrees: PathBuf,
     /// The model server each `ragon exec` uses (`DREAMFERENCE_VLLM_HOST`): the node's own.
     pub host: String,
+    /// The node is air-gapped. The account that works the tasks reads no setting of the node's
+    /// service, so each task is told; false leaves the level to what the task itself reads.
+    pub airgapped: bool,
 }
 
 impl Options {
@@ -266,6 +269,10 @@ pub struct Outcome {
 /// Runs every runnable task (of `options.repo`, or of every repository) under `runner.lock`, and
 /// writes the morning report.
 pub fn run(dir: &Path, options: &Options) -> Outcome {
+    run_with_level(dir, options, &|| Ok(false))
+}
+
+pub(crate) fn run_with_level(dir: &Path, options: &Options, level: &dyn Fn() -> Result<bool, String>) -> Outcome {
     if options.remote.is_some() {
         ANY_OWNER.store(true, Ordering::Relaxed);
     }
@@ -284,9 +291,24 @@ pub fn run(dir: &Path, options: &Options) -> Outcome {
     let mut ended = Vec::new();
     for task in tasks {
         let id = night::text(&task, "id");
+        match level() {
+            Ok(false) => {}
+            Ok(true) => {
+                lines.push(ragon_supervisor::night_service::AIRGAPPED.to_string());
+                break;
+            }
+            Err(why) => {
+                lines.push(ragon_supervisor::job_service::level_unknown(&why));
+                break;
+            }
+        }
         let record = run_task(dir, &task, options);
         lines.push(format!("{id}: {}", night::text(&record, "status")));
         ended.push(record);
+    }
+    if ended.is_empty() {
+        release(lock);
+        return Outcome { lines, code: 0, report: None };
     }
     let report = write_report(dir, started, &ended);
     match &report {
@@ -615,6 +637,9 @@ fn task_env(dir: &Path, id: &str, options: &Options) -> Vec<(&'static str, Strin
         let _ = std::fs::create_dir_all(&home);
         env.push(("CODEX_HOME", home.to_string_lossy().into_owned()));
         env.push(("DREAMFERENCE_VLLM_HOST", remote.host.clone()));
+        if remote.airgapped {
+            env.push((ragon_airgapped::ENV_VAR, ragon_airgapped::Level::On.name().to_string()));
+        }
     } else if let Some(host) = &options.host {
         env.push(("DREAMFERENCE_VLLM_HOST", host.clone()));
     }
@@ -714,9 +739,9 @@ fn run_tests(options: &Options, env: &[(&str, String)], worktree: &Path, test: &
         "--",
     ]);
     if cfg!(windows) {
-        command.args(["cmd", "/C", test]);
+        command.arg(ragon_safegit::programs::system("cmd.exe")).args(["/C", test]);
     } else {
-        command.args(["bash", "-c", test]);
+        command.arg(ragon_safegit::programs::find("bash").unwrap_or_else(|_| "/bin/bash".into())).args(["-c", test]);
     }
     if let Some(session) = session {
         // The sandbox helper resolves the air-gap level again by itself from this (patch 0019).

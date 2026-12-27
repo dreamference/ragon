@@ -5,10 +5,10 @@
 // refuses them at `/airgapped on`, since nothing sandboxes them. A task is its own process group, so
 // Stop ends whatever it started. No Electron here.
 
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import path from "node:path";
 
-import { taskkillPath } from "../../shared/server";
+import { startProgram } from "../../shared/leader";
 import { taskShell } from "./platform";
 
 export interface TaskEvent {
@@ -35,7 +35,7 @@ export class Tasks {
     const id = `task-${this.next++}`;
     const name = typeof label === "string" && label.trim() ? label.trim().slice(0, 80) : "Task";
     const shell = this.shell ? { file: this.shell, args: ["-l", "-c", script] } : taskShell(script);
-    const child = spawn(shell.file, shell.args, { cwd, env: { ...process.env, TERM: "dumb", NO_COLOR: "1" }, detached: true, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const child = startProgram(shell.file, shell.args, { cwd, env: { ...process.env, TERM: "dumb", NO_COLOR: "1" }, detached: true, stdio: ["ignore", "pipe", "pipe"], hold: "tree" });
     this.running.set(id, child);
     this.emit({ id, kind: "started", label: name, cwd });
     // Each stream decoded as a stream: a character split between two reads stays whole.
@@ -55,12 +55,9 @@ export class Tasks {
   /** Ends a task and everything it started. */
   stop(id: unknown): void {
     const child = typeof id === "string" ? this.running.get(id) : undefined;
+    // Windows has no process groups to signal: the shell's end is that of all it started (`Hold`).
+    if (process.platform === "win32") return void child?.kill();
     if (!child?.pid) return;
-    // Windows has no process groups to signal: taskkill ends the task's whole tree.
-    if (process.platform === "win32") {
-      spawn(taskkillPath(), ["/pid", String(child.pid), "/t", "/f"], { stdio: "ignore", windowsHide: true }).on("error", () => child.kill());
-      return;
-    }
     try {
       process.kill(-child.pid, "SIGTERM");
     } catch {

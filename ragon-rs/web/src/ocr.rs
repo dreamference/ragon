@@ -33,14 +33,9 @@ pub const TEXT_LIMIT: usize = 4_000;
 pub fn program() -> Option<PathBuf> {
     match std::env::var(OCR_ENV) {
         Ok(value) if value.trim().eq_ignore_ascii_case("off") => None,
-        Ok(value) if !value.trim().is_empty() => Some(PathBuf::from(value.trim())),
-        _ => find_on_path("tesseract"),
+        Ok(value) if !value.trim().is_empty() => ragon_safegit::programs::chosen(value.trim().as_ref(), Path::new(".")).ok(),
+        _ => ragon_safegit::programs::find("tesseract").ok(),
     }
-}
-
-fn find_on_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|dir| dir.join(name)).find(|candidate| candidate.is_file())
 }
 
 /// The languages to read, from `tesseract --list-langs`: every installed one but `osd` (page
@@ -59,8 +54,8 @@ pub fn languages_from_list(output: &str) -> Vec<String> {
     languages
 }
 
-fn limited(program: &Path) -> Command {
-    let mut command = Command::new(program);
+fn limited(program: &Path) -> std::io::Result<Command> {
+    let mut command = Command::from(ragon_safegit::programs::given(program)?.into_program()?);
     command
         .env("OMP_THREAD_LIMIT", "1")
         .stdin(Stdio::null())
@@ -78,7 +73,7 @@ fn limited(program: &Path) -> Command {
             });
         }
     }
-    command
+    Ok(command)
 }
 
 async fn installed_languages(program: &Path) -> Vec<String> {
@@ -86,7 +81,7 @@ async fn installed_languages(program: &Path) -> Vec<String> {
     if let Some(languages) = CACHED.get() {
         return languages.clone();
     }
-    let mut command = limited(program);
+    let Ok(mut command) = limited(program) else { return Vec::new() };
     command.arg("--list-langs");
     let languages = match tokio::time::timeout(OCR_TIMEOUT, command.output()).await {
         Ok(Ok(output)) if output.status.success() => languages_from_list(&String::from_utf8_lossy(&output.stdout)),
@@ -129,7 +124,7 @@ pub fn clean(raw: &str) -> Option<String> {
 pub async fn read_text(image: &Path) -> Option<String> {
     let program = program()?;
     let languages = installed_languages(&program).await;
-    let mut command = limited(&program);
+    let mut command = limited(&program).ok()?;
     command.arg(image).arg("stdout");
     if !languages.is_empty() {
         command.arg("-l").arg(languages.join("+"));

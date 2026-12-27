@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -185,12 +184,15 @@ impl Probe for SystemProbe {
 
 /// Runs the notify command with the message as its one argument; gives up after 30 seconds.
 fn notify(command: &str, text: &str) -> bool {
-    let Ok(mut child) = Command::new(command)
-        .arg(text)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
+    let Ok(mut child) = ragon_safegit::programs::given(command)
+        .and_then(|mut command| {
+            command
+                .arg(text)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        })
     else {
         return false;
     };
@@ -209,7 +211,7 @@ fn notify(command: &str, text: &str) -> bool {
 }
 
 fn systemctl(args: &[&str]) -> bool {
-    Command::new("systemctl").arg("--user").args(args).status().is_ok_and(|s| s.success())
+    ragon_safegit::programs::start("systemctl").arg("--user").args(args).status().is_ok_and(|s| s.success())
 }
 
 fn enable(home: &Path, exec_prefix: &[String]) -> i32 {

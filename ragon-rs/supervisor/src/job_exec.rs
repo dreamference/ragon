@@ -17,7 +17,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::job_service::{self, Now, Permit};
@@ -103,10 +103,10 @@ impl Sandbox {
 pub fn shell(command: &str, script: &Path) -> io::Result<Vec<String>> {
     if cfg!(windows) {
         std::fs::write(script, format!("@echo off\r\n{command}\r\nexit /b %ERRORLEVEL%\r\n"))?;
-        Ok(vec!["cmd.exe".into(), "/d".into(), "/c".into(), path_str(script)])
+        Ok(vec![path_str(&ragon_safegit::programs::shell()), "/d".into(), "/c".into(), path_str(script)])
     } else {
         let _ = script;
-        Ok(vec!["bash".into(), "-c".into(), command.into()])
+        Ok(vec![path_str(&ragon_safegit::programs::find("bash")?), "-c".into(), command.into()])
     }
 }
 
@@ -130,9 +130,9 @@ pub struct Output {
 
 /// git with the node's own settings only: no hooks, no prompt, the job repository trusted
 /// explicitly (another account pushes to it, so its owner is not this account).
-pub fn git_command() -> Command {
+pub fn git_command() -> ragon_safegit::programs::Given {
     let hooks = if cfg!(windows) { "core.hooksPath=NUL" } else { "core.hooksPath=/dev/null" };
-    let mut command = Command::new("git");
+    let mut command = ragon_safegit::programs::start("git");
     command
         .args(["-c", hooks, "-c", "safe.directory=*", "-c", "core.fsmonitor=false"])
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -277,7 +277,13 @@ fn end(child: &mut Child) {
 }
 
 fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: &str, stop_file: &Path, network: &mut Network) -> Ended {
-    let mut command = Command::new(&argv[0]);
+    let mut command = match ragon_safegit::programs::given_in(&argv[0], tree, std::env::var_os("PATH").as_deref()) {
+        Ok(command) => command,
+        Err(e) => {
+            let _ = writeln!(&*log, "could not start {}: {e}", argv[0]);
+            return Ended::Exited(127);
+        }
+    };
     command
         .args(&argv[1..])
         .current_dir(tree)
@@ -297,13 +303,17 @@ fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: 
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        command.process_group(0);
+        command.configure(|command| {
+            command.process_group(0);
+        });
     }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         // Suspended until it is in its own Job Object (below).
-        command.creation_flags(crate::windows_job::ENGINE_CREATION_FLAGS);
+        command.configure(|command| {
+            command.creation_flags(crate::windows_job::ENGINE_CREATION_FLAGS);
+        });
     }
     if let Err(note) = before_a_command(network, stop_file) {
         return Ended::Stopped(note);
@@ -766,7 +776,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let left = !gone();
-        let _ = Command::new("kill").args(["-KILL", &pid.to_string()]).status();
+        let _ = std::process::Command::new("kill").args(["-KILL", &pid.to_string()]).status();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!left, "process {pid} still runs after its step ended");
     }

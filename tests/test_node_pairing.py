@@ -15,10 +15,12 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -296,6 +298,7 @@ class PushRecording:
             NodeIdentity.path().write_text(NODE + "\n")
         self.events = []
         self.roles = []
+        self.pauses = []  # what node_certificate asked to sleep
         self.needs_sudo = False
         self.failure = None
 
@@ -462,6 +465,7 @@ class PushRecording:
 @pytest.fixture
 def push_recording(tmp_path, monkeypatch):
     from dreamference.accounts.accounts_service import AccountsService
+    from dreamference.node import node_certificate
     from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
 
     recording = PushRecording(tmp_path)
@@ -482,7 +486,20 @@ def push_recording(tmp_path, monkeypatch):
     monkeypatch.setattr(NodeServe, "admin_executable", lambda: A_RAGON_ADMIN)
     monkeypatch.setattr(NodeServe, "info", lambda: {"node": NodeIdentity.read()})
     monkeypatch.setattr(subprocess, "run", recording.transport)
+    # The certificate retries record their pauses and pass no time: node_certificate's clock alone.
+    monkeypatch.setattr(
+        node_certificate, "time", SimpleNamespace(sleep=recording.pauses.append, time=time.time)
+    )
     return recording
+
+
+def assert_retried_as_a_fresh_pairing(recording, events):
+    """The node's certificate cannot be had in the recording: no signer, or a refused read.
+
+    So a fresh pairing asks once, and again after each of the three pauses.
+    """
+    assert [argv[-1] for argv, _ in events].count("certificate-read") == 4
+    assert recording.pauses == [10, 30, 60]
 
 
 @pytest.mark.parametrize("existing_key", [False, True])
@@ -520,6 +537,7 @@ def test_node_push_recorded_ssh(push_recording, existing_key, receiver, tmp_path
     commit = next(i for i, cmd in enumerate(commands) if cmd.endswith("--follow-primary"))
     assert commands.index("true") < commit
     assert push_recording.roles == ["secondary"]
+    assert_retried_as_a_fresh_pairing(push_recording, events)
     ca = (ModelGateTls.directory() / CA_CERT).read_bytes()
     with patch.dict(
         os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
@@ -553,7 +571,8 @@ def test_node_push_recorded_ssh(push_recording, existing_key, receiver, tmp_path
         for argv, _ in push_recording.events[len(events) :]
         if argv[0] == "ssh" and "-G" not in argv
     ]
-    assert requests == ["info", "true", "certificate-read"]
+    # A pairing that was there: one read, and no pause beyond the fresh pairing's three.
+    assert (requests, push_recording.pauses) == (["info", "true", "certificate-read"], [10, 30, 60])
     push_recording.failure = "offline"
     previous = saved.read_bytes()
     assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, identity)

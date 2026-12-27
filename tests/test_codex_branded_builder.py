@@ -695,6 +695,10 @@ def test_the_patches_stay_small():
     # Tracker #3632: 0075 sets the inner sandbox stage's parent-death signal again, which Ubuntu's
     # bwrap AppArmor profile clears. Its allowance is its own size.
     assert sizes.pop("0075-sandbox-parent-death.patch") <= 1_590
+    # Tracker #2588: 0078 lets ragon-rs/granted_file.rs open and mount a writable root that is a file.
+    # Its allowance is its own size, with one test of Codex's own, inline in bwrap.rs, that looked for
+    # the mount by name.
+    assert sizes.pop("0078-one-file-write-grant.patch") <= 2_526
     # Tracker #2772: 0001 rebrands the expected usage lines of the plugin marketplace help test, which
     # is inline in cli/src/main.rs, where the test patches of codex-tests/ cannot reach (815 bytes).
     # #2809: `/app` runs `ragon app`; most of the patch removes the vendor app's launch script.
@@ -2879,7 +2883,12 @@ def test_missing_bubblewrap_gives_no_bundled_copy_warning_and_approval_names_rag
         (tmp_path / "bwrap_real.rs").write_text(
             "use crate::{libc, which};\n" + bwrap_prod, encoding="utf-8"
         )
-        (tmp_path / "userns_real.rs").write_text(userns_prod, encoding="utf-8")
+        (tmp_path / "userns_real.rs").write_text(
+            userns_prod + "\nuse crate::ragon_safegit;\n", encoding="utf-8"
+        )
+        lookup = Path("ragon", "safegit", "src", "programs.rs")
+        (tmp_path / "ragon_safegit").mkdir()
+        shutil.copy(export / "codex-rs" / lookup, tmp_path / "ragon_safegit" / "programs.rs")
         harness = tmp_path / "sandbox_notice_probe.rs"
         harness.write_text(
             """
@@ -2942,6 +2951,10 @@ pub mod airgapped {
 #[allow(dead_code)]
 #[path = "bwrap_real.rs"]
 mod bwrap;
+#[allow(dead_code)]
+pub mod ragon_safegit {
+    pub mod programs;
+}
 #[allow(dead_code)]
 #[path = "userns_real.rs"]
 mod userns;

@@ -212,8 +212,9 @@ type Socket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 async fn open(target: &WebTarget) -> Result<(Socket, u16, String), String> {
     let port = ragon_web_server::cli::running_port(&target.state);
     if ragon_web_server::cli::probe(&target.state, port).is_none()
-        && let Some(ragon) = &target.ragon {
-            let _ = tokio::process::Command::new(ragon).args(["web", "start"]).status().await;
+        && let Some(ragon) = &target.ragon
+        && let Ok(mut command) = ragon_safegit::programs::given(ragon) {
+            let _ = tokio::task::spawn_blocking(move || command.args(["web", "start"]).status()).await;
             for _ in 0..60 {
                 if ragon_web_server::cli::probe(&target.state, ragon_web_server::cli::running_port(&target.state)).is_some() {
                     break;

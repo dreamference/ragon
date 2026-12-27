@@ -10,7 +10,6 @@ use std::io::IsTerminal;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Command;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -108,7 +107,7 @@ fn account() -> String {
     if cfg!(windows) {
         return std::env::var("USERNAME").unwrap_or_default();
     }
-    let answer = Command::new("id").arg("-un").stdin(Stdio::null()).output();
+    let answer = ragon_safegit::programs::start("id").arg("-un").stdin(Stdio::null()).output();
     answer.map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string()).unwrap_or_default()
 }
 
@@ -188,7 +187,7 @@ impl ThisNode for Machine {
             return None; // The request ends here, before anything is sent.
         }
         // Asked of the running server: a key file alone says nothing about whether one listens.
-        let scan = Command::new("ssh-keyscan")
+        let scan = ragon_safegit::programs::start("ssh-keyscan")
             .args(["-T", "5", "-t", "ed25519", "127.0.0.1"])
             .stdin(Stdio::null())
             .stderr(Stdio::null())

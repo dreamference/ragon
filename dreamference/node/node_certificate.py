@@ -54,6 +54,9 @@ NO_TIMER: Final[str] = (
 )
 # A node that takes longer counts as offline, so it does not hold up the others.
 NODE_TIMEOUT_S: Final[int] = 60
+# A node that was just paired may not answer the first request (a Windows node was seen not to):
+# right after the pairing it is asked again after each of these pauses, in seconds.
+RETRY_AFTER_PAIRING_S: Final[tuple[int, ...]] = (10, 30, 60)
 FAILURES: Final = (ClusterAuthorityError, ClusterTlsError, OSError, ValueError)
 
 
@@ -88,15 +91,27 @@ class NodeCertificate:
         return NO_TIMER
 
     @classmethod
-    def after_pairing(cls, record: dict[str, Any]) -> None:
-        """Gives a node that was just paired its certificate, and says so when it could not."""
+    def after_pairing(cls, record: dict[str, Any], *, fresh: bool = True) -> None:
+        """Gives a paired node its certificate, and says so when it could not.
+
+        Args:
+            record: The node's pairing record.
+            fresh: The pairing was just made, so a first try that fails is repeated. A pairing
+                that was there before is tried once.
+        """
         if not cls.is_primary():
             return
         problem = cls.ensure(record)
+        for pause in RETRY_AFTER_PAIRING_S if fresh else ():
+            if not problem:
+                break
+            time.sleep(pause)
+            problem = cls.ensure(record)
         if problem:
+            retried = "was asked again a few times and is" if fresh else "is"
             sys.stdout.write(
                 f"⚠️  {record['name']} is paired but has no cluster certificate: {problem}\n"
-                "   It is tried again every day; now: ragon-admin node certificates --renew\n"
+                f"   It {retried} tried again every day; now: ragon-admin node certificates --renew\n"
             )
         else:
             sys.stdout.write(f"🔒 {record['name']} has its cluster certificate.\n")

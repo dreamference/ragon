@@ -760,11 +760,8 @@ fn sidecars_healthy_with(install: &NodeInstall, probe: &dyn ragon_node_package::
 }
 
 /// The system's `tar` (bsdtar reads zip): the one in System32, not whatever is first on PATH.
-fn system_tar() -> PathBuf {
-    std::env::var_os("SystemRoot")
-        .map(|root| PathBuf::from(root).join("System32").join("tar.exe"))
-        .filter(|path| path.is_file())
-        .unwrap_or_else(|| PathBuf::from("tar"))
+fn system_tar() -> std::io::Result<ragon_safegit::programs::Given> {
+    if cfg!(windows) { ragon_safegit::programs::given(ragon_safegit::programs::system("tar.exe")) } else { Ok(ragon_safegit::programs::start("tar")) }
 }
 
 /// Seconds the new version has to be healthy: `RAGON_NODE_UPDATE_WAIT_S`, else ten minutes, the
@@ -775,7 +772,7 @@ pub fn wait_seconds() -> u64 {
 
 /// Unpacks a zip with the system's `tar` (bsdtar reads zip), after checking its listing.
 pub fn extract_zip(zip: &Path, dest: &Path) -> anyhow::Result<()> {
-    let listing = std::process::Command::new(system_tar()).arg("-tf").arg(zip).output().context("could not run tar")?;
+    let listing = system_tar().and_then(|mut tar| tar.arg("-tf").arg(zip).output()).context("could not run tar")?;
     if !listing.status.success() {
         bail!("{} is not a readable zip", zip.display());
     }
@@ -783,7 +780,7 @@ pub fn extract_zip(zip: &Path, dest: &Path) -> anyhow::Result<()> {
         bail!("{} has an entry outside its folder; nothing was installed", zip.display());
     }
     std::fs::create_dir_all(dest)?;
-    let status = std::process::Command::new(system_tar()).arg("-xf").arg(zip).arg("-C").arg(dest).status().context("could not run tar")?;
+    let status = system_tar().and_then(|mut tar| tar.arg("-xf").arg(zip).arg("-C").arg(dest).status()).context("could not run tar")?;
     if !status.success() {
         bail!("could not unpack {}", zip.display());
     }
@@ -1986,7 +1983,7 @@ mod tests {
         let sidecars = sidecar_archive(&live.root, b"model v2");
         std::fs::write(live.root.join("server.exe"), "engine").unwrap();
         let engine = live.root.join("engine.zip");
-        let packed = std::process::Command::new(system_tar()).arg("-caf").arg(&engine).arg("-C").arg(&live.root).arg("server.exe").status();
+        let packed = system_tar().unwrap().arg("-caf").arg(&engine).arg("-C").arg(&live.root).arg("server.exe").status();
         assert!(packed.unwrap().success());
         let files = [(engine_asset(tag), engine), (sidecar_asset(tag), sidecars)];
         let sums: String = files.iter().map(|(name, path)| format!("{}  {name}\n", ragon_node_package::sha256_file(path).unwrap())).collect();

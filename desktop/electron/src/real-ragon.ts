@@ -5,10 +5,10 @@
 // for airgapped.real.test.ts alone (it guarantees a launcher: RAGON_REAL_BIN plus `test -x`);
 // elsewhere (windows, mac, windows-qa) these tests can still skip. Not a test itself.
 
-import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { readProgram } from "../../shared/leader";
 
 const INITIAL_HOME = os.homedir();
 
@@ -90,17 +90,20 @@ export function docsIndexes(ragonDocs: string): boolean {
     return false;
   }
   const scope = ["--user", "--scope", "--quiet", "--collect", "--", "bwrap", "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"];
-  const tried = spawnSync("systemd-run", scope, { encoding: "utf8", timeout: 30_000 });
-  if (tried.status === 0) return true;
-  if (requireRealDocs()) {
-    throw new Error(`RAGON_REAL_DOCS=1 but ragon-docs cannot run its workers here (bwrap in a systemd user scope): ${tried.error?.message ?? tried.stderr}`);
+  try {
+    readProgram("systemd-run", scope, { timeout: 30_000 });
+    return true;
+  } catch (error) {
+    if (requireRealDocs()) {
+      throw new Error(`RAGON_REAL_DOCS=1 but ragon-docs cannot run its workers here (bwrap in a systemd user scope): ${(error as Error).message}`);
+    }
   }
   return false;
 }
 
 /** The real launcher's version line; shows in a failing run which build was tested. */
 export function realVersion(ragon: string): string {
-  return execFileSync(ragon, ["--version"], { encoding: "utf8", timeout: 10_000, shell: process.platform === "win32" }).trim();
+  return readProgram(ragon, ["--version"], { timeout: 10_000 }).trim();
 }
 
 /**

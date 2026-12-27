@@ -667,7 +667,7 @@ pub(crate) fn github_token(repo: &str) -> Option<String> {
     if repo == RELEASE_REPO {
         return None;
     }
-    let output = std::process::Command::new("gh")
+    let output = ragon_safegit::programs::start("gh")
         .args(["auth", "token"])
         .output()
         .ok()?;
@@ -755,9 +755,8 @@ pub fn desktop_app_version(name: &str) -> Option<&str> {
 
 /// Runs a tool and fails with its last line of output when it fails.
 pub(crate) fn run_tool(program: &str, args: &[&OsStr]) -> anyhow::Result<()> {
-    let output = std::process::Command::new(program)
-        .args(args)
-        .output()
+    let output = ragon_safegit::programs::given(program)
+        .and_then(|mut command| command.args(args).output())
         .with_context(|| format!("could not run {program}"))?;
     if !output.status.success() {
         let text = String::from_utf8_lossy(&output.stderr);
@@ -770,11 +769,11 @@ pub(crate) fn run_tool(program: &str, args: &[&OsStr]) -> anyhow::Result<()> {
 /// installer would close it, with any `ragon update` running in one of its terminals).
 fn app_is_running() -> bool {
     let probe = if cfg!(windows) {
-        std::process::Command::new("tasklist")
+        std::process::Command::new(ragon_safegit::programs::system("tasklist.exe"))
             .args(["/FI", "IMAGENAME eq Ragon.exe", "/NH"])
             .output()
     } else {
-        std::process::Command::new("pgrep").args(["-x", "Ragon"]).output()
+        ragon_safegit::programs::start("pgrep").args(["-x", "Ragon"]).output()
     };
     match probe {
         Ok(output) if cfg!(windows) => String::from_utf8_lossy(&output.stdout).contains("Ragon.exe"),
@@ -1028,11 +1027,8 @@ pub async fn run() -> anyhow::Result<()> {
 /// older one does not know the word: then the installer is the missing step.
 #[cfg(target_os = "linux")]
 fn tell_node_upgrade(admin: &Path) -> anyhow::Result<()> {
-    let status = std::process::Command::new(admin)
-        .args(["node", "upgrade", "--notice"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
+    let status = ragon_safegit::programs::given(admin)
+        .and_then(|mut admin| admin.args(["node", "upgrade", "--notice"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status())
         .context("could not start ragon-admin node upgrade")?;
     match status.code() {
         Some(0) => Ok(()),
@@ -1046,10 +1042,8 @@ fn tell_node_upgrade(admin: &Path) -> anyhow::Result<()> {
 
 #[cfg(target_os = "linux")]
 fn run_night_migration(admin: &Path) -> anyhow::Result<()> {
-    let status = std::process::Command::new(admin)
-        .args(["night", "migrate", "--from-update"])
-        .stdin(std::process::Stdio::null())
-        .status()
+    let status = ragon_safegit::programs::given(admin)
+        .and_then(|mut admin| admin.args(["night", "migrate", "--from-update"]).stdin(std::process::Stdio::null()).status())
         .context("could not start ragon-admin night migrate")?;
     if status.code() == Some(2) {
         bail!("the installed ragon-admin rejected the migration command; update the Linux node package with the release installer");

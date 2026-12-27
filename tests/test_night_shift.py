@@ -385,6 +385,8 @@ def test_one_night_runs_the_release_agent_in_bubblewrap(
             "nudges": 0,
         }
     )
+    # `run` leaves the flag on the class; monkeypatch puts it back for the tests that follow.
+    monkeypatch.setattr(NightShiftRunner, "ignore_sessions", False)
     assert (
         NightShiftRunner.run(
             minutes=1,
@@ -2071,6 +2073,9 @@ def fake_host(monkeypatch):
         ("samples", []),
     ):
         monkeypatch.setattr(FakeHost, name, value)
+    # `run` and the SWE-bench runner leave this set on the class: one test's run must not stop
+    # the next one seeing an open session (dreamference/ragon-tracker#4668).
+    monkeypatch.setattr(NightShiftRunner, "ignore_sessions", False)
     monkeypatch.setattr(NightShiftRunner, "host", FakeHost)
     monkeypatch.setattr(NightShiftRunner, "sleep", staticmethod(lambda seconds: time.sleep(0.001)))
     return FakeHost
@@ -2155,6 +2160,9 @@ def test_one_steady_request_keeps_the_model_busy(fake_host, monkeypatch):
 
     def advance(seconds):
         clock["now"] += seconds
+        # The window's end is read from the real clock: a wait that never sees the session
+        # would spin for the whole hour, so the stand-in clock ends it.
+        assert clock["now"] < 1000.0 + 3600, "the open session was never seen"
         if clock["now"] >= 1000.0 + 600:
             FakeHost.sessions = [1]
 

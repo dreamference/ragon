@@ -1806,7 +1806,7 @@ fn cap_diff_bytes(bytes: &[u8]) -> String {
 }
 
 fn git_long(dir: &Path, args: &[&str]) -> Result<Output, String> {
-    ragon_safegit::run(ragon_safegit::command(dir, args), GIT_LONG_TIMEOUT).map_err(|err| err.to_string())
+    ragon_safegit::command(dir, args).and_then(|cmd| ragon_safegit::run(cmd, GIT_LONG_TIMEOUT)).map_err(|err| err.to_string())
 }
 
 fn git_ok(dir: &Path, args: &[&str]) -> bool {
@@ -1868,7 +1868,7 @@ fn worktree_tree(wt: &Path) -> Result<(String, String, String), String> {
     let _guard = Guard(index_path.clone());
 
     let run_idx = |args: &[&str]| -> Result<Output, String> {
-        let mut cmd = ragon_safegit::command(wt, args);
+        let mut cmd = ragon_safegit::command(wt, args).map_err(|e| e.to_string())?;
         cmd.env("GIT_INDEX_FILE", &index_path);
         ragon_safegit::run(cmd, GIT_LONG_TIMEOUT).map_err(|e| e.to_string())
     };
@@ -1889,7 +1889,7 @@ fn worktree_tree(wt: &Path) -> Result<(String, String, String), String> {
 }
 
 fn git_commit_tree(wt: &Path, tree: &str, parent: &str, message: &str) -> Result<String, String> {
-    let mut cmd = ragon_safegit::command(wt, &["commit-tree", tree, "-p", parent, "-m", message]);
+    let mut cmd = ragon_safegit::command(wt, &["commit-tree", tree, "-p", parent, "-m", message]).map_err(|e| e.to_string())?;
     cmd.env("GIT_AUTHOR_NAME", "Ragon")
         .env("GIT_AUTHOR_EMAIL", "ragon@localhost")
         .env("GIT_COMMITTER_NAME", "Ragon")
@@ -1902,7 +1902,7 @@ fn git_commit_tree(wt: &Path, tree: &str, parent: &str, message: &str) -> Result
 }
 
 fn git_with_stdin(dir: &Path, args: &[&str], input: &[u8]) -> Result<Output, String> {
-    let mut cmd = ragon_safegit::command(dir, args);
+    let mut cmd = ragon_safegit::command(dir, args).map_err(|e| e.to_string())?;
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

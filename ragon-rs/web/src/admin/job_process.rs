@@ -248,7 +248,7 @@ impl Held {
 
     fn taskkill(&self, how: &[&str]) -> bool {
         use std::process::Stdio;
-        std::process::Command::new("taskkill")
+        std::process::Command::new(ragon_safegit::programs::system("taskkill.exe"))
             .args(["/PID", &self.pid.to_string()])
             .args(how)
             .stdin(Stdio::null())

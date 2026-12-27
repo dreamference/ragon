@@ -6,7 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::Read as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs as _};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use ragon_automations::{
@@ -170,7 +170,7 @@ fn probe_gpu_lock(path: &Path) -> Option<bool> {
     #[cfg(target_os = "macos")]
     {
         std::fs::metadata(path).ok()?;
-        probe_lock(Command::new("lsof").args(["-t", "--"]).arg(path))
+        probe_lock(ragon_safegit::programs::start("lsof").into_program().ok()?.args(["-t", "--"]).arg(path))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -180,7 +180,7 @@ fn probe_gpu_lock(path: &Path) -> Option<bool> {
 
 /// Cap the probe pipe while it is being read, including when a child never closes it after overflow.
 #[cfg(any(target_os = "macos", all(test, unix)))]
-fn probe_lock(command: &mut Command) -> Option<bool> {
+fn probe_lock(command: &mut std::process::Command) -> Option<bool> {
     let mut child = command.stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn().ok()?;
     let output = child.stdout.take().and_then(|pipe| read_bounded(pipe, 64 * 1024));
     if output.is_none() {
@@ -275,9 +275,10 @@ fn user_manager_dir() -> Option<PathBuf> {
 /// `runtime_dir`. No clear answer holds the machine: starting beside a benchmark spoils it.
 #[cfg(target_os = "linux")]
 pub fn swe_unit_reason(systemctl: &Path, runtime_dir: Option<&Path>) -> Option<String> {
-    let mut cmd = Command::new(systemctl);
-    cmd.args(["--user", "list-units", "--state=active", "--no-legend", "--plain", "ragon-swe-*"]).env("XDG_RUNTIME_DIR", runtime_dir?);
-    match ragon_safegit::run(cmd, Duration::from_secs(5)) {
+    let runtime_dir = runtime_dir?;
+    let Ok(mut cmd) = ragon_safegit::programs::given(systemctl) else { return Some(REASON_CANNOT_TELL.to_string()) };
+    cmd.args(["--user", "list-units", "--state=active", "--no-legend", "--plain", "ragon-swe-*"]).env("XDG_RUNTIME_DIR", runtime_dir);
+    match cmd.into_program().and_then(|cmd| ragon_safegit::run(cmd, Duration::from_secs(5))) {
         Ok(listed) if listed.status.success() => {
             (!String::from_utf8_lossy(&listed.stdout).trim().is_empty()).then(|| "a ragon-swe-* unit is active".to_string())
         }
@@ -558,7 +559,7 @@ struct Child_ {
     automation_id: String,
     thread_id: Option<String>,
     night: bool,
-    child: Child,
+    child: ragon_safegit::programs::Started,
 }
 
 /// Starts or reconnects to the shared server when a due heartbeat finds no listener.
@@ -951,7 +952,7 @@ impl HostMachine {
             self.home.join(".local/share/dreamference/venv/bin").join(ADMIN_NAME),
         ];
         own.extend(self.run_one.first().map(|first| Path::new(first).with_file_name(ADMIN_NAME)));
-        let on_path = || std::env::split_paths(&self.search_path).filter(|folder| folder.is_absolute()).map(|folder| folder.join(ADMIN_NAME)).find(|path| runner_is_executable(path));
+        let on_path = || ragon_safegit::programs::find_in(ADMIN_NAME, Some(&self.search_path));
         // One that cannot run is named only when no other can, so that its error is shown.
         let found = own.iter().find(|path| runner_is_executable(path)).cloned().or_else(on_path);
         found.or_else(|| own.into_iter().find(|path| path.exists())).map(|path| vec![path.into_os_string()])
@@ -1049,7 +1050,7 @@ impl HostMachine {
         }
 
         let ragon = self.resolve_ragon();
-        let mut cmd = Command::new(&ragon);
+        let mut cmd = ragon_safegit::programs::given(&ragon).map_err(|err| format!("could not run {}: {err}", ragon.display()))?;
         cmd.args(["night", "add"]);
         if let Some(test) = sidecar.test.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             cmd.args(["--test", test]);
@@ -1137,7 +1138,7 @@ impl HostMachine {
     fn start_night_window(&mut self, file: &AutomationFile, sidecar: &Sidecar, record: &RunRecord) -> Result<(), String> {
         let admin_argv = self.resolve_night_admin();
         let (program, base_args) = admin_argv.split_first().ok_or_else(|| "no night runner is configured".to_string())?;
-        let mut command = Command::new(program);
+        let mut command = ragon_safegit::programs::given(program).map_err(|err| format!("could not run {}: {err}", program.to_string_lossy()))?;
         command.args(base_args).args(["night", "run"]);
         if let Some(end) = sidecar.effective_window_end() {
             command.args(["--until", end]);
@@ -1400,7 +1401,7 @@ impl Machine for HostMachine {
             return self.start_night_window(file, sidecar, record);
         }
         let (program, args) = self.run_one.split_first().ok_or_else(|| "no runner is configured".to_string())?;
-        let mut command = Command::new(program);
+        let mut command = ragon_safegit::programs::given(program).map_err(|err| format!("could not run {}: {err}", program.to_string_lossy()))?;
         command.args(args).arg(&record.run_id)
             .env("HOME", &self.home)
             .env("CODEX_HOME", &self.codex_home)
@@ -1918,6 +1919,7 @@ mod lock_tests {
 #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod probe_tests {
     use super::*;
+    use std::process::Command;
 
     #[test]
     fn excessive_probe_output_is_unknown_and_an_existing_unknown_lock_defers_runs() {
@@ -2055,7 +2057,7 @@ mod tests {
         let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
             let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/closed_model_port.py");
             for case in ["pool", "serves", "stopped", "another-server", "no-door"] {
-                let mut run = Command::new("python3");
+                let mut run = std::process::Command::new("python3");
                 run.arg(&fixture).arg(case).arg(std::env::current_exe().unwrap());
                 let run = run.args(["--exact", "host::tests::a_model_server_behind_its_door_is_up", "--nocapture"]).output().unwrap();
                 assert!(run.status.success(), "{case}: {}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));

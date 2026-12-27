@@ -47,7 +47,17 @@ vi.mock("./shell", () => ({
 vi.mock("./work", () => ({ openWork: () => desktop.anything() }));
 vi.mock("./server", () => ({ AppServer: function () { return desktop.anything(); } }));
 vi.mock("./sync-host", () => ({ SyncHost: function () { return desktop.anything(); } }));
-// Nothing of the machine is started or asked: only the handoff's git runs.
+// Nothing of the machine is started or asked: only the handoff's git runs. On Windows git's holder is started, and
+// what a holder is told to start is checked where the app starts it.
+const gitFile = vi.hoisted(() => /(?:^|[\\/])git(?:\.exe)?$/i);
+vi.mock("../../shared/leader", async (original) => {
+  const real = await original<typeof import("../../shared/leader")>();
+  const gitOnly = <T extends (...args: any[]) => unknown>(start: T): T => ((file: string, ...rest: unknown[]) => {
+    if (!gitFile.test(file)) throw new Error("unexpected program in the quit fixture");
+    return start(file, ...rest);
+  }) as T;
+  return { ...real, lead: gitOnly(real.lead), startProgram: gitOnly(real.startProgram), readProgram: gitOnly(real.readProgram) };
+});
 vi.mock("node:child_process", async (original) => {
   const real = await original<typeof import("node:child_process")>();
   const gitOnly = <T extends (...args: any[]) => unknown>(start: T): T => new Proxy(start, {
@@ -55,7 +65,9 @@ vi.mock("node:child_process", async (original) => {
       // Answer the read-only developer tools probe without starting a system tool.
       if (target === real.execFileSync && args[0] === "/usr/bin/xcode-select" &&
           Array.isArray(args[1]) && args[1].length === 1 && args[1][0] === "-p") return desktop.home;
-      if (!/^git(\.exe)?$/i.test(path.basename(String(args[0])))) throw new Error("unexpected subprocess in the quit fixture");
+      const holder = process.platform === "win32" && target === real.spawn &&
+          (/[\\/]ragon-holder\.exe$/i.test(args[0]) || (/[\\/]powershell\.exe$/i.test(args[0]) && /RagonLeader|ragon-holder\.exe/.test(args[1]?.at(-1))));
+      if (!holder && !gitFile.test(String(args[0]))) throw new Error("unexpected subprocess in the quit fixture");
       return Reflect.apply(target, self, args);
     },
   });

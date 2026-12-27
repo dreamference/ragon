@@ -325,8 +325,14 @@ def test_a_mac_node_installs_without_a_preview_variable(tmp_path, release_server
             {"FAKE_CHIP": "Apple M3 Ultra", "FAKE_MEM_GB": "32"},
             "older Apple silicon needs at least 48 GB",
         ),
-        ({"FAKE_CHIP": "Apple M1", "FAKE_MEM_GB": "64"}, "needs an Apple M3 or later chip"),
-        ({"FAKE_CHIP": "Apple M2 Ultra", "FAKE_MEM_GB": "192"}, "needs an Apple M3 or later chip"),
+        (
+            {"FAKE_CHIP": "Apple M1", "FAKE_MEM_GB": "64"},
+            "❌ Apple M1: a Mac node needs an Apple M3 or later chip",
+        ),
+        (
+            {"FAKE_CHIP": "Apple M2 Ultra", "FAKE_MEM_GB": "192"},
+            "❌ Apple M2 Ultra: a Mac node needs an Apple M3 or later chip",
+        ),
         ({"FAKE_CHIP": "Intel(R) Core(TM) i9"}, "the chip is unknown"),
         ({"FAKE_CHIP": "Apple"}, "the chip is unknown"),
         ({"FAKE_ARM": "0"}, "not Apple silicon"),

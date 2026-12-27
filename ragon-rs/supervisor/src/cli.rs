@@ -34,6 +34,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::core::{self, Policy, Snapshot, Supervisor};
+#[cfg(windows)]
+use crate::job_service::Work;
 use crate::probe::HttpProbe;
 use crate::process::ChildEngine;
 
@@ -515,7 +517,7 @@ fn spawn_jobs<'scope>(
             if opts.service {
                 crate::job_service::hold(&opts.name, &jobs_dir, airgap.as_ref(), stop, &log);
             } else {
-                crate::job_service::refuse_all(&jobs_dir, &crate::job_service::no_service(&opts.name), stop, &log);
+                crate::job_service::refuse_all(&jobs_dir, &crate::job_service::no_service(Work::Jobs, &opts.name), stop, &log);
             }
         }))
     }
@@ -750,7 +752,7 @@ fn supervise_engine(
             let _ = writeln!(f, "server run: {line}");
         }
     };
-    let mut fleet = crate::sidecar_run::build(&opts.state_dir, opts.sidecars_dir.as_deref(), hooks.sidecars(), hooks.browser(), &say);
+    let mut fleet = crate::sidecar_run::build_with_level(&opts.state_dir, opts.sidecars_dir.as_deref(), hooks.sidecars(), hooks.browser(), hooks.airgap_reader(), &say);
     let mut fleet_lines = String::new();
     let mut advertised: Vec<(String, u16)> = Vec::new();
     let mut airgap_read_at: Option<Instant> = None;
@@ -1260,13 +1262,16 @@ fn start(opts: &Options) -> i32 {
         return 1;
     }
     if service_installed(opts) {
-        // A node from before the job service gets it here: an update ends with this start, elevated
-        // and from the new program. The model is served without it too; no job runs then.
+        // A node from before one of the services beside it gets it here: an update ends with this
+        // start, elevated and from the new program. The model is served without them too; no job or
+        // no Night Shift task runs then.
         #[cfg(windows)]
-        match crate::job_service::ensure(&opts.name) {
-            Ok(made) => made.iter().for_each(|line| println!("{line}")),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => eprintln!("server start: this node runs no jobs: {e}"),
-            Err(e) => eprintln!("server start: {}: {e}", crate::job_service::missing(&opts.name)),
+        for work in Work::ALL {
+            match crate::job_service::ensure(work, &opts.name) {
+                Ok(made) => made.iter().for_each(|line| println!("{line}")),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => eprintln!("server start: {}: {e}", work.undone()),
+                Err(e) => eprintln!("server start: {}: {e}", crate::job_service::missing(work, &opts.name)),
+            }
         }
         #[cfg(windows)]
         if let Err(e) = start_service(&opts.name, crate::firewall::apply_doors, |n| crate::windows_service::start(n).map_err(|e| e.to_string())) {
@@ -1416,15 +1421,20 @@ fn install(opts: &Options) -> i32 {
             }
             println!("performance counters: {account} is a member of Performance Monitor Users (the engine's memory check reads the GPU's)");
         }
-        match crate::job_service::ensure(&opts.name) {
-            Ok(made) => made.iter().for_each(|line| println!("{line}")),
-            Err(e) => {
-                eprintln!("server install: the job service: {e}; the service is removed again");
-                if virtual_account {
-                    let _ = crate::counters::revoke(&opts.name);
+        for work in Work::ALL {
+            use crate::job_service::{ensure, program, remove};
+            // One an earlier node left behind is made anew: the installer has reset the folders' rights.
+            match remove(work, &opts.name, &program(&opts.name)).and_then(|_| ensure(work, &opts.name)) {
+                Ok(made) => made.iter().for_each(|line| println!("{line}")),
+                Err(e) => {
+                    eprintln!("server install: the service {}: {e}; the service is removed again", work.name(&opts.name));
+                    if virtual_account {
+                        let _ = crate::counters::revoke(&opts.name);
+                    }
+                    remove_beside(&opts.name);
+                    let _ = crate::windows_service::uninstall(&opts.name);
+                    return 1;
                 }
-                let _ = crate::windows_service::uninstall(&opts.name);
-                return 1;
             }
         }
         // An advertising node is reached from the LAN: the model server's port, the web UI's and
@@ -1436,7 +1446,7 @@ fn install(opts: &Options) -> i32 {
                 if virtual_account {
                     let _ = crate::counters::revoke(&opts.name);
                 }
-                let _ = crate::job_service::remove(&opts.name, &crate::job_service::program(&opts.name));
+                remove_beside(&opts.name);
                 let _ = crate::windows_service::uninstall(&opts.name);
                 return 1;
             }
@@ -1468,7 +1478,7 @@ fn install(opts: &Options) -> i32 {
                     if virtual_account {
                         let _ = crate::counters::revoke(&opts.name);
                     }
-                    let _ = crate::job_service::remove(&opts.name, &crate::job_service::program(&opts.name));
+                    remove_beside(&opts.name);
                     let _ = crate::windows_service::uninstall(&opts.name);
                     return 1;
                 }
@@ -1487,7 +1497,7 @@ fn install(opts: &Options) -> i32 {
                     if virtual_account {
                         let _ = crate::counters::revoke(&opts.name);
                     }
-                    let _ = crate::job_service::remove(&opts.name, &crate::job_service::program(&opts.name));
+                    remove_beside(&opts.name);
                     let _ = crate::windows_service::uninstall(&opts.name);
                     return 1;
                 }
@@ -1507,6 +1517,15 @@ fn install(opts: &Options) -> i32 {
     }
 }
 
+/// Takes the services beside the node's away again, when an install is undone.
+#[cfg(windows)]
+fn remove_beside(name: &str) {
+    let program = crate::job_service::program(name);
+    for work in Work::ALL {
+        let _ = crate::job_service::remove(work, name, &program);
+    }
+}
+
 fn uninstall(opts: &Options) -> i32 {
     #[cfg(windows)]
     {
@@ -1523,8 +1542,7 @@ fn uninstall(opts: &Options) -> i32 {
                 return 1;
             }
         };
-        let own_program = std::env::current_exe().ok().and_then(|exe| Some(exe.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
-        let found = registered(&opts.name, &own_program, line.as_deref(), account.as_deref());
+        let found = registered(&opts.name, &crate::installed_node::own_program(), &crate::start_guard::rescue(), line.as_deref(), account.as_deref());
         if found == Registered::Foreign {
             eprintln!("server uninstall: the service {} was not made by `ragon server install`; it and its account's profile are left as they are, nothing was changed", opts.name);
             return 1;
@@ -1540,17 +1558,19 @@ fn uninstall(opts: &Options) -> i32 {
         if let Err(e) = &counters {
             eprintln!("server uninstall: {e}");
         }
-        // The job service second: the node's service starts it again while it runs.
+        // The services beside it second: the node's service starts them again while it runs.
         let program = crate::job_service::program(&opts.name);
         if let Err(e) = crate::windows_service::uninstall(&opts.name) {
             eprintln!("server uninstall: {e}");
             return 1;
         }
-        let jobs = crate::job_service::remove(&opts.name, &program);
-        match &jobs {
-            Ok(Removal::Foreign(left)) => println!("{left}"),
-            Ok(_) => {}
-            Err(e) => eprintln!("server uninstall: {e}"),
+        let beside = Work::ALL.map(|work| (work, crate::job_service::remove(work, &opts.name, &program)));
+        for (_, removed) in &beside {
+            match removed {
+                Ok(Removal::Foreign(left)) => println!("{left}"),
+                Ok(_) => {}
+                Err(e) => eprintln!("server uninstall: {e}"),
+            }
         }
         let what = if found == Registered::Nothing { "is not installed; removed" } else { "removed, with" };
         println!("service {} {what} its firewall rules and its Performance Monitor Users membership", opts.name);
@@ -1569,13 +1589,11 @@ fn uninstall(opts: &Options) -> i32 {
                 }
             }
         }
-        if matches!(jobs, Ok(Removal::Removed)) {
-            own.push(crate::job_service::name(&opts.name));
-        }
+        own.extend(beside.iter().filter(|(_, removed)| matches!(removed, Ok(Removal::Removed))).map(|(work, _)| work.name(&opts.name)));
         for service in &own {
             service_profile::message(&root, service, &service_profile::remove(service)).iter().for_each(|line| println!("{line}"));
         }
-        if rules.is_ok() && counters.is_ok() && jobs.is_ok() { 0 } else { 1 }
+        if rules.is_ok() && counters.is_ok() && beside.iter().all(|(_, removed)| removed.is_ok()) { 0 } else { 1 }
     }
     #[cfg(target_os = "macos")]
     {
@@ -1595,7 +1613,6 @@ fn uninstall(opts: &Options) -> i32 {
 mod mac {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
-    use std::process::Command;
 
     use super::{Options, run_args, supervisor_running, wait_for};
     use crate::common_folder;
@@ -1614,7 +1631,7 @@ mod mac {
 
     /// A command's stdout and stderr together, or `None` when it cannot be run.
     pub fn output(program: &str, args: &[String]) -> Option<String> {
-        let out = Command::new(program).args(args).output().ok()?;
+        let out = ragon_safegit::programs::given(program).ok()?.args(args).output().ok()?;
         let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&out.stderr));
         Some(text)
@@ -1622,7 +1639,7 @@ mod mac {
 
     /// A command's exit status (`None` when a signal ended it) and its stdout and stderr together.
     fn status_output(program: &str, args: &[String]) -> Option<(Option<i32>, String)> {
-        let out = Command::new(program).args(args).output().ok()?;
+        let out = ragon_safegit::programs::given(program).ok()?.args(args).output().ok()?;
         let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
         text.push_str(&String::from_utf8_lossy(&out.stderr));
         Some((out.status.code(), text))
@@ -1630,7 +1647,7 @@ mod mac {
 
     /// Runs a command; on failure its exit status and what it said.
     fn run_status(program: &str, args: &[String]) -> Result<(), launchd::Failed> {
-        match Command::new(program).args(args).output() {
+        match ragon_safegit::programs::given(program).and_then(|mut command| command.args(args).output()) {
             Ok(out) if out.status.success() => Ok(()),
             Ok(out) => Err(launchd::Failed {
                 status: out.status.code(),

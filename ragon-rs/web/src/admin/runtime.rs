@@ -79,18 +79,22 @@ fn process_home(is_windows: bool) -> Option<PathBuf> {
     }
 }
 
+/// The `ragon-admin` to run. One that the user named is that file or an error with its name: another
+/// installation never stands in for it.
 pub(super) fn resolve_admin_executable_for(
     home: &Path,
     launcher: &Path,
     env_override: Option<&OsStr>,
     path_env: Option<&OsStr>,
     is_windows: bool,
-) -> PathBuf {
+) -> std::io::Result<PathBuf> {
     if let Some(raw) = env_override.filter(|v| !v.is_empty()) {
-        let explicit = PathBuf::from(raw);
-        if explicit.is_file() {
-            return explicit;
+        let explicit = ragon_safegit::programs::chosen(raw, Path::new("."))?;
+        if !explicit.is_file() {
+            let why = format!("RAGON_ADMIN_BIN names {}, which is no file", raw.to_string_lossy());
+            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, why));
         }
+        return Ok(explicit);
     }
     let names: &[&str] = if is_windows {
         &["ragon-admin.exe", "ragon-admin.cmd", "ragon-admin"]
@@ -125,7 +129,7 @@ pub(super) fn resolve_admin_executable_for(
         for name in names {
             let candidate = dir.join(name);
             if candidate.is_file() {
-                return candidate;
+                return Ok(candidate);
             }
         }
     }
@@ -140,19 +144,20 @@ pub(super) fn resolve_admin_executable_for(
         } else {
             std::env::split_paths(raw_path).collect()
         };
-        for dir in path_dirs {
+        // An entry that names no full folder is read in the working folder, which may be a project.
+        for dir in path_dirs.into_iter().filter(|dir| ragon_safegit::programs::is_full(dir) || (is_windows && !cfg!(windows))) {
             for name in names {
                 let candidate = dir.join(name);
                 if candidate.is_file() {
-                    return candidate;
+                    return Ok(candidate);
                 }
             }
         }
     }
-    home.join(".local/bin").join(names[0])
+    Ok(home.join(".local/bin").join(names[0]))
 }
 
-pub(crate) fn resolve_admin_executable(home: &Path, launcher: &Path) -> PathBuf {
+pub(crate) fn resolve_admin_executable(home: &Path, launcher: &Path) -> std::io::Result<PathBuf> {
     let is_windows = cfg!(windows);
     let use_ambient = process_home(is_windows).as_deref() == Some(home);
     let env_override = use_ambient
@@ -193,8 +198,14 @@ pub fn install(server: &Server, home: &Path) {
     server
         .admin
         .jobs
-        .set_backup_command(Arc::new(move || reader.command(reader.executable())));
-    let emergency = Arc::new(super::emergency::AdminCommand { home: runtime.home.clone(), executable: runtime.executable() });
+        .set_backup_command(Arc::new(move || reader.command()));
+    let emergency: Arc<dyn super::emergency::Emergency> = match runtime.executable() {
+        Ok(executable) => Arc::new(super::emergency::AdminCommand { home: runtime.home.clone(), executable }),
+        Err(error) => {
+            eprintln!("Admin mode does not start ragon-admin: {error}");
+            Arc::new(super::emergency::NoEmergency)
+        }
+    };
     server.admin.set_parts(move |parts| {
         parts.emergency = emergency;
         parts.fleet = runtime.clone();
@@ -797,13 +808,14 @@ impl LocalRuntime {
         })
     }
 
-    fn executable(&self) -> PathBuf {
+    fn executable(&self) -> std::io::Result<PathBuf> {
         (self.resolver)()
     }
 
     async fn control(&self, payload: Value) -> Result<Value, ()> {
         let mut child = self
-            .command(self.executable())
+            .command()
+            .map_err(|_| ())?
             .args(["node", "admin-hop"])
             .spawn()
             .map_err(|_| ())?;
@@ -812,8 +824,13 @@ impl LocalRuntime {
         serde_json::from_str(output.lines().last().ok_or(())?).map_err(|_| ())
     }
 
-    fn command(&self, program: impl AsRef<Path>) -> Command {
-        let mut command = Command::new(program.as_ref());
+    /// `ragon-admin`, ready to start.
+    fn command(&self) -> std::io::Result<Command> {
+        self.command_of(self.executable()?)
+    }
+
+    fn command_of(&self, program: impl AsRef<OsStr>) -> std::io::Result<Command> {
+        let mut command = Command::from(ragon_safegit::programs::given(program)?.into_program()?);
         command
             .current_dir(&self.home)
             .env("HOME", &self.home)
@@ -824,7 +841,7 @@ impl LocalRuntime {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        command
+        Ok(command)
     }
 
     fn finish_short_result(result: Value) -> RunAnswer {
@@ -865,7 +882,7 @@ impl LocalRuntime {
             }
         }
         let payload = payload.to_string();
-        let Ok(mut child) = self.command(self.executable()).arg("admin-exec").spawn() else {
+        let Ok(mut child) = self.command().and_then(|mut command| command.arg("admin-exec").spawn()) else {
             return RunAnswer::Unavailable;
         };
         let collect = async {
@@ -933,7 +950,8 @@ impl LocalRuntime {
 
     async fn exec_json(&self, payload: Value, cap: u64) -> Result<Value, ()> {
         let mut child = self
-            .command(self.executable())
+            .command()
+            .map_err(|_| ())?
             .arg("admin-exec")
             .spawn()
             .map_err(|_| ())?;
@@ -948,7 +966,7 @@ impl LocalRuntime {
 
     fn ready(&self) -> Result<NodeInfo, JobError> {
         let local = self.local_node().ok_or(JobError::Unavailable)?;
-        if !self.owns_local() || !self.executable().is_file() {
+        if !self.owns_local() || !self.executable().is_ok_and(|admin| admin.is_file()) {
             return Err(JobError::Unavailable);
         }
         Ok(local)
@@ -1138,7 +1156,8 @@ impl LocalRuntime {
         let command = serde_json::from_str::<Vec<String>>(address).map_err(|_| ())?;
         let (program, args) = command.split_first().ok_or(())?;
         let mut child = self
-            .command(program)
+            .command_of(program)
+            .map_err(|_| ())?
             .args(args)
             .arg(operation)
             .spawn()
@@ -1857,7 +1876,8 @@ impl hop::Transport for LocalRuntime {
             let command = command?;
             let (program, args) = command.split_first().ok_or(())?;
             let mut child = runtime
-                .command(program)
+                .command_of(program)
+                .map_err(|_| ())?
                 .args(args)
                 .arg(operation)
                 .spawn()
@@ -2523,7 +2543,7 @@ sys.exit(2)
         let win_launcher = root.join("win-app/ragon.exe");
         std::fs::create_dir_all(&win_home).unwrap();
         let fallback_win =
-            resolve_admin_executable_for(&win_home, &win_launcher, None, None, true);
+            resolve_admin_executable_for(&win_home, &win_launcher, None, None, true).unwrap();
         assert_eq!(fallback_win, win_home.join(".local/bin/ragon-admin.exe"));
         assert!(!fallback_win.is_file());
 
@@ -2542,7 +2562,7 @@ sys.exit(2)
                 None,
                 Some(OsStr::new(&joined_win_path)),
                 true
-            ),
+            ).unwrap(),
             cmd_bin
         );
         let exe_on_path = win_path_b.join("ragon-admin.exe");
@@ -2554,7 +2574,7 @@ sys.exit(2)
                 None,
                 Some(OsStr::new(&joined_win_path)),
                 true
-            ),
+            ).unwrap(),
             cmd_bin
         );
         let exe_in_first = win_path_a.join("ragon-admin.exe");
@@ -2566,7 +2586,7 @@ sys.exit(2)
                 None,
                 Some(OsStr::new(&joined_win_path)),
                 true
-            ),
+            ).unwrap(),
             exe_in_first
         );
 
@@ -2581,7 +2601,7 @@ sys.exit(2)
                 None,
                 Some(OsStr::new(&joined_win_path)),
                 true
-            ),
+            ).unwrap(),
             win_sibling
         );
 
@@ -2596,12 +2616,14 @@ sys.exit(2)
                 None,
                 Some(OsStr::new(&joined_win_path)),
                 true
-            ),
+            ).unwrap(),
             win_appdata
         );
 
         // Explicit RAGON_ADMIN_BIN override wins over all locations.
         let win_override = root.join("override-ragon-admin.exe");
+        let missing = resolve_admin_executable_for(&win_home, &win_launcher, Some(win_override.as_os_str()), Some(OsStr::new(&joined_win_path)), true).unwrap_err();
+        assert!(missing.to_string().contains(win_override.to_str().unwrap()), "nothing else is taken for it: {missing}");
         std::fs::write(&win_override, "mz").unwrap();
         assert_eq!(
             resolve_admin_executable_for(
@@ -2610,7 +2632,7 @@ sys.exit(2)
                 Some(win_override.as_os_str()),
                 Some(OsStr::new(&joined_win_path)),
                 true
-            ),
+            ).unwrap(),
             win_override
         );
 
@@ -2629,7 +2651,7 @@ sys.exit(2)
                 None,
                 Some(mac_path_dir.as_os_str()),
                 false
-            ),
+            ).unwrap(),
             mac_brew
         );
 
@@ -2644,7 +2666,7 @@ sys.exit(2)
                 None,
                 Some(mac_path_dir.as_os_str()),
                 false
-            ),
+            ).unwrap(),
             mac_app_support
         );
 
@@ -2658,11 +2680,28 @@ sys.exit(2)
                 None,
                 Some(mac_path_dir.as_os_str()),
                 false
-            ),
+            ).unwrap(),
             mac_share_venv
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What the user named, and only that: another installation never stands in for it.
+    #[test]
+    fn an_override_that_leads_to_no_file_is_refused_by_its_name() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let installed = home.join(".local/bin/ragon-admin");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, "#!/bin/sh\n").unwrap();
+        let named = root.path().join("chosen/ragon-admin.exe");
+        for windows in [false, true] {
+            for value in [named.as_os_str(), OsStr::new("no-such-ragon-admin")] {
+                let answer = format!("{:?}", resolve_admin_executable_for(&home, &root.path().join("ragon"), Some(value), None, windows));
+                assert!(answer.starts_with("Err(") && answer.contains(value.to_str().unwrap()), "windows {windows}, {value:?}: {answer}");
+            }
+        }
     }
 
     #[tokio::test]

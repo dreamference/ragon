@@ -203,6 +203,9 @@
 /scripts/qa/post_build_sandbox_host_sockets.sh   @dreamference/quality
 /ragon-rs/tests/airgapped_sandbox_network.rs     @dreamference/agent
 /ragon-rs/tests/mac_node_job.rs                 @dreamference/agent
+/ragon-rs/tests/airgapped_command.rs        @dreamference/agent
+/ragon-rs/tests/ide_install_airgapped.rs      @dreamference/agent
+/ragon-rs/tests/advise_airgapped.rs          @dreamference/agent
 /tests/test_node_uninstall.py                    @dreamference/agent
 /tests/test_mac_install_record.py                @dreamference/release
 /tests/test_install_sh_venv_folder.py            @dreamference/release
@@ -250,6 +253,7 @@
 /tests/test_fork_in_thread_list_built.py @dreamference/quality
 /tests/test_ragon_queue_place_built.py   @dreamference/quality
 /tests/test_desk_limits_0911.py                       @dreamference/quality
+/tests/test_program_lookup.py                          @dreamference/quality
 /tests/test_safegit_workspace_root.py                    @dreamference/quality
 /ragon-rs/desk-env/pins/                         @dreamference/agent
 /codex                                          @dreamference/agent
@@ -257,6 +261,7 @@
 /codex-patches/app-server-exports-experimental.json.zst @dreamference/agent
 /codex-patches/app-server-exports-stable.json.zst       @dreamference/agent
 /scripts/ci/desktop_protocol_freshness.sh       @dreamference/quality
+/scripts/ci/userns_profiles.sh                   @dreamference/quality
 /codex-patches/0062-advisor-stream.patch         @dreamference/agent
 /codex-patches/0064-advisor-ui-progress.patch    @dreamference/agent
 /codex-patches/0079-app-opens-ragon.patch        @dreamference/agent
@@ -293,6 +298,7 @@
 /tests/windows/signed-release.ps1  @dreamference/release
 /tests/windows/public-tunnel-proof.py            @dreamference/release
 /tests/windows/node-proof.ps1                    @dreamference/quality
+/tests/windows/night-service-proof.ps1           @dreamference/quality
 /tests/windows/web-page-native.ps1               @dreamference/quality
 /.github/workflows/windows-node-proof.yml       @dreamference/quality
 /tests/test_windows_node_proof_workflow.py      @dreamference/quality
@@ -1038,6 +1044,7 @@
 /ragon-rs/telemetry-export/                      @dreamference/nodes
 /ragon-rs/watchdog/                              @dreamference/nodes
 /ragon-rs/watchdog/src/service/tests/mod.rs        @dreamference/nodes
+/ragon-rs/supervisor/tests/advisor_stage_windows.rs @dreamference/nodes
 /ragon-rs/supervisor/tests/job_plumbing.rs        @dreamference/nodes
 /ragon-rs/supervisor/sidecars/voice.json        @dreamference/web
 /ragon-rs/image-search/                          @dreamference/web
@@ -1821,3 +1828,6 @@
 /ragon-rs/remote-node/tests/fixtures/extension-numbers.txt @dreamference/nodes
 /dreamference/remote/stored_float.py @dreamference/nodes @dreamference/security
 /dreamference/remote/stored_json.py @dreamference/nodes @dreamference/security
+/ragon-rs/delegate/tests/programs.rs  @dreamference/agent
+/ragon-rs/safegit/src/programs.rs  @dreamference/agent
+/ragon-rs/safegit/tests/programs.rs  @dreamference/agent

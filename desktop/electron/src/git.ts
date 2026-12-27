@@ -6,10 +6,12 @@
 // the network except `push`, which only a click runs and which main.ts refuses at `/airgapped on`.
 // No Electron here, so this tests against scratch repositories.
 
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+import { startProgram } from "../../shared/leader";
+import { runProgram } from "../../shared/server";
 import { programOnPath } from "./platform";
 import * as userFs from "./userfs";
 
@@ -117,7 +119,7 @@ export function driverOverrides(cwd: string): Promise<string[]> {
   return new Promise((resolve) => {
     const program = gitProgram();
     if (!program) return resolve([]);
-    execFile(program, ["-C", cwd, "config", "--list", "--null", "--show-scope"], { env: gitEnv(), timeout: 10_000, maxBuffer: MAX_OUTPUT, encoding: "utf8" }, (error, stdout) => {
+    runProgram(program, ["-C", cwd, "config", "--list", "--null", "--show-scope"], { env: gitEnv(), timeout: 10_000, maxBuffer: MAX_OUTPUT }, (error, stdout) => {
       resolve(error ? [] : driverOverridesFrom(stdout));
     });
   });
@@ -189,6 +191,16 @@ export function gitToolsMissing(now = Date.now()): string | null {
   return toolsAnswer.missing;
 }
 
+/** The git commands of this file that change nothing. */
+const READING = new Set(["config", "diff", "for-each-ref", "log", "ls-files", "merge-base", "remote", "rev-parse", "show", "status", "symbolic-ref"]);
+
+/** What to say where git was ended at the time limit: a command that writes may have done its work, or a part of it. */
+function cutOff(args: string[], timeoutMs: number): string {
+  const said = `git ${args[0]} did not finish within ${Math.round(timeoutMs / 1000)} s and was ended.`;
+  if (READING.has(args[0])) return said;
+  return `${said} It may have done all of its work or only a part. Look at the repository's status and log${args[0] === "push" ? ", and at the branch on the remote" : ""}.`;
+}
+
 /** Runs `git args` in `cwd`; resolves with stdout, rejects with git's own message. */
 export function git(cwd: string, args: string[], input?: string, timeoutMs = 60_000, extraEnv: Record<string, string> = {}): Promise<string> {
   const missing = gitToolsMissing();
@@ -196,15 +208,12 @@ export function git(cwd: string, args: string[], input?: string, timeoutMs = 60_
   return driverOverrides(cwd).then((drivers) => new Promise<string>((resolve, reject) => {
     const program = gitProgram();
     if (!program) return reject(new GitError(NO_GIT));
-    const child = execFile(program, hardenedArgs(args, drivers), { cwd, env: { ...gitEnv(), ...extraEnv }, maxBuffer: MAX_OUTPUT, timeout: timeoutMs, encoding: "utf8" }, (error, stdout, stderr) => {
+    runProgram(program, hardenedArgs(args, drivers), { cwd, env: { ...gitEnv(), ...extraEnv }, maxBuffer: MAX_OUTPUT, timeout: timeoutMs, input }, (error, stdout, stderr) => {
       if (error) {
         const tooBig = (error as { code?: string }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
-        reject(new GitError(tooBig ? "the output is too large to show here" : String(stderr || error.message).trim()));
+        reject(new GitError(tooBig ? "the output is too large to show here" : error.killed ? cutOff(args, timeoutMs) : String(stderr || error.message).trim()));
       } else resolve(stdout);
     });
-    // git may exit before it reads it all (a refused patch): its answer comes above; EPIPE here would crash the app.
-    child.stdin?.on("error", () => undefined);
-    if (input !== undefined) child.stdin?.end(input);
   }));
 }
 
@@ -386,7 +395,7 @@ function diffNoIndex(root: string, file: string): Promise<string> {
     void driverOverrides(root).then((drivers) => {
       const program = gitProgram();
       if (!program) return resolve("");
-      execFile(program, hardenedArgs(["diff", ...DIFF_FLAGS, "--no-index", "--", "/dev/null", file], drivers), { cwd: root, env: gitEnv(), maxBuffer: MAX_OUTPUT, encoding: "utf8" },
+      runProgram(program, hardenedArgs(["diff", ...DIFF_FLAGS, "--no-index", "--", "/dev/null", file], drivers), { cwd: root, env: gitEnv(), maxBuffer: MAX_OUTPUT },
         (_error, stdout) => resolve(stdout));
     });
   });
@@ -557,11 +566,13 @@ export async function pullRequestUrl(root: string): Promise<string> {
   return page;
 }
 
-/** A detached child for an editor: the window does not wait for it or keep it. */
-export function launch(command: string, args: string[], cwd: string): void {
-  const child = spawn(command, args, { cwd, detached: true, stdio: "ignore", env: process.env });
-  child.on("error", () => {});
+/** A detached child for an editor: the window waits for its start only, and does not keep it. Rejects where it does not start. */
+export function launch(command: string, args: string[], cwd: string): Promise<void> {
+  const child = startProgram(command, args, { cwd, detached: true, stdio: "ignore", hold: "free" });
   child.unref();
+  return new Promise((resolve, reject) => {
+    child.once("spawn", resolve).on("error", reject);
+  });
 }
 
 /** The local branches, the current one first, for a worktree's base. */

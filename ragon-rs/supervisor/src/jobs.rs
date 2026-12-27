@@ -591,16 +591,18 @@ impl Store {
     /// was stopped): its process died with the runner's Job Object, so nothing will finish it.
     /// Returns the ids it settled. Only the runner calls this, at its start.
     pub fn settle_orphans(&self, now: &str) -> Vec<String> {
+        self.settle_running(now, "the job was stopped without a result: the node or its service was restarted")
+    }
+
+    /// [`Store::settle_orphans`] for a runner whose end the caller knows, with the reason `note`.
+    pub fn settle_running(&self, now: &str, note: &str) -> Vec<String> {
         let mut settled = Vec::new();
         for id in self.ids() {
             let _ = self.update(&id, |record| {
                 if status_of(record) == "running" {
                     record.set("status", Value::str("failed"));
                     record.set("finished", Value::str(now));
-                    record.set(
-                        "note",
-                        Value::str("the job was stopped without a result: the node or its service was restarted"),
-                    );
+                    record.set("note", Value::str(note));
                     settled.push(id.clone());
                 }
             });

@@ -186,6 +186,8 @@ test("a two-folder project's folders, their order and its edited instructions su
     dialog = await edit(page);
     await expect(dialog.locator("textarea")).toHaveValue("Write for pharmacists.");
     await page.keyboard.press("Escape");
+    // The app's own tooltip holds the title of the element under the pointer (titletips.ts): leave the header.
+    await page.mouse.move(0, 0);
     expect(await header(page).getAttribute("title")).toBe(["Launch", zulu, alpha].join("\n"));
     await header(page).click();
     const before = stub.requests.length;

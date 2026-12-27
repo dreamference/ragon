@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -224,7 +224,13 @@ where
     W: Write + Send + 'static,
 {
     let Some((program, args)) = child_command.split_first() else { return 2 };
-    let mut command = Command::new(program);
+    let mut command = match ragon_safegit::programs::given_in(program, cwd.unwrap_or(Path::new(".")), std::env::var_os("PATH").as_deref()) {
+        Ok(command) => command,
+        Err(error) => {
+            eprintln!("could not start {program}: {error}");
+            return 1;
+        }
+    };
     command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
@@ -329,7 +335,7 @@ where
 
 /// Runs `ragon prompt show <name> --composed` in `cwd`, at most `COMPOSE_TIMEOUT` and `MAX_PROMPT_BYTES`.
 fn compose_with(ragon: &Path, name: &str, cwd: Option<&Path>) -> Result<String, String> {
-    let mut command = Command::new(ragon);
+    let mut command = ragon_safegit::programs::given(ragon).map_err(|error| error.to_string())?;
     command.args(["prompt", "show", name, "--composed"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
@@ -873,7 +879,7 @@ mod tests {
         // Run the real resolver with no ambient user configuration. Only the child has this environment.
         if std::env::var_os("RAGON_BRIDGE_TEST_FIXTURE").is_none() {
             let fixture = tempfile::tempdir().unwrap();
-            let status = Command::new(std::env::current_exe().unwrap())
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "ide_bridge::tests::live_thread_policy_uses_the_named_folder_and_refuses_a_missing_folder"])
                 .env_clear()
                 .env("RAGON_BRIDGE_TEST_FIXTURE", "1")

@@ -1,6 +1,7 @@
-import { spawn, type SpawnOptionsWithoutStdio } from "node:child_process";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { startProgram, type StartOptions } from "../../shared/leader";
 import { ChildProcess } from "../../shared/server";
 import { Asked, permits } from "../../ui/src/approval-scope";
 import { socketStdio } from "./ssh-socket";
@@ -66,8 +67,8 @@ function sshArgs(host: string, cwd: string): string[] {
   ];
 }
 
-const spawnSocket = ((file: string, args: string[], options: SpawnOptionsWithoutStdio) =>
-  socketStdio(spawn(file, args, options), cwdMarker)) as typeof spawn;
+const spawnSocket = (file: string, args: string[], options: StartOptions) =>
+  socketStdio(startProgram(file, args, options) as ChildProcessWithoutNullStreams, cwdMarker);
 
 const approvalMethods = new Set(["item/commandExecution/requestApproval", "item/fileChange/requestApproval"]);
 
