@@ -30,7 +30,9 @@ def test_accounts_admin_add_list_promote_demote_remove(tmp_path, capsys):
     assert "bob is the last admin of box." in capsys.readouterr().out
     assert AccountsAdmin.run(_parse("list", "--sessions"), store) == 0
     assert "root\tuser" in capsys.readouterr().out
+    uid = store.user_by_name("root")["user_id"]
     assert AccountsAdmin.run(_parse("remove", "root"), store) == 0
+    assert store.db.execute("SELECT user_id FROM lifecycle_removed").fetchone()[0] == uid
     assert AccountsAdmin.run(_parse("remove", "ghost"), store) == 1
 
 

@@ -496,6 +496,7 @@ def test_delete_account_and_the_last_admin(oauth, users, store):
         {},
         {"deleted": True},
     )
+    assert store.db.execute("SELECT 1 FROM users WHERE username = ?", ("t-bob",)).fetchone() is None
     assert call(oauth, "GET", "/ragon/v1/users/me", bob["access_token"])[0] == 401
     refresh = post_json(
         oauth,
