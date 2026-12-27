@@ -134,6 +134,7 @@ DESKTOP_GOES: Final = (
     "An advisor machine serves the advisor model only, without a desktop session: from the next boot on "
     "it starts in text-only mode. `ragon-admin advisor remove` brings the desktop back."
 )
+PAIR_NOTE: Final = f"The Advisor is on by default once set up. Remove it any time: {REMOVE_HINT}."
 PREVIEW_NOTE = (
     "Preview: the Advisor is on by default once set up and still being tuned; answers may be slow. "
     "Remove it any time: ragon-admin advisor remove."
@@ -156,6 +157,11 @@ class AdvisorService:
         else:
             self.say = say
         self.store = ModelStore(env.root, env.manifest_sha256)
+
+    @property
+    def _pair_title(self) -> str:
+        """The release label shown by the pair status command."""
+        return "Advisor" if self.env.out_of_preview else "Advisor (Preview)"
 
     def setup(
         self,
@@ -379,7 +385,7 @@ class AdvisorService:
         self.say(f"✅ Advisor is {done}.")
         if state.draft:
             self.say(f"Drafts are {self._drafts(state.draft)}. The other half needs {SWITCH} too.")
-        self.say(PREVIEW_NOTE)
+        self.say(PAIR_NOTE if self.env.out_of_preview else PREVIEW_NOTE)
         return 0
 
     def _chain_set_up(self, state: AdvisorState, done: str) -> int:
@@ -562,7 +568,7 @@ class AdvisorService:
             text_only: bool | None = self.env.system.default_target() == TEXT_TARGET
         except (OSError, subprocess.SubprocessError):
             text_only = None  # status must not need systemctl
-        self.say(f"Advisor (Preview): half {state.half}, peer {state.peer}, link {state.link}")
+        self.say(f"{self._pair_title}: half {state.half}, peer {state.peer}, link {state.link}")
         self.say(f"engine: {'answering' if healthy else 'NOT answering'}{lost and f': {lost}'}")
         self._say_drafts(state, healthy)
         whole = self._say_files(state)
@@ -639,9 +645,9 @@ class AdvisorService:
         if self.env.windows and not self.env.windows_pair_enabled:
             how = WINDOWS_LATER
         self.say(
-            f"Advisor (Preview): not available on this box: {missing}."
+            f"{self._pair_title}: not available on this box: {missing}."
             if missing
-            else f"Advisor (Preview): not set up. {how}"
+            else f"{self._pair_title}: not set up. {how}"
         )
         if self.env.chain is not None:
             self.say("With three Macs, on each of them: ragon-admin advisor setup --machines A B C")
