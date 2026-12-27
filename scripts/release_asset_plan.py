@@ -27,6 +27,7 @@ import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
+import advisor_spark_stage
 import mac_clients_stage
 import mac_engine_stage
 import release_asset_check
@@ -277,6 +278,9 @@ def planned_assets(
     if inputs["build_ragon"]:
         machine = "aarch64" if str(inputs["ragon_runner"]).endswith("-arm") else "x86_64"
         names |= _primary_files(build, f"{machine}-unknown-linux-gnu")
+        advisor_pin = root / ".github/release-advisor-spark.json"
+        if machine == "aarch64" and advisor_pin.is_file():
+            names.add(advisor_spark_stage.load_pin(advisor_pin)["asset"])
         if inputs["build_desktop"]:
             names |= _debs(build, version, inputs)
     if inputs["build_clients"]:

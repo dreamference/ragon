@@ -1,0 +1,8 @@
+{
+  "engine_commit": "0c7b92bea6b72d5373e782234d6bf7fd31bdd4e7",
+  "asset": "ragon-glm53-pair-aarch64-unknown-linux-gnu.gz",
+  "staged_release": "engine-stage-spark-0.9.12",
+  "file_sha256": "d46c1163be9ac5ba95d9c68cd63f31b61d54250ba0da6f33eda03f4f3cbceade",
+  "program_sha256": "9ceac212df7dbd6103ccb393b1549ff9d42cb23bb08e049fa20898097bda01e0",
+  "built_on": "our own DGX Spark (scripts/build_ragon_serve_image.sh --advisor-program), not a GitHub runner"
+}
