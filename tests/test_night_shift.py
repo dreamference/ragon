@@ -4,6 +4,7 @@ A scripted agent drives the unit tests. The release-binary test explicitly opts 
 the real launcher against CI's loopback model double. Every test owns its queue and repository.
 """
 
+import itertools
 import json
 import os
 import re
@@ -3160,6 +3161,52 @@ def test_a_session_here_holds_up_this_machines_lane_and_not_a_replicas(
     report = next((setup["night"] / "reports").glob("*.md")).read_text(encoding="utf-8")
     assert report.count("- Model server: spark-2's (the task ran on this machine)") == 2
     assert "Also using spark-2's model server" in report
+
+
+def test_a_lane_still_in_use_gets_no_task_while_an_idle_replica_takes_them(
+    setup, fake_host, monkeypatch
+):
+    # ragon-tracker#4838: each lane waits out its own idle interval. This machine's server keeps
+    # serving someone (no TUI open, nothing running at the instant of a look), the replica's is quiet.
+    monkeypatch.setenv("FAKE_RAGON_MODE", "change")
+    for index in range(2):
+        queue(
+            setup["night"],
+            setup["repo"],
+            task_text=f"Task {index}",
+            task_id=f"20151001-0100-c{index}0",
+        )
+    local = {**REPLICA, "name": "this machine", "node": None, "host": "http://x"}
+    monkeypatch.setattr(
+        NightShiftRunner,
+        "lanes",
+        classmethod(lambda cls, host, settings: ([local, dict(REPLICA)], [])),
+    )
+    served = itertools.count()
+    monkeypatch.setattr(
+        FakeHost,
+        "metrics",
+        classmethod(
+            lambda cls, host, timeout=3.0: {
+                "running": 0.0,
+                "served": float(next(served)) if host == "http://x" else 1.0,
+                "kv_pool": 144870.0,
+            }
+        ),
+    )
+    assert (
+        NightShiftRunner.run(
+            minutes=1,
+            idle_minutes=0.0005,
+            night_dir=setup["night"],
+            ragon_bin=setup["ragon"],
+            vllm_host="http://x",
+            settings=NightShiftSettings({}),
+        )
+        == 0
+    )
+    tasks = NightShiftQueue.tasks(setup["night"])
+    assert [task["result"]["model_node"] for task in tasks] == ["spark-2", "spark-2"]
 
 
 def test_a_replica_counts_only_its_own_tasks_and_never_a_session_here(fake_host, monkeypatch):
