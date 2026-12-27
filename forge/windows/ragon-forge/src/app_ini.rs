@@ -94,7 +94,7 @@ pub fn render_with(
             vec![
                 ("PROTOCOL", s("http")),
                 ("DOMAIN", domain.clone()),
-                ("ROOT_URL", format!("http://{domain}:{WEB_PORT}{WEB_PATH}")),
+                ("ROOT_URL", format!("https://{domain}:{WEB_PORT}{WEB_PATH}")),
                 // Reachable on the LAN as on Linux (C2's declared ports); the firewall rules for the
                 // program allow the Private and Domain profiles only.
                 ("HTTP_ADDR", s("0.0.0.0")),
