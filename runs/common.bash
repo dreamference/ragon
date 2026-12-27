@@ -136,6 +136,17 @@ require_linux() {
     [[ $RUN_PLATFORM == linux && $(uname -s) == Linux ]]
 }
 
+# A Docker without containers, first on the PATH, so that a test that looks for one of the machine's containers
+# runs the same on every box. Its calls are kept in docker.log beside the evidence.
+use_empty_docker() {
+    mkdir -p "$fixture/bin" || return 1
+    printf '%s\n' '#!/bin/sh' "printf '%s\\n' \"\$*\" >> '$RUN_EVIDENCE/docker.log'" \
+        'case "$1" in ps|images) exit 0 ;; esac' 'echo "Error: No such object" >&2' 'exit 1' \
+        > "$fixture/bin/docker" || return 1
+    chmod +x "$fixture/bin/docker" || return 1
+    export PATH="$fixture/bin:$PATH"
+}
+
 linux_launcher() {
     local launcher
     for launcher in "${RUN_KIT:?}/bin/ragon" "$RUN_KIT/ragon" \

@@ -25,6 +25,7 @@ built="$CARGO_TARGET_DIR/debug"
 printf '#!/bin/sh\nshift\nexec %s "$@"\n' "$built/examples/sidecar_conformance" > "$fixture/ragon"
 chmod +x "$fixture/ragon"
 
+use_empty_docker || exit 1
 cd "$RUN_REPO"
 export RAGON_CLUSTER_NODE="$built/examples/cluster_node" RAGON_TEST_BIN="$fixture/ragon"
 export RAGON_WEB_SIDECAR_EXAMPLE="$built/examples/sidecar_conformance"
@@ -50,5 +51,5 @@ python3 -m pytest -q -rs -p no:cacheprovider \
     tests/test_port_claim.py::test_a_diffusion_service_without_its_port_loads_no_model \
     tests/test_port_claim.py::test_windows_denies_a_port_that_another_program_holds_alone \
     2>&1 | tee "$RUN_EVIDENCE/services.log"
-grep -Eq '^40 passed' "$RUN_EVIDENCE/services.log" || exit 1
+grep -Eq '^43 passed' "$RUN_EVIDENCE/services.log" || exit 1
 finish_run
