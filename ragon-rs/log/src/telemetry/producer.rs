@@ -262,9 +262,10 @@ mod tests {
     /// The store, the Python producer and the desktop app read the same file.
     #[test]
     fn a_connection_is_told_the_shared_drop_reports() {
-        let vectors: Value =
-            serde_json::from_str(include_str!("../../../vectors/logging/telemetry-otlp-v1.json"))
-                .unwrap();
+        let vectors: Value = serde_json::from_str(include_str!(
+            "../../../vectors/logging/telemetry-otlp-v1.json"
+        ))
+        .unwrap();
         let mut reports = vectors["dropped"].as_array().unwrap().clone();
         // A producer tells its totals only, never what is new since a report.
         reports.retain(|report| report["cumulative"] == true);
