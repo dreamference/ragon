@@ -111,6 +111,17 @@ def test_only_the_tarball_is_uploaded_so_sha256sums_lists_it():
     assert "find artifacts -type f" in (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
 
 
+def test_the_packed_runtime_runs_the_real_image_daemon_away_from_the_signing_key():
+    job = load("mac-engine.yml")["jobs"]["image-daemon"]
+    assert job["needs"] == ["build"]
+    assert "environment" not in job and "continue-on-error" not in job and "if" not in job
+    assert "secrets." not in json.dumps(job)
+    run = next(s for s in job["steps"] if s.get("name") == "The daemon embeds and searches")
+    assert run["env"] == {"RAGON_RELEASE_GATE": "1"}
+    assert "sidecars/python/bin/python3" in run["run"]
+    assert run["run"].rstrip().endswith("pytest -q tests/test_mac_image_daemon_real.py")
+
+
 def test_the_job_is_codeowned():
     owners = (ROOT / ".github" / "apps" / "CODEOWNERS").read_text(encoding="utf-8")
     assert "/.github/workflows/mac-engine.yml" in owners
