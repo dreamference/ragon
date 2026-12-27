@@ -1576,6 +1576,10 @@ def test_undo_waits_for_no_one_and_keeps_its_receipt_until_off_is_confirmed(
         pytest.param("# [features]\n# node_pairing_v2 = true\n", False, id="commented-out"),
         pytest.param('x = """\n[features]\nnode_pairing_v2 = true\n"""\n', False, id="in-a-string"),
         pytest.param("[other]\nnode_pairing_v2 = true\n", False, id="other-table"),
+        # As install.ps1 reads it: other spellings are not the switch, and the rest of the file is not checked.
+        pytest.param("features.node_pairing_v2 = true\n", False, id="dotted-key"),
+        pytest.param("features = { node_pairing_v2 = true }\n", False, id="inline-table"),
+        pytest.param("[features]\nnode_pairing_v2 = true\n[broken\n", True, id="broken-elsewhere"),
     ],
 )
 def test_the_offer_reads_the_switch_with_a_python_that_has_no_tomllib(

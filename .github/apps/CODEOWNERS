@@ -293,6 +293,7 @@
 /install.sh                                     @dreamference/release
 /runs/376.sh                                    @dreamference/release
 /runs/376.ps1                                   @dreamference/release
+/runs/4875.sh                                   @dreamference/release
 /install.ps1                                    @dreamference/release
 /tests/windows/install-fit.tests.ps1             @dreamference/release
 /tests/windows/install-refusals.tests.ps1  @dreamference/release
