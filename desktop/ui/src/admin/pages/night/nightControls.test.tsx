@@ -81,10 +81,12 @@ describe("the hours of the Night Shift (#3426)", () => {
     expect(state()).toBe("Night Shift is on.");
     expect(field().value).toBe("23:30-05:15");
 
+    // The node keeps other hours than the typed ones, so the field can only have them from its answer (#4038).
+    stored = "21:00-03:00";
     await typeInto(field(), "21:00-04:00");
     await change("Set hours");
     expect(fake.received.slice(1)).toEqual([{ action: "night.enable", inputs: { window: "21:00-04:00" } }]);
-    expect(schedule.window).toBe("21:00-04:00");
+    expect(field().value).toBe("21:00-03:00");
   });
 
   it.each(["25:00-06:00", "22:00", ""])("sends nothing for hours that are none: %j", async hours => {
@@ -109,22 +111,29 @@ describe("the hours of the Night Shift (#3426)", () => {
     expect(hours().textContent).toBe("20:00-04:00");
   });
 
-  // Expected to fail until bug #4056 is fixed: the field keeps the hours it was first drawn with, or the typed ones.
-  it.fails("shows in the field the hours the node kept, not the typed ones (bug #4056)", async () => {
+  it("shows in the field the hours the node kept, not the typed ones", async () => {
     await show();
     stored = "23:30-05:00";
     await typeInto(field(), "23:30-05:15");
     await change("Enable with these hours");
-    if (fake.received[0].inputs.window !== "23:30-05:15" || state() !== "Night Shift is on.") return; // not this bug
+    expect(fake.received).toEqual([{ action: "night.enable", inputs: { window: "23:30-05:15" } }]);
+    expect(state()).toBe("Night Shift is on.");
     expect(field().value).toBe("23:30-05:00");
   });
 
-  it.fails("shows in the field the hours changed elsewhere, once read again (bug #4056)", async () => {
+  it("shows in the field the hours changed elsewhere, once read again", async () => {
     await show();
-    if (field().value !== "22:00-06:00") return; // not this bug
     schedule = { ...schedule, window: "20:00-04:00" };
     await change("Pause");
     expect(field().value).toBe("20:00-04:00");
+  });
+
+  it("leaves hours that are typed and not sent, when the schedule is read again", async () => {
+    await show();
+    await typeInto(field(), "01:00-02:00");
+    schedule = { ...schedule, window: "20:00-04:00" };
+    await change("Pause");
+    expect(field().value).toBe("01:00-02:00");
   });
 
   it("says so when the node refuses, and the shift stays off", async () => {
