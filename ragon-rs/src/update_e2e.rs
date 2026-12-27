@@ -815,6 +815,40 @@ fn an_update_leaves_a_version_file_that_the_record_does_not_name() {
     assert_eq!(std::fs::read_to_string(root.path().join("VERSION")).unwrap(), "4.2.0\n");
 }
 
+/// Tracker #2725: the install record is noted before `VERSION` is replaced. With a folder that takes no new file
+/// neither is changed whole: the update succeeds, and the uninstall still knows the `VERSION` that stayed.
+#[test]
+fn an_update_that_cannot_write_beside_bin_keeps_a_version_that_the_uninstall_knows() {
+    // SAFETY: no pointers; root writes into any folder, so there is nothing to see.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root writes into any folder");
+        return;
+    }
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (root, bin) = recorded_client(&format!("v{OLD}\n"));
+    let mode = |mode| std::fs::set_permissions(root.path(), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    mode(0o555);
+    let updated = update(&serve("v0.9.11", false, &key, false), &bin, &key, false);
+    mode(0o755);
+    updated.expect("the programs are in place, so the update succeeded");
+    assert_eq!(version_of(&bin), "0.9.11");
+    let version = root.path().join("VERSION");
+    assert_eq!(std::fs::read_to_string(&version).unwrap(), format!("v{OLD}\n"));
+    assert!(staged_versions(root.path()).is_empty());
+    let record = std::fs::read_to_string(root.path().join(crate::install_record::NAME)).unwrap();
+    let made = crate::install_record::Record::parse(&record).unwrap().made(Path::new(""));
+    let new = crate::install_record::sha256(&bin.join("ragon")).unwrap();
+    for (name, sums) in [("VERSION", vec![crate::install_record::sha256(&version).unwrap()]), ("bin/ragon", vec![new])] {
+        assert!(
+            matches!(&made[Path::new(name)], crate::install_record::Made::File(noted) if sums.iter().all(|sum| noted.contains(sum))),
+            "{name}: {record}"
+        );
+    }
+    // The next update, with a folder that takes files again, names the release.
+    update(&serve("v0.9.12", false, &key, false), &bin, &key, false).expect("the next one installs");
+    assert_eq!(std::fs::read_to_string(&version).unwrap(), "v0.9.12\n");
+}
+
 /// Tracker #2524: the tag is read before any signature is checked, so `VERSION` gets the running version.
 #[test]
 fn an_update_with_nothing_due_writes_the_running_version_not_the_tag() {
