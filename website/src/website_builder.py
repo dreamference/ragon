@@ -94,6 +94,10 @@ ASSIST_FILES: Final[tuple[str, str]] = ("assist-open.css", "assist-open.js", "as
 ASSIST_LAZY: Final[tuple[str, str]] = ("assist.css", "assist.js")
 COOKIE_SCRIPT: Final[str] = "consent.js"
 SECTION_TOKEN: Final[re.Pattern[str]] = re.compile(r"\[\[section:([a-z-]+)\]\]")
+CSS_COMMENT_OR_STRING: Final[re.Pattern[str]] = re.compile(
+    r'("(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\')|/\*.*?\*/', re.DOTALL
+)
+SCRIPT_OVER_LINES: Final[re.Pattern[str]] = re.compile(r"`|/\*|\\$", re.MULTILINE)
 FIT_TABLE_FILE: Final[Path] = WEBSITE_DIR.parent / "release" / "fit-table.json"
 FIT_CMD_UNIX: Final[str] = (
     "curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh"
@@ -436,7 +440,9 @@ class WebsiteBuilder:
             return {}
         source = NEXT_SRC_DIR / "assist"
         return {
-            name: (source / name.removeprefix("assist-")).read_text(encoding="utf-8")
+            name: (cls.compact_css if name.endswith(".css") else cls.compact_js)(
+                (source / name.removeprefix("assist-")).read_text(encoding="utf-8")
+            )
             for name in ASSIST_FILES
         }
 
@@ -500,16 +506,37 @@ class WebsiteBuilder:
         return "\n".join(parts) + "\n"
 
     @staticmethod
-    def strip_css_comments(css: str) -> str:
-        """Leave the comments out of a shipped stylesheet: they count against the page's size budget.
+    def compact_css(css: str) -> str:
+        """Leave comments, indentation and blank lines out of a shipped stylesheet: they count against the budget.
 
         Args:
-            css: The stylesheet's text; none of its strings holds a comment opener.
+            css: The stylesheet's text.
 
         Returns:
-            The text without comments and without the lines they leave empty.
+            The text with every string literal as written, one line per line that is left.
         """
-        return re.sub(r"\n{2,}", "\n", re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)).lstrip("\n")
+        text = CSS_COMMENT_OR_STRING.sub(lambda match: match.group(1) or "", css)
+        lines = (line.strip() for line in text.splitlines())
+        return "".join(f"{line}\n" for line in lines if line)
+
+    @staticmethod
+    def compact_js(script: str) -> str:
+        """Leave comment lines, indentation and blank lines out of a shipped script; line ends stay.
+
+        Args:
+            script: The script's text.
+
+        Returns:
+            The text, one line per line that is left.
+
+        Raises:
+            ValueError: When it holds what may run over several lines (a template, a block comment, a string that
+                goes on in the next line): there a line's start can be text.
+        """
+        if SCRIPT_OVER_LINES.search(script):
+            raise ValueError("a template, block comment or continued string cannot be compacted")
+        lines = (line.strip() for line in script.splitlines())
+        return "".join(f"{line}\n" for line in lines if line and not line.startswith("//"))
 
     @classmethod
     def render_next(cls, language: dict[str, Any], languages: list[dict[str, Any]]) -> str:
@@ -674,7 +701,7 @@ class WebsiteBuilder:
         """
         languages = cls.languages()
         next_dir = out_dir / NEXT_DIR
-        css_text = cls.strip_css_comments(cls.concat_files(NEXT_SRC_DIR / "css", ".css"))
+        css_text = cls.compact_css(cls.concat_files(NEXT_SRC_DIR / "css", ".css"))
         skip = frozenset() if cls.cookies_enabled() else frozenset({COOKIE_SCRIPT})
         js_text = cls.front_links(cls.concat_files(NEXT_SRC_DIR / "js", ".js", skip))
         fresh: list[tuple[Path, str]] = []
@@ -1173,7 +1200,7 @@ class WebsiteBuilder:
         languages = cls.languages()
         next_dir = out_dir / NEXT_DIR
         next_dir.mkdir(parents=True, exist_ok=True)
-        css_text = cls.strip_css_comments(cls.concat_files(NEXT_SRC_DIR / "css", ".css"))
+        css_text = cls.compact_css(cls.concat_files(NEXT_SRC_DIR / "css", ".css"))
         skip = frozenset() if cls.cookies_enabled() else frozenset({COOKIE_SCRIPT})
         js_text = cls.concat_files(NEXT_SRC_DIR / "js", ".js", skip)
         css = next_dir / "next.css"
