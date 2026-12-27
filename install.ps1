@@ -54,7 +54,8 @@ At its end a node install says in one report what the node needs of this PC (its
 with a firewall rule for the model server, the same for a cable network of later, the graphics memory and
 the page file for the Advisor) and asks once. A yes to the memory restarts this PC once and closes the
 programs that are open. Without somebody to ask it changes nothing and says what is missing; -HostSetup
-is the yes to all of it, the restart too.
+is the yes to all of it, the restart too. -Uninstall puts back what is still as Ragon set it; the old
+graphics memory and page file come last, after a question of their own or with -HostSetup.
 
 RAGON_RELEASE_REPO names another repository (a fork), RAGON_RELEASE_API another API root (a
 test's stand-in server), RAGON_INSTALL_DIR another install folder. GH_TOKEN or GITHUB_TOKEN, when
@@ -1569,6 +1570,42 @@ function Stop-NodeProcesses($Paths, $Hooks) {
     } catch { throw "$($_.Exception.Message) $Left$Stopped" }
 }
 
+# The old graphics memory and page file go back last, with a restart, when the node's folder is gone: the
+# two programs for it are kept beside the old values, in a folder that administrators alone write.
+function Save-NodeWayBack($Paths) {
+    if (-not $Paths.MemoryRecord -or -not (Test-Path -LiteralPath $Paths.MemoryRecord)) { return }
+    $Settings = Split-Path -Parent $Paths.MemoryRecord
+    foreach ($Program in (Join-Path $Paths.Bin "ragon.exe"), (Join-Path $Paths.Engine "ragon-graphics-memory.exe")) {
+        if (Test-Path -LiteralPath $Program) { Copy-Item -Force -LiteralPath $Program -Destination $Settings }
+    }
+}
+
+# The last step of an uninstall, because a yes to the old graphics memory restarts this PC. Nobody to ask:
+# it only says what would go back, unless $Yes. $null: there is nothing to put back.
+function Invoke-NodeWayBack($Paths, $Tools, [bool]$Yes, [bool]$CanAsk) {
+    if (-not $Paths.MemoryRecord) { return $null }
+    $Settings = Split-Path -Parent $Paths.MemoryRecord
+    if (-not (Test-Path -LiteralPath $Paths.MemoryRecord)) {
+        # The networks' record is gone with the last value put back. One that is still there names what is left.
+        $Left = Join-Path $Settings "host.json"
+        if (Test-Path -LiteralPath $Left) { Write-Host "Not every setting of this PC could be put back; the old values are in $Left." }
+        elseif (Test-Path -LiteralPath $Settings) { Remove-Item -Recurse -Force -LiteralPath $Settings -ErrorAction SilentlyContinue }
+        return $null
+    }
+    $Ragon = Join-Path $Settings "ragon.exe"
+    if (-not (Test-Path -LiteralPath $Ragon) -or (Get-NodeServerUsage @{ Ragon = $Ragon }) -notlike "*server setup --restore*") {
+        Write-Host "The graphics memory and the page file stay as Ragon set them; the values from before are in $($Paths.MemoryRecord)."
+        return $null
+    }
+    $Words = "server setup --restore"
+    if ($Yes) { $Words += " --yes" } elseif (-not $CanAsk) { $Words += " --plan" }
+    $Exit = Invoke-NodeLook $Ragon $Words
+    if (Test-Path -LiteralPath $Paths.MemoryRecord) {
+        Write-Host "The old values stay in $($Paths.MemoryRecord). To put them back later, run as administrator: & `"$Ragon`" server setup --restore"
+    }
+    return $Exit
+}
+
 # $WithWatchdog: also remove the primary's watchdog. The clean-up of an install that failed leaves it: it
 # did not come with that install.
 function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]$RemoveData, [bool]$WithWatchdog = $false) {
@@ -1609,6 +1646,8 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
     Remove-NodeNightTimer $Paths $Tools $Hooks
     if (Test-Path $Ragon) {
         $Done = ((Invoke-NodeNative $Tools.Ragon @("server", "uninstall", "--name", $NodeServiceName)) -eq 0)
+        # What the set-up put back, and what it left (host_setup_windows.rs).
+        @($script:NodeNativeOutput) | Where-Object { $_ -like "set-up: *" } | ForEach-Object { Write-Host $_ }
         # A profile that stays, and the command that removes it after a restart (service_profile.rs).
         @($script:NodeNativeOutput) | Where-Object { $_ -like "*\ServiceProfiles\* stays*" -or $_ -like "* stays: *\ServiceProfiles\*" } | ForEach-Object { Write-Host $_ }
     }
@@ -1634,9 +1673,7 @@ function Uninstall-RagonNode($Paths, $Tools, $Hooks, [string]$SshdConfig, [bool]
     & $Hooks.RemoveFirewall @("Ragon-Node-$NodeServiceName-mDNS", "Ragon-Node-$NodeServiceName-Web", "Ragon-Node-$NodeServiceName-TCP",
         "Ragon-Node-$NodeServiceName-Front", "Ragon-Node-$NodeServiceName-Link")
     $Removed += "service"
-    if ($Paths.MemoryRecord -and (Test-Path -LiteralPath $Paths.MemoryRecord)) {
-        Write-Host "The graphics memory and the page file stay as Ragon set them; the values from before are in $($Paths.MemoryRecord)."
-    }
+    Save-NodeWayBack $Paths
     Remove-NodeChoice $Choice
     if (-not $UsedConsent -and $SshdConfig -and (Test-Path $SshdConfig) -and ([IO.File]::ReadAllText($SshdConfig).Contains($NodeSshdBegin))) {
         Remove-NodeSshdBlock $SshdConfig
@@ -1766,7 +1803,7 @@ function Show-FitUnavailable([string]$Reason) {
 if ($Role -ne "node" -and ($Uninstall -or $RemoveData -or $UndoSsh)) {
     Fail "-Uninstall, -RemoveData and -UndoSsh belong to -Role node."
 }
-if ($HostSetup -and ($Role -ne "node" -or $Uninstall -or $UndoSsh)) { Fail "-HostSetup belongs to an install with -Role node." }
+if ($HostSetup -and ($Role -ne "node" -or $UndoSsh)) { Fail "-HostSetup belongs to an install or an uninstall with -Role node." }
 if ($UndoSsh -and ($Uninstall -or $RemoveData -or $WhatIf)) { Fail "Use -UndoSsh on its own with -Role node." }
 
 if ($WhatIf -and ($Role -ne "node" -or $Uninstall)) {
@@ -2229,6 +2266,9 @@ try {
             Remove-Item -Force -LiteralPath $NodeKindFile, $NodeJoinFile -ErrorAction SilentlyContinue
             Say "Removed the node: $($Gone -join ', ')."
             if (-not $RemoveData) { Say "Weights and the forge's data under $($NodePaths.State) were kept; -RemoveData removes them too." }
+            # Last: a yes may restart this PC.
+            $BackExit = Invoke-NodeWayBack $NodePaths $NodeTools ([bool]$HostSetup) ([bool](& $NodeHooks.SshControl.CanAsk))
+            if ($HostSetup -and $BackExit -notin $null, 0, 4) { Fail "The node is removed, but not every setting of this PC was put back." }
             return
         }
         $Problems = Test-NodeHost $Build $Arch $Elevated
