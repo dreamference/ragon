@@ -7,7 +7,10 @@ $PSNativeCommandUseErrorActionPreference = $false
 function Invoke-IssueRun([string]$Issue, [string]$Receipt, [scriptblock]$Proof) {
     $fixture = $null
     $result = 'FAIL'
-    $protocol = @{ Lock = $null; Locked = $false; Journal = $null }
+    $protocol = @{
+        Lock = $null; Locked = $false; Journal = $null
+        Key = 'HKCU:\Software\Classes\ragon'
+    }
     try {
         if ($env:RUN_ISSUE -cne $Issue -or $env:RUN_PLATFORM -cne 'windows' -or
             $env:RUN_HEAD -cnotmatch '^[0-9a-f]{40}$') {
@@ -90,12 +93,19 @@ function Restore-RunProtocol {
     # The committed restore record survives removal of a killed run's work folder.
     $restore = Join-Path $protocol.Journal 'restore.reg'
     $absent = Join-Path $protocol.Journal 'absent'
-    if ((Test-Path -LiteralPath $restore) -or (Test-Path -LiteralPath $absent)) {
-        $key = 'HKCU:\Software\Classes\ragon'
-        if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
-        if (Test-Path -LiteralPath $restore) {
-            & reg.exe import $restore | Out-Host
-            if ($LASTEXITCODE -ne 0) { throw 'Could not restore the ragon URL registration' }
+    $written = Join-Path $protocol.Journal 'command'
+    $commandKey = Join-Path $protocol.Key 'shell\open\command'
+    if ((Test-Path -LiteralPath $written -PathType Leaf) -and
+        ((Test-Path -LiteralPath $restore) -or (Test-Path -LiteralPath $absent)) -and
+        (Test-Path -LiteralPath $commandKey)) {
+        $expected = [IO.File]::ReadAllText($written)
+        $current = (Get-Item -LiteralPath $commandKey).GetValue('', $null)
+        if ($expected -and $current -ieq $expected) {
+            Remove-Item -LiteralPath $protocol.Key -Recurse -Force
+            if (Test-Path -LiteralPath $restore) {
+                & reg.exe import $restore | Out-Host
+                if ($LASTEXITCODE -ne 0) { throw 'Could not restore the ragon URL registration' }
+            }
         }
     }
     if (Test-Path -LiteralPath $protocol.Journal) {
@@ -142,6 +152,9 @@ function Use-PackagedApp {
     } else {
         [void](New-Item -ItemType File -Path (Join-Path $protocol.Journal 'absent'))
     }
+    # Electron's Windows registration uses the quoted executable followed by "%1".
+    # Commit the command before the app can start. Older journals have no ownership claim.
+    [IO.File]::WriteAllText((Join-Path $protocol.Journal 'command'), ('"{0}" "%1"' -f $app))
     $env:RAGON_GATE_APP = $app
     $env:RAGON_REAL_BIN = $launcher
     $env:RAGON_REAL_E2E = '1'
