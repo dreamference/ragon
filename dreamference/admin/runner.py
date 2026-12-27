@@ -4542,19 +4542,28 @@ class AdminRunner:
     def remote_status_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """`remote.status`: structured remote box, overlay, certificate, and peer health."""
         del inputs
+        from dreamference.remote.remote_record_error import RemoteRecordError
         from dreamference.remote.remote_settings import RemoteSettings
 
-        record = RemoteSettings.read()
-        if record is None:
-            return {
-                "summary": "Remote access is not set up.",
-                "fields": {
-                    "configured": False,
-                    "healthy": False,
-                    "items": [{"id": "remote", "configured": False, "healthy": False}],
-                },
-            }
-        return cls._remote_status_configured(record)
+        try:
+            record = RemoteSettings.read()
+            if record is not None:
+                return cls._remote_status_configured(record)
+        except RemoteRecordError as error:
+            return cls._remote_unusable(error)
+        return {
+            "summary": "Remote access is not set up.",
+            "fields": {
+                "configured": False,
+                "healthy": False,
+                "items": [{"id": "remote", "configured": False, "healthy": False}],
+            },
+        }
+
+    @staticmethod
+    def _remote_unusable(error: Exception) -> dict[str, Any]:
+        """A report over a record of remote access that is there and cannot be used."""
+        return {"ok": False, "summary": f"Remote access: {error}.", "fields": {}}
 
     @classmethod
     def remote_peers_report(cls, inputs: Mapping[str, Any]) -> dict[str, Any]:
@@ -4562,10 +4571,14 @@ class AdminRunner:
         del inputs
         from dreamference.remote.remote_access import RemoteAccess
         from dreamference.remote.remote_control_plane import RemoteControlPlane
+        from dreamference.remote.remote_record_error import RemoteRecordError
         from dreamference.remote.remote_settings import RemoteSettings
 
-        record = RemoteSettings.read()
-        token = RemoteSettings.read_private("admin-token")
+        try:
+            record = RemoteSettings.read()
+            token = RemoteSettings.read_private("admin-token")
+        except RemoteRecordError as error:
+            return cls._remote_unusable(error)
         if record is None or not token:
             return {
                 "summary": "Remote access is not set up.",
