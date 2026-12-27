@@ -20,13 +20,15 @@ class AdvisorHttpServer:
         port: int = DEFAULT_PORT,
         model: str = PAIR.model,
         refusal: Callable[[], str] | None = None,
+        known: Callable[[], str] | None = None,
     ) -> None:
         """Binds the loopback port (0 picks a free one).
 
         `ready` is the state that `/v1/models` gives, and `model` the name it gives. `refusal`
         is for a pair with drafts or 8-bit weights: why no question may be asked now, or "". The generator asks it again
         before each start, and a stream has its headers only once the stage generates. Without it,
-        nobody is asked and the headers leave at once.
+        nobody is asked and the headers leave at once. `known` is for a pair with neither: what is
+        known already to stand in the way of a question.
         """
         self.generator = generator
         generator.refusal = refusal
@@ -35,6 +37,7 @@ class AdvisorHttpServer:
         self.httpd.model = model  # type: ignore[attr-defined]
         self.httpd.ready = ready  # type: ignore[attr-defined]
         self.httpd.refusal = refusal  # type: ignore[attr-defined]
+        self.httpd.known = known  # type: ignore[attr-defined]
         self.httpd.busy = threading.Lock()  # type: ignore[attr-defined]
 
     @property

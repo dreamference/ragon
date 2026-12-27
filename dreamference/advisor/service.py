@@ -385,13 +385,15 @@ class AdvisorService:
         return 0
 
     def _say_needed(self, state: AdvisorState) -> None:
-        """Says which switches the other half needs too."""
+        """Says which switches the other half needs too, and what they cost."""
+        self._say_not_here()
         if state.draft:
             on = PairSettings.drafts(state.draft)
             self.say(f"Drafts are {on}. The other half needs {DRAFTS_SWITCH} too.")
         if state.weights:
             form = PairSettings.weights(state.weights)
             self.say(f"The weights are {form}. The other half needs {WEIGHTS_SWITCH} too.")
+            self.say("The first reading of a long prompt is slower with them.")
 
     def _chain_set_up(self, state: AdvisorState, done: str) -> int:
         """Says what this machine's setup achieved: only stage 0, the last one, can see the whole."""
@@ -593,6 +595,7 @@ class AdvisorService:
         if state.weights != self.env.weights:
             now = "on" if self.env.weights else "off"
             self.say(KEPT.format(switch=WEIGHTS_SWITCH, now=now, what="weights"))
+        self._say_not_here()
         other = None if healthy else self.env.engine.stages().get(1 - (state.half or 0))
         if differ := PairSettings.difference(state, other):
             self.say(differ)

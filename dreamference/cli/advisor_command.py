@@ -35,6 +35,7 @@ from dreamference.config.config_file_storage_manager import ConfigFileStorageMan
 from dreamference.config.config_path_resolver import ConfigPathResolver
 
 _WINDOWS: Final = "win32"
+_MAC: Final = "darwin"
 _STOP: Final = "stop"
 _REMOVE: Final = "remove"
 USAGE: Final[str] = (
@@ -152,6 +153,7 @@ class AdvisorCommand:
             windows_pair_enabled=enabled,
             drafts=cls._switch("advisor_drafts", config_path),
             eight_bit=cls._switch("advisor_8bit_weights", config_path),
+            mac=sys.platform == _MAC,
         )
         chain = replace(
             env,

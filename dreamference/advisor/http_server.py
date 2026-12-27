@@ -36,8 +36,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         memory = StartMemory(root, args.zoneinfo)
         pair, model = PairReadiness.of(stage_argv, root), AdvisorState.read(root).layout().model
         generator = StageGenerator(stage_argv, Path(args.ckpt), scratch=scratch, memory=memory)
-        refusal = pair.refusal if PairSettings.in_command(stage_argv) else None
-        front = AdvisorHttpServer(generator, pair.ready, args.port, model, refusal)
+        if PairSettings.in_command(stage_argv):
+            asked = {"refusal": pair.refusal}
+        else:
+            pair.look()  # once: a healthy pair is not asked again for a question
+            asked = {"known": pair.known_difference}
+        front = AdvisorHttpServer(generator, pair.ready, args.port, model, **asked)
         AdvisorLinkServer.follow(front.httpd, root, front.port + NODE_LINK_PORT_OFFSET)
         front.serve_forever()
     return 0

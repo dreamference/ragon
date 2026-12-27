@@ -123,7 +123,8 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         if self.server.refusal:  # type: ignore[attr-defined]
             told += (ValueError, OverflowError)  # then also a record that is none
         try:
-            if why := self._refusal():
+            known = self.server.known  # type: ignore[attr-defined]
+            if why := known() if known else self._refusal():
                 raise GenerationError(why)  # before any stage starts and any header is sent
             messages, max_tokens, streaming = parsed
             if streaming:
