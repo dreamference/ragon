@@ -215,6 +215,17 @@ fn fits(method: &str, answer: &Value) -> bool {
     answer.as_object().is_none_or(|answer| answer.keys().all(|field| fields.contains(&field.as_str())))
 }
 
+/// Whether an answer saves a rule that lets a host through: any host rule that does not say `deny`.
+/// The app-server knows the rule by one name in the answers of today and by another in the older ones.
+/// `allowsHost` in the editor's `answers.ts` is held to the same cases (`hosts` of `approval-answers.json`).
+pub fn allows_host(answer: &Value) -> bool {
+    let Some(decision) = answer.get("decision").and_then(Value::as_object) else { return false };
+    ["applyNetworkPolicyAmendment", "network_policy_amendment"]
+        .iter()
+        .filter_map(|rule| decision.get(*rule))
+        .any(|rule| rule.pointer("/network_policy_amendment/action").and_then(Value::as_str) != Some("deny"))
+}
+
 /// Whether an answer that fits refuses an approval of this method, and does nothing else.
 fn refuses(method: &str, answer: &Value) -> bool {
     let decision = answer.get("decision");
@@ -690,6 +701,15 @@ mod tests {
         let bare = asked.refusal(&message).is_none();
         message["seen"] = asked.seen(&json!(7)).unwrap_or_default();
         [bare, asked.refusal(&message).is_none()]
+    }
+
+    #[test]
+    fn a_rule_that_lets_a_host_through_is_known_by_either_name() {
+        let cases = vectors("approval-answers.json");
+        assert!(list(&cases["hosts"]).len() >= 10);
+        for case in list(&cases["hosts"]) {
+            assert_eq!(allows_host(&case["answer"]), case["allows"] == true, "{}", case["name"]);
+        }
     }
 
     #[test]

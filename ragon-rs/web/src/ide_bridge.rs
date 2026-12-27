@@ -2,7 +2,9 @@
 //! editor plug-in that has no policy code of its own (the JetBrains plug-in) and the user's
 //! `ragon app-server`. The plug-in speaks JSON lines to this process; every line it sends is vetted
 //! by `policy.json` (`Policy::vet_outgoing`, the code `ragon web` runs) before the app-server sees it,
-//! and the app-server's requests are remembered so only an answer to one of them is let through.
+//! and the app-server's requests are remembered so only an answer to one of them is let through. An
+//! approval carries what its card showed (`seen`, as `Asked::seen` builds it): it passes only while
+//! the request still asks that, and one that lets a host through never while airgapped is on.
 //!
 //! Frames, one JSON object per line:
 //! - plug-in to bridge: an app-server message (request, notification or answer), or
@@ -15,6 +17,7 @@
 //! A message the policy refuses is never written to the child. Nothing here falls back: when the
 //! child cannot be started the bridge exits non-zero and the plug-in shows it failed.
 
+use crate::approvals::{Asked, allows_host};
 use crate::policy::{Policy, PromptSource, WorkspaceSandbox};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -37,10 +40,12 @@ const MAX_PROMPT_BYTES: usize = 4 * 1024 * 1024;
 const COMPOSE_TIMEOUT: Duration = Duration::from_secs(60);
 const IDE_FEATURES_FRAME: &str = "__ragonIdeFeatures";
 
-/// What the bridge knows about the child it fronts: the server's requests not yet answered and the
-/// folder of each thread the server named (where its air-gap level is read).
+/// What the bridge knows about the child it fronts: the server's requests not yet answered, what its
+/// approvals ask now and the folder of each thread the server named (where its air-gap level is read).
+/// `asked` is locked before `pending`.
 #[derive(Default)]
 pub struct State {
+    asked: Mutex<Asked>,
     pending: Mutex<HashSet<String>>,
     places: Mutex<HashMap<String, String>>,
 }
@@ -114,10 +119,14 @@ pub trait Host: Send + Sync {
     fn prompts<'a>(&'a self, state: &'a Shared) -> Box<dyn PromptSource + 'a>;
 }
 
-/// Vets one line from the plug-in. `Ok(Some(line))` is what to write to the child, `Ok(None)` is an
-/// account message already answered, and `Err` is the frame to send back to the plug-in; nothing of a
-/// refused message is forwarded.
-pub fn vet_panel_line(policy: &Policy, host: &dyn Host, state: &Shared, line: &str) -> Result<(Option<String>, Option<Value>), Value> {
+/// Why an answer that lets a host through is not passed on.
+const HOST_REFUSED: &str = "airgapped is on: an answer that allows a host is not sent. Run ragon airgapped default off to allow one.";
+
+/// Vets one line from the plug-in and gives what the child is to read to `send`, which must not wait
+/// for the child: an answer is given while `asked` is held, so no newer request comes between.
+/// `Ok(Some(frame))` answers an account message, and `Err` is the frame to send back to the plug-in;
+/// nothing of a refused message is sent.
+pub fn vet_panel_line(policy: &Policy, host: &dyn Host, state: &Shared, line: &str, send: &mut dyn FnMut(String)) -> Result<Option<Value>, Value> {
     let value: Value = serde_json::from_str(line).map_err(|_| refusal("a message must be JSON", None))?;
     if let Some(account) = value.as_object().filter(|o| o.contains_key("ragonAccount")) {
         // Only the one key: nothing rides along an account frame.
@@ -126,28 +135,41 @@ pub fn vet_panel_line(policy: &Policy, host: &dyn Host, state: &Shared, line: &s
         }
         let message = &account["ragonAccount"];
         return match policy.vet_desktop_account(message) {
-            Ok(()) => Ok((None, Some(json!({ "ragonAccount": message })))),
+            Ok(()) => Ok(Some(json!({ "ragonAccount": message }))),
             Err(reason) => Err(refusal(&reason, None)),
         };
     }
     let id = value.as_object().and_then(|o| o.get("id")).cloned();
     let prompts = host.prompts(state);
-    let vetted = {
-        let mut pending = lock(&state.pending);
-        policy.vet_outgoing(&value, &mut pending, prompts.as_ref())
-    };
-    match vetted {
-        Ok(mut message) => {
-            // What the panel's card showed is not the server's to read.
-            if message.get("method").is_none()
-                && let Some(answer) = message.as_object_mut()
-            {
-                answer.remove("seen");
-            }
-            Ok((Some(message.to_string()), None))
+    let refused = |reason: &str| refusal(reason, id.as_ref());
+    if let Some(method) = value.get("method") {
+        // The app-server would read one beside a `result` as an answer.
+        if !method.is_string() {
+            return Err(refused("a method must be text"));
         }
-        Err(reason) => Err(refusal(&reason, id.as_ref())),
+        let vetted = policy.vet_outgoing(&value, &mut lock(&state.pending), prompts.as_ref());
+        send(vetted.map_err(|reason| refused(&reason))?.to_string());
+        return Ok(None);
     }
+    // The level is read when the answer is sent: it may have been turned on since the card was drawn.
+    if value.get("result").is_some_and(allows_host) {
+        let thread = id.as_ref().and_then(|id| lock(&state.asked).request(id).map(|(thread, ..)| thread.to_string())).filter(|thread| !thread.is_empty());
+        if prompts.airgapped_on(thread.as_deref()) {
+            return Err(refused(HOST_REFUSED));
+        }
+    }
+    let asked = lock(&state.asked);
+    if let Some(reason) = asked.refusal(&value) {
+        return Err(refused(reason));
+    }
+    let mut answer = value;
+    // What the panel's card showed is not the server's to read.
+    if let Some(answer) = answer.as_object_mut() {
+        answer.remove("seen");
+    }
+    let vetted = policy.vet_outgoing(&answer, &mut lock(&state.pending), prompts.as_ref());
+    send(vetted.map_err(|reason| refused(&reason))?.to_string());
+    Ok(None)
 }
 
 /// Notes one line the server wrote and returns the frame for the plug-in.
@@ -174,7 +196,12 @@ pub fn route_server_line(state: &Shared, line: &str) -> Option<String> {
             return diagnostic("too many thread folders");
         }
     }
+    let mut asked = lock(&state.asked);
+    let ended = asked.take(&value);
     let mut pending = lock(&state.pending);
+    for request in ended {
+        pending.remove(&request.key);
+    }
     if method.is_some() && let Some(id) = id {
         if pending.len() >= MAX_PENDING {
             return diagnostic("too many pending server requests");
@@ -242,9 +269,20 @@ where
             return 1;
         }
     };
-    let (Some(child_in), Some(child_out)) = (child.stdin.take(), child.stdout.take()) else { return 1 };
+    let (Some(mut child_in), Some(child_out)) = (child.stdin.take(), child.stdout.take()) else { return 1 };
     let out = Arc::new(Mutex::new(panel_out));
-    let child_in = Arc::new(Mutex::new(child_in));
+
+    // Only this thread waits for the child to read. The one that vets waits for it in turn, but holds
+    // nothing then: a child that writes before it reads would otherwise stop both sides.
+    let (to_child, lines) = std::sync::mpsc::channel::<String>();
+    let (wrote, written) = std::sync::mpsc::channel::<()>();
+    let writer = std::thread::spawn(move || {
+        for line in lines {
+            if child_in.write_all(line.as_bytes()).and_then(|()| child_in.write_all(b"\n")).and_then(|()| child_in.flush()).is_err() || wrote.send(()).is_err() {
+                break;
+            }
+        }
+    });
 
     let from_server = {
         let (state, out) = (state.clone(), out.clone());
@@ -274,23 +312,26 @@ where
     let panel_out = out.clone();
     let to_server = std::thread::spawn(move || {
         let mut reader = panel_in;
+        let mut waits = false;
         loop {
+            if std::mem::take(&mut waits) && written.recv().is_err() {
+                break;
+            }
             match read_bounded_line(&mut reader, MAX_PANEL_LINE) {
                 Ok(LineRead::Line(line)) => {
                     if line.trim().is_empty() {
                         continue;
                     }
-                    match vet_panel_line(&policy, host.as_ref(), &panel_state, &line) {
-                        Ok((Some(forward), _)) => {
-                            let mut sink = child_in.lock().unwrap_or_else(|p| p.into_inner());
-                            if sink.write_all(forward.as_bytes()).and_then(|()| sink.write_all(b"\n")).and_then(|()| sink.flush()).is_err() {
-                                break;
-                            }
-                        }
-                        Ok((None, Some(answer))) => {
+                    // A line the writer cannot take any more shows when its end is waited for.
+                    let mut send = |forward: String| {
+                        let _ = to_child.send(forward);
+                        waits = true;
+                    };
+                    match vet_panel_line(&policy, host.as_ref(), &panel_state, &line, &mut send) {
+                        Ok(Some(answer)) => {
                             write_frame(&panel_out, &answer.to_string());
                         }
-                        Ok((None, None)) => {}
+                        Ok(None) => {}
                         Err(refused) => {
                             write_frame(&panel_out, &refused.to_string());
                         }
@@ -302,8 +343,9 @@ where
                 Ok(LineRead::Eof) | Err(_) => break,
             }
         }
-        // The plug-in is gone: close the child's stdin, which ends the app-server.
-        drop(child_in);
+        // The plug-in is gone: the writer ends and closes the child's stdin, which ends the app-server.
+        drop(to_child);
+        let _ = writer.join();
     });
 
     // The child ending ends the bridge; the plug-in closing its end ends the child.
@@ -689,6 +731,16 @@ mod tests {
             assert!(sent.is_empty(), "{name}: an approval that does not say what was shown");
             let (sent, _) = answered(VectorHost::default(), &said, &[json!({ "id": 7, "result": { "decision": "decline" } })]);
             assert_eq!(!sent.is_empty(), case["declines"] == true, "{name}: a refusal");
+        }
+    }
+
+    /// The app-server reads a message with a `result` as an answer whatever stands under `method`.
+    #[test]
+    fn an_approval_under_a_method_that_is_no_text_is_refused() {
+        for method in [Value::Null, json!(1), json!({})] {
+            let answer = json!({ "id": 7, "method": method, "result": { "decision": "accept" } });
+            let (sent, refused) = answered(VectorHost::default(), &[command_request("ls")], &[answer]);
+            assert_eq!((sent.len(), refused.len()), (0, 1), "{method}");
         }
     }
 
