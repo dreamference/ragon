@@ -37,7 +37,7 @@ const EXPIRE_EVERY: Duration = Duration::from_secs(3600);
 /// The pause after an endpoint could not take a peer.
 const RETRY: Duration = Duration::from_secs(1);
 /// At a stop: how long an endpoint or a connection that has nothing more is waited for, and how much one
-/// connection may still say.
+/// connection may still say. What a peer sent beyond that is neither stored nor counted.
 const LAST_WAIT: Duration = Duration::from_millis(20);
 const LAST_BYTES: usize = 64 * 1024;
 /// Lines that wait for whoever reads the standard output, each at most one batch, and how long the last
