@@ -101,7 +101,7 @@ Invoke-IssueRun '1350' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
     }
 
     # The SCM keeps the image path even if the runner has already removed the work folder.
-    $runFixture = [regex]::Escape($runRoot.TrimEnd('\')) + '\\[^\\"]+\\work\\fixture-[0-9a-f-]{36}'
+    $runFixture = [regex]::Escape($runRoot.TrimEnd('\')) + '\\r1350-windows-[0-9a-f]{12}-[0-9]+\.[0-9]+\\work\\fixture-[0-9a-f-]{36}'
     if ($fixture -notmatch ('^' + $runFixture + '$')) {
         throw 'The Windows scheduler service test requires a coord-run work folder'
     }
