@@ -125,6 +125,17 @@ def test_two_boxes_of_one_setup_answer_and_a_lost_file_or_program_ends_that(boxe
     assert _verdicts(boxes) == (0, "ready", 0)
 
 
+@pytest.mark.parametrize("taken", ["link", "front"])
+def test_a_port_that_another_process_took_meanwhile_does_not_stop_the_setup(boxes, taken) -> None:
+    """Bug #4030: a port that was free when the fixture picked it can be another process's by now."""
+    picked = boxes[0].ports[taken]
+    with socket.create_server(("localhost", picked)):
+        for box in (boxes[1], boxes[0]):
+            box.setup()
+        assert _verdicts(boxes) == (0, "ready", 0)
+        assert boxes[0].ports == boxes[1].ports and boxes[0].ports[taken] != picked
+
+
 @pytest.mark.parametrize("other", ["build", "manifest", "split"])
 def test_two_halves_that_do_not_belong_together_are_not_healthy(boxes, other: str) -> None:
     boxes[1].write(other)
