@@ -2768,6 +2768,15 @@ mod tests {
         assert!(watched(&home.join("plain/folder/")).is_some());
         assert!(watched(&home.join("plain/folder/../regular")).is_some());
         assert!(watched(&home.join("plain/kept")).is_some());
+        // A slash on the link and one on its target ask for the same folder; its parent is watched.
+        for (file, parents) in [
+            ("plain/folder/", 1),
+            ("plain/kept", 2),
+            ("plain/kept/", 2),
+        ] {
+            let expected = vec![home.join("plain"); parents];
+            assert_eq!(watched(&home.join(file)), Some(expected), "{file}");
+        }
         std::fs::remove_dir_all(&home).unwrap();
     }
 
