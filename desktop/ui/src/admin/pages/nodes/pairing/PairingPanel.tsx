@@ -17,8 +17,9 @@ export function PairingQueue({ requests, full, busy, notice, refresh, approve }:
     {requests && (requests.length ? <>
         <p>{text.check}</p>
         {full && <p>{text.full}</p>}
-        <ul>{requests.map(({ id, nodeId, code }) => <li key={id}>
+        <ul>{requests.map(({ id, nodeId, code, expires }) => <li key={id}>
           {nodeId} · <code>{code}</code>{" "}
+          {expires !== undefined && <>Expires <time dateTime={new Date(expires * 1000).toISOString()}>{new Date(expires * 1000).toLocaleTimeString()}</time>{" "}</>}
           <button type="button" disabled={busy} onClick={() => approve(id)} aria-label={text.approveNode(nodeId)}>
             {text.approve}
           </button>
@@ -35,18 +36,34 @@ export function PairingPanel({ api, approved }: { api: PairingApi; approved?(): 
   const [busy, setBusy] = useState(false);
   const operation = useRef(false);
 
+  const revision = useRef(0);
   useEffect(() => {
     let current = true;
-    // A primary with pairing off answers no queue (null) and the feature stays hidden.
-    void api.pending().then(
-      queue => { if (current) { setRequests(queue); setFull(api.overflow?.() === true); } },
-      () => { if (current) setNotice(text.unread); },
-    );
-    return () => { current = false; };
+    let reading = false;
+    async function read() {
+      if (reading || operation.current) return;
+      reading = true;
+      const started = revision.current;
+      try {
+        const queue = await api.pending();
+        if (current && started === revision.current) {
+          setRequests(queue); setFull(api.overflow?.() === true);
+          setNotice(previous => previous === text.unread ? "" : previous);
+        }
+      } catch {
+        if (current && started === revision.current) setNotice(text.unread);
+      } finally {
+        reading = false;
+      }
+    }
+    void read();
+    const timer = setInterval(() => void read(), 15_000);
+    return () => { current = false; clearInterval(timer); };
   }, [api]);
 
   async function run(action: () => Promise<void>, failed: string) {
     if (operation.current) return;
+    revision.current++;
     operation.current = true;
     setBusy(true);
     setNotice("");

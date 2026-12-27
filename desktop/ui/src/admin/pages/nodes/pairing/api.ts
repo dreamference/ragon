@@ -7,6 +7,7 @@ export interface PendingPairing {
   id: string;
   nodeId: string;
   code: string;
+  expires?: number;
 }
 
 export type PairingDecision =
@@ -47,11 +48,11 @@ export function pairingApi(send: Send, primary: () => string): PairingApi {
       if (status !== 200 || !Array.isArray(items)) throw new Error(en.failed);
       full = overflow === true;
       return items.map(entry => {
-        const { id, nodeId, code } = fields(entry);
+        const { id, nodeId, code, expires } = fields(entry);
         if (typeof id !== "string" || !requestId.test(id) || typeof nodeId !== "string" ||
           typeof code !== "string" || !comparisonCode.test(code)) throw new Error(en.failed);
         shownBy.set(id, node);
-        return { id, nodeId, code };
+        return { id, nodeId, code, expires: typeof expires === "number" && Number.isFinite(new Date(expires * 1000).getTime()) ? expires : undefined };
       });
     },
     async approve(id) {
