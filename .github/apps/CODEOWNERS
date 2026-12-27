@@ -1865,3 +1865,4 @@
 /runs/773.sh                                   @dreamference/quality
 
 /tests/test_service_port_conflicts.py           @dreamference/nodes
+/tests/test_native_service_port_conflicts.py    @dreamference/nodes
