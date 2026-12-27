@@ -474,3 +474,80 @@ def test_one_unusable_account_does_not_stop_the_other_renewals(world, monkeypatc
     assert [r for r in world.records if r["name"] == BOX] == before, "its CAA set stays"
     assert "lego:run:ragon-hooks" in world.events, "the hooks certificate is renewed all the same"
     assert account.read_text(encoding="utf-8") == '{"registration": '
+
+
+# -- the hooks fields of remote.json and the listener's switch (tracker #4144) --------------------------
+
+CLEANUP = {"name": HOOKS, "marker": "m", "removed": {}, "active": True}
+MALFORMED = {
+    "empty-list": {"hooks_cleanup": []},
+    "empty-object": {"hooks_cleanup": {}},
+    "text": {"hooks_cleanup": "x"},
+    "null": {"hooks_cleanup": None},
+    "no-marker": {"hooks_cleanup": {k: v for k, v in CLEANUP.items() if k != "marker"}},
+    "blank-name": {"hooks_cleanup": {**CLEANUP, "name": " "}},
+    "removed-is-a-list": {"hooks_cleanup": {**CLEANUP, "removed": []}},
+    "removed-entry": {"hooks_cleanup": {**CLEANUP, "removed": {"r1": {"type": "MX"}}}},
+    "active-is-text": {"hooks_cleanup": {**CLEANUP, "active": "false"}},
+    "open-name": {"hooks_name": HOOKS, "hooks_cleanup": {**CLEANUP, "removed": None}},
+    "name-is-a-list": {"hooks_name": [HOOKS], "hooks_cleanup": CLEANUP},
+}
+
+
+@pytest.mark.parametrize("case", MALFORMED)
+@pytest.mark.parametrize(
+    "command", ["setup", "setup elsewhere", "hooks on", "hooks off", "hooks status"]
+)
+def test_a_malformed_cleanup_record_is_said_and_kept(setup_world, capsys, command, case):  # noqa: F811
+    commands = {
+        **COMMANDS,
+        "setup elsewhere": lambda: RemoteAccess.setup("b.example.org", yes=True),
+    }
+    RemoteSettings.write({**RemoteSettings.read(), **MALFORMED[case]})
+    before = _files()
+    assert commands[command]() == 1
+    said = capsys.readouterr().out
+    field = "hooks_name" if case == "name-is-a-list" else "hooks_cleanup"
+    assert field in said and "remote.json" in said and "malformed" in said
+    assert _files() == before and setup_world.uploads == []
+
+
+@pytest.mark.parametrize("case", MALFORMED)
+def test_a_renewal_and_a_rollback_do_not_go_by_a_malformed_cleanup_record(world, capsys, case):  # noqa: F811
+    assert RemoteHooks.on() == 0
+    record = {**RemoteSettings.read(), "hooks_name": HOOKS, **MALFORMED[case]}
+    RemoteSettings.write(record)
+    world.events.clear()
+    assert RemoteAccess.certificate_renew() == 1
+    assert "malformed" in capsys.readouterr().out and world.events == []
+    RemoteHooks.rollback_reopen({"dns_name": BOX, "ssh": "the-box"}, HOOKS)
+    said = capsys.readouterr().out
+    assert "malformed" in said and "remote hooks off" in said
+    assert world.unit_hooks[-1] is False and RemoteSettings.read() == record
+
+
+@pytest.mark.parametrize("case", MALFORMED)
+def test_a_purge_goes_through_over_a_malformed_cleanup_record(removable, capsys, case):
+    RemoteSettings.write({**RemoteSettings.read(), **MALFORMED[case]})
+    assert RemoteAccess.remove(purge=True, yes=True) == 1
+    said = capsys.readouterr().out
+    assert "malformed" in said and "✅" not in said, "the name's DNS records may be left"
+    assert "box" in removable.calls and not RemoteSettings.folder().exists()
+
+
+@pytest.mark.parametrize("text", ["", '{"enabled": tr', "[]", '{"enabled": true, "later": NaN}'])
+def test_an_unusable_switch_is_not_taken_for_an_open_one(setup_world, capsys, text):  # noqa: F811
+    assert RemoteHooks.on() == 0
+    path = RemoteSettings.write_private("hooks.json", text)
+    before, uploads = _files(), len(setup_world.uploads)
+    assert RemoteHooks.stays_closed(RemoteSettings.read())
+    capsys.readouterr()
+    assert RemoteHooks.status() == 1
+    said = capsys.readouterr().out
+    assert str(path) in said and "hooks: on" not in said and "remote hooks off" in said
+    assert RemoteAccess.setup(BOX, yes=True) == 1
+    said = capsys.readouterr().out
+    assert str(path) in said and "remote hooks off" in said
+    assert _files() == before and len(setup_world.uploads) == uploads
+    assert RemoteHooks.off() == 0, "the way out"
+    assert RemoteHooks.status() == 0
