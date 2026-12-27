@@ -230,3 +230,80 @@ fn a_store_that_hangs_at_the_switch_off_does_not_hold_the_monitor() {
     assert!(saved.contains("\"written\":1"), "{saved}");
     wait_for("the writer still runs", || !socket.exists());
 }
+
+/// The monitor's threads that belong to telemetry.
+fn threads(monitor: &Monitor) -> Vec<String> {
+    let tasks = std::fs::read_dir(format!("/proc/{}/task", monitor.0.id())).unwrap();
+    // One that ends just now has no name any more.
+    let names = tasks.filter_map(|t| std::fs::read_to_string(t.ok()?.path().join("comm")).ok());
+    let mut found: Vec<String> = names
+        .map(|name| name.trim().to_owned())
+        .filter(|name| name.starts_with("telemetry"))
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn a_switch_that_goes_on_and_off_quickly_leaves_one_writer_and_off_leaves_no_thread() {
+    const ON: &str = "[features]\ntelemetry = true\n";
+    const OFF: &str = "[features]\ntelemetry = false\n";
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let telemetry = home.path().join(".local/state/dreamference/logs/telemetry");
+    let socket = telemetry.join("engine.sock");
+    let notify = home.path().join("notify");
+    let manager = ServiceManager::listen(&notify);
+    switch(home.path(), OFF);
+    let monitor = start(home.path(), Some(&notify));
+    manager.hears_three_rounds("off");
+    assert!(threads(&monitor).is_empty());
+
+    // While the store hangs at the start.
+    std::fs::create_dir_all(&telemetry).unwrap();
+    let counters = telemetry.join("counters.json");
+    hang(&counters);
+    switch(home.path(), ON);
+    let held = writer_waits_at(&counters);
+    for text in [OFF, ON] {
+        switch(home.path(), text);
+        manager.hears_three_rounds("switched while the writer starts");
+        assert_eq!(threads(&monitor), ["telemetry"]);
+    }
+    std::fs::remove_file(&counters).unwrap();
+    drop(held);
+    wait_for("the writer did not start afterwards", || {
+        UnixStream::connect(&socket).is_ok()
+    });
+
+    // While the store hangs at the end.
+    let first = std::fs::metadata(&socket).unwrap().modified().unwrap();
+    let (save, aside) = (
+        telemetry.join("counters.json.new"),
+        home.path().join("aside"),
+    );
+    hang(&save);
+    let _engine = send(&socket, &[SPAN]);
+    wait_for("the span is not stored", || {
+        stored(&telemetry).contains("engine.request")
+    });
+    for text in [OFF, ON] {
+        switch(home.path(), text);
+        manager.hears_three_rounds("switched while the writer ends");
+        assert_eq!(threads(&monitor), ["telemetry", "telemetry-write"]);
+    }
+    // Out of the way of the next writer, then the other end of the pipe.
+    std::fs::rename(&save, &aside).unwrap();
+    let _reader = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&aside)
+        .unwrap();
+    wait_for("no second writer after the first", || {
+        let bound = std::fs::metadata(&socket).and_then(|m| m.modified());
+        bound.is_ok_and(|at| at > first) && UnixStream::connect(&socket).is_ok()
+    });
+
+    switch(home.path(), OFF);
+    wait_for("a thread stays", || threads(&monitor).is_empty());
+    assert!(!socket.exists());
+}

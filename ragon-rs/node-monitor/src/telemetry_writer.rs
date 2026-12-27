@@ -1,17 +1,36 @@
 //! The local telemetry writer of a Linux node (specs/DREAMFERENCE_OBSERVABILITY.md O1). A Mac or a Windows
 //! node runs it in its supervisor; a Linux node has none, and this monitor is its service that always
 //! runs. It only stores: nothing here starts an exporter.
+//!
+//! The monitor's main thread only reads the switch: it also feeds the service manager's watchdog, which
+//! kills it after 60 s of silence, and a slow disk can hold the start and the end of a writer longer.
 
 use ragon_log::telemetry::{self, Writer};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// How long the monitor's own end waits for the writer. Its last records take it half a second at
+/// most; a store that takes longer is left behind.
+const END: Duration = Duration::from_secs(2);
 
 /// The writer, running exactly while `[features] telemetry` is on.
 pub struct TelemetryWriter {
     /// The config file and the writer's directory; `None` for an account without a home.
     place: Option<(PathBuf, PathBuf)>,
-    writer: Option<Writer>,
-    /// The last failure said, so that it is said once.
-    failure: Option<String>,
+    /// There is never a second one: a new one waits until the last has ended.
+    keeper: Option<Keeper>,
+    /// Said that no thread could be made, so that it is said once.
+    refused: bool,
+}
+
+/// The thread that starts the writer, tries again and ends it.
+struct Keeper {
+    /// The switch as last read.
+    on: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
 }
 
 impl TelemetryWriter {
@@ -19,38 +38,144 @@ impl TelemetryWriter {
     pub fn of_the_user() -> TelemetryWriter {
         TelemetryWriter {
             place: telemetry::default_config().zip(telemetry::default_dir()),
-            writer: None,
-            failure: None,
+            keeper: None,
+            refused: false,
         }
     }
 
-    /// Reads the switch and follows it. One that cannot start, or ended, is tried again at the next call.
+    /// Reads the switch and has it followed, without waiting for the store. A writer that cannot start,
+    /// or ended, is tried again at the next call.
     pub fn follow_switch(&mut self) {
         let Some((config, dir)) = &self.place else {
             return;
         };
         let on = telemetry::enabled_in(config);
-        if on && self.writer.as_ref().is_some_and(Writer::running) {
+        if let Some(ended) = self.keeper.take_if(|k| k.thread.is_finished()) {
+            let _ = ended.thread.join();
+        }
+        if let Some(keeper) = &self.keeper {
+            keeper.tell(on);
+        } else if on {
+            match Keeper::start(dir.clone()) {
+                Ok(keeper) => {
+                    self.keeper = Some(keeper);
+                    self.refused = false;
+                }
+                Err(e) => {
+                    if !self.refused {
+                        eprintln!("telemetry: not started: {e}");
+                    }
+                    self.refused = true;
+                }
+            }
+        }
+    }
+}
+
+impl Drop for TelemetryWriter {
+    fn drop(&mut self) {
+        let Some(keeper) = &self.keeper else {
             return;
+        };
+        keeper.tell(false);
+        let start = Instant::now();
+        while !keeper.thread.is_finished() && start.elapsed() < END {
+            std::thread::sleep(Duration::from_millis(10));
         }
-        // One whose thread ended still holds its lock and endpoints until it is dropped.
-        if self.writer.take().is_some() && !on {
-            eprintln!("telemetry: off");
-        }
-        match Writer::start(on, dir) {
-            Ok(writer) => {
-                self.writer = writer;
-                self.failure = None;
-                if on {
+    }
+}
+
+impl Keeper {
+    fn start(dir: PathBuf) -> std::io::Result<Keeper> {
+        let on = Arc::new(AtomicBool::new(true));
+        let switch = on.clone();
+        let thread = std::thread::Builder::new()
+            .name("telemetry".into())
+            .spawn(move || keep(&switch, &dir))?;
+        Ok(Keeper { on, thread })
+    }
+
+    fn tell(&self, on: bool) {
+        self.on.store(on, Ordering::SeqCst);
+        self.thread.thread().unpark();
+    }
+}
+
+/// Keeps a writer running until the switch is off; looks each time it is told of the switch.
+fn keep(on: &AtomicBool, dir: &Path) {
+    let mut writer: Option<Writer> = None;
+    // The last failure said, so that it is said once.
+    let mut failure = None;
+    while on.load(Ordering::SeqCst) {
+        if !writer.as_ref().is_some_and(Writer::running) {
+            // One whose thread ended still holds its lock and endpoints until it is dropped.
+            drop(writer.take());
+            match Writer::start(true, dir) {
+                Ok(started) => {
+                    writer = started;
+                    failure = None;
                     eprintln!("telemetry: on, stored on this machine");
                 }
-            }
-            Err(e) => {
-                if self.failure.as_ref() != Some(&e) {
-                    eprintln!("telemetry: not started: {e}");
+                Err(e) => {
+                    if failure.as_ref() != Some(&e) {
+                        eprintln!("telemetry: not started: {e}");
+                    }
+                    failure = Some(e);
                 }
-                self.failure = Some(e);
             }
         }
+        std::thread::park();
+    }
+    if writer.take().is_some() {
+        eprintln!("telemetry: off");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    #[test]
+    fn the_monitors_end_does_not_wait_for_a_store_that_hangs() {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let (config, dir) = (home.path().join("config.toml"), home.path().join("t"));
+        std::fs::write(&config, "[features]\ntelemetry = true\n").unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        // A named pipe: the writer's start waits in it for the other end, held below.
+        let counters = dir.join("counters.json");
+        let name = std::ffi::CString::new(counters.as_os_str().as_bytes()).unwrap();
+        // SAFETY: a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let mut telemetry = TelemetryWriter {
+            place: Some((config, dir)),
+            keeper: None,
+            refused: false,
+        };
+        telemetry.follow_switch();
+        let start = Instant::now();
+        let held = loop {
+            let end = std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&counters);
+            if let Ok(end) = end {
+                break end;
+            }
+            assert!(start.elapsed() < Duration::from_secs(30), "no writer came");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(telemetry);
+            let _ = done.send(());
+        });
+        // The limit only ends a failed test.
+        let ended = ended.recv_timeout(Duration::from_secs(30));
+        assert!(ended.is_ok(), "the end waits for the store");
+        std::fs::remove_file(&counters).unwrap();
+        drop(held);
     }
 }
