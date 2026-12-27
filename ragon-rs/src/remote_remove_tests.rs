@@ -350,7 +350,7 @@ pub(crate) fn held(dirs: &RemoteDirs) -> Vec<(String, Vec<u8>)> {
     found
 }
 
-fn removed_with(dirs: &RemoteDirs, switches: &[PathBuf], supervisor: PathBuf, args: &RemoveArgs) -> (Result<(), Failure>, Vec<String>, bool) {
+pub(crate) fn removed_with(dirs: &RemoteDirs, switches: &[PathBuf], supervisor: PathBuf, args: &RemoveArgs) -> (Result<(), Failure>, Vec<String>, bool) {
     let mut ssh = Asked { commands: Vec::new(), answer: RunOutput { code: 0, stdout: format!("{}\n", box_deploy::REMOVED_MARK), stderr: String::new() } };
     let machine = Machine {
         dirs,
@@ -435,5 +435,29 @@ fn a_record_without_hooks_is_removed_as_before() {
             assert_eq!(outcome, Ok(()), "{switch:?} {purge}");
             assert!(asked.len() == 1 && asked[0].contains("the-box") && switched, "{asked:?}");
         }
+    }
+}
+
+/// The Windows split layout: the node's folders, and the profile's switch where `ragon chat` reads it.
+pub(crate) fn split_layout(root: &Path, record: &str, switch: &str) -> (RemoteDirs, RemoteDirs, Vec<PathBuf>) {
+    let node = RemoteDirs::windows(&root.join("node"));
+    let profile = RemoteDirs::unix(&root.join("profile"));
+    placed(&node, Some(record), None);
+    placed(&profile, None, Some(switch));
+    let switches = record_fault::switches(&node, true, |name| (name == "USERPROFILE").then(|| root.join("profile").into_os_string()));
+    (node, profile, switches)
+}
+
+#[test]
+fn a_purge_keeps_a_profile_switch_that_is_not_closed_or_still_has_its_record() {
+    let sound = r#"{"dns_name": "remote.example.org"}"#;
+    let journal = r#"{"dns_name": "remote.example.org", "hooks_cleanup": {"name": "hooks.example.org", "marker": "m", "active": false, "removed": {}}}"#;
+    for (record, switch) in [(sound, r#"{"enabled": true}"#), (sound, r#"{"enabled": 0}"#), (sound, "not json"), (journal, r#"{"enabled": false}"#)] {
+        let root = tempfile::tempdir().unwrap();
+        let (node, profile, switches) = split_layout(root.path(), record, switch);
+        let before = held(&profile);
+        let (outcome, _, _) = removed_with(&node, &switches, root.path().join("supervisor").join("node"), &RemoveArgs { purge: true, yes: true });
+        outcome.expect_err(&format!("{record} {switch}"));
+        assert_eq!(held(&profile), before, "{record} {switch}");
     }
 }
