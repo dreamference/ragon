@@ -5,6 +5,7 @@ vLLM OpenAI endpoint settings (including tab autocomplete models), verifies read
 and launches VS Code.
 """
 
+import itertools
 import json
 import shutil
 import subprocess
@@ -21,6 +22,29 @@ from dreamference.vllm_server import VLLMServerManager
 def _say(text: str) -> None:
     """Writes one line for the person launching Continue."""
     sys.stdout.write(text + "\n")
+
+
+def _back_up(path: Path, content: bytes) -> Path:
+    """Keeps `content`, read from `path`, in the first free `<name>.bak`, `<name>.bak.1`, ….
+
+    The name is taken by an exclusive create, so neither an earlier backup nor one that another
+    launch makes at the same moment is written over. The copy gets the rights of the file.
+    """
+    for number in itertools.count():
+        backup = path.with_name(f"{path.name}.bak.{number}" if number else f"{path.name}.bak")
+        try:
+            backup.touch(mode=0o600, exist_ok=False)
+        except FileExistsError:
+            continue
+        try:
+            with backup.open("r+b") as handle:
+                handle.write(content)
+            shutil.copystat(path, backup)
+        except BaseException:
+            backup.unlink(missing_ok=True)
+            raise
+        return backup
+    raise AssertionError("unreachable")
 
 
 class ContinueRunner:
@@ -72,20 +96,21 @@ class ContinueRunner:
 
         if config_path.exists():
             merged = False
+            content = config_path.read_bytes()
             try:
-                with Path(config_path).open(encoding="utf-8") as f:
-                    existing = json.load(f)
+                existing = json.loads(content.decode("utf-8"))
                 if isinstance(existing, dict):
                     existing["models"] = config_data["models"]
                     existing["tabAutocompleteModel"] = config_data["tabAutocompleteModel"]
                     config_data = existing
                     merged = True
-            except (OSError, ValueError):
+            except ValueError:
                 merged = False
             if not merged:
-                # Continue reads JSON with comments, which json.load cannot: keep the user's file
+                # Continue reads JSON with comments, which json.loads cannot: keep the user's file
                 # rather than lose it to ours.
-                shutil.copy2(config_path, config_path.with_name("config.json.bak"))
+                backup = _back_up(config_path, content)
+                _say(f"📝 {config_path} could not be merged; the file as it was is in {backup}")
 
         with Path(config_path).open("w", encoding="utf-8") as f:
             json.dump(config_data, f, indent=2)
