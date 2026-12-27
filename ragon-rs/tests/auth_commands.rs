@@ -1003,6 +1003,7 @@ async fn status_json_of_a_remembered_https_primary_answering_404_is_unreachable(
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let key = KeyPair::generate().unwrap();
     let ca = params.clone().self_signed(&key).unwrap().pem();
+    let authority = ca.clone();
     let issuer = rcgen::Issuer::new(params, key);
     let key = KeyPair::generate().unwrap();
     let leaf = CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap().signed_by(&key, &issuer).unwrap();
@@ -1046,8 +1047,11 @@ async fn status_json_of_a_remembered_https_primary_answering_404_is_unreachable(
     });
 
     let home = tempdir("status-json-remembered-404");
+    // Pinned here, so no first contact puts the test's authority into the account's trust store
+    // (Windows and macOS keep it wherever HOME points).
+    auth::pin::meet(&home, "127.0.0.1", "11111111-aaaa", &authority).unwrap();
     let first = commands::status_json(&gate, &home, Lang::En).await;
-    assert_eq!((&first["reachable"], &first["error"]), (&json!(true), &Value::Null), "the primary is met and remembered: {first}");
+    assert_eq!((&first["reachable"], &first["error"]), (&json!(true), &Value::Null), "the remembered primary answers: {first}");
 
     gone.store(true, Ordering::SeqCst);
     let doc = commands::status_json(&gate, &home, Lang::En).await;
