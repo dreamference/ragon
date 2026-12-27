@@ -254,7 +254,7 @@ class ForgeCommand:
 
     @classmethod
     def run_follow(cls, args: argparse.Namespace) -> int:
-        """Set the forge up as the record's mirror, unless it is off here.
+        """Take a provisioning node's word on who holds the forge, unless it is off here.
 
         Args:
             args: The parsed arguments (`node`, `name`).
@@ -562,7 +562,7 @@ class ForgeCommand:
             kind = "private" if ForgeRepositories.never_mirrored(repo) else "shared"
             extra = ""
             if repo.get("mirror") and not ForgeMirrors.working(repo):
-                extra = ", not a working mirror (`forge mirrors sync` on the record)"
+                extra = ", not a working mirror"
             elif repo.get("mirror"):
                 extra = f", pulled {cls.age(cls.parse_time(repo.get('mirror_updated')))}"
             settings = ForgeRepositories.settings(repo["full_name"])
