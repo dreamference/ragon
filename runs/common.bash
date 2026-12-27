@@ -24,6 +24,9 @@ start_run() {
 end_run() {
     local rc=$1 result=FAIL
     trap - EXIT
+    if declare -F cleanup_run >/dev/null; then
+        cleanup_run || rc=1
+    fi
     if [[ -n ${fixture:-} ]]; then
         rm -rf -- "$fixture" || rc=1
     fi
@@ -38,6 +41,31 @@ end_run() {
 
 finish_run() {
     run_done=1
+}
+
+expect_vitest_passes() {
+    node - "$@" <<'JS'
+const [log, expected, pattern] = process.argv.slice(2);
+const result = require(log);
+const tests = result.testResults.flatMap(file => file.assertionResults);
+const match = pattern === undefined ? null : new RegExp(pattern);
+const selected = tests.filter(test => !match || match.test(test.fullName));
+const passed = Number(expected);
+const pending = tests.length - selected.length;
+if (result.success !== true || selected.length !== passed ||
+    selected.some(test => test.status !== "passed") ||
+    result.numPassedTests !== passed || result.numFailedTests !== 0 ||
+    result.numPendingTests !== pending || result.numTodoTests !== 0 ||
+    result.numTotalTests !== passed + pending) {
+  throw new Error(`Expected ${passed} passes and no skipped selections in ${log}`);
+}
+JS
+}
+
+expect_cargo_pass() {
+    local log=$1 name=$2
+    grep -Fxq "test $name ... ok" "$log" || return 1
+    grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out' "$log"
 }
 
 expect_playwright_passes() {
@@ -72,6 +100,24 @@ install_js() {
 require_mac_session() {
     [[ $RUN_PLATFORM == mac && $(uname -s) == Darwin && $(uname -m) == arm64 ]] || return 1
     launchctl print "gui/$(id -u)" > /dev/null
+}
+
+require_kit() {
+    if [[ -z ${RUN_KIT:-} ]]; then
+        printf '%s\n' 'RUN_KIT is required' >&2
+        return 1
+    fi
+    RUN_KIT=$(cd "$RUN_KIT" && pwd -P) || return 1
+    python3 - "$RUN_KIT/manifest.json" "$RUN_HEAD" "$RUN_PLATFORM" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+
+manifest_path, head, platform = sys.argv[1:]
+manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+if (manifest.get("head"), manifest.get("platform")) != (head, platform):
+    sys.exit("RUN_KIT manifest does not match RUN_HEAD and RUN_PLATFORM")
+PYTHON
 }
 
 mac_app() {

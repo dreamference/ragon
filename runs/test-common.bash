@@ -18,6 +18,21 @@ case "$1" in
     hup) kill -HUP "$$" ;;
     int) kill -INT "$$" ;;
     unset) unset missing; printf '%s\n' "$missing" ;;
+    missing-kit|wrong-kit|matching-kit)
+        unset RUN_KIT
+        if [[ $1 != missing-kit ]]; then
+            RUN_KIT="$fixture/kit"
+            mkdir "$RUN_KIT"
+            kit_head=$RUN_HEAD
+            if [[ $1 == wrong-kit ]]; then kit_head=1111111111111111111111111111111111111111; fi
+            printf '{"head":"%s","platform":"mac"}\n' "$kit_head" > "$RUN_KIT/manifest.json"
+        fi
+        require_kit || exit 1
+        ;;
+    cleanup)
+        cleanup_run() { printf '%s\n' cleaned > "$RUN_EVIDENCE/cleanup"; }
+        kill -TERM "$$"
+        ;;
     skipped|wrong-count|pass)
         case "$1" in
             skipped) printf '  3 passed (1s)\n  1 skipped\n' ;;
@@ -60,4 +75,9 @@ expect wrong-head 1
 expect skipped 1
 expect wrong-count 1
 expect pass 0
-printf 'Bash %s: 9 receipt cases passed\n' "$BASH_VERSION"
+expect missing-kit 1
+expect wrong-kit 1
+expect matching-kit 0
+expect cleanup 1
+test -s "$RUN_EVIDENCE/cleanup"
+printf 'Bash %s: 13 receipt cases passed\n' "$BASH_VERSION"
