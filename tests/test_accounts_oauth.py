@@ -491,11 +491,9 @@ def test_delete_account_and_the_last_admin(oauth, users, store):
     status, _, body = call(oauth, "DELETE", "/ragon/v1/users/me", alice)
     assert (status, body["error"]["code"]) == (409, "last_admin")
     assert call(oauth, "PUT", "/ragon/v1/users/me", alice)[0] == 405
-    assert call(oauth, "DELETE", "/ragon/v1/users/me", bob["access_token"]) == (
-        200,
-        {},
-        {"deleted": True},
-    )
+    status, _, answer = call(oauth, "DELETE", "/ragon/v1/users/me", bob["access_token"])
+    assert status == 200 and answer["deleted"] and not answer["erasurePending"]
+    assert "database only" in answer["message"]
     assert store.db.execute("SELECT 1 FROM users WHERE username = ?", ("t-bob",)).fetchone() is None
     assert call(oauth, "GET", "/ragon/v1/users/me", bob["access_token"])[0] == 401
     refresh = post_json(
