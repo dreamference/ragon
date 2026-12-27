@@ -1523,7 +1523,8 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         }
     };
     // The public page (PUBLIC_WEB PW3): only when `ragon-admin web public enable` recorded it; a page
-    // that cannot start is said once and the LAN server serves on without it.
+    // that cannot start is said once and the LAN server serves on without it. One whose port another
+    // program holds ends this start, which undoes what it did.
     // Never on a secondary: the public page is a page too.
     let public = if elsewhere {
         None
@@ -1541,6 +1542,16 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         .await
         {
             Ok(running) => running,
+            Err(crate::public_wiring::StartError::PortTaken(reason)) => {
+                eprintln!("Ragon web server not started: {reason}");
+                if let Some(scheduler) = scheduler {
+                    scheduler.stop().await;
+                }
+                #[cfg(target_os = "linux")]
+                server.close_door(&environment.home);
+                remove_server_file_if_ours(&state, std::process::id());
+                return 1;
+            }
             Err(reason) => {
                 eprintln!("The public page is not served: {reason}");
                 #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -671,6 +671,8 @@
 /desktop/ui/src/admin/accessDevices.test.ts       @dreamference/desktop
 /dreamference/config/labs_registry.py             @dreamference/agent
 /dreamference/config/labs_switch.py               @dreamference/agent
+/dreamference/config/port_claim.py                @dreamference/nodes
+/dreamference/config/port_taken_error.py          @dreamference/nodes
 /desktop/electron/src/admin-connection.ts         @dreamference/desktop
 /desktop/electron/src/stand-in.test.ts           @dreamference/desktop
 /desktop/electron/src/fixtures/gh-pr-json-fields.json @dreamference/desktop
@@ -1855,6 +1857,11 @@
 /scripts/qa/windows_drafter_artifact.py @dreamference/quality
 /scripts/qa/windows_drafter_trial.sh @dreamference/quality
 /tests/test_windows_drafter_artifact.py @dreamference/quality
+
+/tests/test_service_port_conflicts.py           @dreamference/nodes
+/tests/test_port_claim.py                       @dreamference/nodes
+/tests/test_sidecar_port_publication.py        @dreamference/nodes
+/tests/test_native_service_port_conflicts.py    @dreamference/nodes
 /runs/4684.sh                                  @dreamference/release
 /runs/2856.sh @dreamference/quality
 /runs/3347.sh @dreamference/quality

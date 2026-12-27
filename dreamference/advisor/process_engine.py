@@ -29,6 +29,9 @@ from dreamference.advisor.stage_log import NO_MEMORY, StageLog
 from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.start_memory import StartMemory
 from dreamference.advisor.state import AdvisorState
+from dreamference.config.port_claim import SERVING, PortClaim, PortTakenError
+from dreamference.config.ports import NODE_LINK_PORT_OFFSET
+from dreamference.node.cluster_tls import ClusterTls
 
 LINK_PORT: Final[int] = 7611
 STOP_WAIT_S: Final[float] = 10.0
@@ -41,6 +44,7 @@ GIVE_UP_S: Final[float] = 60.0
 LOADED: Final[re.Pattern[bytes]] = re.compile(rb"^stage \d+: .* loaded in ", re.MULTILINE)
 POLL_S: Final[float] = 0.1
 ZOMBIE: Final[str] = "Z"
+LINK_BIND: Final[str] = "0.0.0.0"  # as the front binds the port for its primary
 PEER: Final[str] = "--peer"  # the option with the next stage's address
 PID_NAME: Final[str] = "engine.pid"
 LOG_NAME: Final[str] = "engine.log"
@@ -54,9 +58,6 @@ GATE: Final[tuple[str, ...]] = (
 PS_TIMEOUT_S: Final[int] = 5
 PROBE_TIMEOUT_S: Final[float] = 3.0  # above the front's own 2 s probe of the peer
 STATE_READY: Final[str] = "ready"
-TCP_ESTABLISHED: Final[str] = "01"
-TCP_LISTEN: Final[str] = "0A"
-SERVING: Final[frozenset[str]] = frozenset({TCP_LISTEN, TCP_ESTABLISHED})
 KILL_SIGNAL: Final[int] = getattr(signal, "SIGKILL", signal.SIGTERM)  # Windows has no SIGKILL
 
 
@@ -126,6 +127,23 @@ class ProcessAdvisorEngine:
     def cannot_hold_8bit(self) -> str:
         """Why the program here cannot hold its weights at 8 bits, or ""."""
         return "" if PairSettings.program_offers(self.binary, WEIGHTS_OFFERED) else NO_EIGHT_BIT
+
+    def port_refusal(self, half: int) -> str:
+        """Why another program keeps half 0's front from its ports, or "".
+
+        Asked before a running engine is stopped, so a start that cannot succeed costs nothing.
+        The ports that engine holds itself are free for the next one.
+        """
+        if half != 0:
+            return ""
+        wanted = [(HOST, self.port)]
+        if ClusterTls.has_node_files():
+            wanted.append((LINK_BIND, self.port + NODE_LINK_PORT_OFFSET))
+        own = self._pid()
+        for address, port in wanted:
+            if PortClaim.taken(address, port) and not (own and self._serves(own, port)):
+                return str(PortTakenError(port))
+        return ""
 
     def _spawn_detached(self, argv: list[str], log: Path) -> int:
         """Starts the process behind its gate; `_release` lets it run."""
@@ -463,30 +481,7 @@ class ProcessAdvisorEngine:
         """Whether process `pid` itself listens on local port `port` or holds a connection there."""
         if sys.platform == MACOS:
             return MacProcesses().serves(pid, port)
-        return bool(cls._tcp_states(pid, port) & SERVING)
-
-    @staticmethod
-    def _tcp_states(pid: int, port: int) -> set[str]:
-        """The states of the TCP sockets process `pid` itself holds on local port `port`."""
-        proc = Path(f"/proc/{pid}")
-        sockets = set()
-        for fd in (proc / "fd").iterdir():
-            try:
-                target = str(fd.readlink())
-            except FileNotFoundError:
-                continue
-            if target.startswith("socket:["):
-                sockets.add(target[8:-1])
-        states = set()
-        for table in ("tcp", "tcp6"):
-            try:
-                rows = (proc / "net" / table).read_text(encoding="ascii").splitlines()[1:]
-            except FileNotFoundError:
-                continue  # IPv6 may be disabled
-            for fields in map(str.split, rows):
-                if fields[9] in sockets and fields[1].endswith(f":{port:04X}"):
-                    states.add(fields[3])
-        return states
+        return bool(PortClaim.states(pid, port) & SERVING)
 
     def _ready(self) -> bool:
         """Whether half 0's front answers `/v1/models` with a ready model."""

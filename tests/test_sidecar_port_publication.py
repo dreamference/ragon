@@ -114,31 +114,7 @@ def start(service, port, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "service",
-    [
-        *(
-            pytest.param(
-                service,
-                marks=pytest.mark.xfail(
-                    strict=True,
-                    raises=ContainerLeftError,
-                    reason="bug #4866: created container remains after bind failure",
-                ),
-            )
-            for service in ("searxng", "google", "speech", "images", "siglip")
-        ),
-        *(
-            pytest.param(
-                service,
-                marks=pytest.mark.xfail(
-                    strict=True,
-                    raises=MissingAdviceError,
-                    reason="bug #4867: published port error lacks a recovery step",
-                ),
-            )
-            for service in ("embeddings", "tts")
-        ),
-    ],
+    "service", ["searxng", "google", "speech", "images", "siglip", "embeddings", "tts"]
 )
 def test_failed_port_publication(service, tmp_path, monkeypatch, capsys, request, image_dirs):  # noqa: F811 - fixture
     daemon = request.getfixturevalue("docker")

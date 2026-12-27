@@ -28,6 +28,10 @@ REFUSALS: Final = (
         f"{NO_MEMORY}. {CLOSE_OTHERS}",
     ),
     (
+        r"port ([0-9]{1,5}) is already in use\. .*",
+        "port {} is already in use. Stop the program that holds it, then start again",
+    ),
+    (
         r"(?:OSError: \[Errno [0-9]+\] |" + PROGRAM + r"cannot listen on \S+ port [0-9]+: )"
         r"Address already in use",
         "the listening port is already in use",

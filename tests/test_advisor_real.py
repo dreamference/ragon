@@ -35,6 +35,7 @@ from dreamference.advisor import (
     SshLinkProbe,
 )
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
+from dreamference.config.port_claim import PortClaim
 
 # The engine finds its processes and their sockets in /proc; the Advisor's node is a DGX Spark.
 needs_proc = pytest.mark.skipif(sys.platform != "linux", reason="needs /proc, which only Linux has")
@@ -1286,7 +1287,7 @@ def test_setup_fails_when_its_front_cannot_listen(box) -> None:
         one.engine.port = taken.getsockname()[1]
         one.engine.start_wait_s = 30  # a front that lives on elsewhere fails here, not in minutes
         assert one.service.setup(0, "peer") == 1
-        assert any("the listening port is already in use" in line for line in one.lines), one.lines
+        assert any(PortClaim.advice(one.engine.port) in line for line in one.lines), one.lines
         assert not any("is set up" in line for line in one.lines)
         assert not AdvisorState.read(one.root).installed
         assert one.service.status() == 3

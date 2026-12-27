@@ -24,8 +24,10 @@ from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
 from dreamference.chat.speech_model_fetch import SpeechModelFetch
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
+from dreamference.config.port_claim import PortClaim
 
 STT_CONTAINER_NAME: Final[str] = "dreamference-stt"
+RUN: Final[str] = "run"  # the docker command that makes a container
 STT_IMAGE: Final[str] = "ghcr.io/speaches-ai/speaches:latest-cpu"
 STT_HOST_PORT: Final[int] = 8100
 MACOS_PLATFORM: Final[str] = "darwin"
@@ -325,6 +327,8 @@ class SpeechSidecar:
         result = subprocess.run(
             ["docker", *arguments], capture_output=True, text=True, timeout=limit, check=False
         )
+        if arguments[0] == RUN:
+            result = PortClaim.published(result, STT_CONTAINER_NAME, STT_HOST_PORT)
         if result.returncode != 0:
             cls.problem = f"{failed}: {result.stderr.strip()[:200]}"
         return result.returncode == 0

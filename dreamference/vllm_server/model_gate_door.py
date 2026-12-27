@@ -17,13 +17,21 @@ Runs inside the gate's container beside `model_gate_service.py`: standard librar
 
 import asyncio
 import contextlib
+import importlib
 import ipaddress
 import re
 import socket
 import struct
+import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Final
+
+try:
+    port_claim = importlib.import_module("dreamference.config.port_claim")
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    port_claim = importlib.import_module("port_claim")
 
 # The first line of a connection from the door. `ragon-rs/web/src/door.rs` reads the same line.
 GREETING: Final[str] = "RAGON-DOOR/1"
@@ -152,21 +160,38 @@ class ModelGateDoor(asyncio.StreamWriter):
 
     @classmethod
     async def follow_docker(
-        cls, port: int, handler: Handler, opener: Opener, log: Callable[[str], None]
+        cls,
+        servers: dict[str, asyncio.AbstractServer],
+        port: int,
+        handler: Handler,
+        opener: Opener,
+        log: Callable[[str], None],
     ) -> None:
         """Serves the port on Docker's gateways as networks come and go, until cancelled.
 
         Only that network's own containers are served: a machine that routes to the gateway through
-        this one is closed at once.
+        this one is closed at once. `servers` has those that `follow` opened at the start.
         """
-        servers: dict[str, asyncio.AbstractServer] = {}
+        told = ""
         try:
             while True:
-                await cls.follow(servers, port, handler, opener, log)
                 await asyncio.sleep(LOOK_S)
+                why = await cls._taken(cls.follow(servers, port, handler, opener, log))
+                if why and why != told:  # a gate that serves goes on
+                    log(f"a network of Docker's does not reach this gate: {why}")
+                told = why
         finally:
             for server in servers.values():
                 server.close()
+
+    @staticmethod
+    async def _taken(following: Awaitable[None]) -> str:
+        """Why another program keeps this gate from a port it follows, or ""."""
+        try:
+            await following
+        except port_claim.PortTakenError as error:
+            return str(error)
+        return ""
 
     @classmethod
     async def follow(
@@ -177,16 +202,28 @@ class ModelGateDoor(asyncio.StreamWriter):
         opener: Opener,
         log: Callable[[str], None],
     ) -> None:
-        """Brings `servers` in line with the gateways there are now."""
+        """Brings `servers` in line with the gateways there are now.
+
+        Raises:
+            PortTakenError: Another program holds the port at one of them; the others are served.
+        """
+        taken: OSError | None = None
         now = cls.docker_gateways()
         for address in [held for held in servers if held not in now]:
             servers.pop(address).close()
         for address in [found for found in now if found not in servers]:
             served = cls.only_from(now[address], handler)
-            # An address that is not there yet is tried again in a moment.
-            with contextlib.suppress(OSError):
-                servers[address] = await opener((address, port), now[address], served)
+            try:
+                with port_claim.PortClaim.named(port):
+                    servers[address] = await opener((address, port), now[address], served)
+            except port_claim.PortTakenError as error:
+                taken = error
+            except OSError:
+                continue  # An address that is not there yet is tried again in a moment.
+            else:
                 log(f"also on {address}:{port} for this machine's containers")
+        if taken is not None:
+            raise taken
 
     @staticmethod
     def inside(network: str, peer: str) -> bool:

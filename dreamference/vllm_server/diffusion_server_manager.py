@@ -31,6 +31,7 @@ from dreamference.config.airgap_refusal_error import AirgapRefusalError
 from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
+from dreamference.config.port_claim import PortClaim
 from dreamference.hardware.gpu_platform import PLATFORM_GB10, current_platform
 from dreamference.vllm_server.vllm_server_manager import (
     DEFAULT_VLLM_IMAGE,
@@ -368,6 +369,9 @@ class DiffusionServerManager:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+        if PortClaim.taken("0.0.0.0", port):  # the old one is gone, so another program's
+            _say(f"⚠️  Diffusion sidecar not started: {PortClaim.advice(port)}")
+            return False
         if not self.image_is_here(image) and not (
             image == main_image and VLLMServerManager().ensure_docker_image(image)
         ):

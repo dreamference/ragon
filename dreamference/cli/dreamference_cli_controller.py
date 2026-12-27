@@ -5586,7 +5586,9 @@ class DreamferenceCLIController:
         """
         # A machine that loads a model is a node; an advertised one says `loading`.
         from dreamference.node import NodeAdvertiser
+        from dreamference.vllm_server.model_gate import ModelGate
 
+        ModelGate.require_ports(args.port, not getattr(args, "no_gate", False))
         try:
             NodeAdvertiser.on_server_starting(args.model, args.port)
             cls._ensure_node_sidecars(config, args.model)
