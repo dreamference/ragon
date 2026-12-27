@@ -24,6 +24,7 @@ mid-load.
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Final
 
@@ -54,6 +55,11 @@ CONTAINER_SERVICE_PATH: Final[str] = "/opt/dreamference/diffusion_openai_service
 
 # What /health answers once the model is loaded, and the status it reports when the load failed.
 HTTP_OK: Final[int] = 200
+# How long a start waits for the service to have its port, and how often it looks.
+START_WAIT_S: Final[float] = 20.0
+START_POLL_S: Final[float] = 0.2
+# What `docker inspect` says of a container that runs and never ended: its state and its restarts.
+STILL_RUNS: Final[list[str]] = ["running", "0"]
 STATUS_ERROR: Final[str] = "error"
 
 
@@ -339,7 +345,7 @@ class DiffusionServerManager:
                 sidecar shares it, a missing one is fetched here: the main model needs it anyway.
 
         Returns:
-            bool: True when `docker run` accepted the container; False when it did not, when
+            bool: True when the container runs; False when it did not start or ended at once, when
             there is no image with torch to run it in, or when that image is not on this machine
             (`missing_image` then names it). Each is said in one line, and nothing is started.
 
@@ -362,6 +368,7 @@ class DiffusionServerManager:
             raise
         container_name = f"dreamference-diffusion-{port}"
         from dreamference.advisor.serve_only import AdvisorServeOnly
+        from dreamference.vllm_server.diffusion_openai_service import BIND_ADDRESS
 
         with AdvisorServeOnly.admission():  # a setup may have stopped it, to start it again later
             subprocess.run(
@@ -369,7 +376,7 @@ class DiffusionServerManager:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-        if PortClaim.taken("0.0.0.0", port):  # the old one is gone, so another program's
+        if PortClaim.taken(BIND_ADDRESS, port):  # the old one is gone, so another program's
             _say(f"⚠️  Diffusion sidecar not started: {PortClaim.advice(port)}")
             return False
         if not self.image_is_here(image) and not (
@@ -389,8 +396,34 @@ class DiffusionServerManager:
         if result.returncode != 0:
             _say(f"⚠️  Diffusion sidecar failed to start: {result.stderr.strip()}")
             return False
+        ended = self._why_it_ended(result.stdout.strip())
+        if ended is not None:
+            why = PortClaim.advice(port) if PortClaim.taken(BIND_ADDRESS, port) else ended
+            PortClaim.remove_made(result)  # Docker would start it again for ever
+            _say(f"⚠️  Diffusion sidecar not started: {why}")
+            return False
         _say(f"🌫️  Diffusion sidecar '{container_name}' started ({model}) at {self.host}")
         return True
+
+    @staticmethod
+    def _why_it_ended(container: str) -> str | None:
+        """Waits until the service has its port: its last line when it ended before, else None.
+
+        One that still starts after `START_WAIT_S` has not ended.
+        """
+        from dreamference.vllm_server.diffusion_openai_service import SERVING
+
+        look = ["docker", "inspect", "-f", "{{.State.Status}} {{.RestartCount}}", container]
+        deadline = time.monotonic() + START_WAIT_S
+        while True:
+            state = subprocess.run(look, capture_output=True, text=True).stdout.split()
+            logs = subprocess.run(["docker", "logs", container], capture_output=True, text=True)
+            lines = f"{logs.stdout}\n{logs.stderr}".strip().splitlines()
+            if state != STILL_RUNS:
+                return lines[-1] if lines else "its program ended"
+            if any(f"] {SERVING} " in line for line in lines) or time.monotonic() > deadline:
+                return None
+            time.sleep(START_POLL_S)
 
     def stop_server(self, port: int = DEFAULT_DIFFUSION_PORT) -> None:
         """Stops the diffusion sidecar container.

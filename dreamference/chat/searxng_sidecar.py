@@ -285,7 +285,7 @@ class SearxngSidecar:
             timeout=600,
             check=False,
         )
-        result = PortClaim.published(result, SEARXNG_CONTAINER_NAME, SEARXNG_HOST_PORT)
+        result = PortClaim.published(result, SEARXNG_HOST_PORT)
         if result.returncode != 0:
             _say(f"⚠️  {result.stderr.strip()[:200]}")
             return False

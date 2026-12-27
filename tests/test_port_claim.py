@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import errno
 import os
 import socket
 import subprocess
@@ -20,7 +21,15 @@ from dreamference.config.port_claim import PortClaim
 from dreamference.config.port_taken_error import PortTakenError
 from dreamference.config.ports import ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET
 from dreamference.hardware.model_downloader import ModelDownloader
-from dreamference.vllm_server import model_gate_door
+from dreamference.hardware.model_matrix_registry import (
+    DEFAULT_DIFFUSION_MODEL_ALIAS,
+    DEFAULT_MODEL_ALIAS,
+)
+from dreamference.vllm_server import (
+    DiffusionServerManager,
+    diffusion_openai_service,
+    model_gate_door,
+)
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_door import ModelGateDoor
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
@@ -138,16 +147,18 @@ def gate_box(monkeypatch):
         "held=[socket.create_server((sys.argv[1], int(p))) for p in sys.argv[2:]]\n"
         "time.sleep(60)"
     )
-    pids = {}
+    pids, shown = {}, {}
 
     def docker(command, **_):
         events.append(tuple(command[:2]))
         if command[:2] == ["docker", "inspect"]:
             pid = pids.get(command[-1])
             return subprocess.CompletedProcess(command, 0 if pid else 1, f"{pid}\n", "")
+        if command[:2] == ["docker", "exec"]:
+            return subprocess.CompletedProcess(command, 0, shown.get(command[2], ""), "")
         return subprocess.CompletedProcess(command, 0, "", "")
 
-    made = SimpleNamespace(port=port, link=link, events=events, gates=[])
+    made = SimpleNamespace(port=port, link=link, events=events, gates=[], pids=pids, shown=shown)
 
     def gate(*ports):
         child = subprocess.Popen([sys.executable, "-c", code, LOCAL, *map(str, ports)])
@@ -262,14 +273,15 @@ def test_a_gate_that_serves_goes_on_when_a_new_docker_network_is_taken(monkeypat
 
 
 @pytest.mark.parametrize(
-    ("problem", "removed"),
+    ("problem", "made", "removed"),
     [
-        ("Bind for 127.0.0.1:{port} failed: port is already allocated", True),
-        ('Conflict. The container name "/ragon-x" is already in use by container "ab"', False),
-        ("no such image", False),
+        ("Bind for 127.0.0.1:{port} failed: port is already allocated", "ab" * 32, True),
+        ("Bind for 127.0.0.1:{port} failed: port is already allocated", "", False),
+        ('Conflict. The container name "/ragon-x" is already in use by container "ab"', "", False),
+        ("no such image", "", False),
     ],
 )
-def test_only_the_container_this_start_made_is_removed(monkeypatch, problem, removed):
+def test_only_the_container_this_start_made_is_removed(monkeypatch, problem, made, removed):
     ran = []
 
     def docker(command, **_):
@@ -277,8 +289,180 @@ def test_only_the_container_this_start_made_is_removed(monkeypatch, problem, rem
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(subprocess, "run", docker)
-    failed = subprocess.CompletedProcess(["docker", "run"], 125, "", problem.format(port=4711))
-    result = PortClaim.published(failed, "ragon-x", 4711)
+    failed = subprocess.CompletedProcess(["docker", "run"], 125, made, problem.format(port=4711))
+    result = PortClaim.published(failed, 4711)
     assert result.returncode == 125
-    assert ran == ([["docker", "rm", "-f", "ragon-x"]] if removed else [])
-    assert (result.stderr == PortClaim.advice(4711)) is removed
+    assert ran == ([["docker", "rm", "-f", made]] if removed else [])
+    assert (result.stderr == PortClaim.advice(4711)) is ("allocated" in problem)
+
+
+OTHER_LOCAL = "127.0.0.2"  # another address of this machine, as a Docker network's gateway is
+NO_PROCESS = 2**22 + 1  # above the highest process number of Linux
+needs_other_local = pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason="only Linux answers on all of 127.0.0.0/8"
+)
+
+
+@needs_proc
+@needs_other_local
+def test_a_gate_is_not_replaced_when_a_stranger_has_the_port_on_a_docker_network(
+    gate_box, monkeypatch, capsys
+):
+    """The gate that runs has the same port number, on another address."""
+    monkeypatch.setattr(ModelGate, "local_only", classmethod(lambda cls: True))
+    monkeypatch.setattr(ModelGateDoor, "docker_gateways", staticmethod(lambda: {OTHER_LOCAL: "n"}))
+    with socket.create_server((OTHER_LOCAL, gate_box.port)):
+        running = gate_box.gate(gate_box.port)
+        with pytest.raises(SystemExit):
+            gate_box.start()
+    assert PortClaim.advice(gate_box.port) in capsys.readouterr().out
+    assert not CHANGES & set(gate_box.events) and ("gate", gate_box.port) not in gate_box.events
+    assert running.poll() is None and accepting(gate_box.port)
+
+
+@needs_proc
+@pytest.mark.parametrize("pid", [1, NO_PROCESS], ids=["another-users", "gone"])
+def test_a_container_whose_sockets_nobody_shows_proves_nothing(gate_box, capsys, pid):
+    gate_box.pids[ModelGate.container_name(gate_box.port)] = pid
+    with socket.create_server((LOCAL, gate_box.port)), pytest.raises(SystemExit):
+        gate_box.start()
+    assert PortClaim.advice(gate_box.port) in capsys.readouterr().out
+    assert not CHANGES & set(gate_box.events)
+
+
+@needs_proc
+def test_an_engine_of_another_user_is_replaced_when_its_container_shows_the_socket(gate_box):
+    """The host's user may not look into root's process; the container's own user may."""
+    name = f"dreamference-vllm-{gate_box.port}"
+    gate_box.pids[name] = NO_PROCESS
+    with socket.create_server((LOCAL, ModelGate.engine_port(gate_box.port))) as engine:
+        inode = os.fstat(engine.fileno()).st_ino
+        gate_box.shown[name] = f"lrwx------ 1 root root 64 Dec 27 17:00 3 -> socket:[{inode}]\n"
+        gate_box.start()
+    assert ("docker", "run") in gate_box.events
+
+
+@needs_proc
+@needs_other_local
+def test_an_advisor_setup_sees_a_stranger_beside_its_own_front(box, monkeypatch):  # noqa: F811
+    certificate(Path.home())
+    engine = box().engine
+    with pair(NODE_LINK_PORT_OFFSET) as (front, link):
+        engine.port, port = front.getsockname()[1], link.getsockname()[1]
+    monkeypatch.setattr(engine, "_pid", os.getpid)
+    with socket.create_server((LOCAL, port)):
+        assert engine.port_refusal(0) == ""
+        code = (
+            "import socket,sys,time\n"
+            "held=socket.create_server((sys.argv[1], int(sys.argv[2])))\n"
+            "print(flush=True)\ntime.sleep(60)"
+        )
+        stranger = subprocess.Popen(
+            [sys.executable, "-c", code, OTHER_LOCAL, str(port)], stdout=subprocess.PIPE
+        )
+        try:
+            stranger.stdout.readline()
+            assert engine.port_refusal(0) == PortClaim.advice(port)
+        finally:
+            stranger.kill()
+            stranger.communicate()
+
+
+@needs_other_local
+@pytest.mark.parametrize("late", [False, True], ids=["another-address", "lost-after-the-look"])
+def test_a_diffusion_start_says_what_became_of_its_service(tmp_path, monkeypatch, capsys, late):
+    """The container is the real service; only a model that loads is missing."""
+    run, made, log = subprocess.run, "cd" * 32, tmp_path / "log"
+    removed, children = [], []
+    with contextlib.ExitStack() as held:
+        stranger = held.enter_context(socket.socket())
+        stranger.bind((LOCAL if late else OTHER_LOCAL, 0))
+        port = stranger.getsockname()[1]
+        if late:
+            stranger.close()
+        else:
+            stranger.listen()
+
+        def docker(command, **kwargs):
+            out, asked = "", command[1]
+            if asked == "run":
+                if late:
+                    held.enter_context(socket.create_server((LOCAL, port)))
+                env = dict(os.environ, HOME=str(tmp_path), DREAMFERENCE_DIFFUSION_PORT=str(port))
+                env["DREAMFERENCE_DIFFUSION_MODEL_ID"] = "no/model"
+                with log.open("w") as file:
+                    children.append(
+                        subprocess.Popen(
+                            [sys.executable, diffusion_openai_service.__file__],
+                            env=env,
+                            stdout=file,
+                            stderr=file,
+                        )
+                    )
+                out = f"{made}\n"
+            elif asked == "inspect":
+                assert command[-1] == made
+                out = "running 0\n" if children[0].poll() is None else "restarting 1\n"
+            elif asked == "logs":
+                out = log.read_text()
+            elif asked == "rm" and children:
+                removed.append(command[-1])
+            elif command[0] != "docker":
+                return run(command, **kwargs)
+            return subprocess.CompletedProcess(command, 0, out, "")
+
+        manager = DiffusionServerManager(host=f"http://localhost:{port}")
+        monkeypatch.setattr(manager, "require_everything_here", lambda *args: None)
+        monkeypatch.setattr(manager, "image_is_here", lambda *_: True)
+        monkeypatch.setattr(subprocess, "run", docker)
+        try:
+            started = manager.start_server(
+                DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS, port=port
+            )
+            assert started is not late, log.read_text()
+            assert started is (children[0].poll() is None)
+        finally:
+            for child in children:
+                child.kill()
+                child.wait()
+    said = capsys.readouterr().out
+    assert removed == ([made] if late else [])
+    assert (PortClaim.advice(port) in said) is late and ("' started (" in said) is not late
+
+
+def test_a_diffusion_service_without_its_port_loads_no_model(monkeypatch):
+    loaded = []
+    monkeypatch.setenv(diffusion_openai_service.MODEL_ID_ENV, "no/model")
+    monkeypatch.setattr(
+        diffusion_openai_service.DiffusionModelRunner, "load", lambda self: loaded.append(self)
+    )
+    with socket.create_server((LOCAL, 0)) as stranger:
+        monkeypatch.setenv(diffusion_openai_service.PORT_ENV, str(stranger.getsockname()[1]))
+        with pytest.raises(OSError):
+            diffusion_openai_service.main()
+    assert not loaded
+
+
+@pytest.mark.parametrize(("platform", "taken"), [("win32", True), ("linux", False)])
+def test_windows_denies_a_port_that_another_program_holds_alone(monkeypatch, platform, taken):
+    """Elsewhere "denied" is a port below 1024, which nobody need hold."""
+
+    class Denied(socket.socket):
+        def bind(self, _address):
+            raise PermissionError(errno.EACCES, "access denied")
+
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(socket, "socket", Denied)
+    assert PortClaim.taken(LOCAL, 4711) is taken
+    with pytest.raises(PortTakenError if taken else PermissionError), PortClaim.named(4711):
+        raise PermissionError(errno.EACCES, "access denied")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("win"), reason="Windows' own rule for a port")
+@pytest.mark.parametrize("address", [LOCAL, "0.0.0.0"])
+def test_an_exclusive_listener_on_windows_is_seen(address):
+    with socket.socket() as stranger:
+        stranger.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        stranger.bind((address, 0))
+        stranger.listen()
+        assert PortClaim.taken(LOCAL, stranger.getsockname()[1])

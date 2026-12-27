@@ -486,11 +486,26 @@ pub async fn start_on(
     let tls_task = tokio::spawn(async move {
         let listener = match initial {
             Some(listener) => listener,
-            None => loop {
-                tokio::select! {
-                    _ = tls_stop.wait_for(|s| *s) => return Ok(()),
-                    _ = tokio::time::sleep(reload_every) => {
-                        if names.can_serve_tls() { break bind_tls()?; }
+            None => {
+                let mut said = None;
+                loop {
+                    tokio::select! {
+                        _ = tls_stop.wait_for(|s| *s) => return Ok(()),
+                        _ = tokio::time::sleep(reload_every) => {}
+                    }
+                    if !names.can_serve_tls() {
+                        continue;
+                    }
+                    // HTTP answers already and goes on: a port lost since the start is said once and tried again.
+                    match bind_tls() {
+                        Ok(listener) => break listener,
+                        Err(error) => {
+                            let why = not_bound(tls_addr, error).to_string();
+                            if said.as_ref() != Some(&why) {
+                                eprintln!("the public page has no TLS yet and tries again: {why}");
+                                said = Some(why);
+                            }
+                        }
                     }
                 }
             }

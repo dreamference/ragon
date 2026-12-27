@@ -328,7 +328,7 @@ class SpeechSidecar:
             ["docker", *arguments], capture_output=True, text=True, timeout=limit, check=False
         )
         if arguments[0] == RUN:
-            result = PortClaim.published(result, STT_CONTAINER_NAME, STT_HOST_PORT)
+            result = PortClaim.published(result, STT_HOST_PORT)
         if result.returncode != 0:
             cls.problem = f"{failed}: {result.stderr.strip()[:200]}"
         return result.returncode == 0

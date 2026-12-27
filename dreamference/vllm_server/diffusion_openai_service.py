@@ -59,6 +59,9 @@ PORT_ENV: Final[str] = "DREAMFERENCE_DIFFUSION_PORT"
 # it, and nothing inside a container does either.
 BIND_ADDRESS: Final[str] = "127.0.0.1"
 
+# Begins the line that says the port was had; the manager waits for it.
+SERVING: Final[str] = "serving"
+
 # The model card's sampler recipe for the Tiny-A2D bd3lm checkpoints: `steps` denoising steps
 # spread over `max_new_tokens`, in blocks of `block_size`, each step committing the masked
 # positions the model is most confident about ("low_confidence" remasking). The recipe's
@@ -483,10 +486,10 @@ def main() -> None:  # pragma: no cover - the container entrypoint
     port = int(os.environ.get(PORT_ENV, str(SERVICE_PORT)))
 
     runner = DiffusionModelRunner(model_id)
-    threading.Thread(target=runner.load, name="diffusion-load", daemon=True).start()
-
+    # The port first: without it nothing is loaded.
     server = ThreadingHTTPServer((BIND_ADDRESS, port), build_handler(runner))
-    _say(f"serving {model_id} on :{port}")
+    _say(f"{SERVING} {model_id} on :{port}")
+    threading.Thread(target=runner.load, name="diffusion-load", daemon=True).start()
     server.serve_forever()
 
 

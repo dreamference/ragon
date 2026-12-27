@@ -23,7 +23,7 @@ _REAL = {
 }
 
 _SCRIPT = """#!{python}
-import json, os, sys
+import hashlib, json, os, sys
 root = os.environ["FAKE_DOCKER_DIR"]
 state_path = os.path.join(root, "state.json")
 state = json.load(open(state_path)) if os.path.exists(state_path) else {{"containers": {{}}, "networks": []}}
@@ -90,7 +90,10 @@ if argv[0] in ("run", "create"):
     state.setdefault("env", {{}})[name] = [value for flag, value in pairs if flag == "-e"]
     if "--entrypoint" in argv and "-c" in argv:  # what follows the image
         state.setdefault("cmd", {{}})[name] = argv[argv.index("-c", argv.index("--entrypoint")) :]
-    save(); print("0123456789ab"); sys.exit(0)
+    state["made"] = state.get("made", 0) + 1  # an id is never used again
+    made = hashlib.sha256(str(state["made"]).encode()).hexdigest()
+    state.setdefault("ids", {{}})[made] = name
+    save(); print(made); sys.exit(0)
 if argv[0] == "start":
     if argv[1] not in state["containers"]:
         fail("Error: No such container: " + argv[1])
@@ -104,7 +107,11 @@ if argv[0] == "stop":
 if argv[:2] == ["rm", "-f"]:
     if os.environ.get("FAKE_DOCKER_RM_FAILS"):
         fail("docker: " + os.environ["FAKE_DOCKER_RM_FAILS"])
-    state["containers"].pop(argv[2], None); save(); sys.exit(0)
+    gone = state.get("ids", {{}}).pop(argv[2], argv[2])
+    if gone in state["containers"]:  # an id names one container only, also once its name is another's
+        state["containers"].pop(gone)
+        state["ids"] = {{made: name for made, name in state.get("ids", {{}}).items() if name != gone}}
+    save(); sys.exit(0)
 if argv[0] == "exec":
     port = os.environ.get("FAKE_DOCKER_SERVER_PORT")
     if port is None:

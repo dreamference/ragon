@@ -15,7 +15,11 @@ export CARGO_TARGET_DIR="$fixture/target" CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=4
     cargo build --manifest-path remote-node/Cargo.toml --example cluster_node
     cargo build --manifest-path web/Cargo.toml --example sidecar_conformance
     cargo build --manifest-path watchdog/Cargo.toml --bin ragon-primary-watchdog
+    # A port lost while the program is already on duty is said once and tried again.
+    cargo test --manifest-path web/Cargo.toml --test public_wiring a_tls_port_lost
+    cargo test --manifest-path watchdog/Cargo.toml --lib a_page_port_lost
 ) 2>&1 | tee "$RUN_EVIDENCE/build.log"
+[[ $(grep -c '^test result: ok. 1 passed;' "$RUN_EVIDENCE/build.log") == 2 ]] || exit 1
 built="$CARGO_TARGET_DIR/debug"
 # The example enters the shipped `ragon web` command line, without the word `web`.
 printf '#!/bin/sh\nshift\nexec %s "$@"\n' "$built/examples/sidecar_conformance" > "$fixture/ragon"
@@ -37,6 +41,13 @@ python3 -m pytest -q -rs -p no:cacheprovider \
     tests/test_sidecar_port_publication.py \
     'tests/test_port_claim.py::test_a_second_service_on_the_same_ports_ends_and_the_first_serves_on[gate-link]' \
     tests/test_port_claim.py::test_a_second_server_start_that_fails_leaves_the_running_gate \
+    tests/test_port_claim.py::test_a_gate_is_not_replaced_when_a_stranger_has_the_port_on_a_docker_network \
+    tests/test_port_claim.py::test_a_container_whose_sockets_nobody_shows_proves_nothing \
+    tests/test_port_claim.py::test_an_engine_of_another_user_is_replaced_when_its_container_shows_the_socket \
+    tests/test_port_claim.py::test_only_the_container_this_start_made_is_removed \
+    tests/test_port_claim.py::test_a_diffusion_start_says_what_became_of_its_service \
+    tests/test_port_claim.py::test_a_diffusion_service_without_its_port_loads_no_model \
+    tests/test_port_claim.py::test_windows_denies_a_port_that_another_program_holds_alone \
     2>&1 | tee "$RUN_EVIDENCE/services.log"
-grep -Eq '^20 passed' "$RUN_EVIDENCE/services.log" || exit 1
+grep -Eq '^40 passed' "$RUN_EVIDENCE/services.log" || exit 1
 finish_run

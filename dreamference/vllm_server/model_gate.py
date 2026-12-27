@@ -26,7 +26,7 @@ from dreamference import toml_reader
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
 from dreamference.config.host_mount_sources import HostMountSources
-from dreamference.config.port_claim import TCP_LISTEN, PortClaim
+from dreamference.config.port_claim import PortClaim
 from dreamference.config.ports import ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET
 from dreamference.vllm_server.adapter_serving import AdapterServing
 from dreamference.vllm_server.model_gate_door import FORGE_FILE, FORGE_GATEWAY, ModelGateDoor
@@ -158,6 +158,8 @@ PUBLIC_BIND_ADDRESS: Final[str] = "0.0.0.0"
 LOCAL_ONLY_SETTING: Final[str] = "model_port_local"
 
 GATE_MEMORY: Final[str] = "256m"
+# What a container's own user sees of the files its processes hold open.
+OPEN_FILES: Final[str] = "ls -l /proc/[0-9]*/fd 2>/dev/null"
 GATE_CPUS: Final[str] = "2"
 DEFAULT_PAUSE_S: Final[int] = 3600
 # How long a started gate has to answer its probe before the engine serves the port itself.
@@ -265,29 +267,35 @@ class ModelGate:
             if ClusterTls.has_node_files():
                 wanted.append((PUBLIC_BIND_ADDRESS, cls.link_port(port), (own,)))
         for address, number, holders in wanted:
-            if PortClaim.taken(address, number) and not any(
-                cls.holds(container, number) for container in holders
-            ):
+            if PortClaim.taken(address, number) and not cls.holds(holders, address, number):
                 print(  # noqa: T201 - console output of server start
                     f"❌ The model server was not started: {PortClaim.advice(number)}"
                 )
                 raise SystemExit(1)
 
     @classmethod
-    def holds(cls, container: str, port: int) -> bool:
-        """Whether a container of the host's network listens on a port, as far as can be seen."""
-        found = subprocess.run(
-            ["docker", "inspect", "-f", "{{.State.Pid}}", container], capture_output=True, text=True
-        )
-        pid = found.stdout.strip()
-        if found.returncode != 0 or not pid.isdecimal() or not int(pid):
-            return False
-        try:
-            return TCP_LISTEN in PortClaim.states(int(pid), port)
-        except OSError:
-            return (
-                True  # Another account's process, as the engine's is: it runs, so it has its port.
+    def holds(cls, containers: tuple[str, ...], address: str, port: int) -> bool:
+        """Whether these containers are proven to be all that listens there, on this machine's network."""
+        own: set[str] = set()
+        for container in containers:
+            found = subprocess.run(
+                ["docker", "inspect", "-f", "{{.State.Pid}}", container],
+                capture_output=True,
+                text=True,
             )
+            pid = found.stdout.strip()
+            if found.returncode != 0 or not pid.isdecimal() or not int(pid):
+                continue
+            with contextlib.suppress(OSError):  # another account's process, as the engine's is
+                own |= PortClaim.sockets(int(pid))
+            # Asked inside as well: there the container's own user may see them.
+            seen = subprocess.run(
+                ["docker", "exec", container, "sh", "-c", OPEN_FILES],
+                capture_output=True,
+                text=True,
+            )
+            own |= PortClaim.inodes(seen.stdout or "")
+        return PortClaim.held_only_by(own, address, port)
 
     @classmethod
     def container_name(cls, port: int) -> str:
