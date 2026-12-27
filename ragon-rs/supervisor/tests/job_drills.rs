@@ -287,7 +287,7 @@ impl Manager for RealWorker {
         }
         Ok(())
     }
-    fn identified(&self, _: &str, _: Option<u32>) {}
+    fn identified(&self, _: &str, _: Option<(u32, u64)>) {}
     fn start(&self, _: &str) -> io::Result<()> {
         unreachable!("the keeper starts the open service")
     }

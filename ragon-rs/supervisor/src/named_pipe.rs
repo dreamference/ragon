@@ -86,7 +86,7 @@ mod windows {
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, ReadFile, SECURITY_IDENTIFICATION, WriteFile,
     };
     use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId, PIPE_NOWAIT, PeekNamedPipe, PIPE_READMODE_BYTE,
+        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, PIPE_NOWAIT, PeekNamedPipe, PIPE_READMODE_BYTE,
         PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, SetNamedPipeHandleState,
     };
 
@@ -186,6 +186,19 @@ mod windows {
     }
 
     impl Caller<'_> {
+        /// The client process of this connection, as reported by Windows.
+        ///
+        /// # Errors
+        /// Windows could not identify the client.
+        pub fn process(&self) -> io::Result<u32> {
+            let mut pid = 0;
+            // SAFETY: the connected server handle and output live throughout the call.
+            if unsafe { GetNamedPipeClientProcessId(self.pipe.handle(), &mut pid) } == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(pid)
+        }
+
         fn pause(&self) -> io::Result<()> {
             if Instant::now() >= self.until {
                 return Err(io::ErrorKind::TimedOut.into());

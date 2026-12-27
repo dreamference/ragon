@@ -393,12 +393,15 @@ mod windows {
     use crate::windows_service as services;
 
     /// The worker services that this process can end now ([`Manager::identified`]), for the level's pipe.
-    static KNOWN: Mutex<BTreeMap<String, u32>> = Mutex::new(BTreeMap::new());
+    static KNOWN: Mutex<BTreeMap<String, (u32, u64)>> = Mutex::new(BTreeMap::new());
 
     /// Whether the worker that runs as `service` now is the one that the keeper identified.
-    fn is_known(service: &str) -> bool {
+    fn is_known(service: &str, caller: &named_pipe::Caller<'_>, manager: &impl Manager) -> bool {
         let known = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(service).copied();
-        known.is_some() && services::query(service).is_ok_and(|now| now.and_then(|now| now.process()) == known)
+        let Some((pid, created)) = known else { return false };
+        caller.process().is_ok_and(|client| client == pid)
+            && manager.process(service).is_ok_and(|now| now == Some(pid))
+            && Installed.created(pid).is_ok_and(|birth| birth == created)
     }
 
     /// The service manager of this machine.
@@ -424,7 +427,7 @@ mod windows {
             services::worker_process(pid, Some(created)).map(|_| ())
         }
 
-        fn identified(&self, service: &str, worker: Option<u32>) {
+        fn identified(&self, service: &str, worker: Option<(u32, u64)>) {
             let mut all = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             match worker { Some(pid) => all.insert(service.to_lowercase(), pid), None => all.remove(&service.to_lowercase()) };
         }
@@ -574,14 +577,7 @@ mod windows {
         let airgapped = airgapped.cloned();
         let answer = move || {
             loop {
-                let told = listener.serve_next(ANSWER, |caller| {
-                    // The caller's one line comes first and names its service.
-                    let mut line = [0; 1024];
-                    let read = io::Read::read(caller, &mut line)?;
-                    let line = String::from_utf8_lossy(&line[..read]).to_lowercase();
-                    let asks = line.strip_prefix("level ").unwrap_or_default().trim_end();
-                    io::Write::write_all(caller, level_answer(airgapped.as_ref(), is_known(asks)).as_bytes())
-                });
+                let told = listener.serve_next(ANSWER, |caller| answer_level(caller, airgapped.as_ref(), &Installed));
                 if told.is_err() {
                     std::thread::sleep(Duration::from_millis(50));
                 }
@@ -590,19 +586,36 @@ mod windows {
         std::thread::Builder::new().name("node-level".into()).spawn(answer).map(|_| ())
     }
 
+    fn answer_level(caller: &mut named_pipe::Caller<'_>, airgapped: Option<&AirgapReader>, manager: &impl Manager) -> io::Result<()> {
+        let mut line = [0; 1024];
+        let read = io::Read::read(caller, &mut line)?;
+        let line = String::from_utf8_lossy(&line[..read]).to_lowercase();
+        let asks = line.strip_prefix("level ").unwrap_or_default().trim_end();
+        let reply = level_answer(airgapped, is_known(asks, caller, manager));
+        io::Write::write_all(caller, reply.as_bytes())
+    }
+
     #[cfg(test)]
     #[test]
     fn the_level_pipe_checks_the_connected_process() {
-        let service = format!("level-test-{}", std::process::id());
+        use crate::beside::tests::Stand;
+        let pid = std::process::id();
+        let service = format!("level-test-{pid}");
+        let endpoint = pipe(&service);
+        let listener = Listener::open(&endpoint, &access_list(&["S-1-5-11".into()]).unwrap()).unwrap();
+        let created = Installed.created(pid).unwrap();
         let off: AirgapReader = std::sync::Arc::new(|| false);
-        tell_level(&service, Some(&off)).unwrap();
-        // This read-only lookup supplies a running service distinct from the requester.
-        let other = services::query("EventLog").unwrap().unwrap().process().unwrap();
-        assert_ne!(other, std::process::id());
-        Installed.identified("EventLog", Some(other));
-        let answer = named_pipe::call(&pipe(&service), || Ok(std::process::id()), "level EventLog\n", ANSWER);
-        Installed.identified("EventLog", None);
-        assert_eq!(answer.unwrap(), "unknown\n");
+        let stand = Stand::default();
+        for (worker, birth, expected) in [(pid, created, "off\n"), (pid, created ^ 1, "unknown\n"), (pid ^ 1, created, "unknown\n")] {
+            stand.running.borrow_mut().insert(service.clone(), worker);
+            Installed.identified(&service, Some((worker, birth)));
+            std::thread::scope(|scope| {
+                let client = scope.spawn(|| named_pipe::call(&endpoint, move || Ok(pid), &format!("level {service}\n"), ANSWER));
+                listener.serve_next(ANSWER, |caller| answer_level(caller, Some(&off), &stand)).unwrap();
+                assert_eq!(client.join().unwrap().unwrap(), expected);
+            });
+        }
+        Installed.identified(&service, None);
     }
 
     /// [`hold_with`] on the installed job service of `service`, which is told the level when it asks.

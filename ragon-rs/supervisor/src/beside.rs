@@ -57,7 +57,7 @@ pub trait Manager {
     fn stop_worker(&self, pid: u32, created: u64) -> io::Result<()>;
     /// The process of the worker of `service` that the keeper can end, whatever becomes of the
     /// registration. No other one may begin a job or a task.
-    fn identified(&self, service: &str, worker: Option<u32>);
+    fn identified(&self, service: &str, worker: Option<(u32, u64)>);
     /// # Errors
     /// It did not start.
     fn start(&self, service: &str) -> io::Result<()>;
@@ -430,8 +430,8 @@ impl<H: Opened> Held<H> {
         self.observe(manager)
     }
 
-    fn known(&self) -> Option<u32> {
-        self.seen.filter(|pid| *pid != 0 && self.again.is_none() && self.created.is_some())
+    fn known(&self) -> Option<(u32, u64)> {
+        self.seen.filter(|pid| *pid != 0 && self.again.is_none()).zip(self.created)
     }
 
     /// Whether the worker ended without its own stop and none of this node's can still run, so that
@@ -484,8 +484,7 @@ impl<H: Opened> Held<H> {
         self.created = None;
         let said = match restart(&pending.service, &pending.registration, prepare) {
             Ok(()) => {
-                // Not identified yet: the next look tries again.
-                let _ = self.identify(manager, &pending.service);
+                self.identify(manager, &pending.service)?;
                 "the newer worker that a stop reached was started again".to_string()
             }
             Err(e) => format!("the newer worker that a stop reached did not start again: {e}"),
@@ -541,8 +540,7 @@ impl<H: Opened> Held<H> {
             let said = match ended {
                 Ended::Meant => return Ok(true),
                 Ended::Newer(newer, Ok(())) => {
-                    // Not identified yet: the next look tries again.
-                    let _ = self.identify(manager, &service);
+                    self.identify(manager, &service)?;
                     format!("the stop reached a newer worker (process {newer}), which was started again")
                 }
                 Ended::Newer(newer, Err(e)) => format!("the stop reached a newer worker (process {newer}), which did not start again: {e}"),
@@ -665,7 +663,7 @@ pub(crate) mod tests {
         pub epoch: Flag<u64>,
         pub unknown_birth: Flag<bool>,
         /// The workers that the node lets begin something.
-        pub known: RefCell<BTreeMap<String, u32>>,
+        pub known: RefCell<BTreeMap<String, (u32, u64)>>,
         last: Flag<u32>,
     }
 
@@ -756,7 +754,7 @@ pub(crate) mod tests {
             self.running.borrow_mut().remove(&name);
             Ok(())
         }
-        fn identified(&self, service: &str, worker: Option<u32>) {
+        fn identified(&self, service: &str, worker: Option<(u32, u64)>) {
             let mut all = self.known.borrow_mut();
             match worker { Some(pid) => all.insert(service.into(), pid), None => all.remove(service) };
         }
@@ -1178,7 +1176,7 @@ pub(crate) mod tests {
             let name = work.name("ragon-node");
             let known = |stand: &Stand| {
                 let known = stand.known.borrow().get(&name).copied();
-                assert!(known.is_none() || known == stand.process(&name).unwrap());
+                assert!(known.is_none() || known.map(|(pid, _)| pid) == stand.process(&name).unwrap());
                 known.is_some()
             };
             stand.starting.set(true);
