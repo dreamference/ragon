@@ -1823,6 +1823,33 @@ def test_most_passages_of_the_sites_pages_are_found_in_every_language(site: Site
             assert sum(code in p.local for p in own) >= len(own) / 4, code
 
 
+@pytest.mark.parametrize("title", ["Ragon: Four node platforms", "Ragon: Do I need a DGX Spark?"])
+def test_the_hardware_answers_are_quoted_in_telugu(site: SiteIndex, title: str) -> None:
+    # tracker #2856, #3347: Telugu writes "48 GB+" where the English page says "48 GB or more".
+    (passage,) = [p for p in site.passages if p.title == title]
+    assert "te" in passage.local, "the translation is refused"
+    local = passage.local["te"]
+    assert service.Assistant.quoted([passage], "te") == f"{local.title}\n{local.text}"
+
+
+@pytest.mark.parametrize(
+    ("english", "telugu", "same"),
+    [
+        ("A Mac with 48 GB or more.", "Mac 48 GB+.", True),
+        ("By hand on M5 from 32 GB; full speed.", "M5: 32 GB+ \u0c1a\u0c47\u0c24\u0c4d\u0c24\u0c4b; full speed.", True),
+        ("A Mac with 48 GB.", "Mac 48 GB+.", False),
+        ("A Mac with 48 GB or less.", "Mac 48 GB+.", False),
+        ("Models from 32 GB to 64 GB.", "Models 32 GB+, 64 GB.", False),
+        ("It takes 48 hours or more.", "It takes 48+ hours.", False),
+    ],
+)
+def test_a_plus_stands_only_for_a_lower_bound_of_memory(english: str, telugu: str, same: bool) -> None:
+    import figures
+
+    styles = SiteIndex.styles(ROOT)
+    assert figures.agree([english], styles["en"], [telugu], styles["te"]) is same
+
+
 # --- Cut replies and the time limit (tracker #3357, #3010) ---
 
 
