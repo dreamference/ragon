@@ -21,6 +21,7 @@
   "dreamference/node/node_power_cycle.py",
   "dreamference/node/node_forge_record.py",
   "dreamference/node/node_provisioner.py",
+  "dreamference/node/promotion_status.py",
   "dreamference/node/node_remote.py",
   "dreamference/node/node_remove.py",
   "dreamference/node/removed_nodes.py",
@@ -367,6 +368,17 @@
   }
  },
  "operations": [
+  {
+   "verb": "accounts-role",
+   "class": "peer",
+   "scope": "read",
+   "cli": [],
+   "actions": [],
+   "note": "Which node writes the accounts, by promotion number. The accounts service of a primary asks it of its paired nodes; a former primary's key may still ask it.",
+   "served_by": [
+    "python"
+   ]
+  },
   {
    "verb": "adapter-receive",
    "class": "stream",
