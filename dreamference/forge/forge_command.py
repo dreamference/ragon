@@ -88,7 +88,10 @@ class ForgeCommand:
         )
         promote = commands.add_parser(
             "promote",
-            help="Restore the newest backup on the primary",
+            help="Restore the newest backup on this node and make it the forge's only node",
+        )
+        promote.add_argument(
+            "--yes", action="store_true", help="Restore without the question (unattended use)"
         )
         promote.add_argument("node", nargs="?", default=None, help="This node only")
         commands.add_parser("backup", help="Take a backup now and save it to one destination")
@@ -309,15 +312,18 @@ class ForgeCommand:
     @classmethod
     def run_move(cls, args: argparse.Namespace) -> int:
         """Explain that the former live move command is disabled."""
-        print("❌ Forge moves are disabled. Restore a backup on the primary.")
+        print(
+            "❌ Forge moves are disabled. `ragon-admin forge promote` restores the "
+            "nightly backup on the node that holds it."
+        )
         return USAGE_EXIT
 
     @classmethod
     def run_promote(cls, args: argparse.Namespace) -> int:
-        """Restore the primary's latest backup on operator request."""
+        """Restore the latest backup this node holds, on operator request."""
         from dreamference.forge.forge_move import ForgeMove
 
-        return ForgeMove.promote(args.node)
+        return ForgeMove.promote(args.node, yes=args.yes)
 
     @classmethod
     def run_backup(cls, args: argparse.Namespace) -> int:

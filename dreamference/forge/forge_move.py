@@ -1,21 +1,12 @@
-"""Handing the forge of record to another node: `forge move` and `forge promote`.
+"""Restoring the forge on another node, and the disabled hand-over between nodes.
 
-`forge move` is planned and `forge promote` is not (specs/DREAMFERENCE_RAGON_FORGEJO.md
-§6.1, §6.2).
+`forge promote` (specs/DREAMFERENCE_RAGON_FORGEJO.md §6.1) restores the newest backup set this node
+holds and makes this node the forge's only node. Its operator runs it here, once, after the first
+node is lost; it asks for a yes, or takes `--yes`, and refuses while the first node still answers.
+Pushes after that set are lost from the forge, not from the agents' worktrees, which push again.
 
-`move <node>` runs on the forge of record, which must be paired with the target:
-
-1. freeze: the push hook refuses every push with a message to retry;
-2. back up: a fresh set, sent to the target and to one more paired node;
-3. copy and check: the target restores the set into its instance (which was a mirror), compares
-   every ref with the set's manifest and takes `role=record`; anything different and the move
-   stops, the old record unfrozen;
-4. flip: this node's data folder and secrets are moved aside, never deleted, and it starts again
-   as a mirror of the new record; the mirror plan is handed to every paired node.
-
-`move --back` within the 30 days the old data is kept is the same move towards the previous
-record. `promote <node>` restores the newest set that node holds and makes it the record: pushes
-after that set are lost from the forge, not from the agents' worktrees, which push again.
+`forge move` is disabled: the forge runs on one node and has no live copy to hand over to. What is
+left of it serves the forced commands of older nodes.
 """
 
 import calendar
@@ -45,6 +36,8 @@ HERE_NAMES: Final[tuple[str, ...]] = ("here",)
 HAND_OVER_TIMEOUT_S: Final[int] = 7200
 # `systemctl stop`'s status for a unit that is not loaded: nothing of it runs.
 UNIT_NOT_LOADED: Final[int] = 5
+# What `forge promote`'s question takes as a yes.
+YES_ANSWERS: Final[tuple[str, ...]] = ("y", "yes")
 # Besides letters and digits, what a node id or host name may hold.
 NAME_PUNCTUATION: Final[str] = "-."
 
@@ -77,13 +70,14 @@ class ForgeMove:
 
     @classmethod
     def restore_here(cls, folder: Path, previous: str | None) -> dict[str, Any]:
-        """Make this node the forge of record from a set.
+        """Make this node the forge of record from a set, because its operator asked for it.
 
-        This is the target's half of `move`, and `promote`.
+        Neither a stored `mirror` role nor a pairing stops it: the node is the forge's only node
+        from here on, and `ForgeService.primary_refusal` lets it start again.
 
         Args:
             folder: The set.
-            previous: The node id of the record the set came from, kept for `move --back`.
+            previous: The node id of the record the set came from, or None.
 
         Returns:
             dict[str, Any]: `ok`, `differences` and `error`.
@@ -91,9 +85,8 @@ class ForgeMove:
         from dreamference.advisor.serve_only import NO_FORGE, AdvisorServeOnly
         from dreamference.forge.forge_service import TIMERS, ForgeService
 
-        refusal = NO_FORGE if AdvisorServeOnly.on() else ForgeService.primary_refusal()
-        if refusal:
-            return {"ok": False, "error": refusal}
+        if AdvisorServeOnly.on():
+            return {"ok": False, "error": NO_FORGE}
 
         manifest, error = cls._take_set(folder, previous)
         if manifest is None:
@@ -126,7 +119,12 @@ class ForgeMove:
         Returns:
             tuple[dict[str, Any] | None, str]: The set's manifest, or None and why it was not taken.
         """
-        from dreamference.forge.forge_service import ForgeService
+        from dreamference.forge.forge_service import (
+            COPY_STOPPED_TOLD,
+            RESTORED_UNDER,
+            ForgeService,
+        )
+        from dreamference.node.node_primary_only import NodePrimaryOnly
 
         try:
             # Released before the unit starts, which writes the state itself.
@@ -139,6 +137,7 @@ class ForgeMove:
                 manifest, aside = ForgeBackup.install_data(folder)
                 if manifest is not None:
                     cls.freeze(False)
+                    primary = NodePrimaryOnly.primary()
                     ForgeSettings.update_state(
                         role=ROLE_RECORD,
                         record_node=None,
@@ -148,7 +147,16 @@ class ForgeMove:
                         became_record_at=int(time.time()),
                         replaced_data=str(aside) if aside else None,
                         told_record=None,
+                        # A damaged key names no primary; the set's node is the one it was paired
+                        # with.
+                        **{
+                            RESTORED_UNDER: primary
+                            if primary is None
+                            else primary or previous or ""
+                        },
                     )
+                    ForgeSettings.set_enabled(True)
+                    ForgeSettings.secret_path(COPY_STOPPED_TOLD).unlink(missing_ok=True)
         except ForgeStateError as error:
             return None, str(error)
         if manifest is None:
@@ -193,9 +201,26 @@ class ForgeMove:
         ):
             print(json.dumps({"ok": False, "error": "not a node id"}))
             return 2
-        result = cls.restore_here(folder, previous)
+        result = cls._restore_unasked(folder, previous)
         print(json.dumps(result))
         return 0 if result["ok"] else 1
+
+    @classmethod
+    def _restore_unasked(cls, folder: Path, previous: str | None) -> dict[str, Any]:
+        """Restore for another node's request, which never turns a paired node into the forge.
+
+        Args:
+            folder: The set.
+            previous: The node id of the record the set came from, or None.
+
+        Returns:
+            dict[str, Any]: `restore_here`'s answer.
+        """
+        from dreamference.advisor.serve_only import AdvisorServeOnly
+        from dreamference.forge.forge_service import ForgeService
+
+        refusal = None if AdvisorServeOnly.on() else ForgeService.primary_refusal()
+        return {"ok": False, "error": refusal} if refusal else cls.restore_here(folder, previous)
 
     @classmethod
     def become_mirror(cls, record_node: str, record_name: str) -> bool:
@@ -565,36 +590,88 @@ class ForgeMove:
         return 0 if cls.become_mirror(node_id, name) else 1
 
     @classmethod
-    def promote(cls, name: str | None) -> int:
-        """Make the newest set a node holds the forge of record there (`forge promote <node>`).
+    def promote(cls, name: str | None, yes: bool = False) -> int:
+        """Restore the newest backup set here and make this node the forge's only node.
+
+        Nothing does this by itself: it asks once, or takes `--yes`, and refuses while the first
+        node of before still answers.
 
         Args:
-            name: A paired node, or None (or this machine's name or id) for this node.
+            name: None, or this machine's name; another node restores on its own terminal.
+            yes: The operator confirmed already.
 
         Returns:
-            int: 0 when the node is the record with every ref of the set.
+            int: 0 when this node is the record with every ref of the set.
         """
-        from dreamference.forge.forge_service import ForgeService
+        from dreamference.advisor.serve_only import NO_FORGE, AdvisorServeOnly
+        from dreamference.forge.forge_first_node import ForgeFirstNode
 
         if name and not cls.names_this_node(name):
-            print("❌ Run the restore locally on the primary.")
+            print("❌ Run `ragon-admin forge promote` on that node itself.")
             return 1
-        if refusal := ForgeService.primary_refusal():
-            print(f"❌ {refusal}")
+        if AdvisorServeOnly.on():
+            print(f"❌ Nothing was restored: {NO_FORGE}.")
             return 1
         folder = ForgeBackup.latest()
         if folder is None:
-            print("❌ This node holds no backup set to restore.")
+            print(
+                "❌ This node holds no backup set to restore. Run `ragon-admin forge promote` on "
+                "the node that holds the nightly backup."
+            )
+            return 1
+        known = ForgeFirstNode.known(folder)
+        label, answering = ForgeFirstNode.look(known)
+        if answering:
+            print(
+                f"❌ {answering}, the forge's node until now, still answers, so nothing was "
+                "restored: two forges would take pushes. Turn that machine off first."
+            )
+            return 1
+        if not yes and not cls._confirmed(folder.name, label):
             return 1
         print(f"⬆️  Restoring {folder.name} on this node…")
-        result = cls.restore_here(folder, None)
+        result = cls.restore_here(folder, known[0] if known else None)
         if not result.get("ok"):
-            print(f"❌ Promotion failed: {result.get('error')}")
+            print(f"❌ Restore failed: {result.get('error')}")
             return 1
         print(
             "✅ Restored. Pushes made after that backup must be pushed again from the worktrees that made them."
         )
+        if label:
+            print(
+                f"💡 If {label} comes back, run `ragon-admin forge off` there: this node is the forge now."
+            )
+        _, warning = ForgeBackup.destination_warning()
+        if warning:
+            print(f"⚠️  {warning}")
         return 0
+
+    @classmethod
+    def _confirmed(cls, name: str, first: str) -> bool:
+        """Ask once whether this node becomes the forge's only node.
+
+        Args:
+            name: The set to restore.
+            first: What to call the first node of before; empty when the set is this node's own.
+
+        Returns:
+            bool: Whether somebody at the terminal said yes.
+        """
+        if not sys.stdin.isatty():
+            print("❌ Nothing was restored: nobody is here to confirm it. Repeat it with `--yes`.")
+            return False
+        replaced = f" instead of {first}" if first else ""
+        try:
+            answer = input(
+                f"Restore {name} here and make this node the forge's only node{replaced}? "
+                "Pushes since that backup are not in it. [y/N] "
+            )
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() in YES_ANSWERS:
+            return True
+        print("❌ Nothing was restored.")
+        return False
 
     @classmethod
     def serve_promote(cls) -> int:
@@ -607,7 +684,7 @@ class ForgeMove:
         if folder is None:
             print(json.dumps({"ok": False, "error": "no backup set on this node"}))
             return 1
-        result = cls.restore_here(folder, None)
+        result = cls._restore_unasked(folder, None)
         print(json.dumps(result))
         sys.stdout.flush()
         return 0 if result["ok"] else 1
