@@ -1278,6 +1278,11 @@ for name in $REQUIRED $OPTIONAL; do
         || fail "$INSTALL_DIR/bin/$name is a folder, and a program of Ragon's goes there. Nothing was downloaded or installed; move it away, or set RAGON_INSTALL_DIR, and run this again."
 done
 
+# Two installs at once would take each other's files away, so a machine that cannot lock is told now.
+if ! command -v flock > /dev/null 2>&1 && ! command -v perl > /dev/null 2>&1 && ! command -v lockf > /dev/null 2>&1; then
+    fail "this machine has no program that locks a file (flock, perl or lockf), and two installs at once would damage each other. Nothing was downloaded or installed; install flock (the package util-linux) and run this again."
+fi
+
 # The lock of the client's files, which `ragon update` holds while it changes them (update.rs,
 # DESTINATION_LOCK_FILE). It stays when the install is done.
 CLIENT_LOCK="$INSTALL_DIR/bin/.install.lock"
@@ -2258,9 +2263,13 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     # holds is looked at again.
     mkdir -p "$VENV_DIR" 2>> "$WORK/venv.log" && { exec 6< "$VENV_DIR"; } 2>> "$WORK/venv.log" \
         || fail "cannot make or read $VENV_DIR: $(tail -n 1 "$WORK/venv.log")"
-    if command -v flock > /dev/null 2>&1; then
-        flock -n 6 || fail "another install is at work in $VENV_DIR. Run this again when it is done."
-    fi
+    locked=0
+    take_lock 6 0 || locked=$?
+    case "$locked" in
+        0) ;;
+        1) fail "another install is at work in $VENV_DIR. Run this again when it is done." ;;
+        *) fail "cannot lock $VENV_DIR: its file system takes no lock. Nothing was put there; set RAGON_VENV to a folder on a local disk and run this again." ;;
+    esac
     venv_still_ours
     existing_admin=0
     if [ -x "$VENV_DIR/bin/ragon-admin" ]; then
