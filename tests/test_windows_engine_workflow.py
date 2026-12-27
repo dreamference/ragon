@@ -24,6 +24,8 @@ PIN = ROOT / ".github" / "release-engine-windows.json"
 PACKAGER = ROOT / "scripts" / "package_windows_engine.ps1"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 SIGNED_OFF_EXE = "9d0c9e5434b96bfae67c0de71e659a8ad06001d0103ead449f0bb260a0ae4a6e"
+# The engine of 0.9.11 refuses the model under the release runner's service account (tracker #2400).
+REFUSED_ENGINE = "7014eb5d68c24d7551055a6594c162b21624be55"
 
 
 def job() -> dict:
@@ -126,6 +128,26 @@ def test_the_pin_names_the_signed_off_exe_and_its_dll_closure():
     assert re.fullmatch(r"C:\\ragon-release\\engine-[0-9a-f]{12}", pin["input_dir"])
     assert pin["input_dir"].endswith(pin["engine_commit"][:12])
     assert re.fullmatch(r"C:\\ragon-release\\[\w.-]+", pin["check_model_dir"])
+
+
+def check_the_pinned_engine_can_answer(pin: dict) -> None:
+    """Fail for a release from 0.9.12 on that still pins the engine of 0.9.11.
+
+    A commit id has no order, so only that engine is refused by name; any other is judged by its answer.
+    """
+    release = tuple(int(part) for part in pin["version"].split("."))
+    assert release < (0, 9, 12) or pin["engine_commit"] != REFUSED_ENGINE
+
+
+def test_the_pin_does_not_carry_the_refused_engine_into_a_new_release():
+    check_the_pinned_engine_can_answer(json.loads(PIN.read_text(encoding="utf-8")))
+
+
+@pytest.mark.parametrize("version", ["0.9.12", "0.9.12.1", "0.10.0"])
+def test_a_new_release_with_the_refused_engine_is_refused(version):
+    with pytest.raises(AssertionError):
+        check_the_pinned_engine_can_answer({"version": version, "engine_commit": REFUSED_ENGINE})
+    check_the_pinned_engine_can_answer({"version": version, "engine_commit": "a" * 40})
 
 
 def test_the_packager_fails_on_a_missing_dll_and_a_loader_error():
