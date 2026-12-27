@@ -26,6 +26,8 @@ export type SignInResult =
 export const WRONG_CREDENTIALS = -32001;
 export const NAME_TAKEN = -32002;
 export const UNREACHABLE = -32003;
+/** Not accepted, and no password is taken for the seconds in the message; whether it was right is not said. */
+export const SIGN_IN_PAUSED = -32006;
 
 /** The request's parameters: the fields verbatim. */
 export function signInParams(mode: SignInMode, username: string, password: string, newPassword?: string) {

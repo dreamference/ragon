@@ -79,6 +79,7 @@ export const ENGLISH: Record<string, string> = {
   DeviceHint: "Sign in from another device with a one-time code",
   SignInHint: "With the username and password of your account",
   SignInInstead: "I already have an account",
+  SignInPaused: "Sign-in not accepted. After a failed attempt it is paused for {0}. Then check your username and password and try again.",
   SignInTitle: "Sign in to {0}",
   SignOutAction: "Sign out",
   SignedInAs: "Signed in as {0} ({1})",
@@ -141,6 +142,7 @@ export const WRONG_CREDENTIALS = -32001;
 export const NAME_TAKEN = -32002;
 export const UNREACHABLE = -32003;
 export const PASSWORD_CHANGE_REQUIRED = -32005;
+export const SIGN_IN_PAUSED = -32006;
 
 /** What `account/signIn` resolves with (login.ts `SignInResult`). */
 export type { CompanyStartAnswer } from "../../shared/login";
@@ -159,9 +161,18 @@ export type SignInAnswer =
   | { ok: true; username: string; role: string | null; mustChangePassword: boolean }
   | { ok: false; code: number | null; message: string };
 
+/** The pause the launcher's words name (commands.rs `paused_line`): seconds, or minutes rounded up; null when they name none. */
+function pauseText(message: string): string | null {
+  const seconds = Number(/\b(\d+) s\b/.exec(message)?.[1] ?? 0);
+  if (seconds <= 0) return null;
+  return seconds < 120 ? `${seconds} s` : `${Math.ceil(seconds / 60)} min`;
+}
+
 /** A refusal in the user's words: a known code by the table, any other in the server's words. */
 export function refusalText(text: Record<string, string>, answer: { code: number | null; message: string }): string {
   if (answer.code === WRONG_CREDENTIALS) return say(text, "WrongCredentials");
+  const pause = answer.code === SIGN_IN_PAUSED ? pauseText(answer.message) : null;
+  if (pause) return say(text, "SignInPaused", pause);
   if (answer.code === PASSWORD_CHANGE_REQUIRED) return say(text, "PasswordChangeRequired");
   if (answer.code === NAME_TAKEN) return say(text, "NameTaken");
   if (answer.code === UNREACHABLE) return `${say(text, "AccountsUnreachable")} ${answer.message}`.trim();
