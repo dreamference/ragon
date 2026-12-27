@@ -229,4 +229,61 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(fs.existsSync(path.join(three, "a.txt"))).toBe(true);
     expect(checkedOut()).not.toContain(one);
   });
+
+  it("refuses Archive and Delete when a worktree holds a nested repository, leaves the chat as it was, and cleans up past it (#4773)", async () => {
+    window.confirm = () => true;
+    await open(2);
+    const one = await chat("Worktree", "nested-owner", repo);
+    await until(() => grown().length === 1, "the first checkout");
+    const nested = path.join(one, "lib");
+    fs.mkdirSync(nested);
+    run(nested, "init", "-q");
+    run(nested, "commit", "-q", "--allow-empty", "-m", "n");
+    fs.writeFileSync(path.join(nested, "work.py"), "print(1)\n");
+
+    const two = await chat("Worktree", "clean-victim", repo);
+    await until(() => grown().length === 2, "the second checkout");
+    longAgo(path.dirname(one), 2019);
+    longAgo(one, 2019);
+    longAgo(path.dirname(two), 2020);
+    longAgo(two, 2020);
+
+    // Archive is refused before thread/archive: the chat stays in the sidebar and lib/work.py stays on disk.
+    const rowOne = () => host.querySelector('.sidebar .thread-row[data-thread-id="thread-1"]');
+    await click(rowOne()?.querySelector('button[aria-label="Archive"]'), "Archive thread-1");
+    await until(() => [...host.querySelectorAll(".toast.notice")].some((toast) => toast.textContent?.includes("holds another git repository")), "Archive refusal notice");
+    expect(requests.filter((request) => request.method === "thread/archive")).toEqual([]);
+    expect(rowOne()).not.toBeNull();
+    expect(fs.readFileSync(path.join(nested, "work.py"), "utf8")).toBe("print(1)\n");
+
+    // Dismiss the first toast, then verify Delete for good is also refused before thread/delete and leaves thread-1 intact.
+    for (const toast of host.querySelectorAll<HTMLElement>(".toast.notice")) await click(toast, "dismiss notice");
+    await act(async () => {
+      rowOne()!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    });
+    const deleteItem = [...host.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent?.includes("Delete for good"));
+    await click(deleteItem, "Delete for good");
+    await until(() => [...host.querySelectorAll(".toast.notice")].some((toast) => toast.textContent?.includes("holds another git repository")), "Delete refusal notice");
+    expect(requests.filter((request) => request.method === "thread/delete")).toEqual([]);
+    expect(rowOne()).not.toBeNull();
+    expect(fs.readFileSync(path.join(nested, "work.py"), "utf8")).toBe("print(1)\n");
+
+    // Automatic clean-up (keep=2): when two newer chats arrive, thread-1's refusal does not stop thread-2 from being cleaned up.
+    const three = await chat("Worktree", "three", repo);
+    await until(() => fs.existsSync(path.join(three, "a.txt")), "the third checkout");
+    longAgo(path.dirname(three), 2021);
+    longAgo(three, 2021);
+    const four = await chat("Worktree", "four", repo);
+    await until(() => !fs.existsSync(path.join(two, "a.txt")), "clean-up continues past the refused worktree to remove thread-2's checkout");
+    expect(fs.readFileSync(path.join(nested, "work.py"), "utf8")).toBe("print(1)\n");
+    expect(fs.existsSync(path.join(three, "a.txt"))).toBe(true);
+    expect(fs.existsSync(path.join(four, "a.txt"))).toBe(true);
+
+    // Archiving a chat whose checkout was already cleaned up still archives the chat cleanly.
+    await archived("thread-2");
+    // Once the nested repository is moved out, archiving thread-1 removes its checkout and archives the chat.
+    fs.rmSync(nested, { recursive: true, force: true });
+    await archived("thread-1");
+    await until(() => !fs.existsSync(path.join(one, "a.txt")), "thread-1's checkout is removed once nested work is gone");
+  });
 });

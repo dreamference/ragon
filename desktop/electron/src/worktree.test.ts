@@ -235,6 +235,68 @@ describe("managed worktrees", () => {
     expect(() => worktree.checkWorktreeRoot("relative")).toThrow("must be an absolute path");
     await expect(worktree.restore(source, root, "not-a-sha")).rejects.toThrow("not a snapshot");
   }, 60_000);
+
+  it("are not removed while a nested repository or a submodule holds work (#4773)", async () => {
+    const { source, root } = repo();
+    const withNested = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    const nested = path.join(withNested.root, "lib");
+    fs.mkdirSync(nested);
+    run(nested, "init", "-q");
+    run(nested, "commit", "-q", "--allow-empty", "-m", "n");
+    fs.writeFileSync(path.join(nested, "work.py"), "print(1)\n");
+    await expect(worktree.remove(source, withNested.root, root, "thread-nested")).rejects.toThrow("holds another git repository with work of its own");
+    expect(fs.readFileSync(path.join(nested, "work.py"), "utf8")).toBe("print(1)\n");
+
+    // An initialised nested repository with no commit yet is also refused before snapshot.
+    fs.rmSync(nested, { recursive: true, force: true });
+    const unborn = path.join(withNested.root, "draft-repo");
+    fs.mkdirSync(unborn);
+    run(unborn, "init", "-q");
+    fs.writeFileSync(path.join(unborn, "draft.py"), "x = 1\n");
+    await expect(worktree.remove(source, withNested.root, root, "thread-nested")).rejects.toThrow("holds another git repository with work of its own");
+    expect(fs.readFileSync(path.join(unborn, "draft.py"), "utf8")).toBe("x = 1\n");
+    fs.rmSync(unborn, { recursive: true, force: true });
+    await worktree.remove(source, withNested.root, root, "thread-nested");
+    expect(fs.existsSync(withNested.root)).toBe(false);
+
+    // Submodules: an uninitialised empty one does not block removal, unless files were placed in it;
+    // an initialised one blocks removal while dirty or holding a local unpushed commit.
+    const upstream = path.join(path.dirname(source), "sub-upstream");
+    fs.mkdirSync(upstream);
+    run(upstream, "init", "-q");
+    fs.writeFileSync(path.join(upstream, "sub.txt"), "v1\n");
+    run(upstream, "add", "-A");
+    run(upstream, "commit", "-q", "-m", "sub-first");
+    run(source, "-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream, "sub");
+    run(source, "commit", "-q", "-m", "add-submodule");
+
+    const uninit = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    fs.writeFileSync(path.join(uninit.root, "sub", "notes.txt"), "keep me\n");
+    await expect(worktree.remove(source, uninit.root, root, "thread-uninit")).rejects.toThrow("holds another git repository with work of its own");
+    expect(fs.readFileSync(path.join(uninit.root, "sub", "notes.txt"), "utf8")).toBe("keep me\n");
+    fs.rmSync(path.join(uninit.root, "sub", "notes.txt"));
+    await worktree.remove(source, uninit.root, root, "thread-uninit");
+    expect(fs.existsSync(uninit.root)).toBe(false);
+
+    const withSub = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    run(withSub.root, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init");
+    const subDir = path.join(withSub.root, "sub");
+    fs.writeFileSync(path.join(subDir, "sub.txt"), "edited\n");
+    await expect(worktree.remove(source, withSub.root, root, "thread-sub")).rejects.toThrow("holds another git repository with work of its own");
+    expect(fs.readFileSync(path.join(subDir, "sub.txt"), "utf8")).toBe("edited\n");
+
+    // Even when the submodule's edit is committed both in the submodule and in the worktree's own HEAD,
+    // its objects live only in this worktree's git folder until pushed.
+    run(subDir, "commit", "-q", "-am", "local-sub-commit");
+    run(withSub.root, "add", "sub");
+    run(withSub.root, "commit", "-q", "-m", "record-sub-commit");
+    await expect(worktree.remove(source, withSub.root, root, "thread-sub")).rejects.toThrow("holds another git repository with work of its own");
+    expect(fs.readFileSync(path.join(subDir, "sub.txt"), "utf8")).toBe("edited\n");
+
+    run(subDir, "push", "-q", "origin", "HEAD:refs/heads/saved");
+    await worktree.remove(source, withSub.root, root, "thread-sub");
+    expect(fs.existsSync(withSub.root)).toBe(false);
+  }, 60_000);
 });
 
 describe("local environments", () => {
