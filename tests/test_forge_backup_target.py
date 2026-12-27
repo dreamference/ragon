@@ -228,3 +228,41 @@ def test_the_admin_page_knows_a_backup_that_did_not_arrive(fleet):
     fleet.down = {"b-plain"}
     assert ForgeBackup.run() == 1
     assert AdminRunner._forge_backup_fields("record")["errorCode"] == "incomplete_copies"
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        OSError("no space left on device"),
+        sqlite3.OperationalError("database is locked"),
+        subprocess.TimeoutExpired("dump", 1),
+        RuntimeError("this machine has no node id"),
+    ],
+)
+def test_a_dump_that_breaks_off_replaces_the_last_success(monkeypatch, capsys, fault):
+    def broken(cls, arguments, timeout=0):
+        raise fault
+
+    ForgeSettings.update_state(role="record")
+    ForgeBackup.write_status({"ok": True, "set": NAME, "sent_to": ["node-b"], "error": ""})
+    monkeypatch.setattr(ForgeContainer, "forgejo", classmethod(broken))
+    assert ForgeBackup.run() == 1
+    status = ForgeBackup.status()
+    assert status["ok"] is False and status["error"] == "the dump failed"
+    assert str(fault)[:12] in capsys.readouterr().out
+
+
+def test_a_failure_that_cannot_be_written_leaves_no_old_success(monkeypatch):
+    ForgeSettings.update_state(role="record")
+    ForgeBackup.write_status({"ok": True, "set": NAME, "sent_to": ["node-b"], "error": ""})
+    monkeypatch.setattr(ForgeBackup, "take", classmethod(lambda cls: None))
+    actual = ForgeSettings.write_secret
+
+    def full_disk(cls, name, value):
+        if name == "backup-status.json":
+            raise OSError("no space left on device")
+        return actual(name, value)
+
+    monkeypatch.setattr(ForgeSettings, "write_secret", classmethod(full_disk))
+    assert ForgeBackup.run() == 1
+    assert ForgeBackup.status() is None
