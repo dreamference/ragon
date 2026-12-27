@@ -135,6 +135,22 @@ fn a_corrected_clock_can_update_and_release_the_held_name() {
 }
 
 #[test]
+fn an_unanswered_request_with_a_future_clock_does_not_pin_the_reservation() {
+    let (wire, zone) = Wire::new();
+    let dir = tmp("future-reservation");
+    let node = node(&dir, &wire);
+    node.claim_with("alpha", A1, NOW, |_| Ok(())).unwrap();
+    wire.set(Mode::LostAnswer);
+    assert!(node.update(A2, NOW + 86_400).unwrap_err().contains("connection reset"));
+    assert_eq!(zone.lookup("alpha").unwrap().0.to_string(), A1);
+
+    wire.set(Mode::Pass);
+    node.update(A2, NOW + 1).unwrap();
+    node.release(NOW + 1).unwrap();
+    assert!(zone.names().is_empty());
+}
+
+#[test]
 fn a_pending_claim_is_given_up_by_a_release_and_another_name_can_be_claimed() {
     // The service took the claim and the answer was lost: giving it up frees the name there too.
     let (w, z) = Wire::new();
