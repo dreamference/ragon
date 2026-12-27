@@ -2,9 +2,10 @@
 
 On the forge of record the forge keeps to 10 GB in all: repositories and indexes (an alarm at
 1 GB), job logs and artefacts (expiring after 7 days, by Forgejo), and one local backup set (its
-copy lives on one other node, or in the chosen folder). When the node's free space drops below its floor plus 10 GB (150 GB, or
-175 GB while a SWE-bench night runs), the forge prunes artefacts first, then logs, then local
-dumps, oldest first, and says so. Repositories and the newest backup set are never pruned.
+copy lives on one other node, or in the chosen folder). When the node's free space drops below its
+floor plus 10 GB (150 GB, or 175 GB while a SWE-bench night runs), the forge prunes artefacts
+first, then logs, then local dumps, oldest first, and says so. Repositories and the newest backup
+set are never pruned.
 """
 
 import shutil

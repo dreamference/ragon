@@ -334,7 +334,7 @@ def test_the_forge_of_record_is_moved_before_the_machine_becomes_an_advisor(box,
     ForgeSettings.update_state(role=ROLE_RECORD)
     assert box.setup() == 1
     out = capsys.readouterr().out
-    assert "forge of record" in out and "ragon-admin forge move" in out
+    assert "forge of record" in out and "ragon-admin forge promote" in out
     assert box.units.on and set(box.states().values()) == {"running"}
     assert box.env.source.served == [] and not AdvisorState.read(box.root).installed
 
@@ -376,7 +376,7 @@ def test_server_start_stops_even_the_forge_of_record_and_says_how_to_get_it_back
     advisor.server_start()
     said = capsys.readouterr().out
     assert not advisor.units.on
-    assert "forge of record" in said and "ragon-admin forge move" in said
+    assert "forge of record" in said and "ragon-admin forge promote" in said
     assert ForgeSettings.enabled() and ForgeSettings.role() == ROLE_RECORD
     assert run(advisor.env, "remove") == 0
     assert advisor.units.on
