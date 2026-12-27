@@ -913,7 +913,10 @@ function Remove-NodeTree([string]$Path) {
         foreach ($Child in @($Item.EnumerateFileSystemInfos())) { Remove-NodeTree $Child.FullName }
         [IO.Directory]::Delete($Item.FullName)
     } else {
-        $Item.Attributes = [IO.FileAttributes]::Normal
+        # Only a read-only file needs its attributes changed before the delete. That change needs a
+        # right on the file itself, which a private file of the node's service (its key: the access
+        # list names that account alone) gives to no administrator, while the folder lets one delete it.
+        if ($Item.IsReadOnly) { $Item.Attributes = [IO.FileAttributes]::Normal }
         [IO.File]::Delete($Item.FullName)
     }
 }
