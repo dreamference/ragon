@@ -16,13 +16,10 @@
 
 use std::io::IsTerminal;
 use std::io::Write;
-use std::net::IpAddr;
-use std::net::ToSocketAddrs;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ragon_airgapped::private_ip;
 use ragon_web_server::auth;
 use ragon_web_server::sync_store;
 use serde_json::Value;
@@ -31,7 +28,7 @@ use serde_json::json;
 use crate::agent;
 use crate::agent::Agent;
 use crate::client;
-use crate::client::HubClient;
+use crate::client::{HubClient, HubEndpoint};
 use crate::config;
 use crate::config::DeviceFile;
 use crate::config::Settings;
@@ -40,8 +37,8 @@ pub const UNIT_NAME: &str = "ragon-sync.service";
 
 const USAGE: &str = "Usage: ragon sync enable [--code N] [--name NAME] [--port N] | status [--json] | disable | forget | exclude <folder> | agent [--once] | handover <thread>";
 
-/// Finds the node's host (a name or an address) by the node tiers, without asking its model server.
-pub type Resolver = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
+/// Finds the paired node's authenticated web endpoint without asking its model server.
+pub type Resolver = Arc<dyn Fn(u16) -> Result<HubEndpoint, String> + Send + Sync>;
 
 /// What the launcher tells `ragon sync`.
 #[derive(Clone)]
@@ -140,27 +137,6 @@ fn host_name() -> String {
         .unwrap_or_else(|| "this computer".to_string())
 }
 
-/// The hub's base URL on a host that is the user's own (§9): every address the host resolves to
-/// must be private, so sync never reaches anything but the node, at any air-gap level.
-pub fn hub_base(host: &str, port: u16) -> Result<String, String> {
-    let bare = host.trim().trim_start_matches('[').trim_end_matches(']');
-    let addresses: Vec<IpAddr> = (bare, port)
-        .to_socket_addrs()
-        .map_err(|err| format!("could not resolve {bare}: {err}"))?
-        .map(|address| address.ip())
-        .collect();
-    if addresses.is_empty() {
-        return Err(format!("{bare} resolves to nothing"));
-    }
-    if let Some(public) = addresses.iter().find(|ip| !private_ip(**ip)) {
-        return Err(format!(
-            "{bare} is at {public}, which is not on your own network: sync reaches only your node, on the LAN or the overlay"
-        ));
-    }
-    let host = if bare.contains(':') { format!("[{bare}]") } else { bare.to_string() };
-    Ok(format!("http://{host}:{port}"))
-}
-
 /// The host part of a URL the node tiers gave (`http://host:8000/v1`), or the host itself.
 pub fn host_of(url: &str) -> String {
     let rest = url.split("://").nth(1).unwrap_or(url);
@@ -171,15 +147,18 @@ pub fn host_of(url: &str) -> String {
     authority.rsplit_once(':').map_or(authority, |(host, _)| host).to_string()
 }
 
-async fn resolve_base(device: &DeviceFile, environment: &Environment) -> Result<String, String> {
-    if device.local {
-        return Ok(format!("http://127.0.0.1:{}", device.port));
-    }
+async fn resolve_remote(port: u16, environment: &Environment) -> Result<HubEndpoint, String> {
     let resolve = environment.resolve_node.clone();
-    let port = device.port;
-    tokio::task::spawn_blocking(move || resolve().and_then(|host| hub_base(&host_of(&host), port)))
-        .await
-        .map_err(|err| err.to_string())?
+    tokio::task::spawn_blocking(move || resolve(port)).await.map_err(|err| err.to_string())?
+}
+
+async fn resolve_hub(device: &DeviceFile, environment: &Environment) -> Result<HubClient, String> {
+    let endpoint = if device.local {
+        HubEndpoint::loopback(device.port)
+    } else {
+        resolve_remote(device.port, environment).await?
+    };
+    HubClient::with_endpoint(&endpoint, &device.secret)
 }
 
 fn unit_path(home: &Path) -> PathBuf {
@@ -289,24 +268,10 @@ async fn enable(args: &[String], environment: &Environment) -> i32 {
         match DeviceFile::load(codex_home) {
             Some(device) => println!("This device is already paired with the hub as {} ({}).", device.name, device.device),
             None => {
-                let host = match tokio::task::spawn_blocking({
-                    let resolve = environment.resolve_node.clone();
-                    move || resolve()
-                })
-                .await
-                .map_err(|err| err.to_string())
-                .and_then(|found| found)
-                {
-                    Ok(host) => host_of(&host),
+                let endpoint = match resolve_remote(port, environment).await {
+                    Ok(endpoint) => endpoint,
                     Err(err) => {
                         eprintln!("Could not find your node: {err}");
-                        return 1;
-                    }
-                };
-                let base = match hub_base(&host, port) {
-                    Ok(base) => base,
-                    Err(err) => {
-                        eprintln!("{err}");
                         return 1;
                     }
                 };
@@ -315,7 +280,7 @@ async fn enable(args: &[String], environment: &Environment) -> i32 {
                     return 2;
                 };
                 let name = flag_value(args, "--name").map(str::to_string).unwrap_or_else(host_name);
-                let (id, secret) = match client::pair(&base, &code, &name).await {
+                let (id, secret) = match client::pair_with(&endpoint, &code, &name).await {
                     Ok(paired) => paired,
                     Err(err) => {
                         eprintln!("Could not pair with the hub: {err}");
@@ -327,7 +292,7 @@ async fn enable(args: &[String], environment: &Environment) -> i32 {
                     eprintln!("Could not keep the pairing: {err}");
                     return 1;
                 }
-                println!("Paired with the hub on {base} as {} ({}).", device.name, device.device);
+                println!("Paired with the hub on {} as {} ({}).", endpoint.base(), device.name, device.device);
             }
         }
     }
@@ -448,11 +413,14 @@ async fn forget(environment: &Environment) -> i32 {
     if let Some(device) = DeviceFile::load(codex_home) {
         if device.local {
             let _ = auth::revoke_device(&environment.web_state(), &device.device);
-        } else if let Ok(base) = resolve_base(&device, environment).await
-            && let Ok(hub) = HubClient::new(&base, &device.secret)
-            && hub.forget().await.is_err()
-        {
-            println!("The hub did not answer; revoke this device there with `ragon web revoke {}`.", device.device);
+        } else {
+            let removed = match resolve_hub(&device, environment).await {
+                Ok(hub) => hub.forget().await.is_ok(),
+                Err(_) => false,
+            };
+            if !removed {
+                println!("The hub did not answer; revoke this device there with `ragon web revoke {}`.", device.device);
+            }
         }
     }
     let dir = config::sync_dir(codex_home);
@@ -532,7 +500,7 @@ async fn run_agent(environment: &Environment, once: bool) -> i32 {
     let mut hub: Option<HubClient> = None;
     // The agent as a host (live.rs), one per hub address: started when the hub is found, and
     // started again when the hub is found somewhere else.
-    let mut host: Option<(String, tokio::task::JoinHandle<()>)> = None;
+    let mut host: Option<tokio::task::JoinHandle<()>> = None;
     let mut failures = 0u32;
     let mut terminate = terminate_signal();
     loop {
@@ -541,7 +509,7 @@ async fn run_agent(environment: &Environment, once: bool) -> i32 {
             agent.settings = settings;
         }
         if hub.is_none() {
-            match resolve_base(&agent.device, environment).await.and_then(|base| HubClient::new(&base, &agent.device.secret)) {
+            match resolve_hub(&agent.device, environment).await {
                 Ok(client) => hub = Some(client),
                 Err(err) => {
                     let report = agent::Report { errors: vec![err.clone()], ..agent::Report::default() };
@@ -555,15 +523,9 @@ async fn run_agent(environment: &Environment, once: bool) -> i32 {
         }
         if let Some(client) = &hub
             && !once
-            && host.as_ref().is_none_or(|(base, _)| base != client.base())
+            && host.is_none()
         {
-            if let Some((_, task)) = host.take() {
-                task.abort();
-            }
-            if let Ok(live_hub) = HubClient::new(client.base(), &agent.device.secret) {
-                let task = tokio::spawn(crate::live::run(environment.codex_home.clone(), Arc::new(live_hub)));
-                host = Some((client.base().to_string(), task));
-            }
+            host = Some(tokio::spawn(crate::live::run(environment.codex_home.clone(), Arc::new(client.clone()))));
         }
         if let Some(client) = &hub {
             let report = agent.cycle(client).await;
@@ -573,6 +535,9 @@ async fn run_agent(environment: &Environment, once: bool) -> i32 {
                 failures += 1;
                 if failures >= 5 {
                     hub = None;
+                    if let Some(task) = host.take() {
+                        task.abort();
+                    }
                     failures = 0;
                 }
             } else {
@@ -614,13 +579,6 @@ mod tests {
         assert!(unexpected_argument(&words(&["agent", "--once"])).is_none());
     }
 
-    #[test]
-    fn only_the_users_own_network_is_a_hub_address() {
-        assert_eq!(hub_base("192.168.50.105", 3100).unwrap(), "http://192.168.50.105:3100");
-        assert_eq!(hub_base("[::1]", 3100).unwrap(), "http://[::1]:3100");
-        assert!(hub_base("8.8.8.8", 3100).unwrap_err().contains("not on your own network"));
-    }
-
     #[tokio::test]
     async fn on_the_node_the_hub_is_loopback_without_asking_the_tiers() {
         let device = DeviceFile { device: "ab12".to_string(), name: "node".to_string(), secret: "s".repeat(64), port: 3101, local: true };
@@ -629,9 +587,9 @@ mod tests {
             home: PathBuf::from("/nonexistent"),
             ragon: PathBuf::from("/nonexistent"),
             is_node: true,
-            resolve_node: Arc::new(|| Err("no node found".to_string())),
+            resolve_node: Arc::new(|_| Err("no node found".to_string())),
         };
-        assert_eq!(resolve_base(&device, &environment).await.unwrap(), "http://127.0.0.1:3101");
+        assert_eq!(resolve_hub(&device, &environment).await.unwrap().base(), "http://127.0.0.1:3101");
     }
 
     #[test]
@@ -688,7 +646,7 @@ mod tests {
             home: home.clone(),
             ragon: PathBuf::from("/nonexistent/ragon"),
             is_node: true,
-            resolve_node: Arc::new(|| Err("no node found".to_string())),
+            resolve_node: Arc::new(|_| Err("no node found".to_string())),
         };
         let words = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(run_cli(&words(&["enable", "--no-unit", "--port", "3199"]), environment.clone()).await, 0);

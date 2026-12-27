@@ -16,7 +16,7 @@ fn environment(codex_home: &Path, home: &Path) -> Environment {
         home: home.to_path_buf(),
         ragon: PathBuf::from("/nonexistent/ragon"),
         is_node: false,
-        resolve_node: Arc::new(|| Err("no node found".to_string())),
+        resolve_node: Arc::new(|_| Err("no node found".to_string())),
     }
 }
 

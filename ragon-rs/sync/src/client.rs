@@ -1,7 +1,7 @@
-//! The agent's side of the hub's routes (`ragon_web_server::sync_hub`): plain HTTP to the node's
-//! `ragon web` port, the device secret as a bearer credential, and the server's own address as the
-//! `Origin` its guard asks of every change. No proxy is ever used: the hub is the user's own node.
+//! The agent's side of the hub's routes: pinned HTTPS to a paired node or direct loopback.
+//! A device secret authorizes requests. The client follows no redirects and uses no proxy.
 
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -30,19 +30,79 @@ pub struct UploadParams {
     pub fork_of: Option<String>,
 }
 
+#[derive(Clone)]
 pub struct HubClient {
     base: String,
     secret: String,
     http: reqwest::Client,
 }
 
-fn client(timeout: Duration) -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .no_proxy()
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(timeout)
-        .build()
-        .map_err(|err| format!("could not make an HTTP client: {err}"))
+/// A validated destination for pairing and for the existing sync agent.
+pub struct HubEndpoint {
+    base: String,
+    tls: Option<(String, Vec<SocketAddr>, reqwest::Certificate)>,
+}
+
+impl HubEndpoint {
+    pub fn loopback(port: u16) -> Self {
+        Self { base: format!("http://127.0.0.1:{port}"), tls: None }
+    }
+
+    pub fn remote(host: &str, port: u16, addresses: &[IpAddr], ca: &[u8]) -> Result<Self, String> {
+        let literal = host.parse::<IpAddr>().ok();
+        if literal.is_none() && (host.is_empty() || !host.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.'))) {
+            return Err("The sync hub requires a host name and port".to_string());
+        }
+        let authority = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
+        let base = format!("https://{authority}:{port}");
+        let url = reqwest::Url::parse(&base).map_err(|err| err.to_string())?;
+        let name = url.host_str().ok_or("The sync hub URL has no host")?;
+        if let Ok(ip) = name.trim_matches(['[', ']']).parse::<IpAddr>()
+            && (literal != Some(ip) || !ragon_airgapped::private_ip(ip.to_canonical()))
+        {
+            return Err("The sync hub must be on your own network".to_string());
+        }
+        let sockets = if addresses.is_empty() {
+            (host, port).to_socket_addrs().map_err(|err| format!("Could not resolve the sync hub: {err}"))?.collect()
+        } else {
+            addresses.iter().map(|ip| SocketAddr::new(*ip, port)).collect::<Vec<_>>()
+        };
+        if sockets.is_empty() || sockets.iter().any(|socket| !ragon_airgapped::private_ip(socket.ip().to_canonical())) {
+            return Err("The sync hub must be on your own network".to_string());
+        }
+        let ca = reqwest::Certificate::from_pem(ca).map_err(|err| format!("The sync hub's paired certificate is invalid: {err}"))?;
+        Ok(Self { base, tls: Some((name.to_string(), sockets, ca)) })
+    }
+
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    fn from_loopback_url(base: &str) -> Result<Self, String> {
+        let base = base.trim_end_matches('/');
+        let url = reqwest::Url::parse(base).map_err(|err| err.to_string())?;
+        let loopback = url.host_str().and_then(|host| host.trim_matches(['[', ']']).parse::<IpAddr>().ok())
+            .is_some_and(|ip| ip.to_canonical().is_loopback());
+        if url.scheme() != "http" || !loopback || url.path() != "/" || !url.username().is_empty()
+            || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
+        {
+            return Err("Remote sync requires HTTPS and the paired node's certificate".to_string());
+        }
+        Ok(Self { base: base.to_string(), tls: None })
+    }
+
+    fn client(&self, timeout: Duration) -> Result<reqwest::Client, String> {
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(timeout);
+        if let Some((host, addresses, ca)) = &self.tls {
+            builder = builder.https_only(true).tls_built_in_root_certs(false)
+                .add_root_certificate(ca.clone()).resolve_to_addrs(host, addresses);
+        }
+        builder.build().map_err(|err| format!("Could not make a sync client: {err}"))
+    }
 }
 
 /// The text of a refusal, from its JSON `error` when it has one.
@@ -53,10 +113,15 @@ async fn refusal(response: reqwest::Response) -> String {
     format!("the hub answered {status}: {}", said.unwrap_or_else(|| text.trim().to_string()))
 }
 
-/// Pairs this device with the hub at `base` (`http://host:port`) using a code from `ragon web pair`.
-/// Returns the device id and its secret.
+/// Pairs a device with a direct loopback hub.
 pub async fn pair(base: &str, code: &str, name: &str) -> Result<(String, String), String> {
-    let response = client(Duration::from_secs(30))?
+    pair_with(&HubEndpoint::from_loopback_url(base)?, code, name).await
+}
+
+/// Pairs a device with its validated hub, returning the device id and secret.
+pub async fn pair_with(endpoint: &HubEndpoint, code: &str, name: &str) -> Result<(String, String), String> {
+    let base = endpoint.base();
+    let response = endpoint.client(Duration::from_secs(30))?
         .post(format!("{base}/api/sync/pair"))
         .header("Origin", base)
         .json(&json!({ "code": code, "name": name }))
@@ -77,7 +142,11 @@ pub async fn pair(base: &str, code: &str, name: &str) -> Result<(String, String)
 
 impl HubClient {
     pub fn new(base: &str, secret: &str) -> Result<HubClient, String> {
-        Ok(HubClient { base: base.trim_end_matches('/').to_string(), secret: secret.to_string(), http: client(Duration::from_secs(60))? })
+        Self::with_endpoint(&HubEndpoint::from_loopback_url(base)?, secret)
+    }
+
+    pub fn with_endpoint(endpoint: &HubEndpoint, secret: &str) -> Result<Self, String> {
+        Ok(Self { base: endpoint.base().to_string(), secret: secret.to_string(), http: endpoint.client(Duration::from_secs(60))? })
     }
 
     pub fn base(&self) -> &str {
@@ -239,9 +308,9 @@ mod tests {
 
     #[test]
     fn a_hub_address_loses_its_trailing_slashes() {
-        assert_eq!(HubClient::new("http://node:3100/", SECRET).unwrap().base(), "http://node:3100");
-        assert_eq!(HubClient::new("http://node:3100//", SECRET).unwrap().base(), "http://node:3100");
-        assert_eq!(HubClient::new("http://node:3100", SECRET).unwrap().base(), "http://node:3100");
+        assert_eq!(HubClient::new("http://127.0.0.1:3100/", SECRET).unwrap().base(), "http://127.0.0.1:3100");
+        assert_eq!(HubClient::new("http://127.0.0.1:3100//", SECRET).unwrap().base(), "http://127.0.0.1:3100");
+        assert_eq!(HubClient::new("http://127.0.0.1:3100", SECRET).unwrap().base(), "http://127.0.0.1:3100");
     }
 
     #[tokio::test]

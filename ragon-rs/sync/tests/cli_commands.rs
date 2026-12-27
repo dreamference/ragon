@@ -72,7 +72,7 @@ fn environment(codex_home: &Path, home: &Path, is_node: bool) -> Environment {
         home: home.to_path_buf(),
         ragon: PathBuf::from("/nonexistent/ragon"),
         is_node,
-        resolve_node: Arc::new(|| Ok("127.0.0.1".to_string())),
+        resolve_node: Arc::new(|port| Ok(ragon_sync::client::HubEndpoint::loopback(port))),
     }
 }
 
@@ -194,6 +194,43 @@ async fn forget_on_the_node_deletes_the_store_and_the_pairing_and_revokes_its_ow
     assert!(!ragon_sync::config::sync_dir(&node).exists(), "device.toml and the agent files are gone: {:?}", sync_files(&node));
     assert!(auth::load_devices(&web).iter().all(|device| device.id != local.device), "the device is revoked");
     assert!(HubClient::new(&hub.base(), &local.secret).unwrap().status().await.is_err(), "its token opens nothing");
+}
+
+#[tokio::test]
+async fn existing_device_reaches_the_real_hub_over_paired_tls_only() {
+    use ragon_sync::client::HubEndpoint;
+    use ragon_web_server::{node_tls, tls};
+
+    let dir = scratch("paired-sync-tls");
+    let tls_dir = dir.join("tls");
+    let other_tls_dir = dir.join("other-tls");
+    let node = dir.join("node");
+    let laptop = dir.join("laptop");
+    let (listener, port) = listener().await;
+    let host = "fixture.local";
+    node_tls::ensure(&tls_dir, "fixture", &[host.into()]).unwrap();
+    node_tls::ensure(&other_tls_dir, "other", &[host.into()]).unwrap();
+    let mut config = Config::for_test(&dir, node.clone(), port);
+    config.lan_names.push(host.into());
+    sync_store::set_enabled(&node, true).unwrap();
+    let server = Server::new(config).unwrap();
+    let state = server.config.state_dir.clone();
+    let (device, secret) = auth::add_device_of(&state, "laptop", auth::DeviceKind::Sync).unwrap();
+    DeviceFile { device, name: "laptop".into(), secret: secret.clone(), port, local: false }.save(&laptop).unwrap();
+    let serving = tokio::spawn(server::serve_with(server, vec![listener], tls::load(&tls_dir).unwrap(), std::future::pending()));
+
+    let addresses = ["127.0.0.1".parse().unwrap()];
+    let other_ca = node_tls::ca_pem(&other_tls_dir).unwrap();
+    let endpoint = HubEndpoint::remote(host, port, &addresses, other_ca.as_bytes()).unwrap();
+    assert!(HubClient::with_endpoint(&endpoint, &secret).unwrap().status().await.is_err());
+    let ca = node_tls::ca_pem(&tls_dir).unwrap();
+    let mut environment = environment(&laptop, &dir.join("home"), false);
+    environment.resolve_node = Arc::new(move |port| HubEndpoint::remote(host, port, &addresses, ca.as_bytes()));
+    let endpoint = (environment.resolve_node)(port).unwrap();
+    assert!(HubClient::with_endpoint(&endpoint, &secret).unwrap().status().await.is_ok());
+    assert_eq!(run_cli(&args(&["agent", "--once"]), environment).await, 0);
+    assert!(HubClient::new(&format!("http://{host}:{port}"), &secret).is_err());
+    serving.abort();
 }
 
 #[tokio::test]

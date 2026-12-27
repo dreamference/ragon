@@ -25,7 +25,7 @@ async fn cli_child() {
         home: root.join("home"),
         ragon: root.join("bin/ragon"),
         is_node: std::env::var_os("RAGON_SYNC_NODE").is_some(),
-        resolve_node: Arc::new(|| Err("no node found".to_string())),
+        resolve_node: Arc::new(|_| Err("no node found".to_string())),
     };
     let args: Vec<String> = words.split_whitespace().map(str::to_string).collect();
     std::process::exit(run_cli(&args, environment).await);

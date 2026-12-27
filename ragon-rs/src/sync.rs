@@ -4,29 +4,46 @@
 //! where things are, and how to find the node: by the node tiers, without asking its model server,
 //! so a sync cycle connects to the node's `ragon web` port and nothing else.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use crate::node;
 use crate::node::Resolution;
 
-/// The node's host by the node tiers: a configured host, loopback on a node, the remembered node
-/// (browsed for by its id, never kept as an address), or its overlay name.
-fn resolve_node() -> Result<String, String> {
-    node_host(node::resolve(&node::inputs(), &node::MdnsBrowser))
+use ragon_sync::client::HubEndpoint;
+
+/// Connect to the web port under the same machine CA used by the paired primary finder.
+fn resolve_node(codex_home: &std::path::Path, port: u16) -> Result<HubEndpoint, String> {
+    let inputs = node::inputs();
+    let resolution = node::resolve(&inputs, &node::MdnsBrowser);
+    let (host, id, addresses) = node_target(resolution, inputs)?;
+    if id.is_empty() {
+        return Err("Choose and pair this node with `ragon node use <name>` before enabling sync".to_string());
+    }
+    let os = crate::remote_attach::Host::current().map_err(|err| err.to_string())?;
+    let pin = crate::remote_attach::load_machine_pin(os, codex_home, &id).map_err(|err| err.to_string())?;
+    HubEndpoint::remote(&host, port, &addresses, pin.pem.as_bytes())
 }
 
-/// The host where the tiers ended. A node's address is kept bare, so an IPv6 one is bracketed
-/// here, as in a URL: the sync agent reads the host out of what it is given, and a bare IPv6
-/// address would lose its last group to the port separator.
-fn node_host(resolution: Resolution) -> Result<String, String> {
-    match resolution {
-        Resolution::Host(host) => Ok(host),
-        Resolution::Found { advert, .. } => Ok(ragon_node_locator::url_host(&advert.node.address)),
-        Resolution::LastAddress { node, .. } | Resolution::Overlay { node } => Ok(ragon_node_locator::url_host(&node.address)),
-        Resolution::Choose { .. } | Resolution::Least { .. } => Err("several nodes answer on this network: choose one with `ragon node use <name>`".to_string()),
-        Resolution::NoneFound | Resolution::Places(_) => Err(node::none_found_message()),
-        Resolution::Down(node::Down { text: message, .. }) | Resolution::Refused(message) => Err(message),
-    }
+fn node_target(resolution: Resolution, inputs: node::Inputs) -> Result<(String, String, Vec<IpAddr>), String> {
+    Ok(match resolution {
+        Resolution::Found { advert, .. } => {
+            let dns = advert.dns_host.trim_end_matches('.');
+            let host = if dns.is_empty() { advert.node.address.as_str() } else { dns };
+            let addresses = advert.addresses.iter().filter_map(|text| text.parse::<IpAddr>().ok()).collect();
+            (host.to_string(), advert.node.node, addresses)
+        }
+        Resolution::LastAddress { node, .. } | Resolution::Overlay { node } => (node.address, node.node, Vec::new()),
+        Resolution::Host(host) => {
+            let id = inputs.primary.or_else(|| inputs.remembered.map(|node| node.node)).unwrap_or_default();
+            (ragon_sync::cli::host_of(&host), id, Vec::new())
+        }
+        Resolution::Choose { .. } | Resolution::Least { .. } => {
+            return Err("Several nodes answer on this network: choose one with `ragon node use <name>`".to_string());
+        }
+        Resolution::NoneFound | Resolution::Places(_) => return Err(node::none_found_message()),
+        Resolution::Down(node::Down { text: message, .. }) | Resolution::Refused(message) => return Err(message),
+    })
 }
 
 /// `ragon sync …` from a shell. Returns the exit code.
@@ -46,12 +63,13 @@ pub async fn run_cli(args: &[String]) -> i32 {
             return 1;
         }
     };
+    let sync_home = codex_home.clone();
     let environment = ragon_sync::Environment {
         codex_home,
         home,
         ragon,
         is_node: node::inputs().serves_itself(),
-        resolve_node: Arc::new(resolve_node),
+        resolve_node: Arc::new(move |port| resolve_node(&sync_home, port)),
     };
     ragon_sync::run_cli(args, environment).await
 }
@@ -59,34 +77,24 @@ pub async fn run_cli(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ragon_sync::cli::host_of;
-
-    fn at(address: &str) -> node::Node {
-        node::Node { address: address.to_string(), model_port: 8000, ..Default::default() }
-    }
 
     #[test]
-    fn every_tier_gives_the_sync_agent_a_host_it_reads_back_whole() {
-        for (address, host) in [("2001:db8::5", "2001:db8::5"), ("192.168.50.105", "192.168.50.105"), ("spark-1.local", "spark-1.local")] {
-            let found = Resolution::Found {
-                advert: node::Advert { node: at(address), addresses: vec![address.to_string()], ..Default::default() },
-                remember: false,
-                note: None,
-            };
-            let last = Resolution::LastAddress { node: at(address), note: None };
-            let overlay = Resolution::Overlay { node: at(address) };
-            for resolution in [found, last, overlay] {
-                assert_eq!(host_of(&node_host(resolution.clone()).unwrap()), host, "{resolution:?}");
-            }
-        }
-        assert_eq!(host_of(&node_host(Resolution::Host("http://[::1]:8000".to_string())).unwrap()), "::1");
-        assert_eq!(host_of(&node_host(Resolution::Host("http://10.0.0.2:8000/".to_string())).unwrap()), "10.0.0.2");
+    fn discovered_hub_uses_certificate_name_and_advertised_address() {
+        let address = "192.0.2.10";
+        let node = node::Node { address: address.to_string(), node: "fixture".to_string(), ..Default::default() };
+        let found = Resolution::Found {
+            advert: node::Advert { node, dns_host: "fixture.local.".into(), addresses: vec![address.into()], ..Default::default() },
+            remember: false,
+            note: None,
+        };
+        assert_eq!(node_target(found, node::Inputs::default()).unwrap(),
+            ("fixture.local".into(), "fixture".into(), vec![address.parse().unwrap()]));
     }
 
     #[test]
     fn no_single_node_is_an_error() {
-        assert!(node_host(Resolution::NoneFound).is_err());
-        assert!(node_host(Resolution::Choose { adverts: Vec::new(), gone: None }).is_err());
-        assert_eq!(node_host(Resolution::Refused("no".to_string())), Err("no".to_string()));
+        assert!(node_target(Resolution::NoneFound, node::Inputs::default()).is_err());
+        assert!(node_target(Resolution::Choose { adverts: Vec::new(), gone: None }, node::Inputs::default()).is_err());
+        assert_eq!(node_target(Resolution::Refused("no".into()), node::Inputs::default()), Err("no".into()));
     }
 }
