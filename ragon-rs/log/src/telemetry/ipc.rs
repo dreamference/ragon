@@ -83,21 +83,21 @@ mod unix {
         dir.join(format!("{component}.sock"))
     }
 
-    /// On Linux a datagram lookup of a live stream socket fails with EPROTOTYPE. A dead
-    /// socket gives ECONNREFUSED. The probe never queues a connection on a busy listener.
-    #[cfg(target_os = "linux")]
-    fn remove_dead(path: &Path) -> io::Result<()> {
-        if let Ok(meta) = path.symlink_metadata() {
-            if meta.file_type().is_socket() {
-                let probe = std::os::unix::net::UnixDatagram::unbound()?;
-                if matches!(probe.connect(path), Err(e) if e.kind() == ErrorKind::ConnectionRefused)
-                {
-                    return fs::remove_file(path);
-                }
+    /// A datagram lookup never queues a peer on a live stream listener. Only a
+    /// refused connection identifies a socket that can be reclaimed under writer.lock.
+    fn dead_socket(path: &Path) -> io::Result<Option<(u64, u64)>> {
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if meta.file_type().is_socket() {
+            let probe = std::os::unix::net::UnixDatagram::unbound()?;
+            if matches!(probe.connect(path), Err(e) if e.kind() == ErrorKind::ConnectionRefused) {
+                return Ok(Some((meta.dev(), meta.ino())));
             }
-            return Err(ErrorKind::AddrInUse.into());
         }
-        Ok(())
+        Err(ErrorKind::AddrInUse.into())
     }
 
     #[cfg(target_os = "linux")]
@@ -105,28 +105,24 @@ mod unix {
         dir.join(format!(".{component}"))
     }
 
-    fn remove_same(path: &Path, made: (u64, u64)) {
-        if path
-            .symlink_metadata()
-            .is_ok_and(|m| (m.dev(), m.ino()) == made)
-        {
-            let _ = fs::remove_file(path);
+    fn remove_same(path: &Path, made: (u64, u64)) -> io::Result<()> {
+        match path.symlink_metadata() {
+            Ok(m) if (m.dev(), m.ino()) == made => fs::remove_file(path),
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
         }
     }
 
-    /// The caller has reaped the process and holds writer.lock. A private name is made
-    /// before the public hard link: even a process lost inside bind leaves an identifiable socket.
+    /// The caller holds writer.lock. The private socket is bound before the public hard
+    /// link. Reaping a process lost during bind or publication can identify both names.
     #[cfg(target_os = "linux")]
     pub(crate) fn reap(dir: &Path, component: &str) -> io::Result<()> {
         let private = private_socket(dir, component);
-        let meta = match private.symlink_metadata() {
-            Ok(m) if m.file_type().is_socket() => m,
-            Ok(_) => return Ok(()),
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        remove_dead(&private)?;
-        remove_same(&socket(dir, component), (meta.dev(), meta.ino()));
+        if let Some(made) = dead_socket(&private)? {
+            remove_same(&socket(dir, component), made)?;
+            remove_same(&private, made)?;
+        }
         Ok(())
     }
 
@@ -150,16 +146,13 @@ mod unix {
             #[cfg(target_os = "linux")]
             let bind_path = {
                 reap(dir, component)?;
-                remove_dead(&path)?;
                 &private
             };
             #[cfg(not(target_os = "linux"))]
-            let bind_path = {
-                if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
-                    fs::remove_file(&path)?;
-                }
-                &path
-            };
+            let bind_path = &path;
+            if let Some(made) = dead_socket(&path)? {
+                remove_same(&path, made)?;
+            }
             let inner = UnixListener::bind(bind_path)?;
             let made = fs::symlink_metadata(bind_path)?;
             let listener = Listener {
@@ -172,9 +165,13 @@ mod unix {
                 takes_root: cfg!(target_os = "linux") && component == RUNS_AS_ROOT,
             };
             #[cfg(target_os = "linux")]
-            fs::hard_link(&listener.private, &listener.path)?;
-            fs::set_permissions(&listener.path, Permissions::from_mode(0o600))?;
+            let bound = &listener.private;
+            #[cfg(not(target_os = "linux"))]
+            let bound = &listener.path;
+            fs::set_permissions(bound, Permissions::from_mode(0o600))?;
             listener.inner.set_nonblocking(true)?;
+            #[cfg(target_os = "linux")]
+            fs::hard_link(bound, &listener.path)?;
             Ok(listener)
         }
 
@@ -205,9 +202,9 @@ mod unix {
     impl Drop for Listener {
         fn drop(&mut self) {
             // What took the socket's place since is not this writer's to remove.
-            remove_same(&self.path, self.made);
+            let _ = remove_same(&self.path, self.made);
             #[cfg(target_os = "linux")]
-            remove_same(&self.private, self.made);
+            let _ = remove_same(&self.private, self.made);
         }
     }
 

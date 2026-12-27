@@ -112,9 +112,20 @@ impl Writer {
     /// A competing writer keeps ownership through its lock. An idle account creates nothing.
     #[cfg(target_os = "linux")]
     pub fn reap_endpoints(dir: &Path) -> io::Result<()> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let meta = match dir.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        // SAFETY: geteuid has no arguments or failure mode.
+        if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } {
+            return Err(io::Error::other("telemetry directory is not owned by this account"));
+        }
         let lock = match OpenOptions::new()
             .read(true)
             .write(true)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(dir.join(LOCK_FILE))
         {
             Ok(lock) => lock,
