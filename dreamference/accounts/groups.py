@@ -147,6 +147,29 @@ class AccountsGroups:
             self._save(data)
         return dict(saved)
 
+    def add_member(self, name: str, username: str) -> bool:
+        """Adds a user who is in no group to an existing group.
+
+        Args:
+            name: The group name.
+            username: The user name.
+
+        Returns:
+            bool: False, with nothing changed, when the group is gone or full or the user is in
+            another one.
+        """
+        self._check_name(username)
+        with exclusive(self._path):
+            data = self._load()
+            group = data["groups"].get(name)
+            if group is None or len(group["members"]) >= MAX_MEMBERS:
+                return False
+            if any(username in o["members"] for n, o in data["groups"].items() if n != name):
+                return False
+            group["members"] = sorted({*group["members"], username})
+            self._save(data)
+        return True
+
     def remove_group(self, name: str) -> None:
         """Removes a group; its members fall back to the fleet default.
 
