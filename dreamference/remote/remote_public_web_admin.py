@@ -28,6 +28,7 @@ OUTCOME_FAILED: Final[str] = "failed"
 DAY_SECONDS: Final = 86_400
 LOGIN_ROUTE: Final = "/auth/login"
 ERROR_STATUS: Final = 400
+REFUSAL_SUMMARY: Final = "RefusedSummary"
 LOG_NAME: Final = re.compile(
     r"access-(0|[1-9][0-9]{0,11})(?:\.failed|(?:\.counts-(?:[01][0-9]|2[0-3]))?\.(?:older|recent))?\.jsonl"
 )
@@ -175,7 +176,9 @@ class PublicWebAdmin:
 
     @staticmethod
     def _failed(event: dict[str, Any]) -> bool:
-        return event.get("reason") == "RefusedSummary" or event.get("status", 0) >= ERROR_STATUS
+        return bool(
+            event.get("reason") == REFUSAL_SUMMARY or event.get("status", 0) >= ERROR_STATUS
+        )
 
     def log(self, *, failures: bool) -> int:
         """Show the node's rotated access records, oldest first."""
