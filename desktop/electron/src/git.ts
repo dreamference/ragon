@@ -435,7 +435,7 @@ function diffNoIndex(root: string, file: string): Promise<string> {
       const program = gitProgram();
       if (!program) return resolve("");
       runProgram(program, hardenedArgs(["diff", ...DIFF_FLAGS, "--no-index", "--", "/dev/null", file], drivers), { cwd: root, env: gitEnv(), maxBuffer: MAX_OUTPUT, encoding: "latin1" },
-        (error, stdout) => error && Number(error.code) !== 1 ? reject(new GitError(error.message)) : resolve(patchText(Buffer.from(stdout, "latin1"))));
+        (_error, stdout) => resolve(patchText(Buffer.from(stdout, "latin1"))));
     }).catch(reject);
   });
 }

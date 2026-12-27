@@ -74,6 +74,13 @@ describe("window-side git", () => {
     expect(execFileSync("git", ["show", ":" + file], { cwd: root, env: git.gitEnv() })).toEqual(Buffer.concat([line, line]));
   });
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("shows the other changes beside an untracked file it cannot read (#4770)", async () => {
+    const root = repo();
+    fs.writeFileSync(path.join(root, "readable.txt"), "seen\n");
+    fs.writeFileSync(path.join(root, "closed.txt"), "hidden\n", { mode: 0o000 });
+    await expect(git.diff(root, "unstaged")).resolves.toMatchObject({ diff: expect.stringContaining("+seen") });
+  });
+
   it("knows a repository by its top level, and refuses anything else", async () => {
     const root = repo();
     await expect(git.checkRoot(root)).resolves.toBe(root);
