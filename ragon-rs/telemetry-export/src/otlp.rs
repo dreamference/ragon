@@ -275,9 +275,10 @@ mod tests {
         assert_eq!(span["endTimeUnixNano"], "2000001000");
         assert_eq!(span["status"]["code"], 2);
         assert_eq!(scope["spans"][1]["status"], json!({}));
+        // The largest number that OTLP has, in the place of a larger one.
         assert!(
             span["attributes"].as_array().unwrap().contains(
-                &json!({"key": "ragon.bytes", "value": {"intValue": u64::MAX.to_string()}})
+                &json!({"key": "ragon.bytes", "value": {"intValue": i64::MAX.to_string()}})
             )
         );
 
