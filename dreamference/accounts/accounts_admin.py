@@ -344,8 +344,8 @@ class AccountsAdmin:
 
     @classmethod
     def _do_remove(cls, args: argparse.Namespace, store: AccountsStore) -> None:
-        AccountLifecycle(store).start_removal(args.name, "node-admin")
-        cls._say(f"✅ Removed {args.name}")
+        result = AccountLifecycle(store).start_removal(args.name, "node-admin", allow_service=True)
+        cls._say(result["message"])
 
     @classmethod
     def _do_promote(cls, args: argparse.Namespace, store: AccountsStore) -> None:

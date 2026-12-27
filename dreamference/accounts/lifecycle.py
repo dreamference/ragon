@@ -42,14 +42,14 @@ EXPORT_PATH: Final[str] = "/ragon/v1/export/"
 TEXT: Final[dict[str, str]] = {
     "lifecycle.removed": "{name} is disabled. Their keys and devices are revoked. Their data is kept until {date}.",
     "lifecycle.restored": "{name} is back as it was. Their old keys and sessions stay revoked.",
-    "lifecycle.purged": "{name} and their data are removed.",
+    "lifecycle.purged": "Removed the account {name}.",
     "lifecycle.export_sent": "The export link was sent to {name} in {kind}. You do not see it.",
     "lifecycle.export_no_chat": "{name} has no chat bound, so the link cannot reach them.",
     "lifecycle.export_gone": "This export link is used up or has expired.",
     "lifecycle.export_message": "Your data export is ready. Open this link once: {link}",
     "lifecycle.ambiguous": "More than one removed account is named {name}; name it by its user id.",
     "lifecycle.not_removed": "{name} is not among the removed accounts.",
-    "lifecycle.keep_over": "The 30 days for {name} are over; the data is removed.",
+    "lifecycle.keep_over": "The keep for {name} is over.",
     "lifecycle.name_taken": "A live account named {name} exists already.",
     "lifecycle.self": "You cannot delete your own account here.",
     "lifecycle.service": "{name} is the node's own service account.",
@@ -134,8 +134,12 @@ class AccountLifecycle:
             raise AccountsError(self.text("lifecycle.ambiguous", name=name))
         row = rows[0]
         if self.clock() >= row["purge_after"]:
-            self._erase(row["user_id"], row["username"])
-            raise AccountsError(self.text("lifecycle.keep_over", name=row["username"]))
+            self._finish_erasure(row["user_id"], row["username"])
+            raise AccountsError(
+                self.text("lifecycle.keep_over", name=row["username"])
+                + " "
+                + self._scope(row["user_id"])
+            )
         return row
 
     def _audit(self, event: str, name: str, admin: str, result: str = "ok") -> None:
@@ -160,42 +164,85 @@ class AccountLifecycle:
         return self.start_removal(name, admin)
 
     def start_removal(
-        self, name: str, actor: str, *, erase_id: str | None = None
+        self, name: str, actor: str, *, erase_id: str | None = None, allow_service: bool = False
     ) -> dict[str, Any]:
         """Disable the account and record the keep in the same commit as revocation.
 
-        A self-delete supplies the authenticated account id and expires immediately.
+        Self-deletion and the node operator's removal of a service account expire immediately.
         """
         db = self.store.db
         with db:
             db.execute("BEGIN IMMEDIATE")
             user = self.store.user_by_name(name)
             uid = user["user_id"]
-            if user["service"] or (erase_id is not None and erase_id != uid):
+            if user["service"] and not allow_service:
                 raise AccountsError(self.text("lifecycle.service", name=name))
-            since = self.store.provider_suspended_since(uid)
-            bound = [
-                [row["chat_kind"], row["chat_identity"], row["created"], since]
-                for row in db.execute(
-                    "SELECT chat_kind, chat_identity, created FROM bindings WHERE user_id = ?",
-                    (uid,),
-                )
-            ]
+            if erase_id is not None and erase_id != uid:
+                raise AccountsError("The account has changed.")
+            immediate = erase_id is not None or user["service"]
             now = self.clock()
-            until = now if erase_id is not None else now + KEEP_SECONDS
+            until = now if immediate else now + KEEP_SECONDS
             db.execute(
                 "INSERT INTO lifecycle_removed VALUES (?, ?, ?, ?, ?, ?)",
-                (uid, user["username"], now, until, actor, json.dumps(bound)),
+                (uid, user["username"], now, until, actor, self._kept_bindings(uid)),
             )
             self.store.remove_user(name)
-        if erase_id is not None:
-            self._erase(uid, user["username"])
         self._audit("delete", user["username"], actor)
+        if immediate:
+            return self._immediate_result(uid, user["username"])
         date = time.strftime("%Y-%m-%d", time.gmtime(until))
         return {
             "name": user["username"],
             "keptUntil": until,
-            "message": self.text("lifecycle.removed", name=user["username"], date=date),
+            "message": self.text("lifecycle.removed", name=user["username"], date=date)
+            + " "
+            + self._scope(uid),
+        }
+
+    def _kept_bindings(self, uid: str) -> str:
+        since = self.store.provider_suspended_since(uid)
+        rows = self.store.db.execute(
+            "SELECT chat_kind, chat_identity, created FROM bindings WHERE user_id = ?", (uid,)
+        )
+        return json.dumps(
+            [[row["chat_kind"], row["chat_identity"], row["created"], since] for row in rows]
+        )
+
+    def _scope(self, uid: str) -> str:
+        scope = (
+            "Automatic erasure covers the database only for this non-default store."
+            if self.store.path != self.store.default_path()
+            else "Automatic erasure covers the account record and phone data in its registered default homes."
+        )
+        return (
+            f"{scope} For account {uid}, separately check custom move-threads --root locations, "
+            "system homes provisioned with node user home --out, and migration backups "
+            "(including backups/move-threads-*). Copies outside the managed homes remain. "
+            "Use the migration manifest to identify this account's copies in shared backups."
+        )
+
+    @staticmethod
+    def pending_message(uid: str) -> str:
+        """Describe the hourly retry and the operator step for an inaccessible private home."""
+        short = AccountsHome.short_id(uid)
+        return (
+            f"Account {uid} is disabled. Phone-data erasure is pending. The service will retry hourly. "
+            f"For a private home, ask a root operator to stop ragon-web-acct-{short}.service, "
+            f"verify the full account id in {HOMES}/{short}/.ragon/web/served-account.json, "
+            "and give the accounts service user search access through the home, read access to "
+            "the marker and read/write/search access to the directories containing the phone data. "
+            "If the id differs, resolve ownership before granting access."
+        )
+
+    def _immediate_result(self, uid: str, username: str) -> dict[str, Any]:
+        try:
+            self._finish_erasure(uid, username)
+        except AccountsError as error:
+            return {"name": username, "erasurePending": True, "message": str(error)}
+        return {
+            "name": username,
+            "erasurePending": False,
+            "message": self.text("lifecycle.purged", name=username) + " " + self._scope(uid),
         }
 
     def removed(self) -> list[dict[str, Any]]:
@@ -381,6 +428,18 @@ class AccountLifecycle:
             db.execute("DELETE FROM device_codes WHERE approved_user_id = ?", (user_id,))
         return True
 
+    def _finish_erasure(self, uid: str, username: str) -> None:
+        try:
+            erased = self._erase(uid, username)
+        except (OSError, ValueError, AccountsError) as error:
+            self.store.audit("purge", username, "erasure", type(error).__name__)
+            raise AccountsError(self.pending_message(uid) + " " + self._scope(uid)) from error
+        if (
+            not erased
+            and self.store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone()
+        ):
+            raise AccountsError(self.text("lifecycle.not_removed", name=username))
+
     def purge(self, name: str, admin: str, password: str) -> dict[str, Any]:
         """Removes a kept account and its data now; the admin proves it with their own password.
 
@@ -390,6 +449,10 @@ class AccountLifecycle:
         if self.store.verify_password(admin, password, client="admin-purge") is None:
             self._audit("purge", name, admin, "bad_password")
             raise AccountsError(self.text("lifecycle.password"))
+        return self.purge_after_step_up(name, admin)
+
+    def purge_after_step_up(self, name: str, admin: str) -> dict[str, Any]:
+        """Expire and erase the kept account after its caller verified the admin's step-up."""
         row = self._by_name(name)
         # Once physical erasure starts, a failed wipe must be retried, never restored.
         with self.store.db:
@@ -399,11 +462,13 @@ class AccountLifecycle:
             ).rowcount
             if not changed:
                 raise AccountsError(self.text("lifecycle.not_removed", name=name))
-        self._erase(row["user_id"], row["username"])
+        self._finish_erasure(row["user_id"], row["username"])
         self._audit("purge", row["username"], admin)
         return {
             "name": row["username"],
-            "message": self.text("lifecycle.purged", name=row["username"]),
+            "message": self.text("lifecycle.purged", name=row["username"])
+            + " "
+            + self._scope(row["user_id"]),
         }
 
     def sweep(self) -> list[str]:

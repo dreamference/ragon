@@ -73,6 +73,7 @@ DANGER_ACTIONS: Final[frozenset[str]] = frozenset(
 ACT_INVITE: Final[str] = "node.user.invite"
 ACT_KEY: Final[str] = "node.user.key"
 ACT_DEMOTE: Final[str] = "node.user.demote"
+ERASURE_PENDING: Final[str] = "erasurePending"
 SESSIONS_FIELD: Final[str] = "sessions"
 TOKENS_FIELD: Final[str] = "tokensPerDay"
 OWNER_ACTOR_ID: Final[str] = "owner"
@@ -477,7 +478,9 @@ class AdminAccounts:
         if keys_unavailable:
             fields["keysError"] = KEY_STORE_UNAVAILABLE
         active_count = sum(1 for item in users_out if not item["service"])
-        return {"summary": f"{active_count} account(s)", "fields": fields}
+        summary = [f"{active_count} account(s)"]
+        summary.extend(item[ERASURE_PENDING] for item in removed if ERASURE_PENDING in item)
+        return {"summary": "\n".join(summary), "fields": fields}
 
     @staticmethod
     def _sanitize_key_name(raw: str) -> str:
@@ -602,8 +605,7 @@ class AdminAccounts:
         now = time.time()
         rows = db.execute(
             "SELECT user_id, username, removed, purge_after, bindings FROM lifecycle_removed"
-            " WHERE purge_after > ? ORDER BY removed",
-            (now,),
+            " ORDER BY removed",
         ).fetchall()
         counts: dict[str, int] = {}
         for row in rows:
@@ -632,6 +634,11 @@ class AdminAccounts:
                     "removed": row["removed"],
                     "keptUntil": row["purge_after"],
                     "hasChat": bound,
+                    **(
+                        {ERASURE_PENDING: AccountLifecycle.pending_message(uid)}
+                        if row["purge_after"] <= now
+                        else {}
+                    ),
                 }
             )
         return out
@@ -640,7 +647,7 @@ class AdminAccounts:
         entries = self._read_removed(db)
         seen: list[str] = []
         for item in entries:
-            if item["selector"] not in seen:
+            if ERASURE_PENDING not in item and item["selector"] not in seen:
                 seen.append(item["selector"])
         return seen
 
@@ -768,15 +775,18 @@ class AdminAccounts:
         }
 
     def _user_purge(self, store: AccountsStore, admin: str, name: str) -> dict[str, Any]:
-        life = AccountLifecycle(store)
-        row = life._by_name(name)
-        username = str(row["username"])
-        life._erase(str(row["user_id"]), username)
-        life._audit("purge", username, admin)
-        if self.groups_path.exists():
+        out = AccountLifecycle(store).purge_after_step_up(name, admin)
+        username = out["name"]
+        if (
+            self.groups_path.exists()
+            and not store.db.execute(
+                "SELECT 1 FROM users WHERE username_lower = ? AND removed IS NULL",
+                (username.lower(),),
+            ).fetchone()
+        ):
             AccountsGroups(self.groups_path).forget_user(username)
         return {
-            "summary": life.text("lifecycle.purged", name=username),
+            "summary": out["message"],
             "fields": {"name": username},
         }
 
