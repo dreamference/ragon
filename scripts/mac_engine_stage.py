@@ -116,8 +116,8 @@ def gh_api(path: str, *headers: str) -> bytes:
     return subprocess.run(cmd, check=True, capture_output=True).stdout
 
 
-def fetch(pin: dict, repo: str, out: Path) -> Path:
-    """Download the staged tarball the pin names into out and check it against the pin."""
+def staged_asset(pin: dict, repo: str) -> bytes:
+    """The asset the pin names, from the draft release it names; SystemExit when either is not there."""
     releases = json.loads(gh_api(f"repos/{repo}/releases?per_page={PER_PAGE}"))
     stage = [r for r in releases if r.get("draft") and r.get("name") == pin["staged_release"]]
     if len(stage) != ONE:
@@ -125,13 +125,17 @@ def fetch(pin: dict, repo: str, out: Path) -> Path:
     assets = [a for a in stage[0]["assets"] if a["name"] == pin["asset"]]
     if len(assets) != ONE:
         raise SystemExit(f"{pin['staged_release']} has no asset {pin['asset']}")
+    return gh_api(
+        f"repos/{repo}/releases/assets/{assets[0]['id']}", "Accept: application/octet-stream"
+    )
+
+
+def fetch(pin: dict, repo: str, out: Path) -> Path:
+    """Download the staged tarball the pin names into out and check it against the pin."""
+    data = staged_asset(pin, repo)
     out.mkdir(parents=True, exist_ok=True)
     tarball = out / pin["asset"]
-    tarball.write_bytes(
-        gh_api(
-            f"repos/{repo}/releases/assets/{assets[0]['id']}", "Accept: application/octet-stream"
-        )
-    )
+    tarball.write_bytes(data)
     try:
         check(tarball, pin)
     except SystemExit:
