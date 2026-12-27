@@ -395,17 +395,19 @@ pub fn lego_argv(binary: &Path, command: &[&str], dirs: &RemoteDirs, staging: bo
 }
 
 /// The ACME account's URL from lego's `accounts/<host>/<id>/account.json`: None when there is no
-/// account.
+/// account, Err when the record is there and cannot be used (a new account would lose the old one).
 pub fn account_url(dirs: &RemoteDirs, staging: bool, account_id: &str) -> Result<Option<String>, String> {
     let directory = if staging { ACME_STAGING } else { ACME_PRODUCTION };
     let host = directory.trim_start_matches("https://").split('/').next().unwrap_or_default();
     let path = folder(dirs, staging).join("accounts").join(host).join(account_id).join("account.json");
-    let url = |text: String| {
-        let record = json::parse(&text).ok()?;
-        let url = record.get("registration")?.get("accountURL")?.as_str()?;
-        url.starts_with("https://").then(|| url.to_string())
+    let Some(record) = crate::record_fault::object(&path)? else {
+        return Ok(None);
     };
-    Ok(fs::read_to_string(path).ok().and_then(url))
+    let url = record.get("registration").and_then(|r| r.get("accountURL")).and_then(Value::as_str);
+    match url.filter(|url| url.starts_with("https://")) {
+        Some(url) => Ok(Some(url.to_string())),
+        None => Err(format!("{} names no ACME account", path.display())),
+    }
 }
 
 /// lego's last three output lines, without any line that names a token.
@@ -450,6 +452,10 @@ pub fn obtain(
     token(token_path)?;
     let binary = lego(dirs, pin, seams.fetch)?;
     let env = lego_env(base_env, token_path);
+    // Both accounts before lego registers one or the CAA set changes.
+    for staging in [false, true] {
+        account_url(dirs, staging, ACCOUNT_ID)?;
+    }
     register(dirs, &binary, staging, ACCOUNT_ID, &env, seams.run)?;
     let accounts: Vec<String> = [account_url(dirs, false, ACCOUNT_ID)?, account_url(dirs, true, ACCOUNT_ID)?].into_iter().flatten().collect();
     ensure_caa(dns_name, &accounts, seams.cloudflare)?;
