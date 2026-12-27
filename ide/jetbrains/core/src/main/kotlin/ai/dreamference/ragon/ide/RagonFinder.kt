@@ -44,8 +44,22 @@ val IDE_BRIDGE_ARGS = listOf("ide-bridge", "--stdio")
  * the file test arrive as arguments so no IDE API is needed.
  */
 object RagonFinder {
+    /** A Windows path that names one place whatever folder it is read in: with its drive, or on a share (`FULL` of `desktop/shared/programs.ts`). */
+    private val windowsFull = Regex("^(?:[A-Za-z]:[\\\\/]|[\\\\/]{2}[^\\\\/])")
+
     private fun isAbsolute(path: String, platform: Platform): Boolean =
-        if (platform == Platform.WINDOWS) Regex("^([A-Za-z]:[\\\\/]|\\\\\\\\)").containsMatchIn(path) else path.startsWith("/")
+        if (platform == Platform.WINDOWS) windowsFull.containsMatchIn(path) else path.startsWith("/")
+
+    /**
+     * Whether `path` starts that very file: the rule of the desktop app's `programFile` (#4181). Windows adds an ending
+     * to a name without one and drops dots and spaces at its end, so such a name would start another file.
+     */
+    private fun startsAsNamed(path: String, platform: Platform): Boolean {
+        if (!isAbsolute(path, platform)) return false
+        if (platform != Platform.WINDOWS) return true
+        val name = path.substringAfterLast('\\').substringAfterLast('/')
+        return Regex("\\..").containsMatchIn(name) && !path.endsWith('.') && !path.endsWith(' ')
+    }
 
     private fun join(platform: Platform, vararg parts: String): String {
         val sep = if (platform == Platform.WINDOWS) "\\" else "/"
@@ -91,20 +105,21 @@ object RagonFinder {
     ): Found? {
         val named = setting?.trim().orEmpty()
         if (named.isNotEmpty()) {
-            if (!isAbsolute(named, platform)) return null
+            if (!startsAsNamed(named, platform)) return null
             return if (isFile(named)) Found(named, FoundVia.SETTING) else null
         }
         val windows = platform == Platform.WINDOWS
         val name = if (windows) "ragon.exe" else "ragon"
         val pathValue = env["PATH"] ?: env["Path"] ?: ""
         // Only absolute entries: an empty or relative one would be read against the project folder.
-        for (dir in pathValue.split(if (windows) ';' else ':').filter { it.isNotEmpty() }) {
+        val folders = pathValue.split(if (windows) ';' else ':').map { if (windows) it.trim().removeSurrounding("\"") else it }
+        for (dir in folders.filter { it.isNotEmpty() }) {
             if (!isAbsolute(dir, platform)) continue
             val candidate = join(platform, dir, name)
-            if (isFile(candidate)) return Found(candidate, FoundVia.PATH)
+            if (startsAsNamed(candidate, platform) && isFile(candidate)) return Found(candidate, FoundVia.PATH)
         }
         for (candidate in installLocations(platform, env, home)) {
-            if (isFile(candidate)) return Found(candidate, FoundVia.INSTALL)
+            if (startsAsNamed(candidate, platform) && isFile(candidate)) return Found(candidate, FoundVia.INSTALL)
         }
         return null
     }
