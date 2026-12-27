@@ -418,6 +418,8 @@ pub trait TurnSlots: Send + Sync {
     /// A place for a request that starts a turn in `thread` (`detached`: in a new thread forked from
     /// it); None when the account runs as many turns as it may.
     fn take(&self, thread: &str, detached: bool) -> Option<u64>;
+    /// A tab asked for Full Access or "never ask" (PW-47: written to the access log).
+    fn chose(&self, _choice: &str) {}
     fn give_back(&self, place: u64);
     /// The answer named the turn, and the thread it runs in.
     fn named(&self, place: u64, thread: &str, turn: &str);

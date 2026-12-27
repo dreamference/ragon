@@ -1049,3 +1049,24 @@ async fn a_look_from_between_two_queued_turns_gives_nothing_back() {
     places.idle(&look(&*places, queued));
     assert!(places.take("c", false).is_some());
 }
+
+#[tokio::test]
+async fn full_access_and_never_ask_from_the_internet_are_written_to_the_access_log() {
+    let env = env("log", public_session::Config::default(), 60_000).await;
+    let dir = tempfile::tempdir().unwrap();
+    let logs = dir.path().join("log");
+    env.svc.keep_in(&dir.path().join("web-public"), logs.clone()).unwrap();
+    let (id, _, csrf) = env.session("ann");
+    let mut tab = env.tab(&id, &csrf).await.unwrap();
+    let read = || {
+        let files = std::fs::read_dir(&logs).into_iter().flatten().flatten();
+        files.map(|file| std::fs::read_to_string(file.path()).unwrap_or_default()).collect::<String>()
+    };
+    asked(&mut tab, "turn/start", json!({ "threadId": "th-1", "input": [] })).await;
+    assert!(!read().contains("choice="), "{}", read());
+    asked(&mut tab, "turn/start", json!({ "threadId": "th-2", "input": [], "approvalPolicy": "never", "sandboxPolicy": { "type": "dangerFullAccess" } })).await;
+    let text = read();
+    for wanted in ["route=/ws account=ann choice=full-access", "route=/ws account=ann choice=never-ask"] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+}

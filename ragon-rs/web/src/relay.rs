@@ -205,6 +205,18 @@ const TURN_REQUESTS: [&str; 4] = ["turn/start", "review/start", "thread/queue/ad
 
 const TURNS_FULL: &str = "Too many turns are running for this account. Wait for one to finish.";
 
+/// The choices of a request that the public access log names (PW-47, §7.1): Full Access in any of
+/// its spellings, and "never ask".
+fn logged_choices(params: &Value) -> Vec<&'static str> {
+    let text = |key: &str| params.get(key).and_then(Value::as_str);
+    let full = text("sandbox") == Some("danger-full-access")
+        || params.pointer("/sandboxPolicy/type").and_then(Value::as_str) == Some("dangerFullAccess")
+        || text("permissions") == Some(":danger-full-access")
+        || text("permissionProfile") == Some(":danger-full-access");
+    let never = text("approvalPolicy") == Some("never");
+    [(full, "full-access"), (never, "never-ask")].into_iter().filter_map(|(on, name)| on.then_some(name)).collect()
+}
+
 /// How an internet tab tells the places of its account's running turns what it hears
 /// ([`crate::public::TurnSlots`]). The tab itself owns none: its end gives back nothing, since a turn
 /// runs until the app-server says otherwise.
@@ -1054,6 +1066,13 @@ impl Tab {
                 if let Some(id) = vetted.get("id") {
                     self.shared.turn_start_threads.lock().unwrap_or_else(|p| p.into_inner()).insert(id.to_string(), thread_id.to_string());
                 }
+            }
+        }
+        if let Some(turns) = self.shared.public_turns.get()
+            && let Some(params) = vetted.get("params")
+        {
+            for choice in logged_choices(params) {
+                turns.slots.chose(choice);
             }
         }
         if let Some(turns) = self.shared.public_turns.get()

@@ -298,6 +298,15 @@ impl Store {
         }
     }
 
+    /// Ends every session (the page is closing), their tokens queued for revocation.
+    pub fn end_all(&mut self) -> usize {
+        let all: Vec<String> = self.sessions.keys().cloned().collect();
+        for key in &all {
+            self.drop_key(key);
+        }
+        all.len()
+    }
+
     /// Ends the session with this store key; true if there was one.
     pub fn end(&mut self, key: &str) -> bool {
         self.drop_key(key)
