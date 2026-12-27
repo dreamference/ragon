@@ -2306,6 +2306,10 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
             step off "the cluster's door: not opened on this machine"
             return 0
         fi
+        if [ "$role" = 5 ]; then
+            step failed "the update is not finished: the accounts on this machine could not be read, so its role was not decided and the cluster's door was not opened: run \`ragon-admin node upgrade\`, then \`ragon-admin node door --install\`"
+            return 0
+        fi
         if [ "$NODE_ROOT" != 1 ]; then
             step off "the cluster's door: --no-host-setup (\`ragon-admin node door --install\` opens it)"
             return 0
