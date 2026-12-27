@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
+import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -46,6 +47,7 @@ function fakeBridge({ refused = [], failing = [], declined = [], answers: extra 
       if (declined.includes(message.type)) return { ok: false, reason: "The advisor could not be reached." };
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
       if (message.type === "work/target") return { cwd: FOLDER, thread: "thread-1" };
+      if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "prefs/read") return STORED;
       if (message.type === "work/send") {
         const request = message.message as Request;
