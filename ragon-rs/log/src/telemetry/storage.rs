@@ -5,7 +5,7 @@
 use super::context::is_producer_id;
 use super::{CONNECTIONS_MAX, Drops, RECORD_MAX_BYTES, reason};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -84,13 +84,27 @@ pub struct Store {
 }
 
 impl Store {
-    /// Opens the store in `dir`, which exists; segments of an earlier writer are closed ones.
-    pub fn open(dir: &Path, limits: Limits, now_ms: u64) -> io::Result<Store> {
+    /// Opens the store in `dir`, which exists; segments of an earlier writer are closed ones. Each step
+    /// may wait for the disk, so `wanted` is asked before the next one; `None` once it says no.
+    pub fn open(
+        dir: &Path,
+        limits: Limits,
+        now_ms: u64,
+        wanted: &dyn Fn() -> bool,
+    ) -> io::Result<Option<Store>> {
         let traces = dir.join(TRACES);
-        fs::create_dir_all(&traces)?;
-        let closed = list(&traces)?;
-        let counters = dir.join(COUNTERS_FILE);
-        let (written, dropped) = read_counters(&counters);
+        match fs::create_dir(&traces) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+            _ if !wanted() => return Ok(None),
+            _ => {}
+        }
+        let Some(closed) = list(&traces, wanted)? else {
+            return Ok(None);
+        };
+        let Some(saved) = read_saved(&dir.join(COUNTERS_FILE), wanted) else {
+            return Ok(None);
+        };
+        let (written, dropped) = counts(&saved);
         let mut store = Store {
             dir: dir.to_path_buf(),
             limits,
@@ -100,10 +114,16 @@ impl Store {
             measured_ms: None,
             written,
             dropped,
-            reported: read_reported(&counters),
+            reported: reports(&saved),
         };
-        store.expire(now_ms);
-        Ok(store)
+        let before = store.dropped.clone();
+        store.expire_while(now_ms, wanted);
+        if store.dropped != before {
+            // At once, whatever the switch says: the records are gone, and a start that ends early
+            // saves nothing later. One that goes on serves without it, as with any save that fails.
+            let _ = store.save_counters();
+        }
+        Ok(wanted().then_some(store))
     }
 
     pub fn count(&mut self, reason: &'static str, n: u64) {
@@ -232,11 +252,16 @@ impl Store {
 
     /// Removes the closed segments whose first record is past its time; `false` when one stays.
     pub fn expire(&mut self, now_ms: u64) -> bool {
+        self.expire_while(now_ms, &|| true)
+    }
+
+    /// As [`Store::expire`], and `false` too when `wanted` said no before the last one.
+    fn expire_while(&mut self, now_ms: u64, wanted: &dyn Fn() -> bool) -> bool {
         self.close_full(0, now_ms);
         let age = u64::try_from(self.limits.max_age.as_millis()).unwrap_or(u64::MAX);
         let cutoff = now_ms.saturating_sub(age);
         while self.closed.first().is_some_and(|s| s.first_ms <= cutoff) {
-            if !self.remove_oldest(reason::EXPIRED) {
+            if !wanted() || !self.remove_oldest(reason::EXPIRED) {
                 return false;
             }
         }
@@ -270,25 +295,44 @@ impl Store {
     }
 }
 
-/// The segments in `traces`, oldest first.
-fn list(traces: &Path) -> io::Result<Vec<Segment>> {
-    let mut found: Vec<Segment> = fs::read_dir(traces)?
-        .filter_map(|entry| Segment::read(&entry.ok()?))
-        .collect();
-    found.sort();
-    Ok(found)
+/// The segments in `traces`, oldest first; `None` once `wanted`, asked after each step, says no.
+fn list(traces: &Path, wanted: &dyn Fn() -> bool) -> io::Result<Option<Vec<Segment>>> {
+    let mut entries = fs::read_dir(traces)?;
+    let mut found = Vec::new();
+    while wanted() {
+        let Some(entry) = entries.next() else {
+            found.sort();
+            return Ok(Some(found));
+        };
+        if !wanted() {
+            break;
+        }
+        found.extend(entry.ok().as_ref().and_then(Segment::read));
+    }
+    Ok(None)
 }
 
 /// The segments of the store in `dir` for a reader: the time of the first record in milliseconds
 /// and the file, oldest first. None when there is no store.
 pub(super) fn segments(dir: &Path) -> Vec<(u64, PathBuf)> {
-    let found = list(&dir.join(TRACES)).unwrap_or_default();
+    let found = list(&dir.join(TRACES), &|| true).ok().flatten();
+    let found = found.unwrap_or_default();
     found.iter().map(|s| (s.first_ms, s.path(dir))).collect()
 }
 
-pub(super) fn read_counters(path: &Path) -> (u64, Drops) {
-    let text = fs::read(path).unwrap_or_default();
-    let saved: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+/// The counters file, null when there is none that can be read; `None` when `wanted` says no after a step.
+fn read_saved(path: &Path, wanted: &dyn Fn() -> bool) -> Option<serde_json::Value> {
+    let file = File::open(path);
+    if !wanted() {
+        return None;
+    }
+    let mut text = Vec::new();
+    let read = file.and_then(|mut file| file.read_to_end(&mut text));
+    let saved = read.ok().and_then(|_| serde_json::from_slice(&text).ok());
+    wanted().then(|| saved.unwrap_or_default())
+}
+
+fn counts(saved: &serde_json::Value) -> (u64, Drops) {
     let count = |reason: &'static str| Some((reason, saved["dropped"][reason].as_u64()?));
     (
         saved["written"].as_u64().unwrap_or(0),
@@ -296,9 +340,11 @@ pub(super) fn read_counters(path: &Path) -> (u64, Drops) {
     )
 }
 
-fn read_reported(path: &Path) -> Vec<(String, Drops)> {
-    let text = fs::read(path).unwrap_or_default();
-    let saved: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+pub(super) fn read_counters(path: &Path) -> (u64, Drops) {
+    counts(&read_saved(path, &|| true).unwrap_or_default())
+}
+
+fn reports(saved: &serde_json::Value) -> Vec<(String, Drops)> {
     let one = |entry: &serde_json::Value| {
         let id = entry[0].as_str().filter(|id| is_producer_id(id))?;
         let count = |reason: &'static str| Some((reason, entry[1][reason].as_u64()?));
@@ -329,6 +375,10 @@ mod tests {
     use super::*;
 
     const DAY_MS: u64 = 86_400_000;
+
+    fn open(dir: &Path, limits: Limits, now_ms: u64) -> Store {
+        Store::open(dir, limits, now_ms, &|| true).unwrap().unwrap()
+    }
 
     fn line(n: usize) -> String {
         format!("{n:099}")
@@ -368,7 +418,7 @@ mod tests {
     #[test]
     fn the_oldest_segments_make_room_and_are_counted() {
         let (_logs, dir) = store_dir();
-        let mut store = Store::open(&dir, small(500, 10_000), DAY_MS).unwrap();
+        let mut store = open(&dir, small(500, 10_000), DAY_MS);
         for n in 0..9 {
             store.append(&line(n), DAY_MS + n as u64);
             assert!(store.trace_bytes() <= 500);
@@ -382,7 +432,7 @@ mod tests {
     fn other_diagnostics_leave_less_room_and_a_full_directory_drops_the_new_record() {
         let (logs, dir) = store_dir();
         fs::write(logs.path().join("gate.log"), [b'x'; 950]).unwrap();
-        let mut store = Store::open(&dir, small(500, 1_000), DAY_MS).unwrap();
+        let mut store = open(&dir, small(500, 1_000), DAY_MS);
         store.append(&line(1), DAY_MS);
         assert_eq!(store.dropped, Drops::from([(reason::STORAGE_FULL, 1)]));
         assert!(lines(&dir).is_empty());
@@ -394,11 +444,11 @@ mod tests {
     #[test]
     fn a_record_expires_after_fourteen_days_at_a_restart_and_in_a_running_writer() {
         let (_logs, dir) = store_dir();
-        let mut store = Store::open(&dir, Limits::default(), DAY_MS).unwrap();
+        let mut store = open(&dir, Limits::default(), DAY_MS);
         store.append(&line(1), DAY_MS);
         store.save_counters().unwrap();
         drop(store);
-        let mut store = Store::open(&dir, Limits::default(), 15 * DAY_MS - 1).unwrap();
+        let mut store = open(&dir, Limits::default(), 15 * DAY_MS - 1);
         assert_eq!(lines(&dir), [line(1)]);
         assert!(store.expire(15 * DAY_MS));
         assert!(lines(&dir).is_empty());
@@ -406,7 +456,7 @@ mod tests {
 
         store.append(&line(2), 15 * DAY_MS);
         drop(store);
-        let store = Store::open(&dir, Limits::default(), 29 * DAY_MS).unwrap();
+        let store = open(&dir, Limits::default(), 29 * DAY_MS);
         assert!(lines(&dir).is_empty());
         assert_eq!(store.dropped[reason::EXPIRED], 1);
     }
@@ -414,7 +464,7 @@ mod tests {
     #[test]
     fn a_store_that_cannot_be_written_counts_and_works_again_later() {
         let (_logs, dir) = store_dir();
-        let mut store = Store::open(&dir, Limits::default(), DAY_MS).unwrap();
+        let mut store = open(&dir, Limits::default(), DAY_MS);
         fs::remove_dir(dir.join(TRACES)).unwrap();
         store.append(&line(1), DAY_MS);
         assert_eq!(store.dropped, Drops::from([(reason::STORAGE_ERROR, 1)]));
@@ -426,7 +476,7 @@ mod tests {
     #[test]
     fn a_producers_totals_are_counted_once_also_over_a_restart_and_for_a_bounded_number() {
         let home = tempfile::tempdir().unwrap();
-        let open = || Store::open(home.path(), Limits::default(), DAY_MS).unwrap();
+        let open = || open(home.path(), Limits::default(), DAY_MS);
         let id = |n: usize| format!("{n:016x}");
         let full = |n: u64| Drops::from([(reason::QUEUE_FULL, n)]);
         let mut store = open();

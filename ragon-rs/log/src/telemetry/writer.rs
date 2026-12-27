@@ -14,7 +14,7 @@ use std::io::{self, Read};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -34,6 +34,43 @@ const FOLLOWER_MAX: usize = 1024;
 
 type Follower = Arc<Mutex<Option<SyncSender<String>>>>;
 
+/// The time from one switch-on to the next switch-off, and the endpoints served in it. It ends once and
+/// for good: a switch that goes on again begins another, with a writer of its own, so whatever the
+/// disk held meanwhile cannot take the new period for its own.
+#[derive(Default)]
+pub struct Period {
+    ended: AtomicBool,
+    /// Never locked over a step that can wait for the disk.
+    endpoints: Mutex<Vec<Endpoint>>,
+}
+
+impl Period {
+    /// Ends it without waiting for the disk. What was sent up to now is still stored by its writer, once
+    /// that is dropped; nothing that is sent later is.
+    #[cfg(target_os = "linux")]
+    pub fn end(&self) {
+        self.ended.store(true, Ordering::SeqCst);
+        let mut endpoints = self.endpoints();
+        let share = share(endpoints.len());
+        for endpoint in &mut *endpoints {
+            endpoint.listener.refuse_new();
+            // Those who wait at the door may have sent already.
+            endpoint.admit(share);
+            endpoint.peers.iter().for_each(|p| p.conn.take_no_more());
+        }
+    }
+
+    pub fn lasts(&self) -> bool {
+        !self.ended.load(Ordering::SeqCst)
+    }
+
+    fn endpoints(&self) -> MutexGuard<'_, Vec<Endpoint>> {
+        self.endpoints
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// The running writer; dropping it stores what has arrived and removes the endpoints.
 pub struct Writer {
     stop: Arc<AtomicBool>,
@@ -48,11 +85,12 @@ impl Writer {
         Self::with_limits(enabled, dir, Limits::default())
     }
 
-    /// As [`Writer::start`], for a switch that may go off while a slow disk holds the start: `wanted` is
-    /// asked after each step that can wait for the disk, before the next one. `Ok(None)` once it says no:
-    /// what the store has on the disk stays, the endpoints made so far are removed and none was served.
-    pub fn start_while(wanted: impl Fn() -> bool, dir: &Path) -> Result<Option<Writer>, String> {
-        Self::open(&wanted, dir, Limits::default())
+    /// As [`Writer::start`], for a switch that may go off while a slow disk holds the start: whether
+    /// `period` lasts is asked after each step that can wait for the disk, before the next one. `Ok(None)`
+    /// once it has ended: what the store has on the disk stays, the endpoints made so far are removed and
+    /// none was served.
+    pub fn start_in(period: &Arc<Period>, dir: &Path) -> Result<Option<Writer>, String> {
+        Self::open(&|| period.lasts(), period, dir, Limits::default())
     }
 
     pub fn with_limits(
@@ -63,17 +101,17 @@ impl Writer {
         if !enabled {
             return Ok(None);
         }
-        Self::open(&|| true, dir, limits)
+        Self::open(&|| true, &Arc::default(), dir, limits)
     }
 
     fn open(
         wanted: &dyn Fn() -> bool,
+        period: &Arc<Period>,
         dir: &Path,
         limits: Limits,
     ) -> Result<Option<Writer>, String> {
         let failed = |e: io::Error| format!("telemetry in {}: {e}", dir.display());
-        ipc::private_dir(dir).map_err(failed)?;
-        if !wanted() {
+        if !ipc::private_dir(dir, wanted).map_err(failed)? {
             return Ok(None);
         }
         let lock = OpenOptions::new()
@@ -98,13 +136,14 @@ impl Writer {
         if !wanted() {
             return Ok(None);
         }
-        let store = Store::open(dir, limits, now_ms()).map_err(failed)?;
+        let Some(store) = Store::open(dir, limits, now_ms(), wanted).map_err(failed)? else {
+            return Ok(None);
+        };
         let at =
             |component, e: io::Error| failed(io::Error::new(e.kind(), format!("{component}: {e}")));
         // All of them first, so that nothing but the question stands before the first is made.
         for component in components() {
-            ipc::remove_dead(dir, component).map_err(|e| at(component, e))?;
-            if !wanted() {
+            if !ipc::remove_dead(dir, component, wanted).map_err(|e| at(component, e))? {
                 return Ok(None);
             }
         }
@@ -118,12 +157,21 @@ impl Writer {
                 component,
                 listener,
                 peers: Vec::new(),
+                refused: Vec::new(),
             });
+        }
+        {
+            let mut served = period.endpoints();
+            // Asked under the lock: an end that comes later finds them there.
+            if !period.lasts() {
+                return Ok(None);
+            }
+            *served = endpoints;
         }
         let stop = Arc::new(AtomicBool::new(false));
         let mut serving = Serving {
             store,
-            endpoints,
+            endpoints: Served(period.clone()),
             unavailable: 0,
             exhausted: 0,
             follower: Follower::default(),
@@ -170,6 +218,35 @@ struct Endpoint {
     component: &'static str,
     listener: ipc::Listener,
     peers: Vec<Peer>,
+    /// Why others were not let in, for the store to count.
+    refused: Vec<&'static str>,
+}
+
+/// What one component may have of [`CONNECTIONS_MAX`].
+fn share(endpoints: usize) -> usize {
+    CONNECTIONS_MAX / endpoints.max(1)
+}
+
+impl Endpoint {
+    /// Lets in who waits, up to `share`.
+    fn admit(&mut self, share: usize) {
+        loop {
+            match self.listener.accept() {
+                // A component's connections are its own: one that opens many shuts out no other.
+                Ok(Some(conn)) if self.peers.len() < share => self.peers.push(Peer {
+                    conn,
+                    partial: Vec::new(),
+                }),
+                // Turned away; its producer counts the rest itself.
+                Ok(Some(_)) => self.refused.push(reason::UNAVAILABLE),
+                Ok(None) => return,
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    self.refused.push(reason::NOT_AUTHORIZED);
+                }
+                Err(_) => return,
+            }
+        }
+    }
 }
 
 struct Peer {
@@ -187,9 +264,20 @@ enum Said {
     DroppedSince(String, Drops),
 }
 
+/// The endpoints of a period while its writer runs; they are removed with it.
+struct Served(Arc<Period>);
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        // Removed after the lock is free: the disk may hold that.
+        let endpoints = std::mem::take(&mut *self.0.endpoints());
+        drop(endpoints);
+    }
+}
+
 struct Serving {
     store: Store,
-    endpoints: Vec<Endpoint>,
+    endpoints: Served,
     /// Drops the producers reported and no `telemetry.write` event has told of yet.
     unavailable: u64,
     exhausted: u64,
@@ -243,39 +331,39 @@ impl Serving {
 
     /// Accepts and reads once from everyone; `true` when something arrived.
     fn round(&mut self) -> bool {
-        let share = CONNECTIONS_MAX / self.endpoints.len();
+        let period = self.endpoints.0.clone();
+        let components = period.endpoints().len();
         let mut busy = false;
         let mut lost = Vec::new();
-        for endpoint in &mut self.endpoints {
-            loop {
-                match endpoint.listener.accept() {
-                    // A component's connections are its own: one that opens many shuts out no other.
-                    Ok(Some(conn)) if endpoint.peers.len() < share => endpoint.peers.push(Peer {
-                        conn,
-                        partial: Vec::new(),
-                    }),
-                    // Turned away; its producer counts the rest itself.
-                    Ok(Some(_)) => self.store.count(reason::UNAVAILABLE, 1),
-                    Ok(None) => break,
-                    Err(e) => {
-                        if e.kind() != io::ErrorKind::PermissionDenied {
-                            break;
-                        }
-                        self.store.count(reason::NOT_AUTHORIZED, 1);
-                    }
+        for at in 0..components {
+            let (component, refused, said) = {
+                let mut endpoints = period.endpoints();
+                let endpoint = &mut endpoints[at];
+                // The end of the period has let in the last ones.
+                if period.lasts() {
+                    endpoint.admit(share(components));
                 }
+                let mut said = Vec::new();
+                endpoint.peers.retain_mut(|peer| {
+                    let before = said.len();
+                    let stays = peer.read(&mut said);
+                    busy |= said.len() > before;
+                    stays
+                });
+                (
+                    endpoint.component,
+                    std::mem::take(&mut endpoint.refused),
+                    said,
+                )
+            };
+            // From here on the disk may hold it, and the period can end meanwhile.
+            for why in refused {
+                self.store.count(why, 1);
             }
-            let mut said = Vec::new();
-            endpoint.peers.retain_mut(|peer| {
-                let before = said.len();
-                let stays = peer.read(&mut said);
-                busy |= said.len() > before;
-                stays
-            });
             for frame in said {
                 match frame {
                     Err(why) => self.store.count(why, 1),
-                    Ok(Said::Record(r)) if r.component() != endpoint.component => {
+                    Ok(Said::Record(r)) if r.component() != component => {
                         self.store.count(reason::NOT_AUTHORIZED, 1);
                     }
                     Ok(Said::Record(r)) => {
@@ -459,6 +547,11 @@ mod tests {
         }
     }
 
+    fn start_while(wanted: impl Fn() -> bool, dir: &Path) -> Option<Writer> {
+        Writer::open(&wanted, &Arc::default(), dir, Limits::default()).unwrap()
+    }
+
+    /// One no is enough, whatever the next answer would be.
     #[test]
     fn a_start_told_no_at_any_question_leaves_no_endpoint_and_frees_the_lock() {
         let home = tempfile::tempdir().unwrap();
@@ -467,9 +560,9 @@ mod tests {
             let asked = std::cell::Cell::new(0);
             let wanted = || {
                 asked.set(asked.get() + 1);
-                asked.get() <= yes
+                asked.get() != yes + 1
             };
-            let writer = Writer::start_while(wanted, &dir).unwrap();
+            let writer = start_while(wanted, &dir);
             if asked.get() <= yes {
                 assert!(writer.is_some());
                 // The disk may hold each endpoint's own start.
@@ -502,12 +595,46 @@ mod tests {
                 }
                 wire.borrow().is_none()
             };
-            let writer = Writer::start_while(wanted, &dir).unwrap();
+            let writer = start_while(wanted, &dir);
             assert!(wire.borrow().is_some(), "{component}");
             assert!(writer.is_none(), "{component} is served after a no");
             assert!(!dir.join(format!("{component}.sock")).exists());
             assert!(!dir.join("counters.json").exists());
         }
+    }
+
+    /// What was sent before the end is stored, also by one who still waited at the door; nothing later is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_period_that_ends_takes_what_was_sent_and_nothing_more() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("telemetry");
+        let period = Arc::new(Period::default());
+        let writer = Writer::start_in(&period, &dir).unwrap().unwrap();
+        let report = |n| {
+            let report = format!(r#"{{"dropped":{{"unavailable":{n}}}}}"#);
+            super::super::frame(report.as_bytes()).unwrap()
+        };
+        let mut wires = Vec::new();
+        for component in components() {
+            let mut wire = ipc::connect(&dir, component).unwrap();
+            wire.write_all(&report(1)).unwrap();
+            wires.push(wire);
+        }
+        period.end();
+        for wire in &mut wires {
+            assert!(wire.write_all(&report(100)).is_err());
+        }
+        for component in components() {
+            assert!(ipc::connect(&dir, component).is_err(), "{component}");
+        }
+        assert!(Writer::start_in(&period, &dir).unwrap().is_none());
+        drop(writer);
+        let overview = super::super::view::overview(&dir, now_ms(), 1);
+        assert_eq!(
+            overview["dropped"],
+            json!({"unavailable": components().len()})
+        );
     }
 
     /// The Rust, the Python and the desktop producer are held to the `totals` of the same file.

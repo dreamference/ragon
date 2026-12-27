@@ -5,10 +5,9 @@
 //! The monitor's main thread only reads the switch: it also feeds the service manager's watchdog, which
 //! kills it after 60 s of silence, and a slow disk can hold the start and the end of a writer longer.
 
-use ragon_log::telemetry::{self, Writer};
+use ragon_log::telemetry::{self, Period, Writer};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -26,10 +25,12 @@ pub struct TelemetryWriter {
     refused: bool,
 }
 
+/// The period of the switch as last read; `None` while it is off. Locked for no step that can wait.
+type Current = Arc<Mutex<Option<Arc<Period>>>>;
+
 /// The thread that starts the writer, tries again and ends it.
 struct Keeper {
-    /// The switch as last read.
-    on: Arc<AtomicBool>,
+    current: Current,
     thread: JoinHandle<()>,
 }
 
@@ -87,50 +88,68 @@ impl Drop for TelemetryWriter {
 
 impl Keeper {
     fn start(dir: PathBuf) -> std::io::Result<Keeper> {
-        let on = Arc::new(AtomicBool::new(true));
-        let switch = on.clone();
+        let current = Current::new(Mutex::new(Some(Arc::default())));
+        let theirs = current.clone();
         let thread = std::thread::Builder::new()
             .name("telemetry".into())
-            .spawn(move || keep(&switch, &dir))?;
-        Ok(Keeper { on, thread })
+            .spawn(move || keep(&theirs, &dir))?;
+        Ok(Keeper { current, thread })
     }
 
+    /// A switch-off ends the period here and now, whatever the disk holds, and a switch-on begins
+    /// another: the thread may see neither before both are over.
     fn tell(&self, on: bool) {
-        self.on.store(on, Ordering::SeqCst);
+        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        if !on {
+            if let Some(period) = current.take() {
+                period.end();
+            }
+        } else if current.is_none() {
+            *current = Some(Arc::default());
+        }
+        drop(current);
         self.thread.thread().unpark();
     }
 }
 
-/// Keeps a writer running until the switch is off; looks each time it is told of the switch.
-fn keep(on: &AtomicBool, dir: &Path) {
-    let mut writer: Option<Writer> = None;
+/// Keeps a writer running in each period until the switch is off; looks each time it is told of the switch.
+fn keep(current: &Mutex<Option<Arc<Period>>>, dir: &Path) {
     // The last failure said, so that it is said once.
     let mut failure = None;
-    while on.load(Ordering::SeqCst) {
-        if !writer.as_ref().is_some_and(Writer::running) {
-            // One whose thread ended still holds its lock and endpoints until it is dropped.
-            drop(writer.take());
-            // The store may hold the start past the switch-off: asked again before an endpoint is made.
-            match Writer::start_while(|| on.load(Ordering::SeqCst), dir) {
-                Ok(started) => {
-                    if started.is_some() {
-                        eprintln!("telemetry: on, stored on this machine");
+    let now = || {
+        current
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    };
+    while let Some(period) = now() {
+        let mut writer: Option<Writer> = None;
+        while period.lasts() {
+            if !writer.as_ref().is_some_and(Writer::running) {
+                // One whose thread ended still holds its lock and endpoints until it is dropped.
+                drop(writer.take());
+                match Writer::start_in(&period, dir) {
+                    Ok(started) => {
+                        if started.is_some() {
+                            eprintln!("telemetry: on, stored on this machine");
+                        }
+                        writer = started;
+                        failure = None;
                     }
-                    writer = started;
-                    failure = None;
-                }
-                Err(e) => {
-                    if failure.as_ref() != Some(&e) {
-                        eprintln!("telemetry: not started: {e}");
+                    Err(e) => {
+                        if failure.as_ref() != Some(&e) {
+                            eprintln!("telemetry: not started: {e}");
+                        }
+                        failure = Some(e);
                     }
-                    failure = Some(e);
                 }
             }
+            // Told of the end meanwhile: it does not wait then.
+            std::thread::park();
         }
-        std::thread::park();
-    }
-    if writer.take().is_some() {
-        eprintln!("telemetry: off");
+        if writer.take().is_some() {
+            eprintln!("telemetry: off");
+        }
     }
 }
 

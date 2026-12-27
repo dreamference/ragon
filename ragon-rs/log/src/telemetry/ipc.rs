@@ -64,9 +64,12 @@ mod unix {
         (rc == 0).then_some(uid)
     }
 
-    /// Makes `dir` this account's own directory of mode 0700, or says why it is not.
-    pub fn private_dir(dir: &Path) -> io::Result<()> {
-        DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    /// Makes `dir` this account's own directory of mode 0700, or says why it is not. Each step may wait
+    /// for the disk, so `wanted` is asked after each; `false` once it says no.
+    pub fn private_dir(dir: &Path, wanted: &dyn Fn() -> bool) -> io::Result<bool> {
+        if !make(dir, wanted)? {
+            return Ok(false);
+        }
         let found = fs::symlink_metadata(dir)?;
         if !found.is_dir() || found.uid() != own_uid() {
             return Err(io::Error::other(format!(
@@ -74,7 +77,30 @@ mod unix {
                 dir.display()
             )));
         }
-        fs::set_permissions(dir, Permissions::from_mode(0o700))
+        if !wanted() {
+            return Ok(false);
+        }
+        fs::set_permissions(dir, Permissions::from_mode(0o700))?;
+        Ok(wanted())
+    }
+
+    /// Makes `dir` and the folders above it that are missing, one at a time.
+    fn make(dir: &Path, wanted: &dyn Fn() -> bool) -> io::Result<bool> {
+        let one = || match DirBuilder::new().mode(0o700).create(dir) {
+            // Whatever is there is looked at in the next step.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
+            made => made,
+        };
+        match (one(), dir.parent()) {
+            (Err(e), Some(above)) if e.kind() == ErrorKind::NotFound => {
+                if !wanted() || !make(above, wanted)? {
+                    return Ok(false);
+                }
+                one()?;
+            }
+            (made, _) => made?,
+        }
+        Ok(wanted())
     }
 
     fn socket(dir: &Path, component: &str) -> PathBuf {
@@ -82,12 +108,14 @@ mod unix {
     }
 
     /// Removes the socket a dead writer left; the caller holds the writer's lock, so no other is alive.
-    pub fn remove_dead(dir: &Path, component: &str) -> io::Result<()> {
+    /// `false` when `wanted`, asked after each step, says no.
+    pub fn remove_dead(dir: &Path, component: &str, wanted: &dyn Fn() -> bool) -> io::Result<bool> {
         let path = socket(dir, component);
-        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
+        let dead = fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket());
+        if dead && wanted() {
             fs::remove_file(&path)?;
         }
-        Ok(())
+        Ok(wanted())
     }
 
     pub struct Listener {
@@ -144,6 +172,14 @@ mod unix {
             Ok(Some(Conn(stream)))
         }
 
+        /// Whoever connects from now on is refused. No step for the disk: the socket's file stays.
+        #[cfg(target_os = "linux")]
+        pub fn refuse_new(&self) {
+            use std::os::fd::AsRawFd;
+            // SAFETY: an open descriptor. It cannot fail on a socket that listens.
+            unsafe { libc::shutdown(self.inner.as_raw_fd(), libc::SHUT_RD) };
+        }
+
         fn admits(&self, uid: u32) -> bool {
             uid == self.allowed || (self.takes_root && uid == ROOT)
         }
@@ -165,6 +201,16 @@ mod unix {
 
     pub struct Conn(UnixStream);
 
+    impl Conn {
+        /// What was sent up to now can still be read, and nothing after it: the peer's next write fails.
+        /// Of Linux only: elsewhere a shutdown also discards what waits to be read.
+        #[cfg(target_os = "linux")]
+        pub fn take_no_more(&self) {
+            // Fails only when the peer is gone already.
+            let _ = self.0.shutdown(std::net::Shutdown::Read);
+        }
+    }
+
     impl Read for Conn {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             self.0.read(buf)
@@ -185,7 +231,7 @@ mod unix {
         fn another_accounts_peer_is_refused_and_the_endpoint_is_private() {
             let home = tempfile::tempdir().unwrap();
             let dir = home.path().join("telemetry");
-            private_dir(&dir).unwrap();
+            private_dir(&dir, &|| true).unwrap();
             let mut listener = Listener::bind(&dir, "web", &|| true).unwrap().unwrap();
             let mode = |p: &Path| fs::metadata(p).unwrap().mode() & 0o777;
             assert_eq!((mode(&dir), mode(&dir.join("web.sock"))), (0o700, 0o600));
@@ -223,7 +269,7 @@ mod unix {
         fn root_is_let_in_at_the_engines_endpoint_of_linux_and_nobody_else_anywhere() {
             let home = tempfile::tempdir().unwrap();
             let dir = home.path().join("telemetry");
-            private_dir(&dir).unwrap();
+            private_dir(&dir, &|| true).unwrap();
             // The writer's own account is not root here, also when the test itself runs as root.
             let (own, other) = (1000, 1001);
             for component in super::super::super::record::components() {
@@ -242,7 +288,7 @@ mod unix {
             let (real, link) = (home.path().join("real"), home.path().join("telemetry"));
             fs::create_dir(&real).unwrap();
             std::os::unix::fs::symlink(&real, &link).unwrap();
-            assert!(private_dir(&link).is_err());
+            assert!(private_dir(&link, &|| true).is_err());
         }
     }
 }
@@ -374,8 +420,9 @@ mod windows {
     }
 
     /// Below the user's own `%LOCALAPPDATA%`, whose inherited rights are already private.
-    pub fn private_dir(dir: &Path) -> io::Result<()> {
-        std::fs::create_dir_all(dir)
+    pub fn private_dir(dir: &Path, wanted: &dyn Fn() -> bool) -> io::Result<bool> {
+        std::fs::create_dir_all(dir)?;
+        Ok(wanted())
     }
 
     /// The system, the administrators' group and the rights of whoever owns the file: all of them may
@@ -457,8 +504,12 @@ mod windows {
     }
 
     /// A pipe ends with its process: a dead writer leaves none.
-    pub fn remove_dead(_dir: &Path, _component: &str) -> io::Result<()> {
-        Ok(())
+    pub fn remove_dead(
+        _dir: &Path,
+        _component: &str,
+        wanted: &dyn Fn() -> bool,
+    ) -> io::Result<bool> {
+        Ok(wanted())
     }
 
     pub struct Listener {

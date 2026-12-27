@@ -24,7 +24,7 @@ pub use producer::Producer;
 pub use record::{ErrorKind, OPERATIONS, Operation, Outcome, Record, Severity};
 pub use storage::{COUNTERS_FILE, Limits};
 pub use turns::{Channel, TurnTraces};
-pub use writer::Writer;
+pub use writer::{Period, Writer};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -95,7 +95,7 @@ pub fn export_enabled(config: &str) -> bool {
 
 /// Makes `dir` this account's own private directory, or says why it is not.
 pub fn private_dir(dir: &Path) -> std::io::Result<()> {
-    ipc::private_dir(dir)
+    ipc::private_dir(dir, &|| true).map(|_| ())
 }
 
 /// Whether nobody but this account, the system and the administrators gets at `path`, by the access
