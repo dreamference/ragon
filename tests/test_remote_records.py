@@ -22,6 +22,7 @@ from dreamference.remote import (
     RemoteSettings,
     RemoteTunnel,
 )
+from dreamference.remote.remote_public_certificate import ACCOUNT_ID, RemotePublicCertificate
 from dreamference.remote.remote_public_setup import RemotePublicSetup
 from dreamference.remote.remote_record_error import RemoteRecordError
 from tests.test_remote_access import seams  # noqa: F401 - fixture
@@ -454,3 +455,22 @@ def test_the_control_planes_configuration_is_not_written_without_a_usable_secret
     with pytest.raises(RemoteRecordError, match=name):
         RemoteControlPlane.rewrite_config(BOX)
     assert _files()["server/config.yaml"] == before
+
+
+# -- the ACME accounts (tracker #4194) -----------------------------------------------------------------
+
+
+def test_one_unusable_account_does_not_stop_the_other_renewals(world, monkeypatch, caplog):  # noqa: F811
+    assert RemoteHooks.on() == 0
+    assert RemotePublicCertificate.obtain(BOX), "the control plane's account is registered"
+    RemoteSettings.write({**RemoteSettings.read(), "public_certificate": True})
+    hosts = RemotePublicCertificate.folder(False) / "accounts"
+    account = next(hosts.glob(f"*/{ACCOUNT_ID}/account.json"))
+    account.write_text('{"registration": ', encoding="utf-8")
+    before = [dict(record) for record in world.records if record["name"] == BOX]
+    world.events.clear()
+    assert RemoteAccess.certificate_renew() == 1
+    assert str(account) in caplog.text
+    assert [r for r in world.records if r["name"] == BOX] == before, "its CAA set stays"
+    assert "lego:run:ragon-hooks" in world.events, "the hooks certificate is renewed all the same"
+    assert account.read_text(encoding="utf-8") == '{"registration": '

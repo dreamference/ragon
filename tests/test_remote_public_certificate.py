@@ -347,11 +347,31 @@ def _write_account(text, staging=False):
         '{"registration": {"accountURL": 5}}',
         '{"registration": {"accountURL": "http://plain.example.org/acct"}}',
         '{"registration": {"accountURL": "file:///etc/passwd"}}',
+        '{"registration": {"accountURL": NaN}}',
+        '{"registration": {"accountURL": "https://acme.exam',
+        "",
     ],
 )
-def test_an_account_file_that_does_not_hold_an_https_url_has_no_account(text):
-    _write_account(text)
-    assert RemotePublicCertificate.account_url() is None
+@pytest.mark.parametrize("staging", [False, True])
+def test_an_account_file_that_cannot_be_used_stops_before_the_caa_records(
+    monkeypatch, caplog, text, staging
+):
+    """Without its account the name's CAA records would no longer allow the next renewal."""
+    assert RemotePublicCertificate.account_url(staging) is None, "absent: never registered"
+    _write_account(json.dumps({"registration": {"accountURL": ACCOUNT}}), staging=not staging)
+    _write_account(text, staging=staging)
+    monkeypatch.setattr(RemotePublicCertificate, "token", classmethod(lambda cls: "t"))
+    monkeypatch.setattr(RemotePublicCertificate, "lego", classmethod(lambda cls: Path("/lego")))
+    monkeypatch.setattr(
+        RemotePublicCertificate,
+        "ensure_caa",
+        classmethod(lambda cls, name, urls: pytest.fail(f"CAA records for {urls}")),
+    )
+    calls = _commands(monkeypatch)
+    assert RemotePublicCertificate.obtain("box.example.org") is False
+    assert calls == [], "nothing is registered in its place"
+    host = "acme-staging-v02" if staging else "acme-v02"
+    assert "account.json" in caplog.text and host in caplog.text
 
 
 def test_an_existing_account_is_not_registered_again(monkeypatch):
