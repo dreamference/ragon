@@ -1845,6 +1845,15 @@ def test_the_hardware_answers_are_quoted_in_telugu(site: SiteIndex, title: str) 
         ("A Mac with 48 GB or less.", "Mac 48 GB+.", False),
         ("Models from 32 GB to 64 GB.", "Models 32 GB+, 64 GB.", False),
         ("It takes 48 hours or more.", "It takes 48+ hours.", False),
+        # An exact starting size is no minimum.
+        (
+            "Reduce memory from 32 GB down to 16 GB.",
+            "32 GB+ \u0c28\u0c41\u0c02\u0c1a\u0c3f 16 GB\u0c15\u0c3f \u0c24\u0c17\u0c4d\u0c17\u0c3f\u0c02\u0c1a\u0c02\u0c21\u0c3f.",
+            False,
+        ),
+        ("Upgrade from 32 GB.", "32 GB+.", False),
+        ("Memory was cut from 32 GB; full speed.", "32 GB+; full speed.", False),
+        ("A Mac with 48 GB or more precisely 47 GB.", "Mac 48 GB+ 47 GB.", False),
     ],
 )
 def test_a_plus_stands_only_for_a_lower_bound_of_memory(
