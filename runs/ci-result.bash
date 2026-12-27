@@ -3,8 +3,9 @@
 # --red checks one named older run instead: run-id|job|step, where that step had to fail.
 # A step marked ~ runs far more than the issue's own tests, so its failure is no verdict on the issue.
 # Runs are read newest first. The first one that shows every job and step passed is a PASS, the first
-# one where a required step failed is a FAIL. A run without either (skipped, cancelled, still running,
-# red in another step) says nothing, and the next older one is read.
+# one where a required step failed is a FAIL. A run without either (skipped, cancelled, red in another
+# step) says nothing, and the next older one is read. A run that is still going, or whose workflow lost
+# a gate, is waited for: an older pass must not close an issue ahead of it.
 # Exit 75 without a receipt means the hosted evidence is unavailable or incomplete.
 check_ci() {
     local rc
@@ -154,10 +155,10 @@ def judge(run):
     """None when the run shows every requirement, else why it does not. Exits 1 on a failed requirement."""
     head = run["head_sha"]
     if run["status"] != "completed":
-        return "still in progress"
+        pending(f"run {run['id']} is still in progress")
     lacking = missing_source(head)
     if lacking:
-        return lacking
+        pending(f"run {run['id']}: {lacking}")
     run_id = int(run["id"])
     attempt = int(run["run_attempt"])
     response = get(f"/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", f"jobs-{run_id}.json")

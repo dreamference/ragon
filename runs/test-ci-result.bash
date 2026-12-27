@@ -138,7 +138,7 @@ fresh; run 9 "$after" completed next/0.9.12 gone; run 1 "$after"; job 1 "$after"
 expect 'deleted fork beside a pass' 0
 fresh; run 2 "$after"; job 2 "$after" skipped skipped; run 1 "$fix"; job 1 "$fix" success success
 expect 'newer run skipped the job' 0
-fresh; run 2 "$after" in_progress; run 1 "$fix"; job 1 "$fix" success success; expect 'newer run in progress' 0
+fresh; run 2 "$after" in_progress; run 1 "$fix"; job 1 "$fix" success success; expect 'newer run in progress' 75
 fresh; run 2 "$after"; job 2 "$after" failure failure; run 1 "$fix"; job 1 "$fix" success success
 expect 'newer run failed' 1
 fresh; expect 'no run' 75
@@ -156,6 +156,8 @@ sed -i 's/MUST: "1"/MUST: "0"/' "$STUB/origin/.github/workflows/w.yml"
 origin add -A
 ungated=$(commit ungated)
 fresh; run 1 "$ungated"; job 1 "$ungated" success success; expect 'gate taken out of the workflow' 75
+fresh; run 2 "$ungated"; job 2 "$ungated" success success; run 1 "$after"; job 1 "$after" success success
+expect 'newer run without the gate' 75
 commit "Revert fix
 
 This reverts commit $fix." > "$scratch/revert"
