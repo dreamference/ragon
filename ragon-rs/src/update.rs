@@ -3587,13 +3587,18 @@ mod tests {
     /// returns. It answers as ragon-serve does: the version route says the release in its
     /// environment, or null.
     async fn be_the_engine_if_started_as_one() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let args: Vec<String> = std::env::args().collect();
         let Some(port) = args.iter().position(|arg| arg == "--port").and_then(|at| args.get(at + 1)) else { return };
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port.parse().unwrap())).await.unwrap();
         let release = std::env::var("RAGON_RELEASE").ok().filter(|release| !release.is_empty());
-        // Each connection in a task of its own: on Windows the test's first "is it up" connection stays
-        // open and idle after the test dropped it, and one read after the other never got past it.
+        serve_as_the_engine(listener, release).await;
+    }
+
+    /// Each connection in a task of its own: on Windows the desktop notice test's first "is it up"
+    /// connection stays open and idle after the test dropped it, and a server that reads one
+    /// connection after the other never gets past it.
+    async fn serve_as_the_engine(listener: tokio::net::TcpListener, release: Option<String>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         while let Ok((mut stream, _)) = listener.accept().await {
             let release = release.clone();
             tokio::spawn(async move {
@@ -3609,6 +3614,28 @@ mod tests {
                 let _ = stream.write_all((head + &body).as_bytes()).await;
             });
         }
+    }
+
+    /// The idle connection of bug #3016, made on purpose, so that every platform sees it and not
+    /// only Windows.
+    #[test]
+    async fn the_stand_in_engine_answers_while_an_earlier_connection_is_idle() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let engine = tokio::spawn(serve_as_the_engine(listener, Some("0.9.12".to_string())));
+        // Connected first, so accepted first; it never sends a byte.
+        let idle = tokio::net::TcpStream::connect(address).await.unwrap();
+        let mut asking = tokio::net::TcpStream::connect(address).await.unwrap();
+        asking.write_all(b"GET /ragon/v1/version HTTP/1.1\r\nHost: engine\r\n\r\n").await.unwrap();
+        let mut answer = String::new();
+        tokio::time::timeout(std::time::Duration::from_secs(10), asking.read_to_string(&mut answer))
+            .await
+            .expect("no answer while an earlier connection is open and idle")
+            .unwrap();
+        assert!(answer.ends_with(r#"{"version":"0.9.12"}"#), "{answer}");
+        drop(idle);
+        engine.abort();
     }
 
     struct Node(Option<&'static str>);
