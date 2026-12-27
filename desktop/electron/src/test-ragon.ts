@@ -5,9 +5,12 @@
 import fs from "node:fs";
 import path from "node:path";
 
+// Where this runs, also while a test stands the platform in.
+const WINDOWS = path.sep === "\\";
+
 /** Writes `source` (JavaScript for Node) as the runnable `name` in `dir`; returns what to run. */
 export function nodeScript(dir: string, name: string, source: string): string {
-  if (process.platform === "win32") {
+  if (WINDOWS) {
     fs.writeFileSync(path.join(dir, `${name}.js`), source);
     const runner = path.join(dir, `${name}.cmd`);
     fs.writeFileSync(runner, `@"${process.execPath}" "%~dp0${name}.js" %*\r\n`);
@@ -17,4 +20,122 @@ export function nodeScript(dir: string, name: string, source: string): string {
   fs.writeFileSync(file, `#!/usr/bin/env node\n${source}`);
   fs.chmodSync(file, 0o755);
   return file;
+}
+
+/**
+ * Linux and macOS, with the platform stood in as Windows: a stand-in for the PowerShell that holds a call
+ * (shared/leader.ts). It says `says`, as far as the real one had come when it was lost, and runs no program:
+ * `prints` is what that had printed. A command line that has `well.when` in it ends well, with its own answer.
+ * Returns the `SystemRoot` under which it is found (with two slashes: here the same folder, and by the rules of
+ * Windows a full name), and which command lines it was given to start.
+ */
+export function holderStandIn(dir: string, told: { says: string; prints?: string; errors?: string; stays?: boolean; well?: { when: string; prints: string } }): { root: string; started: () => string[]; programs: () => string[] } {
+  const root = path.join(dir, "Windows");
+  const log = path.join(dir, "started");
+  fs.mkdirSync(`${root}\\System32`);
+  fs.writeFileSync(`${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`, `#!${process.execPath}
+const fs = require("fs");
+const told = ${JSON.stringify(told)};
+let said = "";
+process.stdin.on("data", (part) => {
+  said += part;
+  if (!said.includes("\\n")) return;
+  const [program, prefix, , , , , , script, tail] = said.trimEnd().split(" ").map((word) => Buffer.from(word, "base64").toString());
+  const line = script ? prefix + '"' + script + '"' + tail : prefix;
+  const well = told.well && line.includes(told.well.when);
+  const says = well ? "starting\\nstarted\\nexit 0\\nreleased\\n" : told.says;
+  if (says.startsWith("starting")) {
+    fs.appendFileSync(${JSON.stringify(log)}, line + "\\n");
+    fs.appendFileSync(${JSON.stringify(`${log}-programs`)}, program + "\\n");
+  }
+  if (well || told.prints) fs.writeSync(3, well ? told.well.prints : told.prints);
+  if (!well && told.errors) fs.writeSync(4, told.errors);
+  if (says) fs.writeSync(5, says);
+  if (well || !told.stays) process.exit(0);
+});
+`, { mode: 0o755 });
+  const lines = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").trim().split("\n") : []);
+  return { root: `/${root}`, started: () => lines(log), programs: () => lines(`${log}-programs`) };
+}
+
+/** What a holder that runs programs was told: the program, how long it is held, its console, its input, and the script behind a shell. */
+export interface Told { program: string; line: string; hold: string; window: string; input: string; script: string }
+
+/**
+ * Linux and macOS: a stand-in for the holder that does run what it is told, as the real one does, and tells of it.
+ * The program's arguments must need no quotes. `root` is the `SystemRoot` it is found under.
+ */
+export function runningHolder(dir: string): { root: string; told: () => Told[] } {
+  const root = path.join(dir, "Windows");
+  const log = path.join(dir, "told");
+  fs.mkdirSync(`${root}\\System32`, { recursive: true });
+  const holder = `${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
+  // Fill missing outputs before Node can reuse their descriptors for its event loop.
+  fs.writeFileSync(holder, `#!/bin/sh
+(: >&3) 2>/dev/null || exec 3>/dev/null
+(: >&4) 2>/dev/null || exec 4>/dev/null
+exec "$0.cjs" "$@"
+`, { mode: 0o755 });
+  fs.writeFileSync(`${holder}.cjs`, `#!${process.execPath}
+const fs = require("fs");
+let said = "";
+let told = false;
+// The caller may let go before the program's end is heard here: the real one reads that afterwards.
+let [over, freed] = [false, false];
+const leave = (word) => { fs.writeSync(5, word + "\\n"); process.exit(0); };
+const free = () => { freed = true; if (over) leave("released"); };
+process.stdin.on("end", free).on("data", (part) => {
+  if (told) return free();
+  said += part;
+  if (!said.includes("\\n")) return;
+  told = true;
+  const [program, prefix, cwd, environment, input, hold, window, script, tail] = said.split("\\n")[0].split(" ").map((word) => Buffer.from(word, "base64").toString());
+  const line = script ? prefix + '"' + script + '"' + tail : prefix;
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ program, line, hold, window, input, script }) + "\\n");
+  const env = Object.fromEntries(environment.split("\\0").filter(Boolean).map((entry) => [entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1)]));
+  const stdio = [input === "given" ? 6 : "ignore", 3, 4];
+  fs.writeSync(5, "starting\\n");
+  const child = require("child_process").spawn(program, script ? [line] : line.split(" ").slice(1), { cwd, env, stdio });
+  for (const which of new Set(stdio)) if (which !== "ignore") fs.closeSync(which);
+  child.on("error", () => leave("failed 2"));
+  child.on("spawn", () => { fs.writeSync(5, "started " + child.pid + "\\n"); if (hold === "free" && !script) leave("released"); });
+  child.on("exit", (code) => { fs.writeSync(5, "exit " + code + "\\n"); over = true; if (freed) leave("released"); });
+});
+`, { mode: 0o755 });
+  return { root: `/${root}`, told: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as Told) : []) };
+}
+
+/**
+ * `source` (JavaScript for Node) behind the script `name`.cmd, and a ComSpec that names no shell in full. On
+ * Windows the system's own shell runs it. On Linux and macOS `within` stands the platform in, and the system's
+ * folder with a shell that runs `source` for that script only: a start through any other shell finds none.
+ */
+export function shellStandIn(dir: string, name: string, source: string): { script: string; env: NodeJS.ProcessEnv; within: <T>(run: () => T) => T } {
+  const script = WINDOWS ? nodeScript(dir, name, source) : `/${path.join(dir, `${name}.cmd`)}`;
+  const root = path.join(dir, "Windows");
+  if (!WINDOWS) {
+    runningHolder(dir);
+    fs.writeFileSync(script, "");
+    fs.writeFileSync(`${root}\\System32\\cmd.exe`, `#!${process.execPath}\nif (process.argv.at(-1).includes(${JSON.stringify(script)})) {\n${source}}\n`, { mode: 0o755 });
+  }
+  const set: Record<string, string> = { ComSpec: "bin\\cmd.exe", comspec: "bin\\cmd.exe", ...(WINDOWS ? {} : { SystemRoot: `/${root}` }) };
+  return {
+    script,
+    env: { ...process.env },
+    within: (run) => {
+      const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+      const saved = Object.keys(set).map((key) => [key, process.env[key]] as const);
+      Object.assign(process.env, set);
+      Object.defineProperty(process, "platform", { ...real, value: "win32" });
+      try {
+        return run();
+      } finally {
+        Object.defineProperty(process, "platform", real);
+        for (const [key, value] of saved) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      }
+    },
+  };
 }

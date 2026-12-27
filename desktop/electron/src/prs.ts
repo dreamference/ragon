@@ -4,14 +4,15 @@
 // `/airgapped on` (main.ts asks first, as for push). `gh` runs with an argument list in the
 // repository's top level, no prompt, no pager, no update check, its output capped.
 
-import { execFile } from "node:child_process";
-
+import { runProgram } from "../../shared/server";
 import { MAX_OUTPUT } from "./git";
 import { programOnPath } from "./platform";
 
 export class PrError extends Error {}
 
 const NO_GH = "the GitHub CLI (gh) is not installed: install it and sign in with `gh auth login`";
+/** A `gh` the user named is that one or none. */
+const noGh = () => (process.env.RAGON_GH ? `RAGON_GH names ${process.env.RAGON_GH}, and there is no such program: correct it, or unset it to use the gh on PATH` : NO_GH);
 
 /** `gh`'s environment: no prompt, no pager, no colour, no update notice (that one reaches the network on its own). */
 export function ghEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
@@ -22,11 +23,16 @@ function gh(root: string, args: string[], timeoutMs = 60_000): Promise<string> {
   return new Promise((resolve, reject) => {
     // By its place on PATH, never its bare name: Node on Windows would first run a `gh.exe` the repository ships.
     const program = programOnPath(process.env.RAGON_GH ?? "gh");
-    if (!program) return reject(new PrError(NO_GH));
-    execFile(program, args, { cwd: root, env: ghEnv(), maxBuffer: MAX_OUTPUT, timeout: timeoutMs, encoding: "utf8" }, (error, stdout, stderr) => {
+    if (!program) return reject(new PrError(noGh()));
+    runProgram(program, args, { cwd: root, env: ghEnv(), maxBuffer: MAX_OUTPUT, timeout: timeoutMs }, (error, stdout, stderr) => {
       if (!error) return resolve(stdout);
       const code = (error as { code?: string | number }).code;
-      if (code === "ENOENT") return reject(new PrError(NO_GH));
+      if (code === "ENOENT") return reject(new PrError(noGh()));
+      if (error.killed && code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+        const said = `gh did not finish within ${Math.round(timeoutMs / 1000)} s and was ended.`;
+        const look = { create: "The pull request may be open all the same: look at the list of pull requests.", review: "The review may have been sent all the same: look at the pull request." }[args[1]];
+        return reject(new PrError(look ? `${said} ${look}` : said));
+      }
       reject(new PrError((stderr || error.message).trim().split("\n").slice(-3).join(" ")));
     });
   });

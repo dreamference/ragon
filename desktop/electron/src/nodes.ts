@@ -7,11 +7,12 @@
 // list it was last given; never an address. Nothing browses until the page asks: an mDNS query at
 // start-up would be a finding of the egress audit's app session. No Electron here.
 
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+import { systemProgram } from "../../shared/programs";
 import { command } from "./platform";
+import { execTimed, ONLY_READS, resultLost, runProgram } from "../../shared/server";
 
 export interface NodeEntry {
   name: string;
@@ -47,8 +48,8 @@ const CHOICE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/;
 function run(ragon: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     const started = command(ragon, args);
-    execFile(started.file, started.args, { timeout: TIMEOUT_MS, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
-      if (error) reject(new Error(String(stderr || stdout || error.message).trim()));
+    execTimed(started.file, started.args, { timeout: TIMEOUT_MS, shell: started.shell, windowsHide: true, look: args[1] === "use" ? "Look at which node is in use." : ONLY_READS }, (error, stdout, stderr) => {
+      if (error) reject(new Error(resultLost(error, stderr) ?? String(stderr || stdout || error.message).trim()));
       else resolve(String(stdout));
     });
   });
@@ -220,10 +221,10 @@ async function isPaired({ platform, home, env, root = "/", jobProfile = windowsJ
 
 /** What a line of PowerShell prints; null when it fails or prints nothing. */
 function powershell(script: string): Promise<string | null> {
-  const program = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const program = systemProgram("WindowsPowerShell\\v1.0\\powershell.exe");
   return new Promise((resolve) => {
-    execFile(program, ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 10_000, windowsHide: true },
-      (error, stdout) => resolve(error ? null : String(stdout).trim() || null));
+    runProgram(program, ["-NoProfile", "-NonInteractive", "-Command", script], { timeout: 10_000, maxBuffer: 1 << 20 },
+      (error, stdout) => resolve(error ? null : stdout.trim() || null));
   });
 }
 

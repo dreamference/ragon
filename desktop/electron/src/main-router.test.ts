@@ -9,6 +9,8 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import type { BrowserWindow } from "electron";
 import { afterEach, expect, it, vi } from "vitest";
+import { startProgram } from "../../shared/leader";
+import { runProgram } from "../../shared/server";
 import { binName } from "../e2e/node-bin";
 import { AdminForwarder, type AdminTransport } from "./admin-forward";
 import { AdminSession } from "./admin-connection";
@@ -111,6 +113,30 @@ vi.mock("node:child_process", () => {
   const block = () => { throw new Error("unexpected subprocess in IPC fixture"); };
   const methods = { execFile: desktop.execFile, execFileSync: block, exec: block, execSync: block, spawn: desktop.spawn, spawnSync: block };
   return { ...methods, default: methods };
+});
+
+// A program is stood in where it is started, above the holder that starts it on Windows: `startProgram` hands the
+// program, its arguments and its folder to `spawn` on every system, as the real one does on Linux and macOS.
+// `execTimed` starts its program under a leader: the answer is `execFile`'s here, and its input goes to `execFile`'s, as for Git.
+vi.mock("../../shared/leader", async (original) => {
+  const { EventEmitter } = await import("node:events");
+  return {
+    ...await original<object>(),
+    startProgram: (file: string, args: string[], { hold: _, ...options }: { hold?: unknown } = {}) => desktop.spawn(file, args, options),
+    lead: (file: string, args: string[], options: object) => {
+      const stream = () => Object.assign(new EventEmitter(), { setEncoding() { return this; }, destroy: () => undefined });
+      const child = new EventEmitter();
+      const [out, err] = [stream(), stream()];
+      let failed: string | undefined;
+      const started = desktop.execFile(file, args, options, (error: (Error & { code?: unknown }) | null, stdout: string, stderr: string) => setImmediate(() => {
+        out.emit("data", stdout);
+        err.emit("data", stderr);
+        if (error && typeof error.code !== "number") failed = String(error.code ?? "UNKNOWN");
+        child.emit("close", error ? error.code : 0, null);
+      }));
+      return { child, input: started?.stdin ?? null, stdout: out, stderr: err, release: () => undefined, end: () => undefined, outcome: (code: number | null, signal: null) => ({ code, signal, failed }) };
+    },
+  };
 });
 
 const thread = "thread-fixture";
@@ -247,7 +273,7 @@ const state = { self: "1", owners: { [thread]: "1" }, fallback: "1" };
 type Reply = [args: string[], stdout: string];
 
 function fixtureProgram(home: string, setting: "RAGON_BIN" | "RAGON_ADMIN" | "RAGON_GH"): string {
-  const executable = path.join(home, setting.toLowerCase() + "-fixture");
+  const executable = path.join(home, setting.toLowerCase() + (process.platform === "win32" ? "-fixture.exe" : "-fixture"));
   fs.writeFileSync(executable, "", { mode: 0o700 });
   vi.stubEnv(setting, executable);
   return executable;
@@ -416,8 +442,11 @@ function sshHost({ agent, home }: Fixture) {
   switchOn(agent, "remote_sessions");
   fs.mkdirSync(path.join(home, ".ssh"));
   fs.writeFileSync(path.join(home, ".ssh", "config"), "Host fixture-host\n  HostName ssh.example.invalid\n");
+  // On the fixture's PATH, which is its home.
+  const ssh = path.join(home, binName("ssh"));
+  fs.writeFileSync(ssh, "", { mode: 0o755 });
   desktop.spawn.mockImplementation((file: string, args: string[], options: { stdio?: unknown }) => {
-    expect([file, args[0], args.at(-1)]).toEqual(["ssh", "-G", "fixture-host"]);
+    expect([file, args[0], args.at(-1)]).toEqual([ssh, "-G", "fixture-host"]);
     expect(options.stdio).toEqual(["ignore", "pipe", "pipe"]);
     const { child } = fakeChild();
     queueMicrotask(() => {
@@ -453,7 +482,7 @@ type ExecCallback = (err: null, stdout: string, stderr: string) => void;
 // The production Git wrapper still runs its path checks and argument construction.
 function stubGit(f: Fixture, replies: GitReply[] = [], gh?: { file: string; args: unknown[]; stdout: string }) {
   const commands = vi.fn<(args: string[], cwd: string) => void>();
-  const stdin = { on: vi.fn(), end: vi.fn() };
+  const stdin = { on: vi.fn().mockReturnThis(), end: vi.fn() };
   const execGit = path.join(f.home, binName("git"));
   desktop.execFile.mockImplementation((file: string, args: string[], options: { cwd?: string }, reply: ExecCallback) => {
     const { cwd } = options;
@@ -573,7 +602,10 @@ async function openPreview(f: Fixture) {
 
 function spawnFixture() {
   const { child } = fakeChild();
-  desktop.spawn.mockReturnValueOnce(child);
+  desktop.spawn.mockImplementationOnce(() => {
+    setImmediate(() => child.emit("spawn"));
+    return child;
+  });
 }
 
 const cases = {
@@ -1464,4 +1496,46 @@ it("keeps the opened preview wired to navigation, placement, selection and close
   await handle({ type: "preview/close", id: relative }, own);
   expect(window.contentView.removeChildView).toHaveBeenCalledOnce();
   expect(desktop.closePreview).toHaveBeenCalledOnce();
+});
+
+// The stand-ins above take the place of the one start of a program, and on every system: on Windows the holder
+// would stand between it and `spawn` otherwise, which then sees PowerShell in place of the program (tracker #4181).
+it("stands in for a program's start in one place, the same on every system", () => {
+  const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const folder = os.tmpdir();
+  for (const platform of ["win32", "linux", "darwin"] as const) {
+    const { child } = fakeChild();
+    desktop.spawn.mockReset().mockReturnValueOnce(child);
+    Object.defineProperty(process, "platform", { ...real, value: platform });
+    try {
+      expect(startProgram("fixture-program", ["--fixture"], { cwd: folder, stdio: "ignore", hold: "free" })).toBe(child);
+    } finally {
+      Object.defineProperty(process, "platform", real);
+    }
+    expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith("fixture-program", ["--fixture"], { cwd: folder, stdio: "ignore" });
+  }
+});
+
+// A run with an input, as Git's: its stand-in gets the program, its words and its input on every system.
+it("stands in for a run with its input in one place, the same on every system", async () => {
+  const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const folder = os.tmpdir();
+  for (const platform of ["win32", "linux", "darwin"] as const) {
+    const stdin = { on: vi.fn().mockReturnThis(), end: vi.fn() };
+    desktop.execFile.mockReset().mockImplementation((_file: string, _args: string[], _options: object, reply: ExecCallback) => {
+      reply(null, "fixture output", "");
+      return { stdin };
+    });
+    Object.defineProperty(process, "platform", { ...real, value: platform });
+    const answered = (() => {
+      try {
+        return new Promise<string>((done, fail) => runProgram("fixture-program", ["--fixture"], { cwd: folder, maxBuffer: 1 << 20, input: "fixture\n" }, (error, stdout) => (error ? fail(error) : done(stdout))));
+      } finally {
+        Object.defineProperty(process, "platform", real);
+      }
+    })();
+    await expect(answered).resolves.toBe("fixture output");
+    expect(desktop.execFile).toHaveBeenCalledExactlyOnceWith("fixture-program", ["--fixture"], expect.objectContaining({ cwd: folder }), expect.any(Function));
+    expect(stdin.end).toHaveBeenCalledExactlyOnceWith("fixture\n");
+  }
 });

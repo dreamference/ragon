@@ -79,7 +79,7 @@ Function ${UN}FreeAppFolder
   SetOutPath "$TEMP"
   ; What an earlier run could not finish deleting.
   RMDir /r "$INSTDIR.old"
-  nsExec::Exec 'taskkill /im "${EXE}"'
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /im "${EXE}"'
   Pop $1
   StrCpy $2 0
   free_try:

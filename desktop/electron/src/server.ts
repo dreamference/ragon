@@ -12,7 +12,7 @@
 // app-server`, `LOG_FORMAT=json`, `RUST_LOG=warn`, the resources folder on PATH (for a bundled
 // `rg`); never the Codex app's analytics flag.
 
-import { command, withPathFirst } from "./platform";
+import { withPathFirst } from "./platform";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -21,7 +21,7 @@ import { airgapped, airgappedOn, countsAsOn } from "./airgapped";
 import { MessagePrompts, askRoot, browserStatusIn, browserSwitchableIn, canonicalRoot, composePrompt, forgetIncognito, isFolder, linkThread, markIncognito, sweepIncognito, writeUpload, type ServerInstance, type Upload } from "./ask";
 import { deskShellPath, openerFolder } from "./desk-path";
 import { ApprovalPolicies } from "./approval-policies";
-import { BusyTracker, HeartbeatTurns, approvalReviewConfig, busyMarker, classify, codexHome, findRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
+import { BusyTracker, HeartbeatTurns, approvalReviewConfig, busyMarker, classify, codexHome, findRagon, noRagon, servedModel, slowerMode, clearSlowerMode } from "./bridge";
 import { ChildProcess } from "../../shared/server";
 import { Producer, TurnTraces, endpoint, telemetryDir, telemetryOn } from "./telemetry";
 import { Asked } from "../../ui/src/approval-scope";
@@ -122,7 +122,7 @@ export class AppServer {
     const home = codexHome();
     if (this.child) return { served_model: home ? servedModel(home) : null, slower_mode: home ? slowerMode(home) : null, started: false, ask_root: this.askRootFor(home), update_version: this.updateVersion, approve_for_me: this.approvalReviewAvailable(home), ...this.telemetry() };
     const ragon = findRagon(this.resourcesPath, process.env, process.platform, { bundledOnly: this.options.bundledOnly });
-    if (!ragon) throw new Error("ragon is not installed: build it with `ragon-admin codex build`, or install Ragon");
+    if (!ragon) throw new Error(noRagon("ragon is not installed: build it with `ragon-admin codex build`, or install Ragon"));
     const inherited = this.resourcesPath ? withPathFirst(process.env, this.resourcesPath) : process.env;
     const env: NodeJS.ProcessEnv = { ...inherited, LOG_FORMAT: "json", RUST_LOG: process.env.RUST_LOG ?? "warn" };
     env.RAGON_DESKTOP_APPROVAL_REVIEW = approvalReviewConfig(home) ? "1" : "0";
@@ -174,8 +174,10 @@ export class AppServer {
           this.events.deliver({ channel: "work://stderr", payload: line });
         },
         exit: (code) => this.exited(code),
+        started: (pid) => {
+          if (home && this.generation === generation) this.marker ??= busyMarker(home, pid);
+        },
       },
-      { launcher: (file, args) => command(file, args) },
     );
     this.child = child;
     this.launch = { ragon, env, remoteSessions };
@@ -539,12 +541,12 @@ export class AppServer {
     return sweepIncognito(root);
   }
 
-  /** Kills the server and removes its busy marker; the next `start` starts a fresh one. */
-  stop(): void {
+  /** Kills the server and removes its busy marker; the next `start` starts a fresh one. Settles when it has closed. */
+  stop(): Promise<void> {
     this.generation += 1;
     const child = this.child;
-    if (!child) return;
-    child.stop();
+    if (!child) return Promise.resolve();
+    return child.stop();
   }
 
   get running(): boolean {

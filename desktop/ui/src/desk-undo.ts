@@ -27,10 +27,14 @@ export function undoState(records: readonly DeskUndoRecord[]): DeskUndoState {
   return { canChange: any, canTask: records.some((record) => record.kind === "before_change" && record.task_start === true), canBack: records.at(-1)?.stepped_to !== undefined };
 }
 
+/** How the program begins where it lost the result of an undo (desktop/electron/src/desk-undo.ts): it may have worked. */
+const UNSURE = /^It is not certain that the undo worked\. /;
+
 /** The words for a refusal or a failure: the program's own sentence, without a path of ours or a code. */
 export function undoErrorWords(error: unknown): string {
   const said = error instanceof Error ? error.message : typeof error === "string" ? error : "";
   const line = said.split("\n")[0].replace(/^Error invoking remote method '[^']*':\s*(Error:\s*)?/, "").trim();
+  if (UNSURE.test(line)) return line;
   return line ? `Undo did not work: ${line.charAt(0).toLowerCase()}${line.slice(1)}` : "Undo did not work.";
 }
 
@@ -47,7 +51,10 @@ export async function runDeskUndo(kind: "change" | "task" | "back", dir: string,
   try {
     await api[kind](dir);
   } catch (error) {
-    return { ok: false, message: undoErrorWords(error) };
+    const message = undoErrorWords(error);
+    // The files may be other ones now, and they are what the message says to look at.
+    if (UNSURE.test(message)) await Promise.resolve().then(refresh).catch(() => undefined);
+    return { ok: false, message };
   }
   try {
     await refresh();

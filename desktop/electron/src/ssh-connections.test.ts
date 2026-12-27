@@ -5,15 +5,15 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 // Passes every call through, and notes how each child was started.
 const started = vi.hoisted(() => [] as { file: string; args: readonly string[]; options: { stdio?: unknown }; child: import("node:child_process").ChildProcess }[]);
-vi.mock("node:child_process", async (importOriginal) => {
-  const real = await importOriginal<typeof import("node:child_process")>();
+vi.mock("../../shared/leader", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../shared/leader")>();
   return {
     ...real,
-    spawn: ((file: string, args: string[], options: { stdio?: unknown }) => {
-      const child = real.spawn(file, args, options as never);
+    startProgram: ((file, args, options = {}) => {
+      const child = real.startProgram(file, args, options);
       started.push({ file, args, options, child });
       return child;
-    }) as typeof real.spawn,
+    }) as typeof real.startProgram,
   };
 });
 import type { Prefs } from "./prefs";
@@ -137,6 +137,15 @@ describe("sshConfigDump", () => {
   test.skipIf(!hasShell)("a non-zero exit rejects with the exit code", async () => {
     const home = fakeSsh("echo hostname x; exit 3");
     await expect(sshConfigDump(["-G"], home, { timeoutMs: NO_TIME_LIMIT_MS })).rejects.toThrow(/exited with 3/);
+  });
+
+  test.skipIf(!hasShell)("ssh is started by its full place on PATH, never a relative one", async () => {
+    const home = fakeSsh("echo hostname x");
+    const place = path.join(process.env.PATH!.split(path.delimiter)[0], "ssh");
+    vi.stubEnv("PATH", ["", ".", process.env.PATH].join(path.delimiter));
+    started.length = 0;
+    await sshConfigDump(["-G"], home, { timeoutMs: NO_TIME_LIMIT_MS });
+    expect(started[0].file).toBe(place);
   });
 
   test("a missing ssh rejects with ENOENT", async () => {
