@@ -32,3 +32,4 @@ class AdvisorEnv:
     layout: StageLayout = PAIR
     own_names: Callable[[], set[str]] = set  # what this machine may be called in `--machines`
     chain: "AdvisorEnv | None" = None  # for three stages; None while `advisor_mac_chain` is off
+    out_of_preview: bool = False  # release label for the Spark pair

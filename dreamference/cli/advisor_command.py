@@ -143,6 +143,7 @@ class AdvisorCommand:
             windows=windows,
             windows_service=WindowsServiceManager() if windows else None,
             windows_pair_enabled=enabled,
+            out_of_preview=not windows and cls._enabled("advisor_out_of_preview", config_path),
         )
         chain = replace(
             env,
@@ -150,6 +151,7 @@ class AdvisorCommand:
             source=HuggingFaceSource(layout=MAC_CHAIN),
             manifest_sha256=MAC_CHAIN.manifest,
             layout=MAC_CHAIN,
+            out_of_preview=False,
             own_names=cls._own_names,
         )
         if cls.chain_enabled(config_path):

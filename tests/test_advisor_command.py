@@ -204,6 +204,29 @@ def test_status_before_and_after_setup(env, capsys):
     assert run(env, "status") == 1
 
 
+@pytest.mark.parametrize("setting, preview", [("", True), ("false", True), ("true", False)])
+def test_spark_pair_release_label(env, tmp_path, monkeypatch, capsys, setting, preview):
+    settings = tmp_path / "release.toml"
+    settings.write_text(f"[features]\nadvisor_out_of_preview = {setting}\n" if setting else "")
+    monkeypatch.setattr(advisor_command, "_WINDOWS", "other-platform")
+    pair = replace(env, out_of_preview=AdvisorCommand.default_env(str(settings)).out_of_preview)
+    with monkeypatch.context() as missing:
+        missing.setattr(pair.engine, "unavailable", lambda: "engine unavailable")
+        assert run(pair, "status") == 3
+        text = capsys.readouterr().out
+        assert "not available on this box: engine unavailable" in text
+        assert ("preview" in text.lower()) == preview
+    for args, code, message in (
+        (("status",), 3, "not set up"),
+        (("setup", "--half", "1", "--peer", "p"), 0, "on by default"),
+        (("status",), 0, "half 1"),
+    ):
+        assert run(pair, *args) == code
+        text = capsys.readouterr().out
+        assert message in text
+        assert ("preview" in text.lower()) == preview
+
+
 def test_a_bad_hash_stores_nothing_and_fails_setup(tmp_path, capsys):
     env = AdvisorEnv(
         tmp_path / "a",
