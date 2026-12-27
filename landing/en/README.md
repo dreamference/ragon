@@ -7,19 +7,73 @@
 
 # Match Anthropic and OpenAI on hardware you own.
 
-Ragon is a coding agent, a chat assistant and an app with its own window that runs on your own hardware.
-The model runs on your own machine, so your code is read and edited there.
-It is for developers who own, or plan to run, a DGX Spark, an AMD Ryzen AI Max PC or an Apple silicon computer with macOS, and who do not want to send their code to a cloud.
+Ragon is a coding agent and chat assistant, in a terminal or in an app with its own window. It reads and edits your project and runs tests. The model runs on a computer you control, called a node. Work on the node itself, or connect to it from another computer on your network.
 
 [**Install**](#install) | [**Star Ragon on GitHub**](https://github.com/dreamference/ragon)
 
 ## Why Ragon
 
-- **Your code stays on your own machine.** There is no cloud account, no per-token bill and no telemetry. Details: [privacy](https://ragon.dreamference.ai/docs/reference/privacy/).
-- **You can check the connections.** On a Linux machine, `ragon-admin audit egress` runs a Ragon session and lists the network connections it made.
-- **You set the network level.** With `/airgapped on`, the commands the agent runs on Linux get no network. On macOS the level is chosen when ragon starts.
-- **Web search goes out only when you or the agent asks for it.**
-- **Open source, free weights.** Ragon is open source under the AGPL v3 and the model's weights are free. The default model is Qwen3.8-27B. The running cost is the electricity.
+- **No cloud account.** You sign in to your own node. No per-token fee and no usage telemetry. [Privacy details](https://ragon.dreamference.ai/docs/reference/privacy/).
+- **Web search is optional.** When you or the agent asks for a search, the query goes to a search engine and can include text from your project.
+- **Block the network for agent commands.** On Linux, enter `/airgapped on`. On macOS, run `ragon airgapped default on` in a terminal, then restart Ragon.
+- **Check the connections.** On a Linux node with `strace` installed, `ragon-admin audit egress` shows which network destinations a test session contacted.
+- **Open source, free weights.** Ragon is licensed under AGPL v3. Its default model is Qwen3.8-27B, and the weights are free to download.
+
+## Install
+
+To run the model, choose your node below. Already have a node? Go to the client commands. Plan for 44 GB of free disk on a node; a Linux or macOS node downloads about 20 GB of model weights.
+
+Node setup needs administrator access. You can [read the Linux and macOS installer](https://github.com/dreamference/ragon/releases/latest/download/install.sh) first.
+
+### Node: DGX Spark or a compatible 128 GB system
+
+DGX OS 7 or Ubuntu 24.04, with Docker and the NVIDIA Container Toolkit. The same command serves a PC with AMD Ryzen AI Max+ 395 on Ubuntu 24.04 with Docker Engine and a recent kernel ([AMD setup guide](https://ragon.dreamference.ai/docs/nodes/amd-linux/)).
+
+```bash
+curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash
+```
+
+When the installer reports that the server started, open a terminal in your project and run `ragon`:
+
+```bash
+cd your-project && ragon
+```
+
+If the machine does not qualify as a node, the installer can install the client only, so read its summary.
+
+### Node: Apple silicon computer with M5 or later
+
+macOS 27.2 or later and the Apple Command Line Tools (`xcode-select --install`). Add `--dry-run` after `--role node` to preview the steps.
+
+```bash
+curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
+```
+
+### Node: Windows 11 with AMD Ryzen AI Max+ 395 (64 GB or more)
+
+Unsigned preview: Smart App Control must be off. Run in PowerShell opened as administrator. A new Windows node gets its model weights from a Linux Ragon node ([Windows node guide](https://ragon.dreamference.ai/docs/nodes/windows/)).
+
+```powershell
+& ([scriptblock]::Create((irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1))) -Role node
+```
+
+### Client: Linux or macOS
+
+Linux (x86-64 or Arm64), or macOS 12 or later:
+
+```bash
+curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client
+```
+
+### Client: Windows 11
+
+Unsigned preview: Smart App Control must be off.
+
+```powershell
+irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex
+```
+
+Details: [what your machine needs](https://ragon.dreamference.ai/docs/get-started/system-requirements/) and the [install guide](https://ragon.dreamference.ai/docs/get-started/installation/).
 
 ## Measured speeds
 
@@ -31,59 +85,18 @@ It is for developers who own, or plan to run, a DGX Spark, an AMD Ryzen AI Max P
 | Windows 11 on AMD Ryzen AI Max+ 395, 128 GB | 38 tok/s | 508 tok/s | 2026-11-30 | [method](../../release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md) |
 | Linux on AMD Ryzen AI Max+ 395, 128 GB | 38.1 tok/s | 450 tok/s | 2026-12-04 | [method](../../release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md) |
 
-Writing speed is generated tokens per second; reading speed is how fast the model takes in a prompt.
-
-## Install
-
-The machine that runs the model can be:
-
-- an NVIDIA DGX Spark or a compatible machine;
-- a PC with AMD Ryzen AI Max+ 395 on Ubuntu 24.04 or Windows 11;
-- an Apple silicon computer with M5 Pro or M5 Max and macOS 27.2 or later.
-
-That machine needs 64 GB or 128 GB of memory (64 GB serves fewer chats at once) and 44 GB of free disk.
-The first install needs the internet: it downloads the model (about 20 GB).
-Other computers (Linux, macOS 12 or later, Windows 11) can use that machine over your local network.
-Details: [what your machine needs](https://ragon.dreamference.ai/docs/get-started/system-requirements/) and the [install guide](https://ragon.dreamference.ai/docs/get-started/installation/).
-
-The installer prints each sudo command before running it, and you can read it first: [install.sh](../../install.sh).
-
-### NVIDIA DGX Spark, or a Linux PC with AMD Ryzen AI Max+ 395
-
-```bash
-curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash
-```
-
-After the install on a DGX Spark, you start with `cd your-project && ragon`.
-
-### Apple silicon computer with M5 Pro or M5 Max
-
-```bash
-curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node
-```
-
-### Windows 11 PC with AMD Ryzen AI Max+ 395 (PowerShell opened as administrator)
-
-```powershell
-& ([scriptblock]::Create((irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1))) -Role node
-```
-
-### Windows 11 computer that only connects to such a machine (unsigned preview)
-
-```powershell
-irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex
-```
+Writing speed counts generated tokens per second. Reading speed measures how quickly the model processes the prompt. Each method link describes the machine's workload.
 
 ## What you can do with it
 
-- **A terminal agent.** It reads your repository, runs commands and tests, edits code, and asks before anything risky. The context is 262K tokens.
-- **Night Shift.** You queue tasks before bed; each runs in its own git branch; nothing is merged or pushed without you.
-- **Chats.** A DGX Spark serves 10 chats at once (measured 2026-11-30). Image input works on DGX Spark. AMD and Apple silicon machines handle text and code only.
-- **Your skills.** Skills you wrote for Claude Code, Gemini CLI, OpenClaw or Hermes work unchanged.
+- **Terminal agent.** It edits files and runs commands and tests under your sandbox and approval settings. The model supports up to 262,144 tokens of context; what a session gets depends on your node's configuration.
+- **Night Shift.** Enable it on your Linux node, then queue a task with `/night add`. Each local task leaves a branch for you to review and merge.
+- **Chats and images.** A 128 GB DGX Spark served ten simultaneous conversations in the [2026-11-30 test](../../release/fit-measurements/2026-11-30-nvidia-gb10-conversations.md). Image input to the model works on DGX Spark; AMD and Apple silicon nodes take text and code.
+- **Your skills.** Ragon reads eligible `SKILL.md` instructions from Claude Code, Gemini CLI, OpenClaw and Hermes. `ragon skill list` shows which are available.
 
 ## Star Ragon on GitHub
 
-Ragon is open source under the AGPL v3. Star the repository: [dreamference/ragon](https://github.com/dreamference/ragon).
+Want to find Ragon again when your hardware is ready? Open [dreamference/ragon](https://github.com/dreamference/ragon) and select **Star**.
 
 ---
 
