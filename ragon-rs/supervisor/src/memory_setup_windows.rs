@@ -188,7 +188,7 @@ fn memory(readings: &mut Readings) {
     readings.page_file_active = Some(mib(info.CommitLimit.saturating_sub(info.PhysicalTotal)));
 }
 
-fn administrator() -> Option<bool> {
+pub fn administrator() -> Option<bool> {
     // SAFETY: the token is closed below; the structure and its length belong together.
     unsafe {
         let mut token: HANDLE = 0;

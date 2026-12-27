@@ -87,14 +87,17 @@ pub struct Readings {
 impl Readings {
     /// The readings of a file, for `--plan --readings FILE`.
     pub fn parse(text: &str) -> Result<Readings, String> {
-        let all = json::parse(text)?;
+        Ok(Readings::of(&json::parse(text)?))
+    }
+
+    pub fn of(all: &Value) -> Readings {
         let number = |key: &str| all.get(key).and_then(Value::as_u64);
         let truth = |key: &str| match all.get(key) {
             Some(Value::Bool(value)) => Some(*value),
             _ => None,
         };
         let numbers = |key: &str| all.get(key).and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_u64).collect());
-        Ok(Readings {
+        Readings {
             administrator: truth("administrator"),
             graphics_chip: truth("graphics_chip"),
             dedicated: number("dedicated_mib"),
@@ -107,7 +110,7 @@ impl Readings {
             free: number("free_mib"),
             encryption_on: truth("encryption_on"),
             restart_pending: truth("restart_pending"),
-        })
+        }
     }
 }
 
@@ -453,34 +456,76 @@ pub fn parse(words: &[String]) -> Result<Form, String> {
     }
 }
 
-/// `ragon server memory` on `pc`; the exit code.
-pub fn run(form: &Form, pc: &mut dyn Computer) -> i32 {
-    let rule = match Rule::read() {
-        Ok(rule) => rule,
-        Err(why) => return refuse(pc, &[format!("the sizes the Advisor needs cannot be read: {why}")]),
-    };
-    let earlier = match pc.record() {
-        Ok(text) => text,
-        Err(why) => return refuse(pc, &[format!("the record of the old values cannot be read: {why}")]),
-    };
-    let before = match earlier.as_deref().map(recorded).transpose() {
-        Ok(found) => found.map(|(wanted, _)| wanted),
-        Err(why) => return refuse(pc, &[format!("the record of the old values cannot be read: {why}")]),
+/// What [`look`] found, for the question and then for [`carry_out`].
+pub struct Seen {
+    pub decision: Decision,
+    earlier: Option<String>,
+}
+
+/// Reads `pc` and decides; changes nothing.
+pub fn look(pc: &mut dyn Computer) -> Seen {
+    let earlier = pc.record();
+    let decision = decide_now(&earlier, pc).map_or_else(|why| Decision::Refused(vec![why]), |(_, _, decision)| decision);
+    Seen { decision, earlier: earlier.ok().flatten() }
+}
+
+fn decide_now(earlier: &Result<Option<String>, String>, pc: &mut dyn Computer) -> Result<(Rule, Readings, Decision), String> {
+    let rule = Rule::read().map_err(|why| format!("the sizes the Advisor needs cannot be read: {why}"))?;
+    let unread = |why: &str| format!("the record of the old values cannot be read: {why}");
+    let before = match earlier {
+        Ok(text) => text.as_deref().map(recorded).transpose().map_err(|why| unread(&why))?.map(|(wanted, _)| wanted),
+        Err(why) => return Err(unread(why)),
     };
     let readings = pc.read();
-    let change = match decide(&readings, &rule, before.as_ref()) {
+    let decision = decide(&readings, &rule, before.as_ref());
+    Ok((rule, readings, decision))
+}
+
+/// Why `change` is not for a run nobody watches; `None` when it is.
+pub fn not_unattended(change: &Change) -> Option<String> {
+    change
+        .windows_waits
+        .then(|| "Windows waits for a restart of its own, and nobody is here to agree to both at once: restart this PC first".into())
+}
+
+/// Does what [`look`] found, after the yes. The question may have stood for hours: what has changed
+/// since stops it.
+pub fn carry_out(seen: &Seen, pc: &mut dyn Computer) -> i32 {
+    let change = match &seen.decision {
+        Decision::Change(change) => change,
+        Decision::Right => return DONE,
+        Decision::Refused(why) => return refuse(pc, why),
+    };
+    match decide_now(&Ok(seen.earlier.clone()), pc) {
+        Ok((rule, readings, Decision::Change(now)))
+            if now.graphics == change.graphics && old(&now) == old(change) && now.windows_waits == change.windows_waits =>
+        {
+            apply(change, &rule, &readings, seen.earlier.as_deref(), pc)
+        }
+        Ok((_, _, Decision::Refused(why))) => refuse(pc, &why),
+        Err(why) => refuse(pc, &[why]),
+        _ => refuse(pc, &["the values have changed since the question. Run this again".into()]),
+    }
+}
+
+/// `ragon server memory` on `pc`; the exit code.
+pub fn run(form: &Form, pc: &mut dyn Computer) -> i32 {
+    let seen = look(pc);
+    let change = match &seen.decision {
         Decision::Right => {
             pc.say("Graphics memory and page file are already right for the Advisor. Nothing to do.");
             return DONE;
         }
-        Decision::Refused(why) => return refuse(pc, &why),
+        Decision::Refused(why) => return refuse(pc, why),
         Decision::Change(change) => change,
     };
-    for line in question(&change) {
+    for line in question(change) {
         pc.say(&line);
     }
-    if *form == Form::SetAndRestart && change.windows_waits {
-        return refuse(pc, &["Windows waits for a restart of its own, and nobody is here to agree to both at once: restart this PC first".into()]);
+    if *form == Form::SetAndRestart
+        && let Some(why) = not_unattended(change)
+    {
+        return refuse(pc, &[why]);
     }
     let yes = match form {
         Form::Plan(_) => false,
@@ -492,14 +537,7 @@ pub fn run(form: &Form, pc: &mut dyn Computer) -> i32 {
         pc.say("To set it later, run `ragon server memory` in PowerShell as administrator.");
         return NOT_YET;
     }
-    // The question may have stood for hours.
-    let readings = pc.read();
-    match decide(&readings, &rule, before.as_ref()) {
-        Decision::Change(now) if now.graphics == change.graphics && old(&now) == old(&change) && now.windows_waits == change.windows_waits => {}
-        Decision::Refused(why) => return refuse(pc, &why),
-        _ => return refuse(pc, &["the values have changed since the question. Run this again".into()]),
-    }
-    apply(&change, &rule, &readings, earlier.as_deref(), pc)
+    carry_out(&seen, pc)
 }
 
 fn old(change: &Change) -> Option<&Vec<String>> {
@@ -578,7 +616,7 @@ pub fn run_cli(words: &[String]) -> i32 {
 }
 
 /// The readings of a file. It has nothing to change, and says so when asked to.
-struct FromFile(Readings);
+pub(crate) struct FromFile(pub(crate) Readings);
 
 const ONLY_READ: &str = "these are the readings of a file";
 

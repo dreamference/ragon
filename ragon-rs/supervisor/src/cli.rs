@@ -14,7 +14,7 @@
 //! - `install` / `uninstall` (administrator / root): on Windows the service under
 //!   `NT SERVICE\ragon-node`, a virtual account that is not an administrator; on macOS the
 //!   LaunchDaemon `ai.dreamference.ragon-node` as the role account `_ragon` (src/macos_launchd.rs),
-//!   with the mains power settings (src/macos_power.rs) set at install and restored at uninstall.
+//!   with the mains power settings (src/macos_power.rs) that `server setup` changed restored at uninstall.
 //!
 //! The running supervisor writes `status.txt` in the state directory on every tick; the engine's
 //! output goes to `engine.log` there, or the sizes of its lines while telemetry is on.
@@ -54,7 +54,7 @@ pub const STALE_AFTER_S: u64 = 15;
 const USAGE: &str = "usage: server <start|stop|status|run|install|uninstall> [--name N] [--state-dir D] \
 [--host H] [--port P] [--wait S] [--start-timeout S] [--account A] [--service] [--jobs-dir D] \
 [--advertise NODE_ID] [--launchd daemon|agent] [--sidecars-dir D] [--windows-four-session-batch] \
-[-- <engine> [args...]]\n       server job <verb> ... (server job --help)\n       server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar <firewall|prepare> [--name N] [--state-dir D] [--sidecars-dir D]\n       server memory [--plan | --set-and-restart]   (Windows)";
+[-- <engine> [args...]]\n       server job <verb> ... (server job --help)\n       server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar <firewall|prepare> [--name N] [--state-dir D] [--sidecars-dir D]\n       server memory [--plan | --set-and-restart]   (Windows)\n       server setup [--plan | --yes]   (what the node needs of this computer; asks once)";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -293,6 +293,9 @@ pub fn run_with(args: &[String], hooks: &mut dyn NodeHooks) -> i32 {
     }
     if args.first().map(String::as_str) == Some("memory") {
         return crate::memory_setup::run_cli(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("setup") {
+        return crate::host_setup::run_cli(&args[1..]);
     }
     if args.first().map(String::as_str) == Some("sidecar") {
         return crate::sidecar_run::request_cli(&args[1..], default_state_dir());
@@ -1618,6 +1621,12 @@ fn uninstall(opts: &Options) -> i32 {
     }
 }
 
+/// Whether this is root, which alone changes a Mac's settings.
+#[cfg(target_os = "macos")]
+pub fn is_root() -> bool {
+    mac::is_root()
+}
+
 /// macOS: the LaunchDaemon and the power settings through `launchctl` and `pmset`. Changing either
 /// needs root; reading them (`server status`) does not.
 #[cfg(target_os = "macos")]
@@ -1839,7 +1848,7 @@ mod mac {
         };
         let kind = launchd::kind_to_install(opts.launchd.as_deref(), Some(uid))?;
         let state = &opts.state_dir;
-        // First: a refusal leaves the installed node and the power settings as they are.
+        // First: a refusal leaves the installed node as it is.
         let before = match installed(opts) {
             Some(Kind::Agent(uid)) => Some(uid),
             Some(Kind::Daemon) => std::fs::read_to_string(launchd::plist_path(Kind::Daemon, &opts.name))
@@ -1851,10 +1860,6 @@ mod mac {
         if kind == Kind::Daemon {
             give_common_folder(uid)?;
         }
-        // The mains settings from before the first install, kept (root's file) for the uninstall;
-        // a reinstall keeps the original values.
-        power::keep_saved(&folder, 0, || output("pmset", &["-g".into(), "custom".into()]).ok_or("pmset -g custom failed".into()))?;
-        run("pmset", &power::set_args())?;
         let exe = std::env::current_exe().map_err(|e| format!("cannot find this program: {e}"))?;
         let mut words = vec![exe.display().to_string()];
         words.extend(run_args(opts, false));
@@ -1892,7 +1897,8 @@ mod mac {
             println!("{account} is not logged in: the agent starts at its next (automatic) login");
         }
         println!("installed {} as {account}: {}", daemon.label, path.display());
-        println!("power on mains: pmset {}", power::set_args().join(" "));
+        // The power settings are the person's to agree to: `server setup` asks (src/host_setup_mac.rs).
+        println!("what the node needs of this Mac's settings: ragon server setup");
         Ok(())
     }
 
