@@ -204,11 +204,12 @@ class DreamferenceConfig:
         )
         # Assigned to the backing field rather than through the property: resolution is not a
         # choice, and going through the setter here would mark every config as pinned.
-        self._model: str = (
-            model
-            if model is not None
-            else os.getenv("DREAMFERENCE_MODEL", str(self.file_data.get("model", DEFAULT_MODEL)))
+        # `configured_model` is what the environment or the file names, whatever this command asks
+        # for: the configured drafter was chosen for that model.
+        self.configured_model: str = os.getenv(
+            "DREAMFERENCE_MODEL", str(self.file_data.get("model", DEFAULT_MODEL))
         )
+        self._model: str = model if model is not None else self.configured_model
 
         # 2b. Diffusion model served in parallel with the main model. Every configuration names
         # one, exactly as it names a main model, and the pinning rules are the same for the same

@@ -1008,12 +1008,60 @@ class DreamferenceCLIController:
         return rows
 
     @classmethod
+    def _container_drift(
+        cls,
+        model: str,
+        engine: "str | None",
+        running_engine: str,
+        running_env: "list[str] | None",
+        other_image: str,
+        rows: "dict[str, str]",
+    ) -> str:
+        """Add what a container keeps from its creation and the recipe names differently.
+
+        A container keeps the image and the environment it was created with: an update changes them
+        only when `server start` makes a new one. That start needs the memory the old server holds.
+
+        Args:
+            model (str): The model whose recipe is compared.
+            engine (str | None): The engine of that recipe.
+            running_engine (str): The engine the container runs.
+            running_env (list[str] | None): Its environment, compared for SGLang only.
+            other_image (str): Its image when that is not the recipe's, else empty.
+            rows (dict[str, str]): The drift rows, added to in place.
+
+        Returns:
+            str: What to run, to end the summary line; empty when nothing was added.
+        """
+        from dreamference.vllm_server.sglang_launch_builder import (
+            SGLANG_ENGINE,
+            SGLangLaunchBuilder,
+        )
+
+        found = len(rows)
+        if other_image:
+            rows["  drift Image"] = (
+                f"running={other_image}  recipe={cls._recipe_image(model, engine)}"
+            )
+        if running_env and running_engine == SGLANG_ENGINE:
+            env = dict(entry.partition("=")[::2] for entry in running_env)
+            for name, value in SGLangLaunchBuilder.container_env().items():
+                if env.get(name) != value:
+                    rows[f"  drift {name}"] = f"running={env.get(name, 'absent')}  recipe={value}"
+        if len(rows) == found:
+            return ""
+        what = "run the recipe's image" if other_image else "apply the recipe's environment"
+        option = " --engine sglang" if running_engine == SGLANG_ENGINE else ""
+        return f"; to {what}: `ragon-admin server stop && ragon-admin server start{option}`"
+
+    @classmethod
     def _detect_recipe_drift(
         cls,
         model: str,
         port: int,
         running_cmd: "list[str]",
         running_env: "list[str] | None" = None,
+        running_image: str = "",
     ) -> "dict[str, str]":
         """Compares the flags the server is running against the ones its recipe would generate now.
 
@@ -1030,6 +1078,8 @@ class DreamferenceCLIController:
             running_cmd (list[str]): The container's actual argv.
             running_env (list[str] | None): The container's environment as `NAME=value`, compared
                 for SGLang only; None or empty when it was not read, which is no drift.
+            running_image (str): The image reference the container was created from; empty when it
+                was not read, which is no drift.
 
         Returns:
             dict[str, str]: One row per differing setting, or a single row confirming they agree.
@@ -1058,10 +1108,6 @@ class DreamferenceCLIController:
         from dreamference.hardware import ModelMatrixRegistry
         from dreamference.vllm_server.model_gate import ENGINE_BIND_ADDRESS
         from dreamference.vllm_server.ragon_serve_launch_builder import RAGON_SERVE_PROGRAM
-        from dreamference.vllm_server.sglang_launch_builder import (
-            SGLANG_ENGINE,
-            SGLangLaunchBuilder,
-        )
 
         running_engine = cls._engine_of(running_cmd)
         engine = running_engine if running_engine in ModelMatrixRegistry.engines(model) else None
@@ -1105,18 +1151,8 @@ class DreamferenceCLIController:
             if want != have:
                 rows[f"  drift {key}"] = f"running={have or 'absent'}  recipe={want or 'absent'}"
 
-        # A container keeps the environment it was created with: an update changes it only when
-        # `server start` makes a new one. That start needs the memory the old server holds.
-        remedy = ""
-        if running_env and running_engine == SGLANG_ENGINE:
-            env = dict(entry.partition("=")[::2] for entry in running_env)
-            for name, value in SGLangLaunchBuilder.container_env().items():
-                if env.get(name) != value:
-                    rows[f"  drift {name}"] = f"running={env.get(name, 'absent')}  recipe={value}"
-                    remedy = (
-                        "; to apply the recipe's environment: "
-                        "`ragon-admin server stop && ragon-admin server start --engine sglang`"
-                    )
+        image = "" if running_image in expected_full else running_image
+        remedy = cls._container_drift(model, engine, running_engine, running_env, image, rows)
 
         if not rows:
             return {"Recipe Match": "Running flags match the registry recipe"}
@@ -1212,6 +1248,14 @@ class DreamferenceCLIController:
             if i + 1 < len(cmd):
                 return cmd[i + 1]
         return None
+
+    @staticmethod
+    def _recipe_image(model: str, engine: str | None) -> str:
+        """Return the image the model's recipe for this engine starts."""
+        from dreamference.hardware import ModelMatrixRegistry
+
+        recipe = ModelMatrixRegistry.get_launch_overrides(model, engine)
+        return recipe.get("docker_image") or DEFAULT_VLLM_IMAGE
 
     @classmethod
     def _image_fact(cls, image: str) -> str:
@@ -1324,7 +1368,7 @@ class DreamferenceCLIController:
             # ragon-serve: none of vLLM's knobs below exist; its own are few.
             facts.update(RagonServeLaunchBuilder.facts(image, labels, ragon_args))
             served_key = cls._served_key(vllm_host, model_alias)
-            facts.update(cls._detect_recipe_drift(served_key, port, cmd))
+            facts.update(cls._detect_recipe_drift(served_key, port, cmd, None, image))
             return facts
 
         facts["Image"] = cls._image_fact(image)
@@ -1356,7 +1400,7 @@ class DreamferenceCLIController:
             # reported every flag as drift.
             facts.update(
                 cls._detect_recipe_drift(
-                    cls._served_key(vllm_host, model_alias), port, cmd, inspected.get("Env")
+                    cls._served_key(vllm_host, model_alias), port, cmd, inspected.get("Env"), image
                 )
             )
 
@@ -1936,7 +1980,8 @@ class DreamferenceCLIController:
         agent_table = cls._status_table()
 
         if vllm_status["healthy"]:
-            vllm_str = f"[green]Online ({config.vllm_host})[/green]"
+            online = "Online, busy" if vllm_status.get("busy") else "Online"
+            vllm_str = f"[green]{online} ({config.vllm_host})[/green]"
         elif vllm_status.get("loading_status"):
             vllm_str = f"[yellow]Starting ({vllm_status['loading_status']})[/yellow]"
         else:
@@ -5377,6 +5422,28 @@ class DreamferenceCLIController:
                 diffusion_mgr = None
         return diffusion_mgr
 
+    @staticmethod
+    def _start_draft_model(args: argparse.Namespace, config: DreamferenceConfig) -> str | None:
+        """Return the drafter `server start` asks for: the flag's, else the configured one.
+
+        The configured drafter belongs to the configured model; another model starts without it.
+
+        Args:
+            args: The parsed `server start` command line, its model already resolved.
+            config: Active DreamferenceConfig.
+        """
+        if args.draft_model or not config.draft_model or getattr(args, "no_draft", False):
+            return args.draft_model
+        from dreamference.hardware import resolve_model_hf_repo
+
+        if resolve_model_hf_repo(args.model) == resolve_model_hf_repo(config.configured_model):
+            return config.draft_model
+        print(
+            f"The configured draft model '{config.draft_model}' is for {config.configured_model}; "
+            f"{args.model} starts without it. Name one with --draft-model to use it."
+        )
+        return None
+
     @classmethod
     def _launch_model_server(
         cls, vllm_mgr, args: argparse.Namespace, config: DreamferenceConfig, engine: str | None
@@ -5394,7 +5461,7 @@ class DreamferenceCLIController:
                 model=args.model,
                 port=args.port,
                 quantization=args.quantization,
-                draft_model=args.draft_model,
+                draft_model=cls._start_draft_model(args, config),
                 # The config has resolved flag > env > file > default; the raw flag is None
                 # when omitted, which used to reach the command line as "None".
                 num_speculative_tokens=config.num_speculative_tokens,
@@ -5549,6 +5616,7 @@ class DreamferenceCLIController:
             print("⚠️  Warm-up request failed; the first real request may be slower.")
         else:
             print(f"   Warm-up done in {warm_up_seconds:.1f}s")
+        vllm_mgr.tell_served_context()
         print(f"\n✅ Server Ready! API running at {vllm_mgr.host}")
         print(f"   Model: {args.model}")
         print(f"   Loaded in: {monitor.get_status()['elapsed_seconds']:.1f} seconds\n")
