@@ -397,7 +397,9 @@ def test_an_m1_is_a_client_at_any_memory_and_macos(tmp_path):
 
 def test_a_48_gb_mac_is_a_node_with_the_same_warning_from_m2_on(tmp_path):
     gib = 1073741824
-    for i, chip in enumerate(("Apple M2 Max", "Apple M3 Max", "Apple M4 Pro", "Apple M5 Pro", "Apple M6 Pro")):
+    for i, chip in enumerate(
+        ("Apple M2 Max", "Apple M3 Max", "Apple M4 Pro", "Apple M5 Pro", "Apple M6 Pro")
+    ):
         got = _variant(
             "m3-16-macos27", tmp_path / f"c{i}", cpu_brand=chip + "\n", memsize=str(48 * gib) + "\n"
         )
