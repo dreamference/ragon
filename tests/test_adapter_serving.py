@@ -2278,6 +2278,21 @@ def test_the_first_start_after_an_update_replaces_the_alias_of_an_older_adapter(
     assert alias.readlink() == pathlib.Path(newer["snapshot"])
 
 
+def test_the_list_from_before_the_ports_does_not_hold_its_names_for_ever(verified, tmp_path):
+    """#2006, #2016: an update leaves `adapters.json` there; it is no other gate's list."""
+    _require_symlinks(tmp_path)
+    install()
+    assert start() is True
+    gate_list().replace(AdapterServing.gate_dir() / LIST_FILE)
+    alias = ModelDownloader.get_hf_cache_dir() / "lora.rust"
+    # At the first start after the update, and when this gate has a list of its own beside it.
+    for commit in ("4" * 40, "5" * 40):
+        newer = install(commit=commit)
+        assert start() is True
+        assert (AdapterServing.gate_dir() / LIST_FILE).is_file(), "the case needs the old list"
+        assert alias.readlink() == pathlib.Path(newer["snapshot"])
+
+
 @pytest.mark.parametrize("kind", ["user-shortcut", "user-folder"])
 def test_prepare_for_ragon_serve_refuses_to_replace_user_entry_at_adapter_name(
     verified, tmp_path, kind
