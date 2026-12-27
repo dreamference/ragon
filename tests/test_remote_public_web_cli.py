@@ -76,3 +76,8 @@ def test_the_release_build_runs_the_command_line_bar_test() -> None:
     workflow = (root / ".github/workflows/release-build.yml").read_text(encoding="utf-8")
     assert "--test public_deny_cli -- --ignored" in workflow
     assert 'RAGON_SOURCE_ROOT="$GITHUB_WORKSPACE"' in workflow
+
+
+def test_log_reports_no_events_from_a_new_scratch_home(capsys) -> None:
+    assert run("log") == 0
+    assert "usage:" not in capsys.readouterr().err
