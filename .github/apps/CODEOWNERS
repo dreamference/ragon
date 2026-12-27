@@ -1867,3 +1867,5 @@
 /tests/test_service_port_conflicts.py           @dreamference/nodes
 /tests/test_sidecar_port_publication.py        @dreamference/nodes
 /tests/test_native_service_port_conflicts.py    @dreamference/nodes
+/runs/5050.sh                                   @dreamference/release
+/tests/test_approval_run_scope.py                @dreamference/release
