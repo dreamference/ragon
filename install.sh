@@ -416,6 +416,29 @@ record_put() {
     "$@" sh -c "$RECORD_PUT" sh "$record"
 }
 
+# take_lock <descriptor> <seconds>: the kernel's lock on an open file or folder, the one `ragon update` takes
+# too (`flock`). It ends with this process, however that ends. 1: somebody else has it, also after that many
+# seconds; 2: it cannot be taken here. A Mac has no flock, but perl; lockf is the BSDs' own.
+#
+# The order: first `bin/.install.lock` of the client's folder, given back when its files are in place; after
+# that the Mac node's `install.flock` or the virtualenv's folder. Nobody holds one while waiting for another.
+take_lock() {
+    local left="$2" got
+    while :; do
+        got=0
+        if command -v flock > /dev/null 2>&1; then flock -n "$1" || got=$?
+        elif command -v perl > /dev/null 2>&1; then
+            # 6: exclusive, and no waiting. 11 and 35: "somebody has it" on Linux and on a Mac.
+            perl -e 'open(my $file, "<&=", $ARGV[0]) or exit 3; exit 0 if flock($file, 6); exit(($! == 11 || $! == 35) ? 1 : 3)' "$1" || got=$?
+        elif command -v lockf > /dev/null 2>&1; then lockf -s -t 0 "$1" || got=$?
+        else return 2; fi
+        case "$got" in 0) return 0 ;; 1|75) ;; *) return 2 ;; esac
+        [ "$left" -gt 0 ] || return 1
+        sleep 1
+        left=$((left - 1))
+    done
+}
+
 # Read the current setting without sudo or Full Disk Access. An unknown state is never writable.
 mac_remote_login_state() {
     local jobs
@@ -1255,6 +1278,13 @@ for name in $REQUIRED $OPTIONAL; do
         || fail "$INSTALL_DIR/bin/$name is a folder, and a program of Ragon's goes there. Nothing was downloaded or installed; move it away, or set RAGON_INSTALL_DIR, and run this again."
 done
 
+# The lock of the client's files, which `ragon update` holds while it changes them (update.rs,
+# DESTINATION_LOCK_FILE). It stays when the install is done.
+CLIENT_LOCK="$INSTALL_DIR/bin/.install.lock"
+if [ -L "$CLIENT_LOCK" ] || { [ -e "$CLIENT_LOCK" ] && [ ! -f "$CLIENT_LOCK" ]; }; then
+    fail "$CLIENT_LOCK is not a plain file, and \`ragon update\` and this install lock it. Nothing was downloaded or installed; remove it and run this again."
+fi
+
 # Why the node's virtualenv cannot go into the folder $1; nothing when it can. Its name proves
 # nothing: it is ours with the mark of a first install that stopped halfway, or as a virtualenv
 # (pyvenv.cfg) that holds our package. pip's own names of a half-replaced package count too.
@@ -1931,6 +1961,25 @@ fi
 # Everything is checked before anything is placed. Each file is renamed over the old one, so a
 # running session keeps its binary and a new one never sees a half-written file.
 mkdir -p "$INSTALL_DIR/bin" "$LINK_DIR"
+# Nobody else changes the programs, the install record or VERSION meanwhile: with two at work the record could
+# lose lines, or VERSION name a release whose programs are not there. A new lock is this user's alone.
+umask_before="$(umask)"
+umask 077
+{ exec 7<> "$CLIENT_LOCK"; } 2>> "$WORK/lock.log" \
+    || fail "cannot open $CLIENT_LOCK, which an install or \`ragon update\` of another user may have left. Nothing was installed; remove it and run this again."
+umask "$umask_before"
+locked=0
+take_lock 7 0 || locked=$?
+if [ "$locked" = 1 ]; then
+    say "⏳ Waiting up to 30 seconds for another install or \`ragon update\` in $INSTALL_DIR ..."
+    locked=0
+    take_lock 7 30 || locked=$?
+fi
+case "$locked" in
+    0) ;;
+    1) fail "another install or \`ragon update\` is at work in $INSTALL_DIR. Nothing was installed; run this again when it is done." ;;
+    *) fail "cannot lock $CLIENT_LOCK: this machine has no flock, or that file system takes no lock. Nothing was installed." ;;
+esac
 link() {  # link <target> <name>: ~/.local/bin/<name> -> target, never over a real file
     if [ -e "$LINK_DIR/$2" ] && [ ! -L "$LINK_DIR/$2" ]; then
         say "⚠️  $LINK_DIR/$2 exists and is not a link; leaving it. Run $1 directly."
@@ -1978,6 +2027,7 @@ if [ -n "$PLUGIN_MIRROR" ]; then
     mv -f "$INSTALL_DIR/.$PLUGIN_MIRROR.new" "$INSTALL_DIR/$PLUGIN_MIRROR"
 fi
 if [ "$OWN_VERSION" = 1 ]; then record_put "$INSTALL_DIR/VERSION" < "$WORK/VERSION"; fi
+exec 7>&-
 # An Admin update that could not be undone holds up the next one; every program is new now.
 rm -f "$HOME/.local/share/dreamference/admin/update-pending.json"
 say "✅ Installed$INSTALLED in $INSTALL_DIR/bin"
