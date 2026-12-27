@@ -1710,7 +1710,46 @@ pub fn count_porcelain_lines_sync(server: &Server, checkout_dir: &Path) -> u32 {
     buf.split(|&b| b == b'\n').filter(|line| !line.is_empty()).count() as u32
 }
 
-/// Reads `$CODEX_HOME/chat-repos/index.json` (empty list when missing).
+/// Reads `$CODEX_HOME/chat-repos/index.json` for a caller that will write it back: only a missing
+/// file is an empty list, so an unreadable or damaged index is never overwritten.
+pub fn load_index_to_change(codex_home: &Path) -> std::io::Result<Vec<CheckoutRecord>> {
+    let text = match std::fs::read_to_string(index_path(codex_home)) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => {
+            return Err(std::io::Error::new(
+                err.kind(),
+                format!("cannot read chat-repos/index.json: {err}"),
+            ));
+        }
+    };
+    let Value::Array(items) = serde_json::from_str::<Value>(&text).map_err(|err| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("cannot parse chat-repos/index.json: {err}"),
+        )
+    })?
+    else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "chat-repos/index.json is not a JSON array",
+        ));
+    };
+    items
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| {
+            CheckoutRecord::from_json(item).ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("chat-repos/index.json entry {idx} cannot be read"),
+                )
+            })
+        })
+        .collect()
+}
+
+/// Reads `$CODEX_HOME/chat-repos/index.json` (empty list when missing or unreadable; skips damaged entries).
 pub fn load_index(codex_home: &Path) -> Vec<CheckoutRecord> {
     let Ok(text) = std::fs::read_to_string(index_path(codex_home)) else { return Vec::new() };
     let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&text) else { return Vec::new() };
@@ -1778,17 +1817,20 @@ pub fn is_repo_thread(codex_home: &Path, thread_id: &str) -> bool {
 /// Appends `thread_id` to `app_threads` on the checkout record in `$CODEX_HOME/chat-repos/index.json`
 /// whose `dir` matches `cwd` (after canonicalisation when the folder exists on disk), writing the index whole.
 pub fn record_app_thread(codex_home: &Path, cwd: &Path, thread_id: &str) -> std::io::Result<bool> {
-    if thread_id.is_empty() || !is_repo_checkout(codex_home, cwd) {
+    if thread_id.is_empty() {
         return Ok(false);
     }
-    let canonical = cwd.canonicalize().ok();
-    let mut records = load_index(codex_home);
+    let (Ok(root), Ok(canon_cwd)) = (root_dir(codex_home).canonicalize(), cwd.canonicalize()) else {
+        return Ok(false);
+    };
+    if !canon_cwd.is_dir() || !canon_cwd.starts_with(&root) || canon_cwd == root {
+        return Ok(false);
+    }
+    let mut records = load_index_to_change(codex_home)?;
     let mut matched = false;
     let mut changed = false;
     for record in &mut records {
-        let matches = Path::new(&record.dir) == cwd
-            || (canonical.is_some() && Path::new(&record.dir).canonicalize().ok() == canonical);
-        if matches {
+        if Path::new(&record.dir).canonicalize().ok().as_ref() == Some(&canon_cwd) {
             matched = true;
             if !record.has_app_thread(thread_id) {
                 record.app_threads.push(thread_id.to_string());
@@ -2666,7 +2708,12 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
         return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err.to_string() }));
     }
 
-    let snapshot = load_index(&server.config.codex_home);
+    let snapshot = match load_index_to_change(&server.config.codex_home) {
+        Ok(records) => records,
+        Err(err) => {
+            return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err.to_string() }));
+        }
+    };
     let existing_snapshot = if let Some(tid) = requested_thread {
         let Some(rec) = snapshot.iter().find(|r| r.thread == tid && r.repo == forge_repo.repo).cloned() else {
             return json_response(
@@ -2795,76 +2842,80 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
     let outcome = {
         let _idx_guard = server.chat_repos.index_lock.lock().await;
         let _io_guard = server.chat_repos.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut records = load_index(&server.config.codex_home);
-        if let Some(tid) = requested_thread {
-            if let Some(item) = records.iter_mut().find(|r| r.thread == tid && r.repo == forge_repo.repo) {
-                item.last_used = now;
-                item.read_only = forge_repo.read_only;
-                item.base = forge_repo.default_branch.clone();
-                if forge_repo.read_only {
-                    item.branch = None;
-                } else if item.branch.is_none() && item.dir == candidate_dir_str {
-                    item.branch = candidate_branch.clone();
-                }
-                let rec = item.clone();
-                match save_index(&server.config.codex_home, &records) {
-                    Ok(()) => OpenIndexOutcome::Saved(rec),
-                    Err(e) => OpenIndexOutcome::SaveErr(e.to_string()),
-                }
-            } else {
-                OpenIndexOutcome::NotFound(format!("No checkout `{tid}` for `{}`.", forge_repo.repo))
-            }
-        } else if let Some(item) = records
-            .iter_mut()
-            .find(|r| r.repo == forge_repo.repo && r.bridge == bridge && r.chat == chat)
-        {
-            item.last_used = now;
-            item.read_only = forge_repo.read_only;
-            item.base = forge_repo.default_branch.clone();
-            if forge_repo.read_only {
-                item.branch = None;
-            } else if item.branch.is_none() && item.dir == candidate_dir_str {
-                item.branch = candidate_branch.clone();
-            }
-            let winner = item.clone();
-            match save_index(&server.config.codex_home, &records) {
-                Ok(()) => {
-                    if created_new_worktree && winner.dir != candidate_dir_str {
-                        OpenIndexOutcome::LostRace {
-                            winner,
-                            remove_dir: candidate_worktree_dir.clone(),
-                            remove_branch: candidate_branch.clone(),
+        match load_index_to_change(&server.config.codex_home) {
+            Err(e) => OpenIndexOutcome::SaveErr(e.to_string()),
+            Ok(mut records) => {
+                if let Some(tid) = requested_thread {
+                    if let Some(item) = records.iter_mut().find(|r| r.thread == tid && r.repo == forge_repo.repo) {
+                        item.last_used = now;
+                        item.read_only = forge_repo.read_only;
+                        item.base = forge_repo.default_branch.clone();
+                        if forge_repo.read_only {
+                            item.branch = None;
+                        } else if item.branch.is_none() && item.dir == candidate_dir_str {
+                            item.branch = candidate_branch.clone();
+                        }
+                        let rec = item.clone();
+                        match save_index(&server.config.codex_home, &records) {
+                            Ok(()) => OpenIndexOutcome::Saved(rec),
+                            Err(e) => OpenIndexOutcome::SaveErr(e.to_string()),
                         }
                     } else {
-                        OpenIndexOutcome::Saved(winner)
+                        OpenIndexOutcome::NotFound(format!("No checkout `{tid}` for `{}`.", forge_repo.repo))
+                    }
+                } else if let Some(item) = records
+                    .iter_mut()
+                    .find(|r| r.repo == forge_repo.repo && r.bridge == bridge && r.chat == chat)
+                {
+                    item.last_used = now;
+                    item.read_only = forge_repo.read_only;
+                    item.base = forge_repo.default_branch.clone();
+                    if forge_repo.read_only {
+                        item.branch = None;
+                    } else if item.branch.is_none() && item.dir == candidate_dir_str {
+                        item.branch = candidate_branch.clone();
+                    }
+                    let winner = item.clone();
+                    match save_index(&server.config.codex_home, &records) {
+                        Ok(()) => {
+                            if created_new_worktree && winner.dir != candidate_dir_str {
+                                OpenIndexOutcome::LostRace {
+                                    winner,
+                                    remove_dir: candidate_worktree_dir.clone(),
+                                    remove_branch: candidate_branch.clone(),
+                                }
+                            } else {
+                                OpenIndexOutcome::Saved(winner)
+                            }
+                        }
+                        Err(e) => OpenIndexOutcome::SaveErr(e.to_string()),
+                    }
+                } else if records.len() >= settings.max_checkouts {
+                    OpenIndexOutcome::MaxCheckouts {
+                        remove_dir: candidate_worktree_dir.clone(),
+                        remove_branch: candidate_branch.clone(),
+                    }
+                } else {
+                    let rec = CheckoutRecord {
+                        thread: candidate_thread,
+                        repo: forge_repo.repo.clone(),
+                        bridge: bridge.to_string(),
+                        chat: chat.to_string(),
+                        device: caller_device,
+                        dir: candidate_dir_str,
+                        branch: candidate_branch.clone(),
+                        base: forge_repo.default_branch.clone(),
+                        app_threads: Vec::new(),
+                        read_only: forge_repo.read_only,
+                        created: now,
+                        last_used: now,
+                    };
+                    records.push(rec.clone());
+                    match save_index(&server.config.codex_home, &records) {
+                        Ok(()) => OpenIndexOutcome::Saved(rec),
+                        Err(e) => OpenIndexOutcome::SaveErr(e.to_string()),
                     }
                 }
-                Err(e) => OpenIndexOutcome::SaveErr(e.to_string()),
-            }
-        } else if records.len() >= settings.max_checkouts {
-            OpenIndexOutcome::MaxCheckouts {
-                remove_dir: candidate_worktree_dir.clone(),
-                remove_branch: candidate_branch.clone(),
-            }
-        } else {
-            let rec = CheckoutRecord {
-                thread: candidate_thread,
-                repo: forge_repo.repo.clone(),
-                bridge: bridge.to_string(),
-                chat: chat.to_string(),
-                device: caller_device,
-                dir: candidate_dir_str,
-                branch: candidate_branch,
-                base: forge_repo.default_branch.clone(),
-                app_threads: Vec::new(),
-                read_only: forge_repo.read_only,
-                created: now,
-                last_used: now,
-            };
-            records.push(rec.clone());
-            match save_index(&server.config.codex_home, &records) {
-                Ok(()) => OpenIndexOutcome::Saved(rec),
-                Err(e) => OpenIndexOutcome::SaveErr(e.to_string()),
             }
         }
     };
@@ -2896,6 +2947,15 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
             return json_response(StatusCode::NOT_FOUND, json!({ "error": msg }));
         }
         OpenIndexOutcome::SaveErr(err) => {
+            if created_new_worktree {
+                cleanup_losing_worktree(
+                    &server,
+                    &base_git,
+                    &candidate_worktree_dir,
+                    candidate_branch.as_deref(),
+                )
+                .await;
+            }
             return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err }));
         }
     };
@@ -5186,6 +5246,10 @@ async fn repo_main(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
         Ok(false) => {}
     }
 
+    if let Err(err) = load_index_to_change(&server.config.codex_home) {
+        return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err.to_string() }));
+    }
+
     if let Err(resp) = consume_mutation_nonce(&server, &mreq, "main") {
         return resp;
     }
@@ -5205,7 +5269,12 @@ async fn repo_main(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
     {
         let _idx_guard = server.chat_repos.index_lock.lock().await;
         let _io_guard = server.chat_repos.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut records = load_index(&server.config.codex_home);
+        let mut records = match load_index_to_change(&server.config.codex_home) {
+            Ok(records) => records,
+            Err(err) => {
+                return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err.to_string() }));
+            }
+        };
         if let Some(item) = records.iter_mut().find(|r| r.thread == record.thread) {
             item.branch = Some(default_branch.clone());
             item.last_used = now_secs();
