@@ -369,17 +369,16 @@ mod tests {
     }
 
     #[test]
-    fn a_pairing_shows_the_lan_address_first_and_the_others_folded() {
-        let names = vec!["172.17.0.1".to_string(), "100.101.102.103".to_string(), "192.168.50.105".to_string()];
+    fn a_pairing_shares_only_the_https_name_of_the_node() {
+        let names = vec!["192.0.2.10".to_string(), "fixture.local".to_string()];
         let pairing = Pairing { code: "01234567", port: 3100, lan_names: &names };
         let page = owner_page(&[], &names, Some(&pairing), None, 0);
+        let link = "https://fixture.local:3100/pair";
+        assert!(page.contains(link));
+        assert!(page.contains(&qr::svg(&format!("{link}?code=01234567")).unwrap()));
         assert!(page.contains("0123 4567"));
-        let first = page.find("<svg").unwrap();
-        let folded = page.find("<details>").unwrap();
-        assert!(first < folded);
-        assert!(page.contains("This code is for 192.168.50.105."));
-        assert!(page.contains("100.101.102.103 (Tailscale)"));
-        assert_eq!(page.matches("<svg").count(), 3);
+        assert!(!page.contains("192.0.2.10"));
+        assert_eq!(page.matches("<svg").count(), 1);
     }
 
     #[test]
