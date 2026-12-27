@@ -239,7 +239,6 @@ struct Event {
     time: u64,
     address: Option<std::net::IpAddr>,
     route: String,
-    #[serde(default, skip_serializing_if = "unspecified_status")]
     status: u16,
     account: String,
     reason: Option<String>,
@@ -248,9 +247,6 @@ struct Event {
     action: Option<String>,
     #[serde(default = "one", skip_serializing_if = "single")]
     count: u64,
-}
-fn unspecified_status(status: &u16) -> bool {
-    *status == 0
 }
 fn one() -> u64 {
     1
@@ -581,6 +577,7 @@ impl AccessFile {
             time: minute,
             address: event.address,
             route: "/auth/login".into(),
+            // A bucket can contain several HTTP outcomes. Zero denotes an aggregate.
             status: 0,
             account: String::new(),
             reason: Some("RefusedSummary".into()),
@@ -631,6 +628,9 @@ fn increment_summary(file: &mut fs::File, prefix: &[u8]) -> io::Result<bool> {
     let mut offset = 0;
     for line in bytes.split_inclusive(|&byte| byte == b'\n') {
         if line.starts_with(prefix) {
+            if line.len() != prefix.len() + 22 || !line.ends_with(b"}\n") {
+                return Err(io::Error::other("invalid access count slot"));
+            }
             let row: Event = serde_json::from_slice(line)?;
             file.seek(SeekFrom::Start((offset + prefix.len()) as u64))?;
             file.write_all(format!("{:20}", row.count.saturating_add(1)).as_bytes())?;
