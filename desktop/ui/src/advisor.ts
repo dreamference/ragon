@@ -21,7 +21,8 @@ export function advisorLine(status: AdvisorStatus | null, waiting: boolean, text
   if (waiting) return { state: "waiting", text: node ? named("waitingFor") : text("waitingForAdvisor") };
   if (!status || status.state === "unknown") return { state: "unknown", text: text("unknown") };
   if (status.state === "off") {
-    return { state: "off", text: text(status.level === "off" ? "advisorLevelOff" : "advisorNoNode") };
+    if (status.level === "off") return { state: "off", text: text("advisorLevelOff") };
+    return { state: "off", text: node ? named("advisorNotSetUp") : text("advisorNoNode") };
   }
   return { state: "on", text: named(status.level === "verdict" ? "advisorVerdict" : "advisorAuto") };
 }

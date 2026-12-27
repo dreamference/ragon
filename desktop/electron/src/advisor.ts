@@ -22,14 +22,18 @@ export interface AdviseChat { cwd: string | null; thread: string | null }
 export interface AdviseRun { stdout: string; stderr: string; status: number | null; timedOut: boolean }
 export type AdviseRunner = (ragon: string, args: string[], chat: AdviseChat, limitMs: number) => Promise<AdviseRun>;
 
-/** `ragon advise --status`: "advisor node: NAME (source)" or "advisor node: none", then "level: auto|verdict|off". */
+/**
+ * `ragon advise --status`: "advisor node: NAME (source)" or "advisor node: none", then "level: auto|verdict|off". A
+ * level that is "(moot: ...)" has no effect: no session of this machine asks that node, so the advisor is off here.
+ */
 export function parseStatus(stdout: string, status: number | null): AdvisorStatus {
   if (status !== 0) return { state: "unknown", node: null, level: null };
   const node = /^advisor node: (.+?)(?: \([^)]*\))?$/m.exec(stdout)?.[1] ?? null;
   const level = /^level: (auto|verdict|off)\b/m.exec(stdout)?.[1] as "auto" | "verdict" | "off" | undefined;
   if (!level) return { state: "unknown", node: null, level: null };
   const named = node === null || node === "none" ? null : node;
-  return { state: named && level !== "off" ? "on" : "off", node: named, level };
+  const moot = /^level: \w+ \(moot: /m.test(stdout);
+  return { state: named && level !== "off" && !moot ? "on" : "off", node: named, level };
 }
 
 export const run: AdviseRunner = (ragon, args, { cwd, thread }, limitMs) =>
