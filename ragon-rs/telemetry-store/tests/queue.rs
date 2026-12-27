@@ -39,8 +39,7 @@ fn small_record(seq: u64) -> Record {
 }
 
 fn large_record(seq: u64) -> Record {
-    let op =
-        Operation::registered("app-server", "app-server.turn").expect("registered operation");
+    let op = Operation::registered("app-server", "app-server.turn").expect("registered operation");
     let span = TraceContext::parse("00-0123456789abcdef0123456789abcdef-0123456789abcdef-01")
         .expect("valid traceparent");
     Record::event(op, Severity::Error, 10_000_000_000_000_000_000 + seq)
@@ -805,5 +804,29 @@ async fn dropping_waiting_next_batch_future_loses_no_record() {
             Ok(()),
             "cancelled futures must not leak queue capacity (slot {i})"
         );
+    }
+}
+
+/// Scope 3b, the edge: a record that is over the batch's byte limit by itself is a batch of its own. It
+/// is not held back, and no empty batch comes out in its place.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_record_over_the_batch_bytes_is_a_batch_of_its_own() {
+    let records: Vec<Record> = (0..3).map(large_record).collect();
+    let batch_max_bytes = encoded_record_bytes(&records[0]) - 1;
+    let queue = Queue::with_batch_limits(
+        MAX_QUEUE_BYTES,
+        MAX_QUEUE_RECORDS,
+        batch_max_bytes,
+        BATCH_MAX_RECORDS,
+    );
+    for record in &records {
+        assert_eq!(queue.offer(record.clone()), Ok(()));
+    }
+    for record in &records {
+        let batch = timeout(IMMEDIATE_LIMIT, queue.next_batch())
+            .await
+            .expect("a batch over its byte limit does not wait for others")
+            .expect("batch expected");
+        assert_eq!(batch.records, std::slice::from_ref(record));
     }
 }
