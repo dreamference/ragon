@@ -41,8 +41,12 @@ const NUMBERED: &[&str] = &[
     "node", "relay",
 ];
 
-/// Project names at the beginning of a word are reserved (`ragon-login`, `my-ragon`).
-const BRAND: &[&str] = &["ragon", "dreamference"];
+/// Ordinary words that contain `ragon`: each stays free as a whole hyphen part, also with digits after
+/// it. Anywhere else `ragon` is reserved (`my-ragon`, `getragon`), and so is `dreamference`.
+const ORDINARY: &[&str] = &[
+    "dragon", "dragons", "dragonfly", "dragonflies", "dragonfruit", "dragonfruits", "paragon",
+    "paragons", "tarragon", "tarragons", "snapdragon", "snapdragons",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameError {
@@ -79,12 +83,18 @@ pub fn check_name(name: &str) -> Result<(), NameError> {
     }
     let squashed: String = name.chars().filter(|c| *c != '-').collect();
     let stem = squashed.trim_end_matches(|c: char| c.is_ascii_digit());
+    // Ordinary words drop out; what is left is joined again, so hyphens cannot split the name.
+    let rest: String = name
+        .split('-')
+        .map(|part| {
+            let word = part.trim_end_matches(|c: char| c.is_ascii_digit());
+            if ORDINARY.contains(&word) { "." } else { part }
+        })
+        .collect();
     if RESERVED.contains(&name)
         || RESERVED.contains(&squashed.as_str())
-        || std::iter::once(0).chain(name.match_indices('-').map(|(i, _)| i + 1)).any(|start| {
-            let word = name[start..].replace('-', "");
-            BRAND.iter().any(|brand| word.starts_with(brand))
-        })
+        || rest.contains("ragon")
+        || squashed.contains("dreamference")
         || (stem.len() < squashed.len() && NUMBERED.contains(&stem))
     {
         return Err(NameError::Reserved);
