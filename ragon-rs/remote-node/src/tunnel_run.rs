@@ -139,7 +139,7 @@ mod tests {
             TunnelStart::Hold("the air-gap level is not known (RAGON_AIRGAPPED): the tunnel to the box does not dial")
         );
         fs::write(dirs.record(), r#"{"dns_name":"-oProxyCommand=x"}"#).unwrap();
-        assert_eq!(start_here(&dirs, Some("0"), false).unwrap_err(), NotRun::NotSetUp);
+        assert!(matches!(start_here(&dirs, Some("0"), false).unwrap_err(), NotRun::Unusable(_)));
         let _ = fs::remove_dir_all(root);
     }
 
@@ -199,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn each_missing_file_refuses_on_its_own_and_a_record_that_cannot_be_read_is_no_record() {
+    fn each_missing_file_refuses_on_its_own_and_a_record_that_cannot_be_read_is_not_absent() {
         let (root, dirs) = set_up("missing");
         fs::write(dirs.record(), r#"{"dns_name":"remote.example.org"}"#).unwrap();
         fs::write(dirs.tunnel_key(), "k").unwrap();
@@ -211,7 +211,8 @@ mod tests {
         assert_eq!(start_here(&dirs, Some("0"), false).unwrap_err(), NotRun::NoKey, "a folder is not a key");
         fs::remove_file(dirs.record()).unwrap();
         fs::create_dir(dirs.record()).unwrap();
-        assert_eq!(start_here(&dirs, Some("0"), false).unwrap_err(), NotRun::NotSetUp, "an unreadable record");
+        let why = format!("remote.json cannot be read ({})", dirs.record().display());
+        assert_eq!(start_here(&dirs, Some("0"), false).unwrap_err(), NotRun::Unusable(why), "an unreadable record");
         let _ = fs::remove_dir_all(root);
     }
 
@@ -252,5 +253,33 @@ mod tests {
         let mut naps = 0;
         let started = run(&TunnelStart::Hold("why"), Path::new("ssh"), &mut |_, _| panic!("no dial"), &mut |_| { naps += 1; false }, &mut |l| lines.push(l.to_string()));
         assert_eq!((started, naps, lines.len()), (0, 1, 1));
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_used_is_said_with_its_file_and_never_taken_for_none() {
+        let (root, dirs) = set_up("unusable");
+        fs::write(dirs.tunnel_key(), "k").unwrap();
+        fs::write(dirs.tunnel_known_hosts(), "h").unwrap();
+        for (case, bytes) in [
+            ("cut off", br#"{"dns_name": "remote.exa"#.to_vec()),
+            ("empty", Vec::new()),
+            ("not text", vec![0xff, 0xfe, 0xfd]),
+            ("a list", b"[]".to_vec()),
+            ("NaN", br#"{"dns_name": "box.invalid", "node_peer": true, "x": NaN}"#.to_vec()),
+            ("Infinity", br#"{"dns_name": "box.invalid", "node_peer": true, "x": -Infinity}"#.to_vec()),
+            ("no box", b"{}".to_vec()),
+            ("wrong type", br#"{"dns_name": ["box.invalid"]}"#.to_vec()),
+            ("no DNS name", br#"{"dns_name": "-oProxyCommand=x"}"#.to_vec()),
+        ] {
+            fs::write(dirs.record(), &bytes).unwrap();
+            let NotRun::Unusable(why) = start_here(&dirs, Some("0"), false).unwrap_err() else {
+                panic!("{case} was taken for absent");
+            };
+            assert!(why.contains(&dirs.record().display().to_string()), "{case}: {why}");
+            assert_eq!(fs::read(dirs.record()).unwrap(), bytes, "{case}: left as it was");
+        }
+        fs::remove_file(dirs.record()).unwrap();
+        assert_eq!(start_here(&dirs, Some("0"), false).unwrap_err(), NotRun::NotSetUp);
+        let _ = fs::remove_dir_all(root);
     }
 }

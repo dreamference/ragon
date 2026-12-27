@@ -469,4 +469,21 @@ mod tests {
         }
         assert_eq!(held_overlay_name("", "node-b"), None);
     }
+
+    #[test]
+    fn a_record_that_cannot_be_used_is_said_and_not_taken_for_a_node_without_a_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("remote.json");
+        assert_eq!(recorded_overlay_name(&path, "node-b"), Ok(None));
+        let own = ragon_remote_node::control_plane::overlay_name("node-b");
+        let good = format!(r#"{{"node_peer":true,"overlay_name":"{own}"}}"#);
+        std::fs::write(&path, &good).unwrap();
+        assert_eq!(recorded_overlay_name(&path, "node-b"), Ok(Some(own)));
+        let nan = good.replace('}', r#","x":NaN}"#);
+        for bytes in [good[..20].as_bytes(), b"", b"[]", &[0xff, 0xfe], nan.as_bytes()] {
+            std::fs::write(&path, bytes).unwrap();
+            let why = recorded_overlay_name(&path, "node-b").unwrap_err();
+            assert!(why.contains(&path.display().to_string()), "{why}");
+        }
+    }
 }

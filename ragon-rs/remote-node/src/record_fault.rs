@@ -286,4 +286,26 @@ mod tests {
         }
         std::fs::remove_dir_all(&root).unwrap();
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_without_the_right_to_read_it_is_not_absent() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = std::env::temp_dir().join(format!("ragon-record-right-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("relay-secret");
+        assert_eq!(secret(&path), Ok(None));
+        std::fs::write(&path, "s\n").unwrap();
+        assert_eq!(secret(&path), Ok(Some("s".to_string())));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&path).is_ok() {
+            eprintln!("skipped: this account reads every file (root)");
+        } else {
+            let why = format!("relay-secret cannot be read ({})", path.display());
+            assert_eq!((text(&path), secret(&path)), (Err(why.clone()), Err(why.clone())));
+            assert_eq!(object(&path), Err(why));
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

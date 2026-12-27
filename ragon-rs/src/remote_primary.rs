@@ -817,4 +817,59 @@ mod tests {
         // A custom overlay domain replaces the default one.
         assert!(squatter_lines(&peers, &record(false, ".corp.example."), node).is_empty());
     }
+
+    /// A machine of this test's own; the box's name never resolves.
+    fn machine() -> (tempfile::TempDir, RemoteDirs) {
+        let home = tempfile::tempdir().unwrap();
+        let dirs = RemoteDirs::unix(home.path());
+        std::fs::create_dir_all(&dirs.state).unwrap();
+        (home, dirs)
+    }
+
+    fn commands() -> [Command; 5] {
+        [Command::Code, Command::Peers, Command::Status, Command::Tunnel, Command::Revoke("laptop".into())]
+    }
+
+    #[test]
+    fn a_record_that_cannot_be_used_fails_every_command_with_its_file() {
+        let (_home, dirs) = machine();
+        for command in commands() {
+            assert_eq!(act(&dirs, command), Err((3, "Remote access is not set up.".to_owned())));
+        }
+        for (case, bytes) in [
+            ("cut off", br#"{"dns_name": "remote.exa"#.to_vec()),
+            ("empty", Vec::new()),
+            ("not text", vec![0xff, 0xfe, 0xfd]),
+            ("a list", b"[]".to_vec()),
+            ("NaN", br#"{"dns_name": "box.invalid", "node_peer": true, "x": NaN}"#.to_vec()),
+            ("Infinity", br#"{"dns_name": "box.invalid", "node_peer": true, "x": -Infinity}"#.to_vec()),
+            ("no box", b"{}".to_vec()),
+            ("wrong type", br#"{"dns_name": ["box.invalid"]}"#.to_vec()),
+            ("no DNS name", br#"{"dns_name": "-oProxyCommand=x"}"#.to_vec()),
+        ] {
+            std::fs::write(dirs.record(), &bytes).unwrap();
+            for command in commands() {
+                let (code, why) = act(&dirs, command.clone()).unwrap_err();
+                assert_eq!(code, 1, "{case}, {command:?}: {why}");
+                assert!(why.contains(&dirs.record().display().to_string()), "{case}, {command:?}: {why}");
+            }
+            assert_eq!(std::fs::read(dirs.record()).unwrap(), bytes, "{case}: left as it was");
+        }
+    }
+
+    #[test]
+    fn a_management_token_that_cannot_be_used_is_not_a_missing_one() {
+        let (_home, dirs) = machine();
+        std::fs::write(dirs.record(), r#"{"dns_name": "box.invalid"}"#).unwrap();
+        assert_eq!(act(&dirs, Command::Peers).unwrap_err().0, 3, "no token: not set up");
+        let path = dirs.state.join("admin-token");
+        for bytes in [b"\n".to_vec(), vec![0xff, 0xfe]] {
+            std::fs::write(&path, &bytes).unwrap();
+            for command in [Command::Code, Command::Peers, Command::Status, Command::Revoke("laptop".into())] {
+                let (code, why) = act(&dirs, command.clone()).unwrap_err();
+                assert!(code == 1 && why.contains(&path.display().to_string()), "{command:?}: {code} {why}");
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
 }
