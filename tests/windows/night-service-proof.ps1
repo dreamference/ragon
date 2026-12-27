@@ -217,7 +217,7 @@ function Test-Guarded([string]$Programs) {
     # The crate builds alone in a copy, without the manifest above it.
     $Copy = Join-Path $Data "standin"
     New-Item -ItemType Directory -Force -Path $Copy | Out-Null
-    foreach ($Crate in @("supervisor", "log", "node-package")) {
+    foreach ($Crate in @("supervisor", "airgapped", "safegit", "log", "node-package", "vectors")) {
         Copy-Item -Recurse -LiteralPath (Join-Path $Repo "ragon-rs\$Crate") -Destination (Join-Path $Copy $Crate)
     }
     Push-Location (Join-Path $Copy "supervisor")

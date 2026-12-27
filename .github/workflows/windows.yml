@@ -115,6 +115,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # skills takes safegit by path (../safegit): staged beside it, not tested here.
+          rm -rf "$RUNNER_TEMP/safegit"
+          cp -r ragon-rs/safegit "$RUNNER_TEMP/safegit"
           for crate in airgapped node-locator skills model-transfer; do
             rm -rf "$RUNNER_TEMP/$crate"
             cp -r "ragon-rs/$crate" "$RUNNER_TEMP/$crate"
