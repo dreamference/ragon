@@ -1389,3 +1389,45 @@ def test_an_internet_session_refreshes_and_a_password_change_ends_it(oauth, user
     for _ in range(2):
         ended = {"token": renewed["refresh_token"], "client_id": "ragon-web"}
         assert post_form(oauth, "/oauth/revoke", ended)[0] == 200
+
+
+@pytest.mark.parametrize("failure", ["permission", "owner"])
+def test_self_delete_reports_pending_and_can_finish(
+    oauth, users, store, tmp_path, monkeypatch, failure
+):
+    from dreamference.accounts import lifecycle
+
+    monkeypatch.setattr(AccountsStore, "default_path", classmethod(lambda cls: store.path))
+    uid = store.user_by_name("t-bob")["user_id"]
+    short = lifecycle.AccountsHome.short_id(uid)
+    rendered = store.path.parent / "homes" / short
+    rendered.mkdir(parents=True)
+    (rendered / "served-account.json").write_text(json.dumps({"user_id": uid}))
+    system_homes = tmp_path / "system-homes"
+    monkeypatch.setattr(lifecycle, "HOMES", str(system_homes))
+    home = system_homes / short / ".ragon"
+    (home / "web").mkdir(parents=True)
+    marker = home / "web/served-account.json"
+    marker.write_text(json.dumps({"user_id": uid if failure == "permission" else "other"}))
+    (home / "ask").mkdir()
+    (home / "ask/voice").write_bytes(b"fixture")
+    session = sign_in(oauth, "t-bob", BOB_PW)["access_token"]
+    # Model the filesystem's denial even when the suite runs as a privileged user.
+    original = type(marker).read_text
+
+    def read_text(path, *args, **kwargs):
+        if path == marker and failure == "permission":
+            raise PermissionError
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as denied:
+        denied.setattr(type(marker), "read_text", read_text)
+        status, _, body = call(oauth, "DELETE", "/ragon/v1/users/me", session)
+    assert status == 202 and body["deleted"] and body["erasurePending"]
+    assert "root" in body["message"] and uid in body["message"]
+    assert call(oauth, "GET", "/ragon/v1/users/me", session)[0] == 401
+    assert store.db.execute("SELECT 1 FROM lifecycle_removed WHERE user_id = ?", (uid,)).fetchone()
+    assert (home / "ask/voice").is_file()
+    marker.write_text(json.dumps({"user_id": uid}))
+    assert lifecycle.AccountLifecycle(store).sweep() == ["t-bob"]
+    assert not (home / "ask/voice").exists()
