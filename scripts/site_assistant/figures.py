@@ -251,8 +251,14 @@ CURRENCY_SIGN: Final[str] = "Sc"
 APART: Final[frozenset[str]] = frozenset({"\u2014", "/"})
 
 
-# The units of memory, from which an English page states a lower bound in words.
+# The units of memory, and the only words by which the pages give one as a minimum: what stands before the figure and
+# behind its unit, up to the end of the clause. Any other wording may name an exact size, so the English text is shown.
 MEMORY: Final[tuple[str, ...]] = ("GB", "GiB")
+CLAUSE_END: Final[str] = r"(?=[;,)]|\.(?:\s|$)|$)"
+FLOORS: Final[tuple[tuple[re.Pattern[str], re.Pattern[str]], ...]] = (
+    (re.compile(r"\bwith $"), re.compile(rf" or more{CLAUSE_END}")),
+    (re.compile(r"\b[Bb]y hand on M5 from $"), re.compile(CLAUSE_END)),
+)
 
 # The languages that may group the digits above a thousand in pairs.
 PAIRED: Final[frozenset[str]] = frozenset({"bn", "hi", "mr", "te", "ur"})
@@ -299,7 +305,9 @@ class Figure(NamedTuple):
             self.values <= other.values
             and self.units <= other.units
             and (self.before, self.name, self.letters) == (other.before, other.name, other.letters)
-            and (self.after == other.after or (self.floor and (self.after, other.after) == ("", "+")))
+            and (
+                self.after == other.after or (self.floor and (self.after, other.after) == ("", "+"))
+            )
         )
 
 
@@ -443,13 +451,12 @@ def figures(text: str, style: Style, pattern: re.Pattern[str]) -> list[Figure]:
         unit = UNIT.match(text, one.end("figure"))
         start, end = one.start(), unit.end() if unit else one.end()
         letters = "" if unit else letters
-        # "48 GB or more" and "from 32 GB", which a translation may write with a plus.
+        # A minimum, which a translation may write with a plus.
         floor = (
             unit is not None
             and unit[1] in MEMORY
-            and (
-                text[end:].startswith(" or more")
-                or (text[: one.start()].endswith("from ") and not text[end:].startswith(" to "))
+            and any(
+                lead.search(text[: one.start()]) and tail.match(text, end) for lead, tail in FLOORS
             )
         )
         if not unit and not name and (unit := SIZE_FIRST.search(text[:start])):

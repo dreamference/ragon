@@ -1848,7 +1848,8 @@ def test_the_hardware_answers_are_quoted_in_telugu(site: SiteIndex, title: str) 
         # An exact starting size is no minimum.
         (
             "Reduce memory from 32 GB down to 16 GB.",
-            "32 GB+ \u0c28\u0c41\u0c02\u0c1a\u0c3f 16 GB\u0c15\u0c3f \u0c24\u0c17\u0c4d\u0c17\u0c3f\u0c02\u0c1a\u0c02\u0c21\u0c3f.",
+            "32 GB+ \u0c28\u0c41\u0c02\u0c1a\u0c3f "
+            "16 GB\u0c15\u0c3f \u0c24\u0c17\u0c4d\u0c17\u0c3f\u0c02\u0c1a\u0c02\u0c21\u0c3f.",
             False,
         ),
         ("Upgrade from 32 GB.", "32 GB+.", False),
