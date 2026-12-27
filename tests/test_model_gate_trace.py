@@ -25,10 +25,42 @@ CARRIER = f"00-{TRACE}-{CALLER}-01"
 SENTINELS = [
     case["input"] for case in json.loads((VECTORS / "telemetry-v1.json").read_text())["content"]
 ]
+# The keys of an OTLP span by the names of the schema.
+SPAN_NAMES = {
+    "traceId": "trace_id",
+    "spanId": "span_id",
+    "parentSpanId": "parent_span_id",
+    "name": "operation",
+}
 
 pytestmark = pytest.mark.skipif(
     not sys.platform.startswith("linux"), reason="the gate's container runs on Linux"
 )
+
+
+class SpanWriter(StandInWriter):
+    """The writer, with each OTLP span by the names of the schema."""
+
+    def frames(self) -> list[dict]:
+        return [self.fields(payload) for payload in super().frames()]
+
+    @classmethod
+    def fields(cls, payload: dict) -> dict:
+        """A key without a name of the schema stays as it came, so that a test sees it."""
+        (resource,) = payload.pop("resourceSpans")
+        (scope,) = resource.pop("scopeSpans")
+        (span,) = scope.pop("spans")
+        assert not payload and resource == {
+            "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "ragon"}}]}
+        }
+        assert scope == {"scope": {"name": "ragon.gate", "version": "1"}}
+        start, end = int(span.pop("startTimeUnixNano")), int(span.pop("endTimeUnixNano"))
+        out = {"ts": start, "duration_ns": end - start}
+        for item in span.pop("attributes"):
+            out[item["key"].removeprefix("ragon.")] = item["value"]["stringValue"]
+        code = {"ok": {"code": 1}, "cancelled": {}}.get(out["outcome"], {"code": 2})
+        assert (span.pop("kind"), span.pop("status")) == (1, code)
+        return out | {SPAN_NAMES.get(key, key): value for key, value in span.items()}
 
 
 class Engine:
@@ -125,7 +157,7 @@ def engine():
 def traced(tmp_path, engine, monkeypatch):
     """A gate with telemetry on, the writer it reports to and the engine behind it."""
     monkeypatch.setenv("RAGON_TELEMETRY_DIR", str(tmp_path / "t"))
-    writer = StandInWriter(tmp_path / "t", "gate")
+    writer = SpanWriter(tmp_path / "t", "gate")
     (tmp_path / "gate").mkdir()
     gate = Gate(tmp_path / "gate", engine.port)
     yield gate, writer
@@ -281,7 +313,7 @@ def test_no_byte_of_a_prompt_code_or_file_is_in_any_record(traced, engine):
         for form in (text.encode(), json.dumps(text)[1:-1].encode()):
             assert form not in writer.raw
     assert b"O-A1" not in writer.raw and b"synthetic" not in writer.raw
-    allowed = {"schema_version", "ts", "component", "operation", "trace_id", "span_id"}
+    allowed = {"ts", "operation", "trace_id", "span_id"}
     allowed |= {"parent_span_id", "outcome", "error_kind", "duration_ns"}
     assert all(set(record) <= allowed for record in records)
 

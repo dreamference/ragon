@@ -140,8 +140,9 @@ def _gate_case() -> tuple[dict, dict]:
         for field in span["attributes"]
         if field["key"] in {"ragon.outcome", "ragon.error_kind"}
     ]
-    record["ts"], record["duration_ns"] = (1 << 64) - 2, 1
-    span["startTimeUnixNano"], span["endTimeUnixNano"] = str(record["ts"]), str((1 << 64) - 1)
+    record["ts"] = (1 << 63) - 1
+    span["startTimeUnixNano"] = str(record["ts"])
+    span["endTimeUnixNano"] = str(record["ts"] + record["duration_ns"])
     return record, payload
 
 
@@ -260,6 +261,18 @@ def test_the_gate_repeats_cumulative_otlp_losses_first_on_reconnect(tmp_path, mo
     finally:
         for writer in writers:
             writer.close()
+
+
+def test_the_gate_reports_the_largest_otlp_number_for_a_larger_one(tmp_path):
+    """The loss totals are the only OTLP integers of this producer: a span of it has no size."""
+    writer = StandInWriter(tmp_path, "gate")
+    producer = TelemetryProducer("gate", tmp_path)
+    producer.dropped["unavailable"] = 1 << 64
+    try:
+        assert emit(producer) and producer.flush(5)
+        _loss_report(writer.wait(2)[0], (1 << 63) - 1)
+    finally:
+        writer.close()
 
 
 def test_a_restarted_writer_gets_the_next_record(tmp_path, monkeypatch):
