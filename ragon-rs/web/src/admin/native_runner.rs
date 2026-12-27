@@ -1502,6 +1502,15 @@ fn action_labs_list(home: &Path) -> Value {
     )
 }
 
+/// The user's settings for an action that writes them back: empty only when there is no file, and
+/// `None` when what is there cannot be read whole.
+fn settings_to_change(path: &Path) -> Option<toml::Table> {
+    match ragon_airgapped::read_file(path) {
+        None => Some(toml::Table::new()),
+        Some(text) => text.ok()?.trim_start_matches('\u{feff}').parse().ok(),
+    }
+}
+
 fn action_labs_set(home: &Path, inputs: &Value) -> Value {
     let Some(name) = inputs.get("switch").and_then(Value::as_str) else {
         return refused("Unknown switch.", "inputs");
@@ -1514,13 +1523,8 @@ fn action_labs_set(home: &Path, inputs: &Value) -> Value {
         return refused("Unknown switch.", "inputs");
     };
     let path = user_config_path(home);
-    let mut table = match std::fs::read_to_string(&path) {
-        Ok(text) => match text.trim_start_matches('\u{feff}').parse::<toml::Table>() {
-            Ok(table) => table,
-            Err(_) => return refused("Could not read settings.", "config_unwritable"),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
-        Err(_) => return refused("Could not read settings.", "config_unwritable"),
+    let Some(mut table) = settings_to_change(&path) else {
+        return refused("Could not read settings.", "config_unwritable");
     };
     let settings = table
         .entry(*section)
@@ -1645,10 +1649,9 @@ fn action_main_model_set(home: &Path, inputs: &Value) -> Value {
         return refused("Model name required.", "inputs");
     };
     let path = user_config_path(home);
-    let mut table = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| t.parse::<toml::Table>().ok())
-        .unwrap_or_default();
+    let Some(mut table) = settings_to_change(&path) else {
+        return refused("Could not read settings.", "config_unwritable");
+    };
     table.insert("model".into(), toml::Value::String(model.into()));
     let Ok(rendered) = toml::to_string(&table) else {
         return refused("Could not save model.", "config_unwritable");
