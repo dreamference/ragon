@@ -6,6 +6,7 @@
 // the network except `push`, which only a click runs and which main.ts refuses at `/airgapped on`.
 // No Electron here, so this tests against scratch repositories.
 
+import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -202,19 +203,57 @@ function cutOff(args: string[], timeoutMs: number): string {
 }
 
 /** Runs `git args` in `cwd`; resolves with stdout, rejects with git's own message. */
-export function git(cwd: string, args: string[], input?: string, timeoutMs = 60_000, extraEnv: Record<string, string> = {}): Promise<string> {
+export function git(cwd: string, args: string[], input?: string | Buffer, timeoutMs = 60_000, extraEnv: Record<string, string> = {}, encoding: "utf8" | "latin1" = "utf8"): Promise<string> {
   const missing = gitToolsMissing();
   if (missing) return Promise.reject(new GitError(missing));
   return driverOverrides(cwd).then((drivers) => new Promise<string>((resolve, reject) => {
     const program = gitProgram();
     if (!program) return reject(new GitError(NO_GIT));
-    runProgram(program, hardenedArgs(args, drivers), { cwd, env: { ...gitEnv(), ...extraEnv }, maxBuffer: MAX_OUTPUT, timeout: timeoutMs, input }, (error, stdout, stderr) => {
+    runProgram(program, hardenedArgs(args, drivers), { cwd, env: { ...gitEnv(), ...extraEnv }, maxBuffer: MAX_OUTPUT, timeout: timeoutMs, input, encoding }, (error, stdout, stderr) => {
       if (error) {
         const tooBig = (error as { code?: string }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
-        reject(new GitError(tooBig ? "the output is too large to show here" : error.killed ? cutOff(args, timeoutMs) : String(stderr || error.message).trim()));
+        reject(new GitError(tooBig ? "the output is too large to show here" : error.killed ? cutOff(args, timeoutMs) : (stderr ? Buffer.from(stderr, encoding).toString() : error.message).trim()));
       } else resolve(stdout);
     });
   }));
+}
+
+/** Git writes patch bytes even for files in legacy encodings. latin1 maps each byte to one code unit. */
+export async function gitPatch(root: string, args: string[]): Promise<Buffer> {
+  return Buffer.from(await git(root, args, undefined, 60_000, {}, "latin1"), "latin1");
+}
+
+/** The pane slices strings into hunks. Preserve invalid UTF-8 bytes as unpaired low surrogates
+ * (surrogateescape), which cannot collide with any valid Unicode character, including U+FFFD. */
+function patchText(bytes: Buffer): string {
+  if (isUtf8(bytes)) return bytes.toString();
+  const units = Buffer.allocUnsafe(bytes.length * 2);
+  let written = 0;
+  let start = 0;
+  for (let i = 0; i < bytes.length;) {
+    const byte = bytes[i];
+    if (byte < 0x80) { i++; continue; }
+    const width = byte < 0xe0 ? 2 : byte < 0xf0 ? 3 : 4;
+    if (byte >= 0xc2 && byte <= 0xf4 && isUtf8(bytes.subarray(i, i + width))) { i += width; continue; }
+    if (start < i) written += units.write(bytes.toString("utf8", start, i), written, "utf16le");
+    units.writeUInt16LE(0xdc00 + byte, written);
+    written += 2;
+    start = ++i;
+  }
+  return units.toString("utf16le", 0, written) + bytes.toString("utf8", start);
+}
+
+function patchBytes(text: string): Buffer {
+  const bytes = Buffer.allocUnsafe(Buffer.byteLength(text));
+  let written = 0;
+  let start = 0;
+  for (const match of text.matchAll(/[\uDC80-\uDCFF]/gu)) {
+    written += bytes.write(text.slice(start, match.index), written);
+    bytes[written++] = match[0].charCodeAt(0) - 0xdc00;
+    start = match.index + 1;
+  }
+  written += bytes.write(text.slice(start), written);
+  return bytes.subarray(0, written);
 }
 
 /** The repository `root` really is: absolute, and git's own top level for it. */
@@ -390,14 +429,14 @@ function notShown(file: string, why: string): string {
 
 /** `git diff --no-index` exits 1 on a difference; this runs it and keeps the output. */
 function diffNoIndex(root: string, file: string): Promise<string> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     if (gitToolsMissing()) return resolve("");
     void driverOverrides(root).then((drivers) => {
       const program = gitProgram();
       if (!program) return resolve("");
-      runProgram(program, hardenedArgs(["diff", ...DIFF_FLAGS, "--no-index", "--", "/dev/null", file], drivers), { cwd: root, env: gitEnv(), maxBuffer: MAX_OUTPUT },
-        (_error, stdout) => resolve(stdout));
-    });
+      runProgram(program, hardenedArgs(["diff", ...DIFF_FLAGS, "--no-index", "--", "/dev/null", file], drivers), { cwd: root, env: gitEnv(), maxBuffer: MAX_OUTPUT, encoding: "latin1" },
+        (error, stdout) => error && Number(error.code) !== 1 ? reject(new GitError(error.message)) : resolve(patchText(Buffer.from(stdout, "latin1"))));
+    }).catch(reject);
   });
 }
 
@@ -412,7 +451,7 @@ export interface DiffAnswer {
 export async function diff(root: string, scope: Scope, commit?: string | null): Promise<DiffAnswer> {
   switch (scope) {
     case "unstaged": {
-      const tracked = await git(root, ["diff", ...DIFF_FLAGS]);
+      const tracked = patchText(await gitPatch(root, ["diff", ...DIFF_FLAGS]));
       const untracked = (await status(root)).files.filter((file) => file.unstaged === "?").slice(0, 200);
       const added: string[] = [];
       for (const file of untracked) {
@@ -424,16 +463,16 @@ export async function diff(root: string, scope: Scope, commit?: string | null): 
       return { scope, diff: tracked + added.join(""), against: "the index" };
     }
     case "staged":
-      return { scope, diff: await git(root, ["diff", "--cached", ...DIFF_FLAGS]), against: "HEAD" };
+      return { scope, diff: patchText(await gitPatch(root, ["diff", "--cached", ...DIFF_FLAGS])), against: "HEAD" };
     case "commit": {
       const sha = typeof commit === "string" && /^[0-9a-fA-F]{4,64}$/.test(commit) ? commit : "HEAD";
-      return { scope, diff: await git(root, ["show", "--format=", ...DIFF_FLAGS, sha, "--"]), against: sha };
+      return { scope, diff: patchText(await gitPatch(root, ["show", "--format=", ...DIFF_FLAGS, sha, "--"])), against: sha };
     }
     case "branch": {
       const base = await baseBranch(root);
       if (!base) return { scope, diff: "", against: null };
       const mergeBase = (await git(root, ["merge-base", base, "HEAD"])).trim();
-      return { scope, diff: await git(root, ["diff", ...DIFF_FLAGS, mergeBase]), against: base };
+      return { scope, diff: patchText(await gitPatch(root, ["diff", ...DIFF_FLAGS, mergeBase])), against: base };
     }
   }
 }
@@ -496,7 +535,7 @@ export async function apply(root: string, patch: unknown, options: { cached?: bo
   if (options.reverse) args.push("--reverse");
   // An edit in the review pane whose change starts or ends at its hunk's edge (desktop/ui/src/diff.ts `zeroContext`).
   if (options.zeroContext) args.push("--unidiff-zero");
-  await git(root, [...args, "-"], patch);
+  await git(root, [...args, "-"], patchBytes(patch));
 }
 
 /** Commits what is staged, or everything first when `all` is set; resolves with the new commit's sha. */

@@ -10,6 +10,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { findEditors, execProgram, openCommand, openOrReveal, systemDataDirs, terminalCommand, whyNotOpened } from "./editors";
+import { hunkPatch, parseDiff } from "../../ui/src/diff";
 import * as git from "./git";
 import { programOnPath } from "./platform";
 import { nodeScript } from "./test-ragon";
@@ -59,16 +60,17 @@ describe("window-side git", () => {
   it("stages the exact bytes of a mixed-encoding hunk (#4770)", async () => {
     const root = repo();
     const file = "mixed.txt";
-    const line = Buffer.concat([Buffer.from("雪�"), Buffer.from([0xe9, 0x81, 0x0a])]);
+    run(root, "config", "core.autocrlf", "false");
+    const line = Buffer.concat([Buffer.from("雪�𐂀"), Buffer.from([0xe9, 0x81, 0x0d, 0x0a])]);
     fs.writeFileSync(path.join(root, file), line);
     const patch = (await git.diff(root, "unstaged")).diff.split(/(?=^diff --git )/m)
       .find((part) => part.startsWith("diff --git a/mixed.txt "))!;
-    await git.apply(root, patch, { cached: true });
+    await git.apply(root, hunkPatch(parseDiff(patch)[0], 0), { cached: true });
     expect(execFileSync("git", ["show", ":" + file], { cwd: root, env: git.gitEnv() })).toEqual(line);
     fs.appendFileSync(path.join(root, file), line);
     const tracked = (await git.diff(root, "unstaged")).diff.split(/(?=^diff --git )/m)
       .find((part) => part.startsWith("diff --git a/mixed.txt "))!;
-    await git.apply(root, tracked, { cached: true });
+    await git.apply(root, hunkPatch(parseDiff(tracked)[0], 0), { cached: true });
     expect(execFileSync("git", ["show", ":" + file], { cwd: root, env: git.gitEnv() })).toEqual(Buffer.concat([line, line]));
   });
 
