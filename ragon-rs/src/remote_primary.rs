@@ -8,6 +8,7 @@ use std::time::Duration;
 use ragon_remote_node::control_plane::{self, CONTROL_PLANE_PORT, OVERLAY_DOMAIN};
 use ragon_remote_node::management::{self, Peer, Pick, Transport};
 use ragon_remote_node::paths::RemoteDirs;
+use ragon_remote_node::record_fault;
 use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use serde::Deserialize;
@@ -176,16 +177,17 @@ fn absent() -> Failure {
     (3, "Remote access is not set up.".to_owned())
 }
 
-/// `remote.json` of this machine; exit 3 when there is none.
+/// `remote.json` of this machine; exit 3 when there is none, 1 when it cannot be used.
 fn record_here(dirs: &RemoteDirs) -> Result<Record, Failure> {
-    let bytes = std::fs::read(dirs.record()).map_err(|_| absent())?;
-    serde_json::from_slice(&bytes).map_err(|_| (1, "Invalid remote.json.".into()))
+    let unusable = |why: String| (1, format!("{why}. It has to be repaired or restored first."));
+    record_fault::remote_record(dirs).map_err(unusable)?.ok_or_else(absent)?;
+    let text = record_fault::text(&dirs.record()).map_err(unusable)?.ok_or_else(absent)?;
+    serde_json::from_str(&text).map_err(|error| unusable(format!("{} cannot be used: {error}", dirs.record().display())))
 }
 
-/// The management token; None when there is none.
+/// The management token; None when there is none, exit 1 when it cannot be used.
 fn token_here(dirs: &RemoteDirs) -> Result<Option<String>, Failure> {
-    let token = std::fs::read_to_string(dirs.state.join("admin-token")).unwrap_or_default();
-    Ok(Some(token.trim().to_owned()).filter(|token| !token.is_empty()))
+    record_fault::secret(&dirs.state.join("admin-token")).map_err(|why| (1, format!("{why}. It has to be restored first.")))
 }
 
 fn execute(command: Command) -> Result<(), Failure> {
@@ -291,6 +293,8 @@ fn status(dirs: &RemoteDirs, record: &Record) -> Result<(), Failure> {
     use ragon_remote_node::box_deploy::{self, SystemSsh};
     use ragon_remote_node::status::{self, Expect, Facts, PublicFacts, RelayFacts, handshake};
     use ragon_remote_node::{ca, public_cert, tunnel};
+    // Judged before anything is asked: without it the peers would be missing from the answer.
+    let token = token_here(dirs)?;
     let dns = record.dns_name.as_str();
     if !super::management_host(&format!("https://{dns}")).is_some_and(|host| host.eq_ignore_ascii_case(dns)) {
         return Err((1, "Invalid DNS name in remote.json.".into()));
@@ -329,7 +333,7 @@ fn status(dirs: &RemoteDirs, record: &Record) -> Result<(), Failure> {
     let node_id = ragon_node_locator::node_id_file()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .unwrap_or_default();
-    let peers = match (token_here(dirs)?, record.box_only) {
+    let peers = match (token, record.box_only) {
         (None, _) | (_, true) => None,
         (Some(token), false) => LocalManagement::new(dns, &ca::ca_certificate(dirs))
             .ok()

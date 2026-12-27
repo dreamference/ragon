@@ -24,8 +24,11 @@ pub const HOLD_NAP: Duration = Duration::from_secs(3600);
 /// The box's DNS name from `remote.json`, as `RemoteSettings.read` takes it (a record without one
 /// is no record). A name that is not a DNS host name (it becomes ssh's destination) is no name.
 pub fn dns_name(record: &str) -> Option<String> {
-    let value = json::parse(record).ok()?;
-    let name = value.get("dns_name").and_then(Value::as_str)?.trim();
+    box_name(&json::parse(record).ok()?)
+}
+
+fn box_name(record: &Value) -> Option<String> {
+    let name = record.get("dns_name").and_then(Value::as_str)?.trim();
     crate::box_deploy::valid_dns_name(name).then(|| name.to_string())
 }
 
@@ -44,8 +47,8 @@ pub enum NotRun {
 /// It dials only on an explicit `RAGON_AIRGAPPED=0` (API.md, AGENTS.md's fail-closed air gap):
 /// `1`, a missing value or anything else holds, whatever [`tunnel_start`] would say.
 pub fn start_here(dirs: &RemoteDirs, airgapped: Option<&str>, windows: bool) -> Result<TunnelStart, NotRun> {
-    let record = std::fs::read_to_string(dirs.record()).map_err(|_| NotRun::NotSetUp)?;
-    let dns = dns_name(&record).ok_or(NotRun::NotSetUp)?;
+    let record = crate::record_fault::remote_record(dirs).map_err(NotRun::Unusable)?.ok_or(NotRun::NotSetUp)?;
+    let dns = box_name(&record).ok_or_else(|| NotRun::Unusable(format!("dns_name in {} is malformed or missing", dirs.record().display())))?;
     if !dirs.tunnel_key().is_file() || !dirs.tunnel_known_hosts().is_file() {
         return Err(NotRun::NoKey);
     }

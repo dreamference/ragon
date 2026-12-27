@@ -293,7 +293,11 @@ fn scanned_key(scan: &str) -> Option<String> {
 
 /// [`held_overlay_name`] of the record at `path`; Err when the file is there and cannot be used.
 fn recorded_overlay_name(path: &Path, node_id: &str) -> Result<Option<String>, String> {
-    Ok(std::fs::read_to_string(path).ok().and_then(|text| held_overlay_name(&text, node_id)))
+    use ragon_remote_node::record_fault;
+    if record_fault::object(path)?.is_none() {
+        return Ok(None);
+    }
+    Ok(record_fault::text(path)?.and_then(|text| held_overlay_name(&text, node_id)))
 }
 
 /// This node's own name on the overlay, when its management confirmed it (`held_overlay_name` in
