@@ -296,8 +296,12 @@ def test_a_stale_answer_does_not_settle_a_newer_request(
     until("the model heard of the decline", lambda: "first" in model.told)  # type: ignore[attr-defined]
     phone.say(f"run second: echo second >> {ran}")
     phone("see", at="#approvals .card", text="echo second")
-    # The other tab still shows the settled request; its Approve names that one.
-    phone("click", "stale", at="#approvals .card:has-text('echo first') button", text="Approve")
+    # The other tab still shows the settled request. Its step is over, so it can only be declined, and
+    # that answer names the settled one.
+    stale = "#approvals .card:has-text('echo first') button"
+    phone("see", "stale", at="#approvals .card", text="cannot be approved from this page")
+    assert phone("count", "stale", at=f"{stale}:has-text('Approve')") == 0
+    phone("click", "stale", at=stale, text="Decline")
     phone("gone", "stale", at="#approvals .card .note", text="Sending")
     phone("see", at="#approvals .card", text="echo second")
     assert "second" not in model.told  # type: ignore[attr-defined]
