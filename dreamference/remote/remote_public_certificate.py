@@ -40,6 +40,8 @@ from typing import IO, Any, Final
 from dreamference.config.unit_log_directives import UnitLogDirectives
 from dreamference.node.service_key import WINDOWS_OS_NAME, is_private_path
 from dreamference.remote.remote_control_plane import RemoteControlPlane
+from dreamference.remote.remote_record import RemoteRecord
+from dreamference.remote.remote_record_error import RemoteRecordError
 from dreamference.remote.remote_settings import (
     ACME_PRODUCTION,
     ACME_STAGING,
@@ -401,16 +403,22 @@ class RemotePublicCertificate:
 
         Returns:
             Optional[str]: The URL, or None before the account exists.
+
+        Raises:
+            RemoteRecordError: The account's file is there and does not give the URL.
         """
         host = urllib.parse.urlsplit(ACME_STAGING if staging else ACME_PRODUCTION).hostname or ""
         path = cls.folder(staging) / "accounts" / host / account_id / "account.json"
-        try:
-            record = json.loads(path.read_text())
-        except (OSError, ValueError):
+        record = RemoteRecord.json_object(path)
+        if record is None:
             return None
-        registration = record.get("registration") if isinstance(record, dict) else None
+        registration = record.get("registration")
         url = registration.get("accountURL") if isinstance(registration, dict) else None
-        return url if isinstance(url, str) and url.startswith("https://") else None
+        if not isinstance(url, str) or not url.startswith("https://"):
+            raise RemoteRecordError(
+                f"{path} cannot be used: registration.accountURL is malformed or missing"
+            )
+        return url
 
     @classmethod
     def register(cls, binary: Path, staging: bool, account_id: str = ACCOUNT_ID) -> str | None:
@@ -437,6 +445,30 @@ class RemotePublicCertificate:
         return cls.account_url(staging, account_id)
 
     @classmethod
+    def _accounts(cls, binary: Path, staging: bool, account_id: str) -> list[str] | None:
+        """The accounts the CAA records name, with this CA's registered first when it is absent.
+
+        Args:
+            binary: lego.
+            staging: The staging CA's account is the one that is needed.
+            account_id: lego's account name.
+
+        Returns:
+            list[str] | None: The accounts' URLs, or None (logged) when the needed one could not be
+            registered or one of the two is there and cannot be used: the records without it would
+            keep its next renewal out.
+        """
+        try:
+            held = [cls.account_url(ca, account_id) for ca in (False, True)]
+            registered = cls.register(binary, staging, account_id)
+        except RemoteRecordError as error:
+            LOG.error(f"❌ {error}. The CAA records were left as they are.")
+            return None
+        if registered is None:
+            return None
+        return [url for url in dict.fromkeys([registered, *held]) if url]
+
+    @classmethod
     def obtain(cls, dns_name: str, staging: bool = False, account_id: str = ACCOUNT_ID) -> bool:
         """Gets the certificate, or renews it when it is due (lego's `run` is both).
 
@@ -454,14 +486,8 @@ class RemotePublicCertificate:
         binary = cls.lego()
         if binary is None:
             return False
-        if cls.register(binary, staging, account_id) is None:
-            return False
-        accounts = [
-            url
-            for url in (cls.account_url(False, account_id), cls.account_url(True, account_id))
-            if url
-        ]
-        if not cls.ensure_caa(dns_name, accounts):
+        accounts = cls._accounts(binary, staging, account_id)
+        if accounts is None or not cls.ensure_caa(dns_name, accounts):
             return False
         command = ["run", "--dns", "cloudflare", "--domains", dns_name]
         command += ["--renew-days", str(PUBLIC_RENEW_DAYS), "--no-random-sleep"]
