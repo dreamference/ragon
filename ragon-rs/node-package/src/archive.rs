@@ -167,7 +167,8 @@ fn extract(entry: impl Read, dest: &Path, want: &crate::manifest::Entry) -> Resu
 
 /// Unpacks a checked archive: `bin/` and `notices/` into `tree` (the update's staging tree, which
 /// may already hold the release's own binaries: the archive must not replace any of them), models
-/// into `<models>/.incoming` unless the store already holds the same bytes. On any mismatch the
+/// into `<models>/.incoming` unless the store already holds the same bytes. The archive's list goes into
+/// `tree` last, for [`crate::manifest::whole`]. On any mismatch the
 /// files this call wrote are removed again and nothing else has changed.
 pub fn stage(archive: &Path, tree: &Path, models: &Path) -> Result<Staged, String> {
     let mut opened = open(archive)?;
@@ -203,6 +204,12 @@ pub fn stage(archive: &Path, tree: &Path, models: &Path) -> Result<Staged, Strin
             written.push(dest.clone());
             extract(entry, &dest, &f)?;
         }
+        let list = tree.join(MANIFEST);
+        if list.exists() {
+            return Err(format!("{} is there already; nothing was installed", list.display()));
+        }
+        written.push(list.clone());
+        std::fs::write(&list, opened.manifest.to_json()).map_err(|e| format!("could not write {}: {e}", list.display()))?;
         Ok(Staged { manifest: opened.manifest.clone(), incoming, unchanged })
     })();
     if result.is_err() {

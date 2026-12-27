@@ -716,9 +716,14 @@ pub fn described_sidecars(bin: &Path) -> anyhow::Result<(Vec<String>, std::time:
 
 /// Whether the tree with the programs `bin` describes sidecars and has the program of each: a
 /// description without its program starts nothing. A program outside the tree is the system's own.
+/// The archive's list in the tree, where there is one, also names a sidecar that is gone with its
+/// description (tracker #3731).
 pub fn sidecars_whole(bin: &Path) -> anyhow::Result<bool> {
     let found = sidecar_descriptors(bin)?;
     let tree = bin.parent().unwrap_or(bin);
+    if ragon_node_package::manifest::whole(tree).map_err(anyhow::Error::msg)? == Some(false) {
+        return Ok(false);
+    }
     Ok(!found.is_empty() && found.iter().all(|d| d.program_path().map_or(true, |program| tree.join(program).is_file())))
 }
 
@@ -821,7 +826,7 @@ pub fn sidecar_plan(install: &NodeInstall, tag: &str, carried: bool, listed: boo
     }
 }
 
-/// A node already on `tag` whose tree describes no sidecars, or lacks the program of one, while the release has its sidecar
+/// A node already on `tag` whose tree describes no sidecars, or lacks a file of one, while the release has its sidecar
 /// archive (`carried`: in its assets or listed in its signed sums; `ragon update` asks before the
 /// sums with `true` and decides after them): the state the updater from before the sidecars leaves (it staged the client and the
 /// engine and recorded the tag). `ragon update` then updates the node to the same tag, which adds

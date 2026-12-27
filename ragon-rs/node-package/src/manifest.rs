@@ -190,6 +190,22 @@ impl Manifest {
     }
 }
 
+/// Whether `tree` still has what [`crate::archive::stage`] put there, by the list that it left; `None` for a
+/// tree without one, staged before there was a list. The settings in `bin/sidecars` have to be there, every
+/// other file has its size too. The models are in the store, not in the tree.
+pub fn whole(tree: &std::path::Path) -> Result<Option<bool>, String> {
+    let list = tree.join(MANIFEST);
+    let text = match std::fs::read_to_string(&list) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        text => text.map_err(|e| format!("could not read {}: {e}", list.display()))?,
+    };
+    let manifest = Manifest::parse(&text)?;
+    let mut files = manifest.files.iter().filter(|f| f.kind() != Kind::Model);
+    Ok(Some(files.all(|f| {
+        std::fs::metadata(tree.join(&f.path)).is_ok_and(|m| m.is_file() && (f.path.starts_with(DESCRIPTORS) || m.len() == f.size))
+    })))
+}
+
 /// The parts of a descriptor (interface I1) the archive checks: its id and program.
 #[derive(Debug, PartialEq, Eq)]
 pub struct DescriptorRef {
