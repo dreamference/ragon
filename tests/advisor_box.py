@@ -11,8 +11,10 @@ import os
 import socket
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import IO
 
 TESTS = Path(__file__).resolve().parent
 RUN = {  # what the program says of a run beside its build
@@ -22,6 +24,16 @@ RUN = {  # what the program says of a run beside its build
     "stop": [2],
 }
 NODES = ("a" * 32, "b" * 32)
+OPTIONS = [  # the engine's `ragon-glm53-pair` at b11663e0, without `--draft`
+    "--check-render", "--ckpt", "--efforts", "--force", "--layers", "--link-key", "--link-peers",
+    "--listen", "--max-chunk", "--max-context", "--max-new", "--max-seconds", "--next-link-peers",
+    "--only", "--out", "--peer", "--preflight-only", "--prompts", "--reuse-mb", "--stage",
+    "--stage-cuts", "--stage-manifest", "--tokenizer", "--tokens", "--up-wait", "--weights",
+]  # fmt: skip
+SHORT = (
+    "ragon-glm53-pair: refused: the stage plans 100143 MiB and must leave 10240 MiB available, "
+    "but only 104900 MiB is available: short by 5483 MiB."
+)
 SSH = """#!{python}
 import json, os, sys
 others = json.load(open({config!r}))["others"]
@@ -37,6 +49,8 @@ os.execv({python!r}, [{python!r}, {box!r}, "serve", sys.argv[-1], {tag!r}])
 # same on all boxes: they must run one build. When the next stage is not there it gives its reason and ends `free_s`
 # seconds later, as the program does that frees its memory; with `silent` it does not end by itself and gives its
 # reason only when it is stopped. `says` is a line it writes before its load; with `ends` it then ends.
+# The one of a pair refuses an option it does not have, as the program does, and adds its command to `argv.jsonl`. With
+# `no_draft` it is a build before `--draft`; with `short` a start with drafts finds too little memory.
 STAGE = """#!{python}
 import hashlib, json, os, signal, socket, sys, time
 sys.path[:0] = {path!r}
@@ -50,6 +64,20 @@ if a[0].endswith("ragon-mac-stage"):
     if os.environ.get(options.AGREED["switch"]) != "1":
         sys.exit(options.OFF_EXIT)
 box = json.load(open(os.path.expanduser("~/box.json")))
+if a[0].endswith("ragon-glm53-pair"):
+    known = {options!r} + ([] if box.get("no_draft") else ["--draft"])
+    if "--help" in a:
+        print("usage: ragon-glm53-pair", *known)
+        sys.exit(0)
+    for option in a[1:]:
+        if option.startswith("--") and option not in known:
+            print("ragon-glm53-pair: unknown option", option, file=sys.stderr)
+            sys.exit(64)
+    with open(os.path.expanduser("~/argv.jsonl"), "a") as commands:
+        commands.write(json.dumps(a) + "\\n")
+    if box.get("short") and "--draft" in a:
+        print({short!r}, file=sys.stderr)
+        sys.exit(75)
 if "says" in box:
     print(box["says"], file=sys.stderr, flush=True)
 if box.get("ends"):
@@ -120,6 +148,7 @@ class AdvisorBox:
         self.home, self.far, self.half, self.ports = home, far, half, ports
         self.root = home / ".local/share/dreamference/advisor"
         self.program = home / "bin" / self.program_name
+        self.traits: dict[str, object] = {}  # more of box.json
 
     def config(self) -> dict:
         """What this box is: its address, and the other boxes by node id with name, home and address."""
@@ -140,7 +169,7 @@ class AdvisorBox:
         (self.home / "bin").mkdir(parents=True, exist_ok=True)
         (self.root / "model").mkdir(parents=True, exist_ok=True)
         _tokenizer_json(self.root / "model" / "tokenizer.json")
-        config = {**self.ports, "other": other, **self.config()}
+        config = {**self.ports, "other": other, **self.config(), **self.traits}
         (self.home / "box.json").write_text(json.dumps(config))
         tag = NodeServe.key_tag(public_line(read_key(self.key(self.home))))
         python = sys.executable
@@ -149,6 +178,8 @@ class AdvisorBox:
             path=[str(TESTS), str(TESTS.parent)],
             key=self.key(self.home).name,
             run=RUN,
+            options=OPTIONS,
+            short=SHORT,
         )
         self.program.write_text(program + ("# another build\n" if other == "build" else ""))
         ssh = self.home / "bin" / "ssh"
@@ -213,6 +244,9 @@ def _become(config: dict) -> None:
     if config["other"] == "split":
         stage_layout.PAIR = replace(stage_layout.PAIR, layers=("0-19", "20-44"))
 
+    if config.get("draft_layer"):
+        fixtures.fake_get = _with_draft_layer(fixtures.fake_get)
+
     def source(layout: stage_layout.StageLayout = stage_layout.PAIR) -> HuggingFaceSource:
         return HuggingFaceSource("r/m", fixtures.fake_get, layout=layout)
 
@@ -224,6 +258,28 @@ def _become(config: dict) -> None:
     advisor_command.HuggingFaceSource = source  # type: ignore[assignment,misc]
     socket.gethostname = lambda: config.get("name", "box")
     SshLinkProbe.measure = lambda self, peer: LinkReading(1.0, 9000.0)  # type: ignore[method-assign]
+
+
+def _with_draft_layer(get: Callable[[str], IO[bytes]]) -> Callable[[str], IO[bytes]]:
+    """The checkpoint with a layer behind its last one, and with its index among the files."""
+    index = "model.safetensors.index.json"
+
+    def answer(url: str) -> IO[bytes]:
+        from test_advisor_real import Response
+
+        reply = get(url)
+        if url.endswith(index):
+            weights = json.load(reply)["weight_map"]
+            weights["model.language_model.embed_tokens.weight"] = "mixed.safetensors"
+            weights["model.language_model.layers.45.eh_proj.weight"] = "b.safetensors"
+            return Response(json.dumps({"weight_map": weights}).encode())
+        if url.endswith("?recursive=1"):
+            size = len(answer(f"/{index}").read())
+            entry = {"type": "file", "path": index, "size": size, "lfs": None}
+            return Response(json.dumps([*json.load(reply), entry]).encode())
+        return reply
+
+    return answer
 
 
 def _pair(config: dict) -> None:
