@@ -1856,3 +1856,4 @@
 /tests/test_windows_drafter_artifact.py @dreamference/quality
 
 /tests/test_service_port_conflicts.py           @dreamference/nodes
+/tests/test_native_service_port_conflicts.py    @dreamference/nodes
