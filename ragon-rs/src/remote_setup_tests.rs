@@ -469,3 +469,24 @@ fn setup_goes_on_to_the_box_over_a_record_without_hooks() {
         assert!(outcome.unwrap_err().1.contains("no way in") && asked.len() == 1, "{asked:?}");
     }
 }
+
+/// Tracker #4257: a purge that succeeds must not leave the next setup refused.
+#[test]
+fn a_windows_purge_allows_setup_again_with_the_profile_listener_off() {
+    use super::super::remove::tests::{removed_with, split_layout};
+    let root = tempfile::tempdir().unwrap();
+    let (node, _profile, switches) = split_layout(root.path(), r#"{"dns_name": "remote.example.org"}"#, r#"{"enabled": false}"#);
+    let purge = super::super::remove::RemoveArgs { purge: true, yes: true };
+    let (purged, asked, _) = removed_with(&node, &switches, root.path().join("supervisor").join("node"), &purge);
+    assert_eq!((purged, asked.len()), (Ok(()), 1));
+    assert!(!node.record().exists());
+
+    let install = root.path().join("install");
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::write(install.join(control_plane::program_name(cfg!(windows))), "x").unwrap();
+    let mut ssh = super::super::remove::tests::Asked { commands: Vec::new(), answer: RunOutput { code: 255, stdout: String::new(), stderr: "no way in".into() } };
+    let args = SetupArgs { dns_name: "remote.example.org".into(), narrow_ca: true, yes: true, ..Default::default() };
+    let outcome = set_up_here(&args, &node, &switches, &install, Some("01234567-89ab-cdef-0123-456789abcdef".into()), &mut ssh);
+    // The ssh here gets in nowhere: setup must have got as far as asking the box.
+    assert!(!ssh.commands.is_empty(), "{outcome:?}");
+}
