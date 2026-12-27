@@ -12,6 +12,7 @@ import pytest
 from dreamference.accounts.accounts_bindings import AccountsBindings
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
+from dreamference.accounts.invites import AccountsInvites
 from dreamference.accounts.lifecycle import AccountLifecycle
 from dreamference.admin.accounts import AdminAccounts
 from dreamference.admin.runner import AdminRunner
@@ -442,6 +443,24 @@ def test_invites_reset_groups_limits_stop_and_lifecycle(
     assert primary_env.run("node.user.purge", {"name": "ana"}, step_up=False)["ok"] is False
     purged = primary_env.run("node.user.purge", {"name": "ana"}, step_up=True)
     assert purged["ok"] is True
+
+
+def test_an_invited_person_is_in_the_invites_group_in_admin(
+    primary_env: PrimaryAccountsEnv,
+) -> None:
+    """Tracker #3828: Admin lists the new account in the group that the invite names."""
+    group = {"group": "research", "members": ["ana"]}
+    assert primary_env.run("node.group.set", group)["ok"] is True
+    invite = {"role": "user", "expires": "1d", "group": "research"}
+    made = primary_env.run("node.user.invite", invite)
+    assert made["ok"] is True, made
+    store = primary_env.open_store()
+    try:
+        AccountsInvites(store).redeem(made["once"]["code"], "bea", "chosen-by-bea")
+    finally:
+        store.db.close()
+    people = primary_env.run("node.user.list", {"sessions": False})["fields"]["users"]
+    assert {person["username"]: person["group"] for person in people}["bea"] == "research"
 
 
 def test_usage_period_returns_only_primary_counts(

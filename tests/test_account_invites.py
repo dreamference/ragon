@@ -8,6 +8,7 @@ import pytest
 from dreamference.accounts import AccountsStore
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_store import NO_PASSWORD_HASH
+from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
 from dreamference.accounts.invites import AccountsInvites
 
 
@@ -185,3 +186,29 @@ def test_a_user_invite_on_a_store_without_an_admin_makes_no_account(tmp_path):
     assert inv.redeem(made["code"], "ann", "pw")["role"] == "user"
     with pytest.raises(AccountsError):
         inv.redeem(made["code"], "bob", "pw")
+
+
+def test_the_invite_puts_the_new_account_into_its_group(tmp_path):
+    _store, inv, _l, _s, _c = _setup(tmp_path)
+    groups = AccountsGroups(tmp_path / GROUPS_FILE)
+    groups.set_group("research", ["root"], sessions=2)
+    made = inv.issue("root", group="research")
+    inv.redeem(made["code"], "ann", "her-own")
+    assert groups.group_of("ann") == "research"
+    assert groups.list_groups()["research"] == {
+        "members": ["ann", "root"],
+        "sessions": 2,
+        "tokensPerDay": None,
+    }
+
+
+def test_an_invite_whose_group_is_gone_gives_no_group_and_tells_the_admin(tmp_path):
+    _store, inv, lines, _s, _c = _setup(tmp_path)
+    groups = AccountsGroups(tmp_path / GROUPS_FILE)
+    groups.set_group("research", [])
+    made = inv.issue("root", group="research")
+    groups.remove_group("research")
+    assert inv.redeem(made["code"], "ann", "her-own")["username"] == "ann"
+    assert groups.group_of("ann") is None and groups.list_groups() == {}
+    told = [line for line in lines if "invite-group-not-applied:group=research" in line]
+    assert len(told) == 1 and "user=ann" in told[0] and "by=root" in told[0]
