@@ -6,6 +6,7 @@ and launches VS Code.
 """
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -78,25 +79,7 @@ class ContinueRunner:
         with tempfile.TemporaryDirectory(dir=continue_dir) as directory:
             staging = Path(directory)
             set_windows_acl(staging)
-            if config_path.exists():
-                original = config_path.read_bytes()
-                try:
-                    existing = json.loads(original)
-                except ValueError:
-                    existing = None
-                if isinstance(existing, dict):
-                    existing.update(config_data)
-                    config_data = existing
-                else:
-                    backup = config_path.with_suffix(".json.bak")
-                    if backup.exists():
-                        backup = backup.with_name(f"{backup.name}.{staging.name}")
-                    copy = staging / "backup"
-                    copy.touch(mode=0o600)
-                    set_windows_acl(copy)
-                    with open(copy, "wb") as stream:
-                        stream.write(original)
-                    copy.replace(backup)
+            config_data = self._merge_or_back_up(config_path, config_data, staging)
             new_config = staging / "config.json"
             new_config.touch(mode=0o600)
             set_windows_acl(new_config)
@@ -105,6 +88,28 @@ class ContinueRunner:
             new_config.replace(config_path)
 
         return config_path
+
+    @staticmethod
+    def _merge_or_back_up(path: Path, settings: dict[str, Any], staging: Path) -> dict[str, Any]:
+        """Merge readable settings or preserve the original bytes in a private backup."""
+        if not path.exists():
+            return settings
+        try:
+            existing = json.loads(path.read_bytes())
+        except ValueError:
+            existing = None
+        if isinstance(existing, dict):
+            existing.update(settings)
+            return existing
+        backup = path.with_suffix(".json.bak")
+        if backup.exists():
+            backup = backup.with_name(f"{backup.name}.{staging.name}")
+        copy = staging / "backup"
+        copy.touch(mode=0o600)
+        set_windows_acl(copy)
+        shutil.copyfile(path, copy)
+        copy.replace(backup)
+        return settings
 
     def run_session(self, prompt: str | None = None, debug: bool = False) -> int:
         """Configures Continue, checks vLLM health, installs extension, and opens VS Code.
