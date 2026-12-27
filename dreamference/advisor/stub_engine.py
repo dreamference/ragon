@@ -18,6 +18,10 @@ class StubAdvisorEngine:
         """The stub always runs."""
         return ""
 
+    def cannot_draft(self, model_dir: Path | None, half: int) -> str:
+        """The stub drafts."""
+        return ""
+
     def load(self, model_dir: Path, half: int) -> None:
         """Records the half."""
         self.loaded_half = half

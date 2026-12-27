@@ -12,6 +12,9 @@ class AdvisorEngine(Protocol):
     def unavailable(self) -> str:
         """Why this box has no engine to run, or "" when it has one."""
 
+    def cannot_draft(self, model_dir: Path | None, half: int) -> str:
+        """Why this box cannot draft, or ""; without `model_dir` only the program is asked."""
+
     def load(self, model_dir: Path, half: int) -> None:
         """Loads this box's half from `model_dir`; returns once it listens, else raises."""
 

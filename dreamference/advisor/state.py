@@ -11,6 +11,7 @@ from dreamference.advisor.stage_layout import MAC_CHAIN, StageLayout
 
 TARGET_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@:\\-]{0,120}\.target")
 STATE_NAME = "state.json"
+MOST_DRAFTS = 64  # the engine's own limit
 MACHINE_FIELDS = {"name", "node", "key"}
 PEER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}")
 
@@ -38,6 +39,8 @@ class AdvisorState:
     `services_off` names what `AdvisorServeOnly` stopped here and has to start again, and `stopping`
     those of them whose stop has not been confirmed.
 
+    `draft` is how many tokens a step the stage drafts; every start of it reads the number here.
+
     `program` is the stage program that a Windows setup registers with the service manager, and
     `setup_id` the id it registers it under: the proof that the service is this setup's.
     """
@@ -54,6 +57,7 @@ class AdvisorState:
     build: str = ""
     manifest: str = ""
     split: str = ""
+    draft: int = 0
     program: str = ""
     setup_id: str = ""
     services_off: list[str] = field(default_factory=list)
@@ -95,6 +99,7 @@ class AdvisorState:
         self.installed, self.half, self.program, self.setup_id = False, None, "", ""
         self.url = self.ca_file = ""
         self.files, self.build, self.manifest, self.split = {}, "", "", ""
+        self.draft = 0
         self.machines = []
 
     @staticmethod
@@ -168,6 +173,8 @@ class AdvisorState:
                 for names in (known.get("services_off", []), known.get("stopping", []))
             )
             and (target is None or isinstance(target, str))
+            and type(known.get("draft", 0)) is int
+            and 0 <= known.get("draft", 0) <= MOST_DRAFTS
             and isinstance(machines, list)
             and len(machines) in (0, MAC_CHAIN.stages)
             and all(isinstance(each, dict) and each.keys() == MACHINE_FIELDS for each in machines)

@@ -13,13 +13,16 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Final
 
+from dreamference.advisor.draft_check import DRAFT, WITHOUT
 from dreamference.advisor.generation_error import GenerationError
 from dreamference.advisor.http_constants import MAX_BODY, RUN_TIMEOUT_S
+from dreamference.advisor.stage_log import NO_MEMORY
 from dreamference.advisor.start_memory import StartMemory
 
 if TYPE_CHECKING:
     from tokenizers import Tokenizer
 
+LOW_MEMORY_EXIT: Final = 75  # the program's, before it loads anything
 MAX_TOKEN_ID: Final = (1 << 32) - 1
 
 
@@ -208,6 +211,8 @@ class StageGenerator:
             )
             if done.returncode != 0:
                 failed = f"the stage program exited {done.returncode}"
+                if done.returncode == LOW_MEMORY_EXIT and DRAFT in argv:
+                    failed += f": {NO_MEMORY} for its drafts. {WITHOUT}"
                 raise GenerationError(f"{failed}. {held_back}" if held_back else failed)
             lines = out.read_text(encoding="utf-8").splitlines() if out.exists() else []
             if not lines:

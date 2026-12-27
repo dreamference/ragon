@@ -15,12 +15,13 @@ from functools import partial
 from pathlib import Path
 from typing import Final
 
+from dreamference.advisor.draft_check import DRAFT, WITHOUT, DraftCheck
 from dreamference.advisor.http_constants import DEFAULT_PORT, HOST, MODELS_PATH
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link_binding import KEY_NAME, NEXT_NAME, PEERS_NAME
 from dreamference.advisor.mac_processes import MACOS, MacProcesses
 from dreamference.advisor.stage_hello import StageHello
-from dreamference.advisor.stage_log import StageLog
+from dreamference.advisor.stage_log import NO_MEMORY, StageLog
 from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.start_memory import StartMemory
 from dreamference.advisor.state import AdvisorState
@@ -112,6 +113,11 @@ class ProcessAdvisorEngine:
             return ""
         return f"its engine program ({self.binary}) is not installed"
 
+    def cannot_draft(self, model_dir: Path | None, half: int) -> str:
+        """Why this box cannot draft, or ""; without `model_dir` only the program is asked."""
+        check = DraftCheck(self.binary, self.layout)
+        return check.model_refusal(model_dir, half) if model_dir else check.program_refusal()
+
     def _spawn_detached(self, argv: list[str], log: Path) -> int:
         """Starts the process behind its gate; `_release` lets it run."""
         with log.open("ab") as out:
@@ -199,7 +205,7 @@ class ProcessAdvisorEngine:
         return done.stdout.strip() or None
 
     def argv(self, model_dir: Path, half: int) -> list[str]:
-        """The stage command of `half`.
+        """The stage command of `half`, with the drafts that its setup recorded.
 
         Raises:
             RuntimeError: The link key files are missing, or the next stage has no address.
@@ -220,6 +226,8 @@ class ProcessAdvisorEngine:
                 raise RuntimeError("the peer is not on the network")
             argv += [PEER, f"{address}:{self.link_port}"]
             argv += ["--up-wait", str(NEXT_WAIT_S)] if last > 1 else []
+        if draft := AdvisorState.read(self.root).draft:
+            argv += [DRAFT, str(draft)]
         argv += ["--link-key", str(key), "--link-peers", str(peers)]
         return [*argv, "--next-link-peers", str(behind)] if 0 < half < last else argv
 
@@ -312,6 +320,8 @@ class ProcessAdvisorEngine:
                 reason = logged.reason()
                 more.append(reason[:1].upper() + reason[1:])
             more += [held_back] if held_back else []
+            if DRAFT in argv and NO_MEMORY in str(error):
+                more.append(WITHOUT)
             if more and isinstance(error, RuntimeError):
                 raise RuntimeError(". ".join([str(error), *more])) from error
             raise
