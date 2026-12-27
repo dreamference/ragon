@@ -1151,12 +1151,16 @@ impl ChatRepos {
     }
 
     /// Clears `current_repo[chat_key]` in `$CODEX_HOME/chat-repos/current.json` and returns the previous repo.
-    pub fn clear_current_repo(&self, codex_home: &Path, chat_key: &str) -> Option<String> {
+    pub fn clear_current_repo(
+        &self,
+        codex_home: &Path,
+        chat_key: &str,
+    ) -> std::io::Result<Option<String>> {
         let _io_guard = self.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut current = load_current_repos_to_change(codex_home).ok()?;
+        let mut current = load_current_repos_to_change(codex_home)?;
         let prev = current.remove(chat_key);
-        let _ = save_current_repos(codex_home, &current);
-        prev
+        save_current_repos(codex_home, &current)?;
+        Ok(prev)
     }
 
     /// Reads `current_repo[chat_key]` from `$CODEX_HOME/chat-repos/current.json`.
@@ -3014,9 +3018,18 @@ async fn repo_off(State(server): State<Arc<Server>>, headers: HeaderMap, body: B
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "valid bridge and chat are required" }));
     }
     let chat_key = chat_key_of(bridge, chat);
-    let prev_repo = server
+    let prev_repo = match server
         .chat_repos
-        .clear_current_repo(&server.config.codex_home, &chat_key);
+        .clear_current_repo(&server.config.codex_home, &chat_key)
+    {
+        Ok(prev) => prev,
+        Err(err) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": err.to_string() }),
+            );
+        }
+    };
     let records = load_index(&server.config.codex_home);
     let matching_record = prev_repo
         .as_deref()
@@ -5245,6 +5258,31 @@ async fn repo_main(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
         Ok(false) => {}
     }
 
+    if let Err(err) = {
+        let _io_guard = server.chat_repos.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
+        load_index_to_change(&server.config.codex_home)
+    } {
+        return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err.to_string() }));
+    }
+
+    let prev_head = match run_git_checked(&server, Some(&worktree_dir), &["rev-parse", "--verify", "HEAD"], false).await {
+        Ok(out) => out.trim().to_string(),
+        Err(err) => return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err })),
+    };
+    let prev_branch = run_git(&server, Some(&worktree_dir), &["symbolic-ref", "-q", "--short", "HEAD"], false)
+        .await
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+    let default_ref = format!("refs/heads/{default_branch}");
+    let prev_default_tip = run_git(&server, Some(&base_git), &["rev-parse", "--verify", "--quiet", &default_ref], false)
+        .await
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+
     if let Err(resp) = consume_mutation_nonce(&server, &mreq, "main") {
         return resp;
     }
@@ -5261,22 +5299,56 @@ async fn repo_main(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
         return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err }));
     }
 
-    {
+    let save_err = {
         let _idx_guard = server.chat_repos.index_lock.lock().await;
         let _io_guard = server.chat_repos.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut records = match load_index_to_change(&server.config.codex_home) {
-            Ok(records) => records,
-            Err(err) => {
-                return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err.to_string() }));
+        match load_index_to_change(&server.config.codex_home) {
+            Ok(mut records) => {
+                if let Some(item) = records.iter_mut().find(|r| r.thread == record.thread) {
+                    item.branch = Some(default_branch.clone());
+                    item.last_used = now_secs();
+                    save_index(&server.config.codex_home, &records)
+                        .err()
+                        .map(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))
+                } else {
+                    Some((
+                        StatusCode::NOT_FOUND,
+                        format!("No checkout `{}` for `{}`.", record.thread, record.repo),
+                    ))
+                }
             }
-        };
-        if let Some(item) = records.iter_mut().find(|r| r.thread == record.thread) {
-            item.branch = Some(default_branch.clone());
-            item.last_used = now_secs();
+            Err(err) => Some((StatusCode::INTERNAL_SERVER_ERROR, err.to_string())),
         }
-        if let Err(err) = save_index(&server.config.codex_home, &records) {
-            return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err.to_string() }));
+    };
+    if let Some((status, err)) = save_err {
+        match prev_branch.as_deref() {
+            Some(branch) if branch == default_branch => {
+                let _ = run_git_checked(
+                    &server,
+                    Some(&worktree_dir),
+                    &["checkout", "-B", &default_branch, "--no-track", &prev_head],
+                    false,
+                )
+                .await;
+            }
+            Some(branch) => {
+                let _ = run_git_checked(&server, Some(&worktree_dir), &["checkout", branch], false).await;
+                if let Some(ref tip) = prev_default_tip {
+                    let _ = run_git(&server, Some(&base_git), &["update-ref", &default_ref, tip], false).await;
+                } else {
+                    let _ = run_git(&server, Some(&base_git), &["update-ref", "-d", &default_ref], false).await;
+                }
+            }
+            None => {
+                let _ = run_git_checked(&server, Some(&worktree_dir), &["checkout", "--detach", &prev_head], false).await;
+                if let Some(ref tip) = prev_default_tip {
+                    let _ = run_git(&server, Some(&base_git), &["update-ref", &default_ref, tip], false).await;
+                } else {
+                    let _ = run_git(&server, Some(&base_git), &["update-ref", "-d", &default_ref], false).await;
+                }
+            }
         }
+        return json_response(status, json!({ "error": err }));
     }
 
     json_response(
@@ -9344,7 +9416,7 @@ mod tests {
             let (st, _, body) = post_json(&server, &cookie, "/api/repos/open", second).await;
             assert_eq!(std::fs::read(&current).unwrap(), bytes, "an open saved over it");
             assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
-            assert_eq!(server.chat_repos.clear_current_repo(home, "signal:c2"), None);
+            assert!(server.chat_repos.clear_current_repo(home, "signal:c2").is_err());
             assert_eq!(std::fs::read(&current).unwrap(), bytes, "an /off saved over it");
         }
         std::fs::write(&current, &good).unwrap();
@@ -9375,6 +9447,27 @@ mod tests {
             "{body}"
         );
         assert_eq!(std::fs::read(&current).unwrap(), damaged, "current.json bytes were changed");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let chat_repos_dir = root_dir(&server.config.codex_home);
+            std::fs::remove_dir_all(&chat_repos_dir).unwrap();
+            std::fs::set_permissions(&server.config.codex_home, std::fs::Permissions::from_mode(0o500)).unwrap();
+            let unwritable = std::fs::create_dir(&chat_repos_dir).is_err();
+            if unwritable {
+                let (st_w, resp_w, body_w) = post_json(
+                    &server,
+                    &cookie,
+                    "/api/repos/off",
+                    json!({ "bridge": "signal", "chat": "c1" }),
+                )
+                .await;
+                assert_eq!(st_w, StatusCode::INTERNAL_SERVER_ERROR, "/off must propagate write error: {body_w}");
+                assert_ne!(resp_w.get("ok"), Some(&json!(true)), "{body_w}");
+            }
+            std::fs::set_permissions(&server.config.codex_home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
     }
 
     #[tokio::test]
