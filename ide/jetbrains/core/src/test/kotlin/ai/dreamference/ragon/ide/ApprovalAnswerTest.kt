@@ -997,11 +997,11 @@ class ApprovalAnswerTest {
             // What was not known when it was asked is not known to it later.
             holds(Told("$method, $which, named after the question", false, { changes(list) }, { tell("t1", mapOf("cwd" to whole("/work/p"))) }, null))
         }
-        val whole = listOf(change(whole("/work/p/a.txt"), update("move_path" to whole("/work/p/b.txt"))))
-        holds(Told("whole paths, no folder was ever named", true, { changes(whole) }, folder = null))
+        val full = listOf(change(whole("/work/p/a.txt"), update("move_path" to whole("/work/p/b.txt"))))
+        holds(Told("whole paths, no folder was ever named", true, { changes(full) }, folder = null))
         for ((method, tell) in folderNews) for (cwd in noFolder) {
             holds(Told("$method, whole paths, ${Json.stringify(cwd)}", true,
-                { changes(whole) }, { tell("t1", cwd) }))
+                { changes(full) }, { tell("t1", cwd) }))
         }
     }
 
