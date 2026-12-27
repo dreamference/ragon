@@ -4023,16 +4023,31 @@ def test_a_strix_halo_with_the_wrong_carve_out_is_refused_as_a_node(
     assert said in result.stdout and "role: client" in result.stdout
     refused = run_strix(tmp_path, release_server, "--role", "node", machine=machine)
     assert refused.returncode == 1 and said in refused.stderr
-    assert "64 GB on a 128 GB machine, 36-40 GB on a 64 GB machine" in refused.stderr
+    assert "64 GB on a 128 GB machine; a 64 GB machine is client only" in refused.stderr
     assert "never changes firmware" in refused.stderr
 
 
-def test_a_strix_halo_64gb_entry_machine_passes_as_an_entry_node(tmp_path, release_server):
+def test_a_strix_halo_with_little_ram_beside_the_carve_out_is_an_entry_node(
+    tmp_path, release_server
+):
     (tmp_path / "groups-db").write_text("tester docker video render\n", encoding="utf-8")
-    machine = {"vram": 36 * GIB, "gtt": 20 * GIB, "mem_kb": 26 * 1024 * 1024}
+    machine = {"vram": 64 * GIB, "gtt": 10 * GIB, "mem_kb": 20 * 1024 * 1024}
     result = run_strix(tmp_path, release_server, machine=machine)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "role: node" in result.stdout and "an entry node: fewer conversations" in result.stdout
+
+
+@pytest.mark.parametrize("vram_gib, ram_gib", [(36, 26), (40, 22), (48, 70)])
+def test_a_carve_out_that_starts_no_session_installs_no_node(
+    tmp_path, release_server, vram_gib, ram_gib
+):
+    """Tracker #4747: these were installed as nodes whose model server could not start."""
+    machine = {"vram": vram_gib * GIB, "gtt": 10 * GIB, "mem_kb": ram_gib * 1024 * 1024}
+    result = run_strix(tmp_path, release_server, machine=machine)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "role: client" in result.stdout and "Not installing the node" in result.stdout
+    refused = run_strix(tmp_path, release_server, "--role", "node", machine=machine)
+    assert refused.returncode == 1 and "cannot be a Ragon node" in refused.stderr
 
 
 def test_other_amd_and_x86_machines_stay_clients(tmp_path, release_server):
@@ -4074,7 +4089,7 @@ def test_the_memory_thresholds_of_install_and_the_platform_module_agree():
     from dreamference.hardware import gpu_platform
 
     script = Path(KEYS["installer"]).read_text(encoding="utf-8")
-    for name in ("FULL_MIN_VRAM_GB", "FULL_MIN_RAM_GB", "ENTRY_MIN_VRAM_GB", "ENTRY_MIN_RAM_GB"):
+    for name in ("MIN_VRAM_GB", "FULL_MIN_RAM_GB", "ENTRY_MIN_RAM_GB"):
         value = getattr(gpu_platform, f"STRIX_{name}")
         assert f"STRIX_{name}={value:.0f}" in script, name
 
