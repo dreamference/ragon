@@ -18,6 +18,7 @@ Hosted CI checks use `ci-result.bash` with public GitHub Actions job and step
 outcomes. Git checks the CI commit against the release history. The evidence
 directory keeps the API responses and output lists the hosted job links.
 A check with incomplete or unavailable evidence exits 75 without a
-`RUN-RESULT` receipt. The current placer judges this as BROKEN, so schedule a
-hosted check after its required CI run completes. A completed failing job
-returns a FAIL receipt.
+`RUN-RESULT` receipt; `hosted=true` in its header says that this means
+"not there yet", so the placer asks again later. A required step that failed
+returns a FAIL receipt. Run its regression cases with
+`bash runs/test-ci-result.bash` on Linux (needs git and python3, no network).

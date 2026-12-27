@@ -1,5 +1,10 @@
 # Public Actions receipts. Job specifications use job-name|step-name|step-name.
 # Optional workflow source checks use path[#job[#step]]|literal; these must hold at the CI SHA.
+# --red checks one named older run instead: run-id|job|step, where that step had to fail.
+# A step marked ~ runs far more than the issue's own tests, so its failure is no verdict on the issue.
+# Runs are read newest first. The first one that shows every job and step passed is a PASS, the first
+# one where a required step failed is a FAIL. A run without either (skipped, cancelled, still running,
+# red in another step) says nothing, and the next older one is read.
 # Exit 75 without a receipt means the hosted evidence is unavailable or incomplete.
 check_ci() {
     local rc
@@ -13,16 +18,20 @@ import subprocess
 import sys
 
 fixture, evidence, workflow, fix, *requirements = sys.argv[1:]
-source_checks = []
-if "--source" in requirements:
-    boundary = requirements.index("--source")
-    jobs, source_checks = requirements[:boundary], requirements[boundary + 1:]
-else:
-    jobs = requirements
+groups = {"": [], "--source": [], "--red": []}
+group = ""
+for item in requirements:
+    if item in groups:
+        group = item
+    else:
+        groups[group].append(item)
+jobs, source_checks, red_checks = groups.values()
 
 repo = "dreamference/ragon"
 branch = "next/0.9.12"
 api = f"https://api.github.com/repos/{repo}/actions"
+# Each run read costs one of the 60 anonymous API requests an address has in an hour.
+MAX_RUNS = 5
 sha = re.compile(r"[0-9a-f]{40}")
 git_dir = Path(fixture) / "release.git"
 env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -65,7 +74,7 @@ def check_run():
     candidates = [
         run for run in runs["workflow_runs"]
         if run["head_branch"] == branch
-        and run["head_repository"]["full_name"] == repo
+        and (run["head_repository"] or {}).get("full_name") == repo
         and run["event"] in ("push", "workflow_dispatch")
         and sha.fullmatch(run["head_sha"])
     ]
@@ -83,19 +92,44 @@ def check_run():
     release = "refs/heads/release"
     if not ancestor(fix, release):
         pending("the named fix is outside the release branch")
+    if git("log", "--format=%H", "--ancestry-path", f"{fix}..{release}",
+           "--fixed-strings", f"--grep=This reverts commit {fix}").stdout.strip():
+        pending("the release branch reverts the named fix")
+    for spec in red_checks:
+        check_red(spec, release)
+    qualifying = []
     for run in candidates:
         head = run["head_sha"]
         if git("cat-file", "-e", f"{head}^{{commit}}", check=False).returncode == 0:
             if ancestor(head, release) and ancestor(fix, head):
-                break
-    else:
+                qualifying.append(run)
+    if not qualifying:
         pending("no listed release-branch run contains the named fix")
+    reasons = []
+    for run in qualifying[:MAX_RUNS]:
+        reason = judge(run)
+        if reason is None:
+            return
+        reasons.append(f"run {run['id']}: {reason}")
+        print(reasons[-1])
+    pending(reasons[0])
 
-    if run["status"] != "completed":
-        pending("the newest qualifying run is still in progress")
-    if git("log", "--format=%B", "--ancestry-path", f"{fix}..{head}",
-           "--fixed-strings", f"--grep=This reverts commit {fix}").stdout.strip():
-        pending("the CI SHA includes a revert of the named fix")
+
+def check_red(spec, release):
+    run_id, name, step = spec.split("|")
+    run = get(f"/runs/{int(run_id)}", f"red-{run_id}.json")
+    if run["head_branch"] != branch or not ancestor(run["head_sha"], release):
+        pending(f"run {run_id} is outside the release branch")
+    listed = get(f"/runs/{int(run_id)}/jobs?per_page=100", f"red-{run_id}-jobs.json")["jobs"]
+    failed = [job for job in listed if job["name"] == name and job["conclusion"] == "failure"
+              and any(item["name"] == step and item["conclusion"] == "failure" for item in job["steps"])]
+    if len(failed) != 1:
+        pending(f"run {run_id} does not show {step} red")
+    print(f"red as required {failed[0]['html_url']} ({run['head_sha']})")
+
+
+def missing_source(head):
+    """The first workflow gate the CI commit lacks, or None."""
     sources = {}
     for source in source_checks:
         location, literal = source.split("|", 1)
@@ -112,13 +146,23 @@ def check_run():
             step = re.search(step_pattern, content, re.MULTILINE | re.DOTALL)
             content = step[1] if step else ""
         if literal not in content:
-            pending(f"the CI SHA lacks the required gate in {location}")
+            return f"the CI SHA lacks the required gate in {location}"
+    return None
 
+
+def judge(run):
+    """None when the run shows every requirement, else why it does not. Exits 1 on a failed requirement."""
+    head = run["head_sha"]
+    if run["status"] != "completed":
+        return "still in progress"
+    lacking = missing_source(head)
+    if lacking:
+        return lacking
     run_id = int(run["id"])
     attempt = int(run["run_attempt"])
-    response = get(f"/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", "jobs.json")
+    response = get(f"/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", f"jobs-{run_id}.json")
     if response["total_count"] > len(response["jobs"]):
-        pending("the run exceeds the single jobs page")
+        return "the run exceeds the single jobs page"
     incomplete = []
     for spec in jobs:
         name, *steps = spec.split("|")
@@ -132,17 +176,18 @@ def check_run():
             incomplete.append(f"{name} has no completed job for this SHA and attempt")
             continue
         print(f"{job['conclusion']} {job['html_url']} ({head}, attempt {attempt})")
-        if job["conclusion"] in ("failure", "timed_out"):
-            sys.exit(1)
-        if job["conclusion"] != "success":
-            incomplete.append(f"{name} did not run successfully")
-            continue
         for step in steps:
-            if [item["conclusion"] for item in job["steps"] if item["name"] == step] != ["success"]:
-                incomplete.append(f"required step did not pass: {step}")
-    if incomplete:
-        pending("; ".join(incomplete))
-
+            wanted = step.lstrip("~")
+            found = [item["conclusion"] for item in job["steps"] if item["name"] == wanted]
+            if found == ["success"]:
+                continue
+            if step == wanted and ("failure" in found or "timed_out" in found):
+                print(f"required step failed: {wanted}")
+                sys.exit(1)
+            incomplete.append(f"required step did not pass: {wanted}")
+        if job["conclusion"] != "success":
+            incomplete.append(f"{name} ended {job['conclusion']}")
+    return "; ".join(incomplete) or None
 
 try:
     check_run()
