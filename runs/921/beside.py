@@ -318,8 +318,8 @@ def back(state):
         if docker("inspect", STT, "--format", "{{.State.Status}}")[1] != "running":
             docker("start", STT)
         if box.get("repair"):
-            # The cache was empty: the model, and the folder the fetch worked in, are this run's.
-            made = "ragon-fetch hub/models--" + STT_MODEL.replace("/", "--") + " hub/.locks"
+            # The cache was empty: the model, the fetch's folder and the hub client's `xet` are this run's.
+            made = "ragon-fetch xet hub/models--" + STT_MODEL.replace("/", "--") + " hub/.locks"
             # The restart first: it ends a fetch that still runs.
             docker("restart", STT)
             docker("exec", STT, "sh", "-c", f'cd "${{HF_HOME:-$HOME/.cache/huggingface}}" && rm -rf {made}')
