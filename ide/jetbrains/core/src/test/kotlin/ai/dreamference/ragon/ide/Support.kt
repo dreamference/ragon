@@ -9,6 +9,12 @@ import javax.swing.JTextArea
 /** The repository root: the Gradle test task passes it, so the tests read the same policy and vectors as every other implementation. */
 fun repoRoot(): File = File(System.getProperty("ragon.repo") ?: error("ragon.repo is not set")).canonicalFile
 
+/**
+ * `path`, written with slashes from the root, as a whole path of the system the tests run on: on Windows one without its
+ * drive is no whole path, and names no folder. On Linux and macOS it is the text as written.
+ */
+fun whole(path: String): String = File("").absoluteFile.toPath().root.toString() + path.removePrefix("/").replace('/', File.separatorChar)
+
 fun obj(vararg pairs: Pair<String, Any?>): JsonObject = LinkedHashMap<String, Any?>().also { m -> pairs.forEach { (k, v) -> m[k] = v } }
 
 private fun inside(c: Component): List<Component> = listOf(c) + (c as? Container)?.components.orEmpty().flatMap(::inside)

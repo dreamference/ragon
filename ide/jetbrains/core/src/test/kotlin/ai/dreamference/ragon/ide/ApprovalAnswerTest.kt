@@ -1,5 +1,6 @@
 package ai.dreamference.ragon.ide
 
+import java.io.File
 import javax.swing.SwingUtilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -14,7 +15,7 @@ class ApprovalAnswerTest {
     private val diff = "@@ -1,2 +1,2 @@\n a\n-b\n+B\n"
 
     /** `roots`: the project's folders. `folder`: where the server said the thread works; null when it never said. */
-    private class Rig(vararg roots: String = arrayOf("/work/p"), folder: String? = roots.first()) {
+    private class Rig(vararg roots: String = arrayOf(whole("/work/p")), folder: String? = roots.first()) {
         /** The symbolic links of the disk, and where each leads. */
         var links = emptyMap<String, String>()
         val sent = ArrayList<Pair<Any, Any>>()
@@ -33,7 +34,7 @@ class ApprovalAnswerTest {
             object : FileSystemReader {
                 override fun readText(path: String): String? = "a\nb\n"
                 override fun realpath(path: String): String? =
-                    links.entries.firstOrNull { path == it.key || path.startsWith(it.key + "/") }?.let { it.value + path.removePrefix(it.key) } ?: path
+                    links.entries.firstOrNull { path == it.key || path.startsWith(it.key + File.separator) }?.let { it.value + path.removePrefix(it.key) } ?: path
                 override fun isSymlink(path: String) = path in links
             },
         )
@@ -96,7 +97,7 @@ class ApprovalAnswerTest {
         for (case in cases) {
             val name = case["name"] as String
             // The project is the whole disk here: a place outside the project is refused by a rule of the plugin's own.
-            val rig = Rig("/")
+            val rig = Rig(whole("/"))
             case["ran"]?.let { rig.ran(it) }
             if ("changes" in case) rig.changes(case["changes"])
             rig.ask(case["method"] as String, Json.asObject(case["params"])!!)
@@ -122,7 +123,7 @@ class ApprovalAnswerTest {
 
     @Test fun eachOperationIsNamedOnTheFirstCardAndOnTheRefreshedOne() = onEdt {
         val rig = Rig()
-        rig.changes(listOf(change("a.txt", mapOf("type" to "add")), change("b.txt", update("move_path" to "/work/p/c.txt"))))
+        rig.changes(listOf(change("a.txt", mapOf("type" to "add")), change("b.txt", update("move_path" to whole("/work/p/c.txt")))))
         val first = rig.ask(fileChange, emptyMap())
         assertEquals(listOf("Ragon wants to change files", "Create: a.txt", "Move from: b.txt", "Move to: c.txt"), cardLines(first))
         // The same path, another operation: a new card, and the old one answers nothing.
@@ -456,7 +457,7 @@ class ApprovalAnswerTest {
 
     @Test fun aFieldOfTheOtherRequestIsNamedAndNotAccepted() = onEdt {
         val ofACommand = mapOf<String, Any?>(
-            "kind" to "command", "approvalId" to "a1", "environmentId" to "local", "command" to "ls", "cwd" to "/work",
+            "kind" to "command", "approvalId" to "a1", "environmentId" to "local", "command" to "ls", "cwd" to whole("/work"),
             "networkApprovalContext" to host, "commandActions" to listOf(mapOf("type" to "unknown", "command" to "ls")),
             "additionalPermissions" to mapOf("network" to mapOf("enabled" to true)),
             "proposedExecpolicyAmendment" to listOf("ls"), "proposedNetworkPolicyAmendments" to emptyList<Any>(),
@@ -849,16 +850,16 @@ class ApprovalAnswerTest {
     private class Shown(val name: String, val kind: Map<String, Any?>, val move: Rig.() -> Unit, val path: String = "a.txt")
 
     private val shownThenMoved get() = listOf(
-        Shown("the file", update(), { worksIn("/work/p/two") }),
-        Shown("only the target of a move", update("move_path" to "b.txt"), { worksIn("/work/p/two") }, "/work/p/one/a.txt"),
-        Shown("only the file that moves", update("move_path" to "/work/p/b.txt"), { worksIn("/work/p/two") }),
-        Shown("out of the project", update(), { links = mapOf("/work/p/one" to "/etc") }),
-        Shown("a folder that became a link", update(), { links = mapOf("/work/p/one" to "/work/p/two") }),
-        Shown("the target's folder became a link", update("move_path" to "new/b.txt"), { links = mapOf("/work/p/one/new" to "/work/p/two") }),
+        Shown("the file", update(), { worksIn(whole("/work/p/two")) }),
+        Shown("only the target of a move", update("move_path" to "b.txt"), { worksIn(whole("/work/p/two")) }, whole("/work/p/one/a.txt")),
+        Shown("only the file that moves", update("move_path" to whole("/work/p/b.txt")), { worksIn(whole("/work/p/two")) }),
+        Shown("out of the project", update(), { links = mapOf(whole("/work/p/one") to "/etc") }),
+        Shown("a folder that became a link", update(), { links = mapOf(whole("/work/p/one") to whole("/work/p/two")) }),
+        Shown("the target's folder became a link", update("move_path" to "new/b.txt"), { links = mapOf(whole("/work/p/one/new") to whole("/work/p/two")) }),
     )
 
     private fun shown(case: Shown) = Rig().apply {
-        worksIn("/work/p/one")
+        worksIn(whole("/work/p/one"))
         changes(listOf(change(case.path, case.kind)))
         ask(fileChange, emptyMap())
     }
@@ -880,14 +881,14 @@ class ApprovalAnswerTest {
     @Test fun aWindowOpenedAfterTheMoveAcceptsAndTheOldOneIsGoodAgainWhenItsFilesAreBack() {
         val rig = shown(shownThenMoved.first())
         val old = rig.c.preview("t1", "u1", "i1")!!
-        rig.worksIn("/work/p/one")
+        rig.worksIn(whole("/work/p/one"))
         assertTrue(old.acceptOffered, "the same folder said again")
-        rig.worksIn("/work/p/two")
+        rig.worksIn(whole("/work/p/two"))
         val now = rig.c.preview("t1", "u1", "i1")!!
         assertEquals("Change: two/a.txt", (now.view as ApprovalCoordinator.DiffView.Files).files.single().operation)
         assertTrue(now.acceptOffered)
         assertFalse(old.acceptOffered)
-        rig.worksIn("/work/p/one")
+        rig.worksIn(whole("/work/p/one"))
         assertFalse(now.acceptOffered)
         assertTrue(old.acceptOffered)
         assertTrue(rig.c.answerFromDiff(old, "accept") is AnswerResult.Won)
@@ -905,18 +906,18 @@ class ApprovalAnswerTest {
             assertEquals(rig.card(), (rig.events.last() as ApprovalEvent.Updated).approval, case.name)
         }
         val rig = shown(shownThenMoved.first())
-        rig.worksIn("/work/p/two")
+        rig.worksIn(whole("/work/p/two"))
         assertEquals("Change: two/a.txt", cardLines((rig.events.last() as ApprovalEvent.Updated).approval).last())
         assertAccepts(true, rig, "the new card")
     }
 
     /** Two folders of a project can hold a file of the same name: the card reads the same, the file is another. */
     @Test fun aCardOfTheSameNameInAnotherFolderOfTheProjectIsNotTheSameCard() {
-        val rig = Rig("/work/p", "/work/q")
-        rig.worksIn("/work/p")
+        val rig = Rig(whole("/work/p"), whole("/work/q"))
+        rig.worksIn(whole("/work/p"))
         rig.changes(listOf(change("a.txt", update())))
         val old = rig.ask(fileChange, emptyMap())
-        rig.worksIn("/work/q")
+        rig.worksIn(whole("/work/q"))
         assertEquals(cardLines(old), cardLines(rig.card()))
         assertEquals("staleCard", (rig.answer(old, "accept") as AnswerResult.Lost).reason)
         assertTrue(rig.answer(rig.card(), "accept") is AnswerResult.Won)
@@ -925,7 +926,7 @@ class ApprovalAnswerTest {
     // ── every fact an approval depends on ─────────────────────────────────────────────────────
 
     /** What the server says before a file request comes and after it, and whether Accept may still be given. */
-    private class Told(val name: String, val ok: Boolean, val before: Rig.() -> Unit, val news: Rig.() -> Unit = {}, val folder: String? = "/work/p")
+    private class Told(val name: String, val ok: Boolean, val before: Rig.() -> Unit, val news: Rig.() -> Unit = {}, val folder: String? = whole("/work/p"))
 
     /** The case at the card and the window that were there before the news, at the card as it is now, and at a window opened now. */
     private fun holds(case: Told) {
@@ -968,35 +969,35 @@ class ApprovalAnswerTest {
     )
 
     /** Folders in which a relative path of a change has no meaning here. */
-    private val noFolder = listOf("/elsewhere", "/work", "one", "", "/work/p/\u0000", 7, listOf("/work/p"), null).map { mapOf("cwd" to it) } + emptyMap()
+    private val noFolder = listOf(whole("/elsewhere"), whole("/work"), "one", "", whole("/work/p/\u0000"), 7, listOf(whole("/work/p")), null).map { mapOf("cwd" to it) } + emptyMap()
 
     @Test fun aRelativePathNeedsAFolderThatIsTheProjects() = onEdt {
         val lists = mapOf(
             "the file" to one,
-            "only the target of a move" to listOf(change("/work/p/a.txt", update("move_path" to "b.txt"))),
-            "only the file that moves" to listOf(change("a.txt", update("move_path" to "/work/p/b.txt"))),
+            "only the target of a move" to listOf(change(whole("/work/p/a.txt"), update("move_path" to "b.txt"))),
+            "only the file that moves" to listOf(change("a.txt", update("move_path" to whole("/work/p/b.txt")))),
         )
         for ((method, tell) in folderNews) for ((which, list) in lists) {
             for (cwd in noFolder) {
                 val name = "$method, $which, ${Json.stringify(cwd)}"
-                holds(Told(name, false, { changes(list); worksIn("/work/p") }, { tell("t1", cwd) }))
-                holds(Told("$name, before the question", false, { worksIn("/work/p"); tell("t1", cwd); changes(list) }))
+                holds(Told(name, false, { changes(list); worksIn(whole("/work/p")) }, { tell("t1", cwd) }))
+                holds(Told("$name, before the question", false, { worksIn(whole("/work/p")); tell("t1", cwd); changes(list) }))
                 holds(Told("$name, never another", false, { tell("t1", cwd); changes(list) }, folder = null))
-                holds(Told("$name, then a folder of the project", true, { changes(list); worksIn("/work/p") }, { tell("t1", cwd); tell("t1", mapOf("cwd" to "/work/p")) }))
+                holds(Told("$name, then a folder of the project", true, { changes(list); worksIn(whole("/work/p")) }, { tell("t1", cwd); tell("t1", mapOf("cwd" to whole("/work/p"))) }))
                 // Whose folder it is is not said: it may be this thread's.
-                holds(Told("$name, thread not named", false, { changes(list); worksIn("/work/p") }, { tell(7, cwd) }))
+                holds(Told("$name, thread not named", false, { changes(list); worksIn(whole("/work/p")) }, { tell(7, cwd) }))
                 holds(Told("$name, thread not named, no folder before", false, { changes(list) }, { tell(null, cwd) }, folder = null))
-                holds(Told("$name, of another thread", true, { changes(list); worksIn("/work/p") }, { tell("t2", cwd) }))
+                holds(Told("$name, of another thread", true, { changes(list); worksIn(whole("/work/p")) }, { tell("t2", cwd) }))
             }
-            holds(Told("$method, $which, a folder of the project", true, { changes(list) }, { tell("t1", mapOf("cwd" to "/work/p/sub")) }))
+            holds(Told("$method, $which, a folder of the project", true, { changes(list) }, { tell("t1", mapOf("cwd" to whole("/work/p/sub"))) }))
             // The folder of the project is not taken for one that nobody named.
             holds(Told("$which, no folder was ever named", false, { changes(list) }, folder = null))
-            holds(Told("$method, $which, only the folder of another thread", false, { changes(list) }, { tell("t2", mapOf("cwd" to "/work/p")) }, null))
-            holds(Told("$method, $which, named before the question", true, { changes(list); tell("t1", mapOf("cwd" to "/work/p")) }, folder = null))
+            holds(Told("$method, $which, only the folder of another thread", false, { changes(list) }, { tell("t2", mapOf("cwd" to whole("/work/p"))) }, null))
+            holds(Told("$method, $which, named before the question", true, { changes(list); tell("t1", mapOf("cwd" to whole("/work/p"))) }, folder = null))
             // What was not known when it was asked is not known to it later.
-            holds(Told("$method, $which, named after the question", false, { changes(list) }, { tell("t1", mapOf("cwd" to "/work/p")) }, null))
+            holds(Told("$method, $which, named after the question", false, { changes(list) }, { tell("t1", mapOf("cwd" to whole("/work/p"))) }, null))
         }
-        val whole = listOf(change("/work/p/a.txt", update("move_path" to "/work/p/b.txt")))
+        val whole = listOf(change(whole("/work/p/a.txt"), update("move_path" to whole("/work/p/b.txt"))))
         holds(Told("whole paths, no folder was ever named", true, { changes(whole) }, folder = null))
         for ((method, tell) in folderNews) for (cwd in noFolder) {
             holds(Told("$method, whole paths, ${Json.stringify(cwd)}", true,
@@ -1007,10 +1008,10 @@ class ApprovalAnswerTest {
     /** The folder of the thread's settings is the folder its files are in, like the one it started with. */
     @Test fun aFolderOfTheThreadsSettingsMakesANewCard() = onEdt {
         val rig = Rig()
-        rig.worksIn("/work/p/one")
+        rig.worksIn(whole("/work/p/one"))
         rig.changes(one)
         val old = rig.ask(fileChange, emptyMap())
-        rig.says("thread/settings/updated", "threadId" to "t1", "threadSettings" to mapOf("cwd" to "/work/p/two"))
+        rig.says("thread/settings/updated", "threadId" to "t1", "threadSettings" to mapOf("cwd" to whole("/work/p/two")))
         assertEquals("Change: two/a.txt", cardLines((rig.events.last() as ApprovalEvent.Updated).approval).last())
         assertEquals("staleCard", (rig.answer(old, "accept") as AnswerResult.Lost).reason)
         assertAccepts(true, rig, "the new card")
@@ -1236,8 +1237,8 @@ class ApprovalAnswerTest {
         holds(Told("a change told between the two", false, {}, { changes(one); ask(fileChange, emptyMap()) }))
         holds(Told("and asked a third time", false, {}, { changes(one); repeat(2) { ask(fileChange, emptyMap()) } }))
         holds(Told("a state told between the two", false, { patched(one) }, { changes(one); ask(fileChange, emptyMap()) }))
-        holds(Told("a folder told between the two", false, { changes(one); worksIn("/elsewhere") }, { worksIn("/work/p"); ask(fileChange, emptyMap()) }))
-        holds(Told("a folder told after it", false, { changes(one); worksIn("/elsewhere") }, { worksIn("/work/p") }))
+        holds(Told("a folder told between the two", false, { changes(one); worksIn(whole("/elsewhere")) }, { worksIn(whole("/work/p")); ask(fileChange, emptyMap()) }))
+        holds(Told("a folder told after it", false, { changes(one); worksIn(whole("/elsewhere")) }, { worksIn(whole("/work/p")) }))
         for ((name, news) in listOf<Pair<String, Rig.() -> Unit>>(
             "a command told between the two" to { ran("curl x"); ask(command, net) },
             "another request between the two" to { ran("curl x"); ask(command, mapOf("command" to "ls")); ask(command, net) },
@@ -1321,7 +1322,7 @@ class ApprovalAnswerTest {
         assertEquals(listOf<Pair<Any, Any>>(7 to "decline"), rig.sent)
         rig.c.reset()
         rig.sent.clear()
-        rig.worksIn("/work/p")
+        rig.worksIn(whole("/work/p"))
         rig.changes(one)
         assertTrue(rig.answer(rig.ask(fileChange, emptyMap()), "accept") is AnswerResult.Won, "a new session")
     }
@@ -1332,7 +1333,7 @@ class ApprovalAnswerTest {
             val rig = Rig()
             rig.told(kind)
             val card = rig.ask(kind, if (kind == command) mapOf("command" to "ls") else emptyMap())
-            for (n in 0..1024) rig.c.handleServerMessage(mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to "n$n", "cwd" to "/work/p"))))
+            for (n in 0..1024) rig.c.handleServerMessage(mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to "n$n", "cwd" to whole("/work/p")))))
             for (decision in listOf("accept", "acceptForSession")) assertEquals("sessionLimit", (rig.answer(rig.card(), decision) as AnswerResult.Lost).reason, kind)
             assertEquals(emptyList(), rig.sent, kind)
             assertTrue(rig.answer(rig.card(), "decline") is AnswerResult.Won, kind)
@@ -1378,8 +1379,8 @@ class ApprovalAnswerTest {
         Field("write", { ask(command, permits(mapOf("write" to listOf(it)))) }, "May write: "),
         Field("entry", { ask(command, permits(mapOf("entries" to listOf(mapOf("path" to at(it), "access" to "write"))))) }, "May write: "),
         Field("subpath", { ask(command, permits(mapOf("entries" to listOf(mapOf("path" to special("project_roots", it), "access" to "read"))))) }, "May read: the project's folders, "),
-        Field("file", { changes(listOf(change("/work/p/x" + it, update()))); ask(fileChange, emptyMap()) }, "Change: x"),
-        Field("new name", { changes(listOf(change("a.txt", update("move_path" to "/work/p/x" + it)))); ask(fileChange, emptyMap()) }, "Move to: x"),
+        Field("file", { changes(listOf(change(whole("/work/p/x") + it, update()))); ask(fileChange, emptyMap()) }, "Change: x"),
+        Field("new name", { changes(listOf(change("a.txt", update("move_path" to whole("/work/p/x") + it)))); ask(fileChange, emptyMap()) }, "Move to: x"),
     )
 
     @Test fun oneValueInARequestOfItsOwnReadsAsNoOtherValue() = onEdt {
@@ -1501,9 +1502,9 @@ class ApprovalAnswerTest {
         val rig = Rig()
         rig.changes(listOf(change("a.txt", update())))
         rig.ask(fileChange, emptyMap())
-        rig.worksIn("/elsewhere")
+        rig.worksIn(whole("/elsewhere"))
         assertEquals(ApprovalText.WAITING_FOR_DETAILS, rig.card().dirtyMessage)
-        rig.worksIn("/work/p")
+        rig.worksIn(whole("/work/p"))
         assertFalse(rig.card().acceptDisabled)
     }
 }

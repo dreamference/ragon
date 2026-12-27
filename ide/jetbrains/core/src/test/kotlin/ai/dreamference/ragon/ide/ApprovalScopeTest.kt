@@ -26,7 +26,7 @@ class ApprovalScopeTest {
                 override fun requestServer(method: String, params: Map<String, Any?>) = Unit
             },
             object : BufferState { override fun isDirty(fsPath: String) = false },
-            { listOf("/work/p") },
+            { listOf(whole("/work/p")) },
             object : FileSystemReader {
                 override fun readText(path: String): String? = "a\nb\n"
                 override fun realpath(path: String): String? = path
@@ -34,7 +34,7 @@ class ApprovalScopeTest {
             },
         )
         // The server says where a thread works when it starts.
-        init { c.handleServerMessage(mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to "th", "cwd" to "/work/p")))) }
+        init { c.handleServerMessage(mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to "th", "cwd" to whole("/work/p"))))) }
 
         fun ask(method: String, extra: Map<String, Any?>): PendingApproval {
             val ids = mapOf("threadId" to "th", "turnId" to "t1", "itemId" to "i1", "startedAtMs" to 1)

@@ -29,10 +29,10 @@ class ApprovalCardTest {
                 override fun requestServer(method: String, params: Map<String, Any?>) = Unit
             },
             object : BufferState { override fun isDirty(fsPath: String) = fsPath in dirty },
-            { listOf("/work/p") }, files,
+            { listOf(whole("/work/p")) }, files,
         )
         // The server says where a thread works when it starts.
-        init { coordinator.handleServerMessage(mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to "th", "cwd" to "/work/p")))) }
+        init { coordinator.handleServerMessage(mapOf("method" to "thread/started", "params" to mapOf("thread" to mapOf("id" to "th", "cwd" to whole("/work/p"))))) }
     }
 
     private fun onEdt(block: () -> Unit) {
@@ -43,7 +43,7 @@ class ApprovalCardTest {
 
     private fun command(lines: Int, id: Int = 1) = PendingApproval(
         ApprovalKind.COMMAND, id, "th", "t1", "c$id", null,
-        command = (1..lines).joinToString("\n") { "line $it" }, cwd = "/work/p",
+        command = (1..lines).joinToString("\n") { "line $it" }, cwd = whole("/work/p"),
     )
 
     /** The tool window around the pane: the status line above, the composer below. */
@@ -71,7 +71,7 @@ class ApprovalCardTest {
         rig.coordinator.handleServerMessage(mapOf("method" to "item/started", "params" to ids + ("item" to
             mapOf("type" to "fileChange", "id" to "i1", "status" to "inProgress", "changes" to listOf(change)))))
         rig.coordinator.handleServerMessage(mapOf("id" to 7, "method" to "item/fileChange/requestApproval", "params" to ids + ("itemId" to "i1")))
-        rig.dirty.add("/work/p/f.txt")
+        rig.dirty.add(whole("/work/p/f.txt"))
         val shown = rig.coordinator.pendingFileApprovals().single()
         val answers = ArrayList<AnswerResult>()
         val card = ApprovalCard(shown) { answers.add(rig.coordinator.answerFileChange(shown, it)) }
@@ -126,7 +126,7 @@ class ApprovalCardTest {
             // Nor does a text further down move the card when nobody is in it.
             areasOf(card).last().scrollRectToVisible(java.awt.Rectangle(0, 0, 1, 1))
             assertEquals(0, card.scroll.viewport.viewPosition.y)
-            assertTrue(textOf(card).contains("line 60\nWorking directory: /work/p"))
+            assertTrue(textOf(card).contains("line 60\nWorking directory: ${whole("/work/p")}"))
             val bar = card.scroll.verticalScrollBar
             assertTrue(bar.isVisible)
             bar.value = bar.maximum

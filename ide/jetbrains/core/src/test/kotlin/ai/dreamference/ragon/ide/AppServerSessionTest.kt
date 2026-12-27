@@ -183,8 +183,8 @@ class AppServerSessionTest {
     @Test fun theChildIsTheBridgeWithTheProjectFolderAndNeverTheAppServer() {
         val found = Found("/opt/ragon/bin/ragon", FoundVia.SETTING)
         assertEquals(listOf("/opt/ragon/bin/ragon", "ide-bridge", "--stdio"), bridgeCommand(found, null))
-        assertEquals(listOf("/opt/ragon/bin/ragon", "ide-bridge", "--stdio", "--cwd", "/work/p"), bridgeCommand(found, File("/work/p")))
-        assertTrue(listOf("app-server", "features.code_mode_host=true").none { it in bridgeCommand(found, File("/work/p")) })
+        assertEquals(listOf("/opt/ragon/bin/ragon", "ide-bridge", "--stdio", "--cwd", whole("/work/p")), bridgeCommand(found, File(whole("/work/p"))))
+        assertTrue(listOf("app-server", "features.code_mode_host=true").none { it in bridgeCommand(found, File(whole("/work/p"))) })
     }
 
     @Test fun aRagonWithoutTheBridgeCommandEndsFailedAndNothingElseIsStarted() {
