@@ -124,6 +124,64 @@ describe("window-side git", () => {
     expect(text).not.toContain("line 36 changed");
   });
 
+  it("stages, unstages and reverts hunks of non-UTF-8 text files byte for byte (#4770)", async () => {
+    const root = repo();
+    const latin1Line = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x20, 0x4d, 0xfc, 0x6c, 0x6c, 0x65, 0x72]);
+    const sjisCp1252Line = Buffer.from([0x93, 0x82, 0xa0, 0x82, 0xa2, 0x94]);
+    const replacement = Buffer.from([0xef, 0xbf, 0xbd]);
+    const linesAsBuffers = LINES.map((line, index) =>
+      index === 1 ? latin1Line : index === 35 ? sjisCp1252Line : Buffer.from(line, "ascii"),
+    );
+    const fullEdited = Buffer.concat(linesAsBuffers.flatMap((line) => [line, Buffer.from("\n")]));
+    fs.writeFileSync(path.join(root, "a.txt"), fullEdited);
+    const untrackedBytes = Buffer.concat([latin1Line, Buffer.from("\n")]);
+    fs.writeFileSync(path.join(root, "latin1-new.txt"), untrackedBytes);
+    const utf8Edge = Buffer.from("café 🚀 \uFFFD \uF780 \uF7E9 \uF7FF\n", "utf8");
+    fs.writeFileSync(path.join(root, "utf8-edge.txt"), utf8Edge);
+
+    const unstagedParts = (await git.diff(root, "unstaged")).diff.split(/(?=^diff --git )/m);
+    const tracked = unstagedParts.find((part) => part.includes("a/a.txt"))!;
+    const [first, second] = hunkPatches(tracked);
+    await git.apply(root, first, { cached: true });
+
+    const stagedBlob = execFileSync("git", ["show", ":a.txt"], { cwd: root, env: git.gitEnv() });
+    expect(stagedBlob.includes(latin1Line)).toBe(true);
+    expect(stagedBlob.includes(replacement)).toBe(false);
+    expect(stagedBlob.includes(sjisCp1252Line)).toBe(false);
+
+    // Untracked non-UTF-8 and UTF-8 edge (including U+FFFD and U+F780..U+F7FF) files stage byte for byte too.
+    const untrackedPatch = unstagedParts.find((part) => part.includes("b/latin1-new.txt"))!;
+    await git.apply(root, untrackedPatch, { cached: true });
+    expect(execFileSync("git", ["show", ":latin1-new.txt"], { cwd: root, env: git.gitEnv() }).equals(untrackedBytes)).toBe(true);
+
+    const utf8Patch = unstagedParts.find((part) => part.includes("b/utf8-edge.txt"))!;
+    await git.apply(root, utf8Patch, { cached: true });
+    expect(execFileSync("git", ["show", ":utf8-edge.txt"], { cwd: root, env: git.gitEnv() }).equals(utf8Edge)).toBe(true);
+
+    // Unstage the first hunk from the staged diff, then revert the second hunk in the working tree.
+    const stagedTracked = (await git.diff(root, "staged")).diff.split(/(?=^diff --git )/m).find((part) => part.includes("a/a.txt"))!;
+    await git.apply(root, hunkPatches(stagedTracked)[0], { cached: true, reverse: true });
+    expect((await git.diff(root, "staged")).diff).not.toContain("a/a.txt");
+
+    await git.apply(root, second, { reverse: true });
+    const onDisk = fs.readFileSync(path.join(root, "a.txt"));
+    expect(onDisk.includes(latin1Line)).toBe(true);
+    expect(onDisk.includes(replacement)).toBe(false);
+    expect(onDisk.includes(sjisCp1252Line)).toBe(false);
+
+    // Also when non-UTF-8 lines are already committed as context/removed lines.
+    run(root, "add", "a.txt");
+    run(root, "commit", "-q", "-m", "commit latin1");
+    const nextEdited = Buffer.concat(
+      LINES.map((line, index) => (index === 2 ? sjisCp1252Line : index === 1 ? latin1Line : Buffer.from(line, "ascii")))
+        .flatMap((line) => [line, Buffer.from("\n")]),
+    );
+    fs.writeFileSync(path.join(root, "a.txt"), nextEdited);
+    const withContext = (await git.diff(root, "unstaged")).diff.split(/(?=^diff --git )/m).find((part) => part.includes("a/a.txt"))!;
+    await git.apply(root, hunkPatches(withContext)[0], { cached: true });
+    expect(execFileSync("git", ["show", ":a.txt"], { cwd: root, env: git.gitEnv() }).equals(nextEdited)).toBe(true);
+  });
+
   it("stages, unstages and discards whole files; an untracked file is deleted only when asked", async () => {
     const root = repo();
     await git.stage(root, ["a.txt", "new.txt"]);

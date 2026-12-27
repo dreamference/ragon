@@ -146,6 +146,39 @@ describe("Undo one file, one hunk, or all unstaged changes", { timeout: 60_000 }
     expect(buttons("Revert hunk")).toHaveLength(1);
   });
 
+  it("Stage hunk, Unstage hunk and Revert hunk preserve non-UTF-8 bytes (#4770)", async () => {
+    const dir = scratch(repo());
+    const latin1Line = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x20, 0x4d, 0xfc, 0x6c, 0x6c, 0x65, 0x72]);
+    const sjisLine = Buffer.from([0x82, 0xa0, 0x82, 0xa2]);
+    const replacement = Buffer.from([0xef, 0xbf, 0xbd]);
+    const edited = Buffer.concat(
+      LINES.map((line, index) => (index === 1 ? latin1Line : index === 35 ? sjisLine : Buffer.from(line, "ascii")))
+        .flatMap((line) => [line, Buffer.from("\n")]),
+    );
+    fs.writeFileSync(path.join(dir, "a.txt"), edited);
+    await show(dir);
+    expect(buttons("Stage hunk")).toHaveLength(2);
+    await press(buttons("Stage hunk")[0]);
+
+    const staged = execFileSync("git", ["show", ":a.txt"], { cwd: dir, env: realGit.gitEnv() });
+    expect(staged.includes(latin1Line)).toBe(true);
+    expect(staged.includes(replacement)).toBe(false);
+    expect(staged.includes(sjisLine)).toBe(false);
+
+    // Unstage from the Staged scope, then revert the second hunk in Unstaged.
+    await press(buttons("Staged")[0]);
+    expect(buttons("Unstage hunk")).toHaveLength(1);
+    await press(buttons("Unstage hunk")[0]);
+    await press(buttons("Unstaged")[0]);
+    confirming(true);
+    expect(buttons("Revert hunk")).toHaveLength(2);
+    await press(buttons("Revert hunk")[1]);
+    const remaining = fs.readFileSync(path.join(dir, "a.txt"));
+    expect(remaining.includes(latin1Line)).toBe(true);
+    expect(remaining.includes(replacement)).toBe(false);
+    expect(remaining.includes(sjisLine)).toBe(false);
+  });
+
   it("Undo all asks first, leaves everything when the confirm is dismissed and returns every file to HEAD when accepted (#3384)", async () => {
     const dir = scratch(repo());
     const { two } = edit(dir);

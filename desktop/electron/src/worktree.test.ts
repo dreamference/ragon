@@ -235,6 +235,51 @@ describe("managed worktrees", () => {
     expect(() => worktree.checkWorktreeRoot("relative")).toThrow("must be an absolute path");
     await expect(worktree.restore(source, root, "not-a-sha")).rejects.toThrow("not a snapshot");
   }, 60_000);
+
+  it("preserves non-UTF-8 text files byte for byte across create withChanges, hand-off both ways, and restore (#4770)", async () => {
+    const { source, root } = repo();
+    const cp1252Initial = Buffer.concat([Buffer.from("title = ", "ascii"), Buffer.from([0x93, 0x4d, 0xfc, 0x6c, 0x6c, 0x65, 0x72, 0x94, 0x0a])]);
+    const cp1252Edited = Buffer.concat([cp1252Initial, Buffer.from("note = ", "ascii"), Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a])]);
+    const latin1Bytes = Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x20, 0x4d, 0xfc, 0x6c, 0x6c, 0x65, 0x72, 0x0a]);
+    const sjisBytes = Buffer.from([0x82, 0xa0, 0x82, 0xa2, 0x0a]);
+
+    const created = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    fs.writeFileSync(path.join(created.root, "cafe.txt"), latin1Bytes);
+    fs.writeFileSync(path.join(created.root, "sjis.txt"), sjisBytes);
+    await worktree.handOff("toLocal", created.root, source, root, "t-4770");
+    expect(fs.existsSync(path.join(created.root, "cafe.txt"))).toBe(false);
+    expect(fs.readFileSync(path.join(source, "cafe.txt")).equals(latin1Bytes)).toBe(true);
+    expect(fs.readFileSync(path.join(source, "sjis.txt")).equals(sjisBytes)).toBe(true);
+
+    // Also when a committed file already carries non-UTF-8 context lines: create withChanges, handOff both ways, and restore.
+    fs.rmSync(path.join(source, "cafe.txt"));
+    fs.rmSync(path.join(source, "sjis.txt"));
+    fs.writeFileSync(path.join(source, "src", "notes.txt"), cp1252Initial);
+    run(source, "add", "src/notes.txt");
+    run(source, "commit", "-q", "-m", "non-utf8 tracked");
+
+    const second = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    fs.writeFileSync(path.join(source, "src", "notes.txt"), cp1252Edited);
+    fs.writeFileSync(path.join(source, "cafe.txt"), latin1Bytes);
+    fs.writeFileSync(path.join(source, "sjis.txt"), sjisBytes);
+
+    const brought = await worktree.create({ sourceCwd: source, base: null, withChanges: true, worktreeRoot: root });
+    expect(fs.readFileSync(path.join(brought.root, "src", "notes.txt")).equals(cp1252Edited)).toBe(true);
+    expect(fs.readFileSync(path.join(brought.root, "cafe.txt")).equals(latin1Bytes)).toBe(true);
+    expect(fs.readFileSync(path.join(brought.root, "sjis.txt")).equals(sjisBytes)).toBe(true);
+
+    await worktree.handOff("toWorktree", second.root, source, root, "t-4770");
+    expect(run(source, "status", "--porcelain")).toBe("");
+    expect(fs.readFileSync(path.join(second.root, "src", "notes.txt")).equals(cp1252Edited)).toBe(true);
+    expect(fs.readFileSync(path.join(second.root, "cafe.txt")).equals(latin1Bytes)).toBe(true);
+    expect(fs.readFileSync(path.join(second.root, "sjis.txt")).equals(sjisBytes)).toBe(true);
+
+    const kept = await worktree.remove(source, second.root, root, "t-4770");
+    const restored = await worktree.restore(source, kept!, root);
+    expect(fs.readFileSync(path.join(restored.root, "src", "notes.txt")).equals(cp1252Edited)).toBe(true);
+    expect(fs.readFileSync(path.join(restored.root, "cafe.txt")).equals(latin1Bytes)).toBe(true);
+    expect(fs.readFileSync(path.join(restored.root, "sjis.txt")).equals(sjisBytes)).toBe(true);
+  }, 60_000);
 });
 
 describe("local environments", () => {
