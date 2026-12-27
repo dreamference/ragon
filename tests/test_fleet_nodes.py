@@ -46,6 +46,9 @@ SERVED = {"version": "0.9.12", "build": "b"}
 PASSED = {"tested": True, **SERVED, "primary": "b", "tested_at": 1_766_480_000}
 
 
+FIXTURES = Path(__file__).parents[1] / "ragon-rs/node-monitor/tests/fixtures"
+
+
 class Primary:
     """A primary with two paired nodes: the files its gate and its self-tests write."""
 
@@ -135,13 +138,8 @@ def _judged(home: Path, node: str, at: float, health: str = "degraded") -> None:
     """Store one `NodeState` as `health_state.rs` writes it."""
     database = NodeMonitorStatus.state_dir(home) / "monitor.sqlite"
     database.parent.mkdir(parents=True, exist_ok=True)
-    state = {
-        "health": health,
-        "since": int(at),
-        "stale": False,
-        "reason": "The disk is 94 % full.",
-        "next_step": "Free space or move models.",
-    }
+    # The very fields `health_state.rs` stores; its own test holds it to this file.
+    state = {**json.loads((FIXTURES / "node-state-v1.json").read_text()), "health": health}
     connection = sqlite3.connect(database)
     connection.execute("PRAGMA journal_mode=WAL")
     connection.execute(
@@ -177,6 +175,18 @@ def test_a_row_has_no_health_while_the_switch_is_off(primary: Primary, tmp_path:
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text("[features]\nnode_health = false\n", encoding="utf-8")
     assert primary.show()["beta"]["health"] is None
+
+
+def test_the_audit_search_lists_a_repair_the_monitor_wrote(primary: Primary, tmp_path: Path) -> None:
+    line = (FIXTURES / "repair-audit-v1.json").read_text(encoding="utf-8")
+    log = tmp_path / ".local" / "state" / "dreamference" / "admin-audit.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(line, encoding="utf-8")
+    done = primary.run("audit.search", **{"from": "2025-12-23", "to": "2025-12-23"})
+    assert done["ok"], done
+    (row,) = done["fields"]["rows"]
+    assert (row["who"], row["what"], row["node"]) == ("node monitor", "service.restart", "node-a")
+    assert (row["result"], row["via"]) == ("failed", "page")
 
 
 def test_a_node_of_another_version_is_held_out_and_the_row_says_so(primary: Primary) -> None:

@@ -682,3 +682,14 @@ fn after_a_restart_the_state_is_old_and_its_incident_goes_on() {
     assert_eq!(node.state().incident.as_ref().unwrap().opened, opened);
     assert!(primary.tell(false, &[("a", &node)]).is_empty());
 }
+
+/// Admin's Nodes page reads the stored document by these names (`tests/test_fleet_nodes.py`).
+#[test]
+fn a_stored_state_has_the_fields_the_nodes_page_reads() {
+    let text = include_str!("../../tests/fixtures/node-state-v1.json");
+    let state: NodeState = serde_json::from_str(text).unwrap();
+    assert_eq!(
+        serde_json::to_value(&state).unwrap(),
+        serde_json::from_str::<Value>(text).unwrap()
+    );
+}

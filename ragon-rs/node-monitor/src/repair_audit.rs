@@ -98,6 +98,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         record(&home, "node-a", ServiceKey::parse("web").unwrap(), 2, Outcome::Failed, 1_766_480_400)
             .unwrap();
+        // Admin's audit search reads this very line (`tests/test_fleet_nodes.py`).
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(
+                std::fs::read_to_string(home.join(AUDIT_FILE)).unwrap().trim()
+            )
+            .unwrap(),
+            serde_json::from_str::<serde_json::Value>(include_str!(
+                "../tests/fixtures/repair-audit-v1.json"
+            ))
+            .unwrap()
+        );
         record(&home, "node-a", ServiceKey::parse("chat").unwrap(), 1, Outcome::Running, 0).unwrap();
         let text = std::fs::read_to_string(home.join(AUDIT_FILE)).unwrap();
         let lines: Vec<serde_json::Value> =

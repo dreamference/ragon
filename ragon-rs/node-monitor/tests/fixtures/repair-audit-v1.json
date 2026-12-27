@@ -1,0 +1,1 @@
+{"time":"2025-12-23T09:00:00Z","user":"node monitor","userId":"","client":"cli","from":"node","via":"page","key":null,"node":"node-a","action":"service.restart","inputs":{"service":"web","try":2},"risk":"change","stepUp":false,"result":"failed","job":null}
