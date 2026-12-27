@@ -7,6 +7,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
@@ -116,6 +117,97 @@ describe("managed worktrees", () => {
     await expect(worktree.remove(source, source, root, null)).rejects.toThrow("not a managed worktree");
     await expect(worktree.remove(source, path.join(root, "abcd", "app"), root, null)).rejects.toThrow("is not a worktree of");
   }, 45_000);
+
+  describe("with another git repository inside (#4773)", () => {
+    /** A worktree of `app`, with the submodule `lib` checked out by `git submodule update --init` when `submodule` says which of its commits `app` names. */
+    async function nested(submodule: "tip" | "older" | "tagged" | null, ...update: string[]): Promise<{ source: string; root: string; checkout: string; lib: string }> {
+      const { source, root } = repo();
+      const local = ["-c", "protocol.file.allow=always"];
+      if (submodule) {
+        const upstream = path.join(path.dirname(source), "lib");
+        fs.mkdirSync(upstream);
+        run(upstream, "init", "-q");
+        for (const text of ["zero\n", "one\n"]) {
+          fs.writeFileSync(path.join(upstream, "lib.py"), text);
+          run(upstream, "add", "-A");
+          run(upstream, "commit", "-q", "-m", "lib");
+        }
+        // A release: its commit is on no branch, only its tag names it.
+        run(upstream, "switch", "-q", "--detach");
+        run(upstream, "commit", "-q", "--allow-empty", "-m", "release");
+        run(upstream, "tag", "v1");
+        run(upstream, "switch", "-q", "main");
+        run(source, ...local, "submodule", "--quiet", "add", pathToFileURL(upstream).href, "lib");
+        run(path.join(source, "lib"), "checkout", "-q", { tip: "HEAD", older: "HEAD~1", tagged: "v1" }[submodule]);
+        run(source, "add", "lib");
+        run(source, "commit", "-q", "-m", "submodule");
+      }
+      const checkout = (await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root })).root;
+      if (submodule) run(checkout, ...local, "submodule", "--quiet", "update", "--init", ...update);
+      return { source, root, checkout, lib: path.join(checkout, "lib") };
+    }
+    const commitIn = (folder: string) => {
+      fs.writeFileSync(path.join(folder, "work.py"), "print(1)\n");
+      run(folder, "add", "-A");
+      run(folder, "commit", "-q", "-m", "work");
+    };
+
+    it.each([
+      ["untracked", () => {}],
+      ["staged", (checkout: string) => run(checkout, "add", "lib")],
+      ["committed", (checkout: string) => { run(checkout, "add", "lib"); run(checkout, "commit", "-q", "-m", "lib"); }],
+    ])("are not removed while they hold a repository of their own, %s", async (_state, record) => {
+      const { source, root, checkout, lib } = await nested(null);
+      fs.mkdirSync(lib);
+      run(lib, "init", "-q");
+      commitIn(lib);
+      record(checkout);
+      await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow("lib is a git repository of its own");
+      expect(fs.readFileSync(path.join(lib, "work.py"), "utf8")).toBe("print(1)\n");
+      expect(run(lib, "log", "--format=%s")).toBe("work");
+    }, 45_000);
+
+    it.each([
+      ["an edited file", (lib: string) => fs.writeFileSync(path.join(lib, "lib.py"), "two\n")],
+      ["a new file", (lib: string) => fs.writeFileSync(path.join(lib, "new.py"), "x\n")],
+      ["a commit that is nowhere else", commitIn],
+      ["such a commit, recorded by the worktree's own", (lib: string, checkout: string) => { commitIn(lib); run(checkout, "commit", "-q", "-am", "lib"); }],
+      ["such a commit on another branch", (lib: string) => { run(lib, "switch", "-q", "-c", "side"); commitIn(lib); run(lib, "switch", "-q", "--detach", "HEAD~1"); }],
+      ["a stash", (lib: string) => { fs.writeFileSync(path.join(lib, "lib.py"), "two\n"); run(lib, "stash", "-q"); }],
+      ["a repository in it", (lib: string) => { fs.mkdirSync(path.join(lib, "deep")); run(path.join(lib, "deep"), "init", "-q"); commitIn(path.join(lib, "deep")); }],
+    ])("are not removed while a submodule holds %s", async (_what, work) => {
+      const { source, root, checkout, lib } = await nested("tip");
+      work(lib, checkout);
+      const before = run(lib, "for-each-ref") + run(lib, "status", "--porcelain");
+      await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow("lib is a git repository of its own");
+      expect(run(lib, "for-each-ref") + run(lib, "status", "--porcelain")).toBe(before);
+    }, 45_000);
+
+    // The commit `app` names came with the submodule, although no remote branch here reaches it.
+    it.each([
+      ["behind the only commit a shallow clone has", "older", ["--depth", "1"]],
+      ["only a tag names", "tagged", []],
+    ] as const)("are removed when a submodule is as it was checked out, at a commit %s, and not once it has another", async (_which, pin, update) => {
+      const { source, root, checkout } = await nested(pin, ...update);
+      expect(await worktree.remove(source, checkout, root, "thread-1")).toBeNull();
+      expect(fs.existsSync(checkout)).toBe(false);
+      const worked = await nested(pin, ...update);
+      commitIn(worked.lib);
+      run(worked.checkout, "commit", "-q", "-am", "lib");
+      await expect(worktree.remove(worked.source, worked.checkout, worked.root, "thread-1")).rejects.toThrow("lib is a git repository of its own");
+      expect(run(worked.lib, "log", "-1", "--format=%s")).toBe("work");
+    }, 45_000);
+
+    it("are removed when a submodule has nothing of its own, checked out or not", async () => {
+      const { source, root, checkout } = await nested("tip");
+      fs.writeFileSync(path.join(checkout, "src", "main.py"), "print('agent work')\n");
+      expect(await worktree.remove(source, checkout, root, "thread-1")).toMatch(/^[0-9a-f]{40}$/);
+      expect(fs.existsSync(checkout)).toBe(false);
+      const bare = (await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root })).root;
+      expect(await worktree.remove(source, bare, root, "thread-2")).toBeNull();
+      expect(fs.existsSync(bare)).toBe(false);
+    }, 45_000);
+  });
 
   it("made to stay are marked on disk: listed as permanent, and refused by every removal (#4000)", async () => {
     const { source, root } = repo();

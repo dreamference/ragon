@@ -169,6 +169,13 @@ const archived = async (threadId: string) => {
   await click(row.querySelector('button[aria-label="Archive"]'));
   await until(() => requests.some((request) => request.method === "thread/archive" && request.params.threadId === threadId), `${threadId} archived`);
 };
+const deleted = async (threadId: string) => {
+  vi.stubGlobal("confirm", () => true);
+  const row = host.querySelector(`[data-thread-id="${threadId}"]`);
+  await act(async () => { row?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+  await click([...host.querySelectorAll('[role="menuitem"]')].find((entry) => entry.textContent === "Delete for good…"), "Delete for good");
+  await until(() => requests.some((request) => request.method === "thread/delete" && request.params.threadId === threadId), `${threadId} deleted`);
+};
 const longAgo = (folder: string, year: number) => fs.utimesSync(folder, new Date(Date.UTC(year, 0, 1)), new Date(Date.UTC(year, 0, 1)));
 
 describe("worktrees", { timeout: 120_000 }, () => {
@@ -228,5 +235,40 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(fs.existsSync(path.join(two, "a.txt"))).toBe(true);
     expect(fs.existsSync(path.join(three, "a.txt"))).toBe(true);
     expect(checkedOut()).not.toContain(one);
+  });
+
+  it("the clean-up keeps a checkout with a repository of its own, says so, and still removes the next (#4773)", async () => {
+    await open(2);
+    const own = await chat("Worktree", "one", repo);
+    const lib = path.join(own, "lib");
+    fs.mkdirSync(lib);
+    run(lib, "init", "-q");
+    run(lib, "commit", "-q", "--allow-empty", "-m", "n");
+    fs.writeFileSync(path.join(lib, "work.py"), "print(1)\n");
+    longAgo(own, 2020);
+    const plain = await chat("Worktree", "two", repo);
+    longAgo(plain, 2021);
+    const shown = await chat("Worktree", "three", repo);
+    longAgo(shown, 2022);
+    // Four checkouts and two to keep: the two oldest are to go, and the first of them is refused.
+    const last = await chat("Worktree", "four", repo);
+    await until(() => !fs.existsSync(path.join(plain, "a.txt")), "the next oldest checkout is removed");
+    await until(() => host.textContent?.includes("lib is a git repository of its own"), "the window says why the oldest stays");
+    expect(fs.readFileSync(path.join(lib, "work.py"), "utf8")).toBe("print(1)\n");
+    for (const kept of [shown, last]) expect(fs.existsSync(path.join(kept, "a.txt"))).toBe(true);
+  });
+
+  it.each(["Archive", "Delete"])("%s leaves the chat's checkout when it holds a repository of its own (#4773)", async (action) => {
+    await open(5);
+    const own = await chat("Worktree", "one", repo);
+    const lib = path.join(own, "lib");
+    fs.mkdirSync(lib);
+    run(lib, "init", "-q");
+    run(lib, "commit", "-q", "--allow-empty", "-m", "n");
+    fs.writeFileSync(path.join(lib, "work.py"), "print(1)\n");
+    if (action === "Archive") await archived(started[0].id);
+    else await deleted(started[0].id);
+    await until(() => host.textContent?.includes("lib is a git repository of its own"), "the window says why it stays");
+    expect(fs.readFileSync(path.join(lib, "work.py"), "utf8")).toBe("print(1)\n");
   });
 });
