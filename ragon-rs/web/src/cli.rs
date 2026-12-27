@@ -141,8 +141,9 @@ pub fn phone_admin_for(home: &Path, launcher: &Path, remote_peer: bool) -> Optio
 /// This node's name in the remote-access overlay (`~/.config/dreamference/remote/remote.json`,
 /// written by `ragon-admin remote setup`), once the node is a peer: an enrolled client off the LAN
 /// opens `http://<that name>:3100/` (REMOTE_ACCESS §4.3). Only a name of the node's own shape
-/// (`ragon-<id>.<domain>`, letters, digits, dots and hyphens) is taken.
-pub fn overlay_name(home: &Path) -> Option<String> {
+/// (`ragon-<id>.<domain>`, letters, digits, dots and hyphens) is taken. Err when the file is there
+/// and cannot be used.
+pub fn held_overlay_name(home: &Path) -> Result<Option<String>, String> {
     let node_dir = if cfg!(windows) {
         crate::node_sidecars::node_dir_from(std::env::var_os(crate::node_sidecars::NODE_DIR_VAR)).or_else(|| {
             crate::node_sidecars::node_dir_from(std::env::var_os("ProgramData")).map(|dir| PathBuf::from(dir).join("Ragon"))
@@ -150,22 +151,54 @@ pub fn overlay_name(home: &Path) -> Option<String> {
     } else {
         None
     };
-    overlay_name_in(home, cfg!(windows), node_dir.as_deref())
+    recorded_overlay_name(home, cfg!(windows), node_dir.as_deref())
 }
 
-/// [`overlay_name`] with the platform and the node's data folder given (for the tests): on Windows
-/// both `remote.json` and `node-id` are in `node_dir`, elsewhere under `home`.
+/// [`overlay_name`] for a caller that has nothing to keep: None too when `remote.json` is there and
+/// cannot be used, which is said once per reason (the Mac's supervisor asks again and again).
+pub fn overlay_name(home: &Path) -> Option<String> {
+    static SAID: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    held_overlay_name(home).unwrap_or_else(|why| {
+        let mut said = SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *said != why {
+            eprintln!("This node's name on the overlay is not known: {why}.");
+            *said = why;
+        }
+        None
+    })
+}
+
+/// [`recorded_overlay_name`] without the reason.
 pub fn overlay_name_in(home: &Path, windows: bool, node_dir: Option<&Path>) -> Option<String> {
-    let text = std::fs::read_to_string(remote_record(home, windows, node_dir)).ok()?;
-    let value = crate::admin::wire_json::value(text.as_bytes())?;
+    recorded_overlay_name(home, windows, node_dir).unwrap_or_default()
+}
+
+/// [`held_overlay_name`] with the platform and the node's data folder given (for the tests): on
+/// Windows both `remote.json` and `node-id` are in `node_dir`, elsewhere under `home`.
+pub fn recorded_overlay_name(home: &Path, windows: bool, node_dir: Option<&Path>) -> Result<Option<String>, String> {
+    let Ok(text) = std::fs::read_to_string(remote_record(home, windows, node_dir)) else {
+        return Ok(None);
+    };
+    let Some(value) = crate::admin::wire_json::value(text.as_bytes()) else {
+        return Ok(None);
+    };
     if value.get("node_peer") != Some(&Value::Bool(true)) {
-        return None;
+        return Ok(None);
     }
-    let name = value.get("overlay_name")?.as_str()?.trim().to_ascii_lowercase();
-    let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
-    // A peer enrolled under an earlier prefix keeps its name: the label still ends with this node's id.
-    let own = name.starts_with("ragon-") || carries_node_id(&name, &node_id_file(home, windows, node_dir));
-    (plain && own && name.contains('.')).then_some(name)
+    let own_shape = |name: &str| {
+        let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+        // A peer enrolled under an earlier prefix keeps its name: the label still ends with this node's id.
+        let own = name.starts_with("ragon-") || carries_node_id(name, &node_id_file(home, windows, node_dir));
+        plain && own && name.contains('.')
+    };
+    let name = value.get("overlay_name").and_then(Value::as_str).map(|name| name.trim().to_ascii_lowercase());
+    Ok(name.filter(|name| own_shape(name)))
+}
+
+/// The names of this node's web certificate in `tls_dir`: its label, loopback, and the overlay name
+/// that `held` gives.
+pub fn certificate_names(label: &str, held: Result<Option<String>, String>, _tls_dir: &Path) -> Vec<String> {
+    crate::node_tls::names(label, held.unwrap_or_default().as_deref())
 }
 
 /// Where this node's id is: `<node dir>\node-id` on Windows, `~/.config/dreamference/node-id` elsewhere.
@@ -1457,7 +1490,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     // HTTPS or not at all, so the supervisor's check never sees a node without it as up.
     let tls_dir = environment.home.join(crate::tls::TLS_DIR);
     let label = node_label();
-    let names = crate::node_tls::names(&label, overlay_name(&environment.home).as_deref());
+    let names = certificate_names(&label, held_overlay_name(&environment.home), &tls_dir);
     let (listeners, tls) = match open_listeners(port, lan, makes_own_certificate(cfg!(windows), lan), &tls_dir, &label, &names).await {
         Ok(opened) => opened,
         Err(why) => {
