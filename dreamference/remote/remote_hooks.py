@@ -34,12 +34,13 @@ import sys
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any, Final, NamedTuple
+from typing import Any, Final
 
 from dreamference.config.file_lock import FileLock
 from dreamference.node.service_key import is_private_path
 from dreamference.remote import stored_json
 from dreamference.remote.hooks_certificate import JOURNAL, HooksCertificate
+from dreamference.remote.hooks_switch import HooksSwitch
 from dreamference.remote.remote_box import (
     AS_ROOT,
     HAPROXY_CONFIG,
@@ -172,18 +173,6 @@ def _open_nofollow(path: Path, flags: int, mode: int = 0o600) -> int:
     except BaseException:
         close_handle(raw)
         raise
-
-
-class HooksSwitch(NamedTuple):
-    """The listener's switch, `hooks.json`, as evidence of whether a name is closed."""
-
-    closed: bool  # it says off, or there is none; `enabled: null` is a closing nobody confirmed yet
-    name: str | None = None  # the name it is for, unless it says off
-
-    def other(self, name: object) -> str | None:
-        """The name it is for when that is not `name`."""
-        same = isinstance(name, str) and (self.name or "").lower() == name.lower()
-        return None if same else self.name
 
 
 class RemoteHooks:
