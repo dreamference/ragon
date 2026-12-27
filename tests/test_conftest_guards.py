@@ -782,9 +782,7 @@ def test_a_built_example_runs_from_a_copy_outside_the_install(built_example, tmp
         (".mozilla", True),
     ],
 )
-def test_the_profile_guard_passes_over_only_the_mozilla_folders(
-    tmp_path, monkeypatch, made, fails
-):
+def test_the_profile_guard_passes_over_only_the_mozilla_folders(tmp_path, monkeypatch, made, fails):
     # Bug #4172: a hosted Windows runner gains these two during a run that opens no browser.
     import conftest
 
