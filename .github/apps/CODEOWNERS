@@ -298,6 +298,7 @@
 /tests/windows/signed-release.ps1  @dreamference/release
 /tests/windows/public-tunnel-proof.py            @dreamference/release
 /tests/windows/node-proof.ps1                    @dreamference/quality
+/tests/windows/night-service-proof.ps1           @dreamference/quality
 /tests/windows/web-page-native.ps1               @dreamference/quality
 /.github/workflows/windows-node-proof.yml       @dreamference/quality
 /tests/test_windows_node_proof_workflow.py      @dreamference/quality

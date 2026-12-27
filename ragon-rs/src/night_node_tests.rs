@@ -259,7 +259,7 @@ fn fake_ragon(root: &Path) -> PathBuf {
     let fake = root.join("ragon");
     let script = r#"#!/bin/sh
 root='ROOT'
-echo "$* | home=$CODEX_HOME | host=$DREAMFERENCE_VLLM_HOST" >> "$root/calls"
+echo "$* | home=$CODEX_HOME | host=$DREAMFERENCE_VLLM_HOST level=$DREAMFERENCE_RAGON_AIRGAPPED;" >> "$root/calls"
 while [ "$1" = -c ]; do shift 2; done
 if [ "$1" = sandbox ]; then
   while [ "$1" != "--" ]; do shift; done
@@ -287,6 +287,38 @@ echo '{"type":"turn.completed"}'
 
 #[cfg(unix)]
 #[test]
+fn without_a_level_answer_the_first_night_task_stays_queued() {
+    let (root, places, base) = node("unknown-task-level");
+    assert_eq!(ask(&places, "night-submit", &encoded(&request(ID, &base, "wait"))).0, 0);
+    import(&places);
+    let mut options = night_run::Options::new(fake_ragon(root.path()));
+    options.remote = Some(remote(&places, "localhost"));
+    let outcome = night_run::run_with_level(&places.queue, &options, &|| Err("pipe unavailable".into()));
+    assert!(outcome.lines.iter().any(|line| line.contains("pipe unavailable")));
+    assert_eq!(ask(&places, "night-status", ID).1["status"], "queued");
+    assert!(!root.path().join("calls").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_second_night_task_waits_when_the_node_switches_on() {
+    let (root, places, base) = node("level-between-tasks");
+    let second = "20261214-0901-def";
+    for id in [ID, second] {
+        assert_eq!(ask(&places, "night-submit", &encoded(&request(id, &base, id))).0, 0);
+    }
+    import(&places);
+    let mut options = night_run::Options::new(fake_ragon(root.path()));
+    options.best_of = 1;
+    options.remote = Some(remote(&places, "localhost"));
+    let first_has_run = || Ok(root.path().join("calls").exists());
+    let outcome = night_run::run_with_level(&places.queue, &options, &first_has_run);
+    assert_eq!(ask(&places, "night-status", ID).1["status"], "done", "{:?}", outcome.lines);
+    assert_eq!(ask(&places, "night-status", second).1["status"], "queued", "{:?}", outcome.lines);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_remote_run_works_the_task_in_the_sandboxes_folder_and_leaves_the_branch_the_sender_fetches() {
     let (_root, places, base) = node("run");
     let mut sent = request(ID, &base, "Add a line to hello.txt");
@@ -299,7 +331,7 @@ fn a_remote_run_works_the_task_in_the_sandboxes_folder_and_leaves_the_branch_the
     options.best_of = 1;
     options.task_timeout = Duration::from_secs(60);
     options.test_timeout = Duration::from_secs(60);
-    options.remote = Some(remote(&places, "http://127.0.0.1:8000"));
+    options.remote = Some(night_run::Remote { airgapped: true, ..remote(&places, "http://127.0.0.1:8000") });
     let outcome = night_run::run(&places.queue, &options);
     assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
 
@@ -322,12 +354,45 @@ fn a_remote_run_works_the_task_in_the_sandboxes_folder_and_leaves_the_branch_the
     assert!(exec.contains(&format!("-C {}", places.worktrees.join(format!("{ID}-a1")).display())), "{exec}");
     // The prompt spans lines: the environment closes the record.
     assert!(calls.contains(&format!("home={} | host=http://127.0.0.1:8000", home.display())), "{calls}");
+    // The node's air gap reaches the agent and the task's tests: their account reads no setting of the node's.
+    assert_eq!(calls.matches(" level=on;").count(), 2, "{calls}");
     let test = calls.lines().find(|line| line.contains(" sandbox -c sandbox_mode")).unwrap_or_default();
     assert!(test.starts_with("-c windows.sandbox=\"unelevated\" sandbox"), "{calls}");
     assert!(home.is_dir());
     // The worktree is gone, and nothing was written in the queue's own worktrees folder.
     assert!(!places.worktrees.join(format!("{ID}-a1")).exists());
     assert!(!places.queue.join("worktrees").exists());
+}
+
+/// Tracker #3699: Windows cannot cut the network of a task's commands, so an air-gapped node starts none.
+#[cfg(unix)]
+#[test]
+fn an_air_gapped_node_starts_no_task_and_works_it_once_the_gap_is_off() {
+    let (_root, places, base) = node("airgap");
+    assert_eq!(ask(&places, "night-submit", &encoded(&request(ID, &base, "Add a line to hello.txt"))).0, 0);
+    import(&places);
+    let root = places.jobs.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
+    let fake = fake_ragon(&root);
+    // The node's model server: it lists its model.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", server.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in server.incoming().flatten() {
+            let _ = std::io::Read::read(&mut stream, &mut [0; 4096]);
+            let body = r#"{"object":"list","data":[{"id":"m"}]}"#;
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let calls = || std::fs::read_to_string(root.join("calls")).unwrap_or_default();
+    let status = || night::text(&ask(&places, "night-status", ID).1, "status");
+
+    let said = run_once(&places, &fake, &Handed { host: host.clone(), airgapped: true }, &|| Ok(true));
+    assert_eq!(calls(), "", "a task's program ran on an air-gapped node");
+    assert_eq!(status(), "queued", "{said:?}");
+    assert!(said.concat().contains("air-gapped"), "{said:?}");
+
+    run_once(&places, &fake, &Handed { host, airgapped: false }, &|| Ok(false));
+    assert!(calls().contains("exec -c"), "{}", calls());
 }
 
 /// JSON as Python's `json.dumps` writes it: every non-ASCII character as `\uXXXX`.

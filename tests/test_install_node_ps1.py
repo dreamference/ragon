@@ -223,7 +223,20 @@ def test_uninstall_removes_the_job_service_also_after_the_supervisors_own_uninst
     assert "JobService" not in fallback
     removal = after[: after.index('$Removed += "service"')]
     assert "Test-NodeJobService $NodeServiceName $Ragon" in removal
-    assert '@("delete", "$NodeServiceName-jobs")' in removal
+    assert "$Work $Paths.Rescue)" in removal
+    assert 'foreach ($Work in @("jobs", "night"))' in removal
+    assert '@("delete", "$NodeServiceName-$Work")' in removal
+
+
+def test_the_owner_of_the_night_service_is_known_before_its_account_gets_a_right() -> None:
+    """#1441: a service of that name can be another program's, also under a version that makes none."""
+    body = INSTALL[INSTALL.index("function Install-RagonNode") :]
+    body = body[: body.index("\n}\n")]
+    check = body.index("$NightIsOurs = $Night -and (Test-NodeJobService $NodeServiceName")
+    account = body.index('$NightAccount = if ($NightIsOurs) { "$NodeServiceAccount-night" }')
+    assert check < account < body.index("Get-NodeNightCommands $Paths $NightAccount")
+    assert '"night" $Paths.Rescue)' in body[check:account]
+    assert body.count("$NodeServiceAccount-night") == 1
 
 
 def test_uninstall_removes_the_advisors_stage_that_runs_from_this_node() -> None:
