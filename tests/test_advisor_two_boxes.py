@@ -46,6 +46,31 @@ def test_the_ports_of_a_pair_are_for_its_own_servers_only() -> None:
                 pass
 
 
+def test_ports_that_did_not_fit_are_given_back_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Four times the port after the drawn one is taken; the test then holds its three ports and no more."""
+    with contextlib.ExitStack() as taken:
+        tries: list[int] = []
+        while len(tries) < 4:
+            neighbour = taken.enter_context(socket.socket())
+            neighbour.bind(("127.0.0.1", 0))
+            with contextlib.suppress(OSError), socket.socket() as free:
+                free.bind(("127.0.0.1", neighbour.getsockname()[1] - 1))
+                tries.append(free.getsockname()[1])
+        drawn = iter(tries)
+
+        class Drawn(socket.socket):
+            def bind(self, address: tuple[str, int]) -> None:
+                super().bind((address[0], address[1] or next(drawn, 0)))
+
+        monkeypatch.setattr(socket, "socket", Drawn)
+        before = len(list(Path("/dev/fd").iterdir()))
+        with held_ports() as ports:
+            assert next(drawn, None) is None
+            assert ports["link"] not in tries
+            assert len(list(Path("/dev/fd").iterdir())) == before + 3
+        assert len(list(Path("/dev/fd").iterdir())) == before
+
+
 def _wait_free(port: int) -> None:
     """Returns once nothing listens on `port`."""
     deadline = time.monotonic() + 10
