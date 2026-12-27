@@ -44,14 +44,16 @@ ADMISSION_WAIT_S: Final[float] = 60.0
 ADMISSION_TRY_S: Final[float] = 1.0
 NO_FORGE: Final[str] = "an advisor machine never runs the code forge and holds no copy of it"
 RECORD_HERE: Final[str] = (
-    "This machine holds the forge of record, and an advisor machine never runs the code forge. Move it "
-    "to another node first: `ragon-admin forge move <node>`. Without another node, "
-    "`ragon-admin forge off` stops it and keeps its data here."
+    "This machine holds the forge of record, and an advisor machine never runs the code forge. "
+    "`ragon-admin forge off` stops it and keeps its data here. To have it on another node, run "
+    "`ragon-admin forge backup` before that, turn this machine off, and run `ragon-admin forge promote` "
+    "on the node that holds the backup."
 )
 RECORD_OFF: Final[str] = (
     "This machine holds the forge of record. It is off now and its data is kept, because an advisor machine "
-    "never runs the code forge. To get it back, run `ragon-admin advisor remove`; move it with "
-    "`ragon-admin forge move <node>` before the next setup."
+    "never runs the code forge. To get it back, run `ragon-admin advisor remove`. To have it on "
+    "another node, turn this machine off and run `ragon-admin forge promote` on the node that holds the "
+    "nightly backup."
 )
 WINDOWS: Final[str] = "win32"
 MACOS: Final[str] = "darwin"
