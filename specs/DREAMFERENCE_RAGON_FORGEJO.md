@@ -2,13 +2,13 @@
 
 **Status:** proposed. **Decided by the owner the same day (§0.1, O1–O7):**
 - Forgejo is a **product feature of the node install, on by default**.
-- The first node set up is the forge of record, with a `move` command to hand the role over, and every other node is a read-only mirror.
+- The first node set up is the forge of record and the only one that runs a forge; one other node receives its nightly backup.
 - For this project's own fleet, every branch is push-mirrored to GitHub through the anonymity check.
 - CPU gates move to the forge's runners.
 - LAN only.
 - The pre-rewrite history goes into a private repository that a server-side rule and a test keep off GitHub.
 
-**Built (`dreamference/forge/`):** the forge of record, mirrors, `move` (and `move here` / `--back`), `promote`, backups, the GitHub mirror (`ForgeGithubMirror`) and the private archive (P0–P2's core); `ragon web`'s `/forge/` with sign-in for paired devices (§2.2), the Code view in `ragon web` (§2.4), and the phone account (§2.7, `ForgePhone`). Next, in this order: the Code view in the desktop app, Night Shift results as pull requests, the runners and CPU gates (P3–P4).
+**Built (`dreamference/forge/`):** the forge of record, `promote`, backups to one other node or folder, the GitHub mirror (`ForgeGithubMirror`) and the private archive (P0–P2's core); `ragon web`'s `/forge/` with sign-in for paired devices (§2.2), the Code view in `ragon web` (§2.4), and the phone account (§2.7, `ForgePhone`). Next, in this order: the Code view in the desktop app, Night Shift results as pull requests, the runners and CPU gates (P3–P4).
 
 **Names:** post-rename (`ragon`, `ragon-admin`, `~/.ragon`). Machines are written with the repository's placeholders: `gx10-1a2b` (this project's main node), `node-b`, `node-c`, `node-d` (the other GB10s). Real names and addresses are never written here; nodes are resolved by name at use time ([NODE](./DREAMFERENCE_RAGON_NODE.md)).
 
@@ -37,11 +37,11 @@ A forge on the nodes that already run day and night fixes all three for this pro
    - `ragon-admin node` install and enable start a Forgejo instance on every node, in Docker from `codeberg.org/forgejo/forgejo`, pinned by digest in the release like every image Ragon runs ([DOCKER](./DREAMFERENCE_DOCKER.md)).
    - The release line is the current long-term-support one when a Ragon release is cut. Once the latest stable is v15. Stable lines get three months of fixes; the first-quarter line each year gets long-term support.
    - The off switch is in §2.5.
-2. **The main node is the forge of record; every other node is a read-only mirror.**
+2. **The main node is the forge of record, and the only node that runs a forge (#4463).**
    - The main node is **the first node set up** (in this project's fleet, `gx10-1a2b`). It holds the writable repositories, issues, pull requests and the Actions queue.
-   - **The role moves by command:** `ragon-admin forge move <node>` hands it to another node in a planned way (§6.1): it copies the repositories, flips the mirrors and keeps a backup. `promote` is the unplanned case.
-   - Every other node's instance pull-mirrors it, set up automatically when that node is installed or enabled, so clones, fetches and CI checkouts are local everywhere.
-   - `ragon-admin forge promote <node>` turns a mirror into the forge of record if the main node is lost (§6).
+   - One other node receives the nightly backup. No node holds a live copy: a mirror an earlier version set up is stopped and disabled on update, its data stays, and the user is told.
+   - `ragon-admin forge promote`, run on the node that holds the backup, restores it there when the main node is lost (§6.2). Nothing takes over by itself.
+   - Where §2, §3 and §8 still describe node mirrors, this decision replaces them.
    - Two writable instances never serve the same repository: Forgejo has no multi-writer replication, and this spec doesn't invent one.
 3. **LAN only.** The forge listens only where the node already advertises itself, on the interfaces `node-advertise` publishes (`~/.config/dreamference/node-advertise.json`), never on Docker bridges or the remote-access overlay. There's no TLS on the LAN, per the trusted-LAN decision. Anonymous access is off, and every account has a password and SSH keys.
 4. **Bounded beside the model server.** One container per node, capped at 1 GiB of memory and one CPU share, using SQLite. Data lives under `~/.local/share/dreamference/forge/`. A runner job never starts a model server, and never touches a GPU without that node's GPU lock (§4.3).
@@ -53,8 +53,8 @@ A forge on the nodes that already run day and night fixes all three for this pro
 
 | # | Decision | Answer |
 |---|---|---|
-| O1 | Instances on every node | **Yes, as a product feature on by default:** the main node holds the forge of record, and every other node runs a read-only mirror, set up automatically by `ragon-admin node` install and enable; `promote` for failover |
-| O2 | Which node is the forge of record | **The first node set up** (here `gx10-1a2b`), with `ragon-admin forge move <node>` to hand the role to another node: it copies the repositories, flips the mirrors and keeps a backup (§6.1) |
+| O1 | Instances on every node | **First node only** (changed in #4463; before, every other node ran a read-only mirror). On by default on the first node; one other node receives the nightly backup, and `promote` restores it there |
+| O2 | Which node is the forge of record | **The first node set up** (here `gx10-1a2b`), until its backup is restored on another node by command (§6.2) |
 | O7 | Storage on the forge of record | **Sized for a tight disk:** `gx10-1a2b` runs near its 150–175 GB floor, so the forge keeps a 10 GB budget there, with logs, artefacts and dumps capped and dumps stored off-node (§5.2) |
 | O3 | What reaches GitHub | **Everything, for this project's fleet:** every working branch, abandoned ones included, push-mirrored to GitHub to maximise the public commit count. Every push to the forge goes through the anonymity check first. Private repositories are never mirrored |
 | O4 | CI | **CPU gates move to the forge's runners across the nodes;** the release pipeline stays on GitHub |
@@ -69,9 +69,9 @@ A forge on the nodes that already run day and night fixes all three for this pro
 | Node | Forgejo | Runner labels | Notes |
 |---|---|---|---|
 | Main node: the first node set up (`gx10-1a2b` in this project's fleet) | **forge of record** | `gb10 arm64 docker` (CPU jobs) | Serves the owner's model; GPU jobs here only if the owner allows (§4.3) |
-| Every other node (`node-b`, `node-c`, `node-d`) | read-only mirror | `gb10 arm64 docker gpu cuda-13` | Nights by night, engine windows by day; GPU jobs under the lock |
+| Every other node (`node-b`, `node-c`, `node-d`) | none; one of them holds the nightly backup | `gb10 arm64 docker gpu cuda-13` | Nights by night, engine windows by day; GPU jobs under the lock |
 
-The forge of record is the first node set up. In this project that is `gx10-1a2b`, which has the tightest disk in the fleet (§5.2). `ragon-admin forge move <node>` hands the role to another node at any time (§6.1).
+The forge of record is the first node set up. In this project that is `gx10-1a2b`, which has the tightest disk in the fleet (§5.2). Another node takes over only by restoring its backup (§6.2).
 
 Clients (laptops, the AMD box, the Mac) run no forge; they use the main node's.
 
@@ -227,12 +227,12 @@ What grows is everything around the repositories: job logs, artefacts, dumps, an
 |---|---|
 | Repositories and indexes | 2 GB (alarm at 1 GB, about 10× today) |
 | Job logs and artefacts | 3 GB, expiring after 7 days on the forge of record, 14 elsewhere; logs only, no build outputs as artefacts |
-| Local dumps | Only the latest, about 1 GB; the 7 daily and 4 weekly copies live on two other nodes, never on the forge of record |
+| Local dumps | Only the latest, about 1 GB; the 7 daily and 4 weekly sets live on one other node or in the chosen folder, never on the forge of record |
 | Headroom | The rest |
 
 - **Enforcement:** `ragon-admin forge status` reports the forge's own use. When the forge of record's node drops below its floor plus 10 GB, the forge prunes artefacts first and then logs, and refuses new artefacts until it's back above.
-- **Mirror nodes:** they keep mirrors only.
-- **If the budget stops fitting:** `forge move` is the remedy, to a node with room (§6.1).
+- **Other nodes:** one keeps the nightly backup sets; the rest keep nothing.
+- **If the budget stops fitting:** make room on the first node; the forge does not move by itself.
 - The runner refuses jobs while its node is below its floor: 150 GB, or 175 GB on a node running a SWE-bench night.
 - Job workspaces are deleted after each job.
 
@@ -256,43 +256,36 @@ What grows is everything around the repositories: job logs, artefacts, dumps, an
 
 ## 6. Backups, moving the role, and failover
 
-- **Nightly backup:** `forgejo dump` on the forge of record (06:30 local by default), copied by name over SSH to two other nodes. An advisor machine is never one of them: it runs no forge and holds no copy (tracker #2862), and with too few other nodes `ragon-admin status` says so. Each repository is also kept as a `git bundle --all`. Seven daily and four weekly copies are kept. Private repositories are in the dump; that's the only way they leave the main node, and only to the owner's own nodes.
-- **Restore test:** monthly, a mirror node restores the latest dump into a scratch instance and compares every ref.
+- **Nightly backup:** `forgejo dump` on the first node (06:30 local by default), copied by name over SSH to **one** other node, the first that accepts it, which then stays the same. An advisor machine is never that node: it runs no forge and holds no copy (tracker #2862). A node alone is asked once, at set-up, for a folder outside its main disk; without one the backup stays on the same disk, and the status says that it does not protect against a disk failure.
+- **Restore test:** monthly, the forge's node restores the latest dump into a scratch instance and compares every ref.
 ### 6.1 Moving the role (planned)
 
-`ragon-admin forge move <node>` hands the forge of record to another node while both are up:
-1. Back up: a `forgejo dump` on the current record, copied to the target and to one more node.
-2. Freeze writes: the current record goes read-only for pushes, with a banner in the UI, and in-flight Actions jobs are drained.
-3. Copy: the target restores the dump into its instance, which until now was a mirror, and its pull mirrors become writable repositories. Private repositories arrive from the dump, never through a mirror.
-4. Check: every ref on the target is compared with the frozen record. The move stops and unfreezes the old record if anything differs.
-5. Flip: the target takes `role=record` on mDNS. The old record becomes a mirror of the new one; its data is kept, not deleted. The other nodes' mirrors, `ragon web`'s `/forge/` proxy on every node, the runners' registration, the GitHub mirror job and the paired clients' `forge` remotes are re-pointed.
-6. Keep: the pre-move dump stays on two nodes for 30 days, and `forge move --back` within that time reverses the move the same way.
-
-The move never deletes data on either node. It takes minutes for repositories this size; pushes during the freeze are refused with a message to retry.
+Off since #4463: no other node holds a live copy to hand over to. To change the node on purpose, run `forge backup` and `forge off` on the first node, turn that machine off, and restore on the node that holds the backup (§6.2).
 
 ### 6.2 Failover (unplanned)
 
-- **`ragon-admin forge promote <node>`:**
-  - restores the latest dump on that node;
-  - turns its mirrors into writable repositories;
-  - takes `role=record` on mDNS;
-  - re-registers the runners;
-  - re-points `ragon web`'s proxy and the other nodes' mirrors.
+Nothing takes over by itself: while the first node is down, the other nodes do nothing until it is back or its backup is restored.
 
-  Pushes after the last dump are lost from the forge, but not from agents' worktrees, which push again.
+- **`ragon-admin forge promote`, on the node that holds the backup:**
+  - refuses while the old first node still answers, and names it;
+  - asks once for a yes (`--yes` for unattended use);
+  - restores the newest set, compares every ref, and makes this node the forge's only node, also when it was a mirror or is a paired node;
+  - takes `role=record` on mDNS.
+
+  Pushes after the last backup (at most a day) are lost from the forge, but not from agents' worktrees, which push again. If the old first node comes back, `forge off` is run there.
 
 ## 7. Commands
 
 `ragon-admin forge` (`dreamference/forge/forge_command.py`), beside `node`; other nodes are reached over the existing SSH forced command (`dreamference/forge/forge_serve.py`):
 - `status`: role, repositories, mirror freshness, last backup, GitHub mirror state, storage;
 - `on` / `off` (§2.5);
-- `move [<node>]` / `move here` / `move --back` (§6.1, `ForgeMove`), and `promote [<node>]` (§6.2);
+- `promote [--yes]` (§6.2, `ForgeMove`); `move` is off (§6.1);
 - `backup`, and `restore --check` (`ForgeBackup`);
 - `key add <file>`;
 - `github-mirror --all-branches | --off | --run [--account <account>]` (this project's fleet: §3.2, `ForgeGithubMirror`);
 - `password --show`, which prints the owner's password again, on the node's own terminal only;
 - `import <source> <name> [--anonymity full|denylist|off] [--exempt <path>…] [--mirror]` and `archive <name> <bundles…>` (`ForgeRepositories`);
-- `mirrors sync` (`ForgeMirrors`: hands the record's mirror plan to every paired node);
+- `mirrors sync`: off, there are no node mirrors;
 - `run` and `tick` (used by `ragon-forge.service` and `ragon-forge-tick.timer`).
 
 `ragon-admin node enable` sets the forge up; `ragon-admin node enable --no-forge` skips it. Agents use plain git (`git push forge <team>/<topic>`) and the Forgejo API with a team token for statuses and pull requests. AGENTS.md gets at most two lines pointing to `docs/dev/forge.md`.
