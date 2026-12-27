@@ -1,6 +1,4 @@
 "use strict";
-
-// Base script of the new front page; the sections add their own scripts beside this file.
 (function () {
   document.querySelectorAll("button.copy").forEach(function (button) {
     var label = button.textContent;
@@ -23,12 +21,9 @@
     });
   });
 })();
-// FAQ: every entry starts closed. Opening one eases in unless the visitor asks for reduced motion;
-// closing and the no-motion path use the browser's own toggle.
 (function () {
   "use strict";
   var reduceMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
   document.querySelectorAll("#faq details").forEach(function (item) {
     item.open = false;
     var summary = item.querySelector("summary");
@@ -53,10 +48,6 @@
     });
   });
 })();
-// Language switch in the top bar. The switcher is a <details> of plain links, one per language, each in
-// its own script, so it works without this script. This script adds two things: on the root page
-// (/) it goes to the first browser language the site has (when none matches, the page stays on the
-// English root), and the arrow keys, Home and End move between the links of the open list.
 (function () {
   "use strict";
   var menu = document.querySelector(".top-langmenu");
@@ -69,7 +60,6 @@
   links.forEach(function (link) {
     offered[link.getAttribute("href")] = true;
   });
-
   var path = window.location.pathname;
   if (ROOT.test(path)) {
     var tags = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || ""];
@@ -81,7 +71,6 @@
       }
     }
   }
-
   var summary = menu.querySelector("summary");
   function move(from, step) {
     var items = [summary].concat(links);
@@ -108,7 +97,6 @@
     move(event.target, keys[event.key]);
   });
 })();
-// Old install links (/#install, /#install-macos, ...) now open the install page in the docs.
 (function () {
   "use strict";
   var MAP = {
@@ -139,7 +127,6 @@
       view.querySelector("[data-net-off]").hidden = value;
     }
   }
-
   function clock(view) {
     const button = view.querySelector("[data-clock]");
     const ticks = [...view.querySelectorAll("[data-tick]")];
@@ -160,7 +147,6 @@
     document.addEventListener("visibilitychange", sync);
     return inView => { visible = inView; sync(); };
   }
-
   const started = new WeakSet();
   let setClockVisible;
   function start(view) {
@@ -208,7 +194,6 @@
       }
     });
     views.forEach(view => observer.observe(view));
-    // Keyboard or pointer input can arrive before the first intersection callback.
     for (const event of ["focusin", "click"]) {
       document.addEventListener(event, e => {
         const view = e.target.closest(".live-window");
@@ -220,7 +205,6 @@
     setClockVisible?.(true);
   }
 })();
-// Handle terminal tabs only when a visitor uses them.
 (() => {
   function activate(tab) {
     const tabs = tab.closest("[data-terminal]").querySelectorAll('[role="tab"]');
@@ -253,13 +237,10 @@
     activate(tabs[next]);
   });
 })();
-// Theme switch. The page is light by default; the top bar's switch sets data-theme on <html>.
-// The choice is kept in localStorage under front.theme, on the device. No cookie is set.
 (function () {
   "use strict";
   var KEY = "front.theme";
   var root = document.documentElement;
-
   function stored() {
     try {
       return window.localStorage.getItem(KEY);
@@ -267,7 +248,6 @@
       return null;
     }
   }
-
   function remember(theme) {
     try {
       window.localStorage.setItem(KEY, theme);
@@ -275,23 +255,17 @@
       return;
     }
   }
-
   function apply(theme) {
     root.setAttribute("data-theme", theme);
   }
-
-  // Light unless the reader chose dark before.
   apply(stored() === "dark" ? "dark" : "light");
-
   var button = document.querySelector(".top-theme");
   if (!button) {
     return;
   }
-
   function sync() {
     button.setAttribute("aria-pressed", root.getAttribute("data-theme") === "light" ? "true" : "false");
   }
-
   sync();
   button.addEventListener("click", function () {
     var next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
@@ -300,29 +274,21 @@
     sync();
   });
 })();
-// Top bar dropdowns. Each menu is a <details> whose summary is the button. A click or Enter on the
-// button opens or closes it; on a fine pointer when the horizontal bar is expanded, hovering a menu
-// opens it and leaving closes it again, unless a click opened it. Escape closes the open menu and
-// returns focus to its button. aria-expanded on each button follows the open state.
 (function () {
   "use strict";
   var finePointer = window.matchMedia && window.matchMedia("(hover: hover)");
   var menus = Array.prototype.slice.call(document.querySelectorAll(".top-menu"));
-
   function canHover() {
     var toggle = document.querySelector(".top-menu-toggle");
     var compact = toggle && window.getComputedStyle(toggle).display !== "none";
     return Boolean(!compact && finePointer && finePointer.matches);
   }
-
   function buttonOf(menu) {
     return menu.querySelector("summary");
   }
-
   function sync(menu) {
     buttonOf(menu).setAttribute("aria-expanded", menu.open ? "true" : "false");
   }
-
   function closeOthers(keep) {
     menus.forEach(function (other) {
       if (other !== keep && other.open) {
@@ -331,11 +297,9 @@
       }
     });
   }
-
   function itemsOf(menu) {
     return Array.prototype.slice.call(menu.querySelectorAll(".top-menu-list a"));
   }
-
   menus.forEach(function (menu) {
     var button = buttonOf(menu);
     if (!button) {
@@ -343,10 +307,7 @@
     }
     var hoverOpened = false;
     sync(menu);
-
-    // Open or close at once (no delay, no animation). Opening by click or key puts focus on the first item.
     function toggle(focusItem) {
-      // A click on a menu the pointer opened by hovering pins it open instead of closing it.
       var pin = hoverOpened && menu.open;
       hoverOpened = false;
       menu.open = pin ? true : !menu.open;
@@ -359,7 +320,6 @@
         }
       }
     }
-
     menu.addEventListener("toggle", function () {
       if (!menu.open) {
         hoverOpened = false;
@@ -385,7 +345,6 @@
         }
       }
     });
-    // Arrow keys move through the open panel; Escape is handled for the whole page below.
     menu.addEventListener("keydown", function (event) {
       if (menu.classList.contains("top-langmenu")) {
         return; // lang.js moves through the language list
@@ -424,7 +383,6 @@
       }
     });
   });
-
   document.addEventListener("keydown", function (event) {
     if (event.key !== "Escape") {
       return;
@@ -437,7 +395,6 @@
       }
     });
   });
-
   document.addEventListener("click", function (event) {
     menus.forEach(function (menu) {
       if (menu.open && !menu.contains(event.target)) {
@@ -447,11 +404,6 @@
     });
   });
 })();
-
-// Compact menu: when the bar cannot fit its items on one horizontal line (via CSS @container or
-// live content-width measurement for arbitrarily long translations), a menu button folds the header
-// open. The button's label is the nav's own translated aria-label. Escape closes it and returns
-// focus to the button; growing wide enough to fit closes it.
 (function () {
   "use strict";
   var header = document.querySelector(".top");
@@ -482,12 +434,10 @@
   icon.appendChild(bars);
   button.appendChild(icon);
   header.insertBefore(button, nav);
-
   function setOpen(open) {
     header.classList.toggle("is-open", open);
     button.setAttribute("aria-expanded", open ? "true" : "false");
   }
-
   var neededWidth = 0;
   function measureNeeded() {
     header.setAttribute("data-measuring", "1");
@@ -498,7 +448,6 @@
     header.removeAttribute("data-measuring");
     neededWidth = Math.ceil(logoWidth + gap + navWidth);
   }
-
   function syncCompact() {
     if (!neededWidth) {
       measureNeeded();
@@ -512,7 +461,6 @@
       setOpen(false);
     }
   }
-
   measureNeeded();
   syncCompact();
   if (document.fonts && document.fonts.ready) {
@@ -536,7 +484,6 @@
     });
     mo.observe(nav, { characterData: true, childList: true, subtree: true });
   }
-
   button.addEventListener("click", function () {
     setOpen(!header.classList.contains("is-open"));
   });
@@ -582,13 +529,11 @@
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   let thread = "test", lastWork = "test", question = null, info = "", timer = null;
   let sample = false;
-
   function select(key, value) {
     for (const button of all(`[data-${key}]`)) {
       button.setAttribute("aria-pressed", String(button.dataset[key] === String(value)));
     }
   }
-
   function showWork() {
     const current = work[thread];
     const session = sessions[thread];
@@ -615,7 +560,6 @@
     one('[data-player="next"]').disabled = final;
     one('[data-player="play"]').textContent = timer === null ? words.play : words.pause;
   }
-
   function render() {
     const asking = thread === "code";
     const view = asking ? "ask" : work[thread].pane;
@@ -642,12 +586,10 @@
     one("[data-sample]").hidden = !sample;
     one('.demo-form button').disabled = !one(".demo-form input").value.trim();
   }
-
   function pause() {
     clearTimeout(timer);
     timer = null;
   }
-
   function play() {
     pause();
     const current = work[thread];
@@ -662,20 +604,17 @@
       render();
     }, 5500);
   }
-
   function seek(step) {
     const current = work[thread];
     current.step = Math.max(0, Math.min(2, step));
     if (current.step < 2) current.rejected = false;
   }
-
   function openThread(name) {
     thread = name;
     if (name !== "code") lastWork = name;
     info = "";
     one(".demo-desk").scrollTop = 0;
   }
-
   const actions = {
     thread: openThread,
     mode: value => openThread(value === "work" ? lastWork : "code"),
@@ -701,7 +640,6 @@
       one(".demo-form input").value = "";
     }
   };
-
   function transport(action, wasPlaying) {
     if (action === "back" || action === "next") {
       seek(work[thread].step + (action === "back" ? -1 : 1));
@@ -711,9 +649,6 @@
       play();
     } else if (!wasPlaying) play();
   }
-
-  // A click anywhere on the page ends the introductory playback. Remember the
-  // old play state until the click reaches the transport's own handler.
   let playingAtClick = false;
   document.addEventListener("click", () => {
     playingAtClick = timer !== null;
