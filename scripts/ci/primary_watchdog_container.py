@@ -20,6 +20,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 
+import primary_watchdog_homeserver as homeserver
+
 IMAGE: Final = "localhost/ragon-watchdog-fixture"
 USER: Final = 1500
 HOME: Final = "/home/user"
@@ -142,10 +144,13 @@ class Computer:
             f"Restart=on-failure\nRestartSec=1\n[Install]\nWantedBy={target}\n",
         )
 
-    def switch(self, on: bool) -> None:
-        """Turn the watchdog's switch of this installation."""
+    def switch(self, on: bool, airgapped: str = "off") -> None:
+        """Turn the watchdog's switch and the air-gap of this installation."""
         path = f"{HOME}/.config/dreamference/config.toml"
-        self.write(path, f"[features]\nprimary_watchdog = {str(on).lower()}\n")
+        text = (
+            f'ragon_airgapped = "{airgapped}"\n[features]\nprimary_watchdog = {str(on).lower()}\n'
+        )
+        self.write(path, text)
 
     def kill(self, ask: Callable[..., str], unit: str) -> None:
         """Kill a service until its own manager gives up on it."""
@@ -279,6 +284,52 @@ class Restarts:
         if own < self.own:
             self.at.append(round(time.monotonic() - self.begin))
         self.own = own
+
+
+def alerts_with_all_down(programs: Path) -> str:
+    """No other service: the test alert arrives and the page loads; air-gap and revocation stop it."""
+    with Computer(programs) as node:
+        log = "/var/log/alerts-sent"
+        stand_in = Path(homeserver.__file__).read_text(encoding="utf-8")
+        node.write("/opt/homeserver.py", stand_in)
+        node.run(["systemd-run", "--unit=homeserver", "python3", "-S", "/opt/homeserver.py", log])
+
+        def sent() -> list[str]:
+            text = node.run(["cat", log], check=False)
+            return [line for line in text.splitlines() if line.startswith("PUT /_matrix/")]
+
+        def page_says(words: str) -> None:
+            node.wait(words, 90, lambda: words in node.page())
+
+        def give(recipients: list[dict[str, str]], **more: object) -> None:
+            later = int(time.time()) + 7200
+            people = {"issued_at": int(time.time()), "expires_at": later, "recipients": recipients}
+            home = [] if not more else ["--home", HOME]
+            node.run([BROUGHT, "setup", *home], given=json.dumps({"recipients": people, **more}))
+
+        ada = [{"account": homeserver.ACCOUNT, "room": homeserver.ROOM}]
+        sender = {"id": "one", "homeserver": homeserver.ADDRESS, "access_token": "t"}
+        node.switch(True)
+        give(ada, sender={**sender, "expires_at": int(time.time()) + 7200})
+        node.run([BROUGHT, "install"])
+        node.run([WATCHDOG, "test-alert"])
+        node.wait("test alert", 90, lambda: len(sent()) == 1)
+        assert "this is a test alert" in node.run(["cat", log])
+        page_says("administrators reached: 1")
+
+        node.switch(True, airgapped="on")
+        node.run([WATCHDOG, "test-alert"])
+        page_says("Not sending: air-gap is on.")
+        assert len(sent()) == 1, sent()
+        give([])
+        node.switch(True)
+        page_says("Not sending: no administrator is authorized to receive alerts.")
+        assert len(sent()) == 1, sent()
+        # The same channel still works: what was held goes out once somebody may receive it.
+        give(ada)
+        node.wait("held alert", 90, lambda: len(sent()) == 2)
+        node.run([WATCHDOG, "uninstall", "--purge"])
+    return "one alert with nothing else running; air-gap and a revoked recipient held the next one"
 
 
 def short_life(programs: Path, unit: str) -> str:
@@ -415,6 +466,7 @@ def installed_and_removed(programs: Path) -> str:
 
 
 CASES: Final = (
+    alerts_with_all_down,
     killed_and_hung,
     short_life_chat,
     short_life_signal,
