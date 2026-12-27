@@ -294,6 +294,7 @@ def _become_primary() -> None:
     from dreamference.accounts.accounts_migrate import AccountsMigrate
     from dreamference.accounts.accounts_store import AccountsStore
     from dreamference.accounts.primary_writer import PrimaryWriter
+    from dreamference.node.node_serve import NodeServe
     from dreamference.node.node_settings import NodeSettings
 
     own = _own_id()
@@ -301,13 +302,12 @@ def _become_primary() -> None:
         raise RuntimeError("The restored node has no node ID.")
     store = AccountsStore.default_path()
     previous = NodeSettings.read_value("account_promotion")
-    PrimaryWriter.promote(
-        store, own, previous if type(previous) is int else 0, NodeSettings.pinned_primary() or ""
-    )
+    former = NodeSettings.pinned_primary() or ""
+    PrimaryWriter.promote(store, own, previous if type(previous) is int else 0, former)
     _, number = PrimaryWriter.promotion(store)
     NodeSettings.write_value("account_promotion", number)
-    NodeSettings.write_value("account_writer_replaced_by", None)
-    NodeSettings.write_value("account_writer_notice", None)
+    if former:
+        NodeServe.keep_role_key(former)
 
     said = io.StringIO()
     with contextlib.redirect_stdout(said):
@@ -550,31 +550,7 @@ class Emergency:
             return MESSAGES["primary_up"]
         if not self.has_backup():
             return MESSAGES["no_backup"]
-        return self._promotion_code_refusal(code)
-
-    def _promotion_code_refusal(self, code: str) -> str | None:
-        """Authorize promotion and arrange status verification for an existing pairing."""
-        from dreamference.node.node_serve import NodeServe
-        from dreamference.node.promotion_status import PromotionStatus
-
-        if not code or not NodeServe.lets_in(self._pinned()):
-            return self._code_refusal(code)
-        try:
-
-            def check(payload: str) -> subprocess.CompletedProcess[str]:
-                return RootTicket.call(
-                    "emergency-check",
-                    [],
-                    payload=payload,
-                    helper_path=self.helper_path,
-                    run=self.run,
-                )
-
-            if not PromotionStatus.bind(code, check):
-                return MESSAGES["bad_code"]
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            return f"Could not prepare paired role verification: {error}"
-        return None
+        return self._code_refusal(code)
 
     def _code_refusal(self, code: str) -> str | None:
         """Why the code is refused, or None when it matched (and was used up)."""

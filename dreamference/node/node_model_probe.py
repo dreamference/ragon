@@ -181,6 +181,22 @@ class PairedModelTrust:
         """
         if not _direct_config(argv):
             return None
+        result = self.exchange(argv, timeout)
+        self._publish(result)
+        return result
+
+    def exchange(
+        self, argv: list[str], timeout: float | None = None
+    ) -> subprocess.CompletedProcess:
+        """Ask one request of the node that holds a snapshotted host key; publishes nothing.
+
+        Args:
+            argv: An `ssh` command, its last two words the destination and the request.
+            timeout: Seconds to wait for the answer; None waits.
+
+        Raises:
+            subprocess.TimeoutExpired: As `info`.
+        """
         alias = NodePairing.host_alias(self.node)
         with tempfile.TemporaryDirectory() as folder:
             pins = Path(folder) / "pins"
@@ -205,7 +221,7 @@ class PairedModelTrust:
                 "--",
                 *argv[-2:],
             ]
-            result = subprocess.run(
+            return subprocess.run(
                 strict,
                 capture_output=True,
                 text=True,
@@ -213,8 +229,6 @@ class PairedModelTrust:
                 timeout=timeout,
                 check=False,
             )
-        self._publish(result)
-        return result
 
     def record_saved(self, result: subprocess.CompletedProcess) -> None:
         """Writes the proof again: the caller has just saved the record, which made it stale."""

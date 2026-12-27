@@ -2,7 +2,7 @@
 
 import contextlib
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 
 from dreamference.accounts.accounts_error import AccountsError
@@ -40,7 +40,8 @@ class PrimaryWriter:
         with contextlib.closing(sqlite3.connect(f"{store.as_uri()}?mode=rw", uri=True)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS account_former_writers (node TEXT PRIMARY KEY)")
-            db.execute("INSERT OR IGNORE INTO account_former_writers VALUES (?)", (former,))
+            if former:
+                db.execute("INSERT OR IGNORE INTO account_former_writers VALUES (?)", (former,))
             db.execute(
                 "CREATE TABLE IF NOT EXISTS account_promotion "
                 "(id INTEGER PRIMARY KEY CHECK(id=1), writer TEXT NOT NULL, number INTEGER NOT NULL)"
@@ -82,7 +83,7 @@ class PrimaryWriter:
         from dreamference.node.node_settings import NodeSettings
 
         replacement = NodeSettings.read_value("account_writer_replaced_by")
-        if not replacement:
+        if not replacement or NodeSettings.pinned_primary():
             return ""
         return (
             f"Local account writes and sign-in are closed. Paired node {replacement} "
@@ -101,28 +102,20 @@ class PrimaryWriter:
         store = AdminBackups().accounts_path
         _, local_number = cls.promotion(store)
         replies = PromotionStatus.peers()
+        if NodeSettings.pinned_primary():
+            return  # it rejoined while the nodes were asked; this service is about to restart
         for peer, number in replies:
             if number > local_number:
                 NodeSettings.write_value("account_writer_replaced_by", peer)
                 refusal = cls.refusal()
                 NodeSettings.write_value("account_writer_notice", refusal)
                 raise AccountsError(refusal)
-        notice = "" if replies else "No other paired node could be asked. Local accounts are open."
+        # A machine without a paired node has nobody to ask, which is no news.
+        unasked = not replies and PromotionStatus.records()
+        notice = "No other paired node could be asked. Local accounts are open." if unasked else ""
         if cls.notice() != notice:
             NodeSettings.write_value("account_writer_notice", notice or None)
             if notice:
                 log(notice)
         elif startup and notice:
             log(notice)
-
-    @staticmethod
-    @contextlib.contextmanager
-    def online() -> Iterator[None]:
-        """Keep local admin commands available for the lifetime of the admitted writer."""
-        folder = AdminBackups().state_dir
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # Readers only probe this database. Concurrent probes never block each other.
-        with contextlib.closing(sqlite3.connect(folder / "writer-online.db")) as lease:
-            lease.execute("CREATE TABLE IF NOT EXISTS writer (id INTEGER)")
-            lease.execute("BEGIN EXCLUSIVE")
-            yield

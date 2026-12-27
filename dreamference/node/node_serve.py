@@ -34,6 +34,8 @@ from dreamference.node.node_pairing import (
     NODE_ID,
     PAIRING_PREFIX,
     PAIRING_PROBE_PREFIX,
+    ROLE_KEY_PREFIX,
+    ROLE_OPERATION,
     WINDOWS_EXECUTABLE_SUFFIX,
     WIPE_TOKEN_PREFIX,
     NodePairing,
@@ -93,6 +95,11 @@ MODEL_SYNC_RECEIVE: Final[str] = "model-sync-v2"
 MODEL_RECEIVE_OPERATION: Final[str] = "model-receive"
 # The cluster certificate (node_certificate_receiver.py): the request, and the signed answer.
 CERTIFICATE_OPERATIONS: Final[tuple[str, ...]] = ("certificate-read", "certificate-install")
+PAIRING_OPERATIONS: Final[tuple[str, ...]] = (
+    UNPAIR_OPERATION,
+    ROLE_OPERATION,
+    *CERTIFICATE_OPERATIONS,
+)
 MODEL_OPERATIONS: Final[tuple[str, ...]] = (
     FIRST_MODEL_OPERATION,
     MODEL_SYNC_VERSION,
@@ -319,7 +326,7 @@ class NodeServe:
             kept = [
                 entry
                 for entry, key in zip(existing, own, strict=True)
-                if key is None or key.tag not in (tag, probe_tag)
+                if key is None or key.tag not in (tag, probe_tag, f"{ROLE_KEY_PREFIX}{tag}")
             ]
             kept.append(line)
             staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
@@ -393,6 +400,41 @@ class NodeServe:
                 named in ("", primary) and not tag.startswith(PAIRING_PROBE_PREFIX)
                 for tag, named in cls.paired_keys().items()
             )
+
+    @classmethod
+    def keep_role_key(cls, primary: str) -> None:
+        """Lets the primary that this node replaces ask for the accounts role, and nothing else.
+
+        The promotion then removes its full key. Without this line the former primary could not
+        learn, once it runs again, that another node was promoted in the meantime.
+
+        Args:
+            primary: The id of the primary that this node still follows.
+
+        Raises:
+            OSError: The file cannot be written; it is as it was.
+        """
+        with cls.keys_lock():
+            path = cls.authorized_keys()
+            lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+            keys = [key for line in lines if (key := KeyLine.read(line))]
+            full = [key for key in keys if not key.tag.startswith(PAIRING_PROBE_PREFIX)]
+            # A line of an earlier release names no primary; it counts when no other line does.
+            own = [key for key in full if key.primary == primary] or [
+                key for key in full if not key.primary
+            ]
+            added = [key.role_only(primary) for key in own]
+            if not added:
+                return
+            kept = [
+                line
+                for line in lines
+                if (key := KeyLine.read(line)) is None or not key.tag.startswith(ROLE_KEY_PREFIX)
+            ]
+            staging = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            staging.write_text("\n".join([*kept, *added]) + "\n", encoding="utf-8")
+            staging.chmod(0o600)
+            staging.replace(path)
 
     @classmethod
     def staying_keys(cls, but: str = "") -> str:
@@ -718,7 +760,9 @@ class NodeServe:
             OSError: The stage does not stop, nothing proves whether it belongs to this key, or the
                 file cannot be written. The key stays, so that the same request can be sent again.
         """
-        if not re.fullmatch(rf"(?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}}", tag or ""):
+        if not re.fullmatch(
+            rf"(?:{ROLE_KEY_PREFIX}|{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}}", tag or ""
+        ):
             return False
         with cls.stage_ended(tag):
             return cls._drop_authorized_key(tag)
@@ -785,10 +829,12 @@ class NodeServe:
     def revoke_all(cls) -> int:
         """Removes every pairing key of this node, staged ones included; the user's own lines stay.
 
+        So does the key that only asks for the accounts role: an emergency promotion leaves it.
+
         Returns:
             int: How many were removed.
         """
-        tags = cls.paired_keys()
+        tags = [tag for tag in cls.paired_keys() if not tag.startswith(ROLE_KEY_PREFIX)]
         for tag in tags:
             if tag.startswith(PAIRING_PROBE_PREFIX):
                 cls.unauthorize(tag)
@@ -855,13 +901,7 @@ class NodeServe:
             int: The exit code sent back over SSH.
         """
         if key_tag and key_tag.startswith(PAIRING_PROBE_PREFIX):
-            if request == INFO_OPERATION and SecondaryPairingRecord.wanted(NodeIdentity.read()):
-                _say(json.dumps({"node": NodeIdentity.read()}))
-                return 0
-            if request == UNPAIR_OPERATION:
-                return 0 if cls.unauthorize(key_tag) else 1
-            _say(REFUSAL, stream=sys.stderr)
-            return 2
+            return cls._limited_operation(request, key_tag)
         try:
             words = shlex.split(request or "")
         except ValueError:
@@ -879,6 +919,20 @@ class NodeServe:
             _say(REFUSAL, stream=sys.stderr)
             return 2
         return code
+
+    @classmethod
+    def _limited_operation(cls, request: str | None, key_tag: str) -> int:
+        """Answers a key that is staged, or that a promotion left only for the accounts role."""
+        if request == UNPAIR_OPERATION:
+            return 0 if cls.unauthorize(key_tag) else 1
+        if key_tag.startswith(ROLE_KEY_PREFIX):
+            if request == ROLE_OPERATION:
+                return cls.accounts_role()
+        elif request == INFO_OPERATION and SecondaryPairingRecord.wanted(NodeIdentity.read()):
+            _say(json.dumps({"node": NodeIdentity.read()}))
+            return 0
+        _say(REFUSAL, stream=sys.stderr)
+        return 2
 
     @classmethod
     def removal(cls, operation: str, key_tag: str) -> int:
@@ -908,11 +962,6 @@ class NodeServe:
         """
         if operation in ADMIN_COMMANDS and not arguments:
             return cls.run_admin(ADMIN_COMMANDS[operation])
-        if operation == "accounts-role" and not arguments:
-            from dreamference.node.promotion_status import PromotionStatus
-
-            _say(json.dumps(PromotionStatus.document()))
-            return 0
         if operation == INFO_OPERATION and not arguments:
             if key_tag:
                 # The primary checks its new key with this request: only now is the node paired.
@@ -925,13 +974,23 @@ class NodeServe:
             return cls.set_model(arguments[0])
         if operation in (WIPE_OPERATION, LEAVE_OPERATION) and not arguments:
             return cls.removal(operation, key_tag or "")
-        if operation in (UNPAIR_OPERATION, *CERTIFICATE_OPERATIONS) and not arguments:
+        if operation in PAIRING_OPERATIONS and not arguments:
             return cls._pairing_operation(operation, key_tag or "")
         return None
 
     @classmethod
+    def accounts_role(cls) -> int:
+        """Says which node this is, and the emergency promotion that made it the primary, if any."""
+        from dreamference.node.promotion_status import PromotionStatus
+
+        _say(json.dumps(PromotionStatus.document()))
+        return 0
+
+    @classmethod
     def _pairing_operation(cls, operation: str, key_tag: str) -> int:
-        """Answers `unpair` and the certificate's requests; why it refuses is on standard error."""
+        """Answers what a paired node asks about the pairing; a refusal is on standard error."""
+        if operation == ROLE_OPERATION:
+            return cls.accounts_role()
         if operation in CERTIFICATE_OPERATIONS:
             from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 

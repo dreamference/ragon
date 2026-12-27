@@ -5,7 +5,7 @@ ragon-rs/src/node_pairing.rs); `ragon-rs/tests/fixtures/node_key_lines.json` hol
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 from dreamference.node.node_pairing import (
@@ -13,6 +13,7 @@ from dreamference.node.node_pairing import (
     KEY_PRIMARY,
     MIN_KEY_FIELDS,
     PAIRING_PROBE_PREFIX,
+    ROLE_KEY_PREFIX,
 )
 
 BLANKS: Final[str] = " \t"
@@ -20,7 +21,9 @@ FORCED: Final[list[str]] = ["serve-job", "--key"]
 COMMAND: Final[str] = "command"
 QUOTE: Final[str] = '"'
 ESCAPE: Final[str] = "\\"
-TAG: Final[re.Pattern[str]] = re.compile(rf"(?:{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}}")
+TAG: Final[re.Pattern[str]] = re.compile(
+    rf"(?:{ROLE_KEY_PREFIX}|{PAIRING_PROBE_PREFIX})?[0-9a-f]{{16}}"
+)
 
 
 @dataclass(frozen=True)
@@ -29,7 +32,7 @@ class KeyLine:
 
     options: str
     words: tuple[str, ...]  # the key's type, its body, and the words of the comment
-    tag: str  # with the prefix of a staged key
+    tag: str  # with the prefix of a staged or a role-only key
 
     @classmethod
     def read(cls, line: str) -> "KeyLine | None":
@@ -64,6 +67,11 @@ class KeyLine:
         """The primary whose key the line says it is; empty when it does not say."""
         before = self.words[self.words.index(KEY_COMMENT, MIN_KEY_FIELDS) - 1]
         return before.removeprefix(KEY_PRIMARY) if before.startswith(KEY_PRIMARY) else ""
+
+    def role_only(self, primary: str) -> str:
+        """The same line, for a key of this primary that may only ask for the accounts role."""
+        options = self.options.replace(self.tag, f"{ROLE_KEY_PREFIX}{self.tag}")
+        return replace(self, options=options).naming(primary)
 
     def naming(self, primary: str) -> str:
         """The same line, saying whose key it is."""

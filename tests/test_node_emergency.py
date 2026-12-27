@@ -583,8 +583,6 @@ def promote_pair(home, credentials):
         timeout=45,
     )
     assert json.loads(result)["ok"]
-    keys = home / ".ssh" / "authorized_keys"
-    assert not keys.exists() or not keys.read_text().strip()
 
 
 @contextlib.contextmanager
@@ -604,14 +602,21 @@ def scratch_process(fixture, home, mode, bin_dir):
             service.wait(timeout=5)
 
 
-@contextlib.contextmanager
-def role_door(fixture, home):
-    import select
+def former_diagnostic(helpers, fixture, home, bin_dir):
+    """Start the former primary's accounts service, which must end without opening its store."""
+    with scratch_process(fixture, home, "serve-accounts", bin_dir) as former:
+        said = b""
+        for line in former.stderr:
+            said += line
+            if line.startswith(b"accounts service on "):
+                status, _ = helpers["_sign_in"](int(line.rsplit(b":", 1)[1]), "fixture")
+                pytest.fail(f"the former primary answered a sign-in: HTTP {status}")
+        assert former.wait(timeout=10) == 1
+    return said.decode()
 
-    with scratch_process(fixture, home, "serve-role", home / "root" / "bin") as door:
-        assert select.select([door.stdout], [], [], 10)[0], "role listener did not start"
-        assert int(door.stdout.readline()) == int((home / "fixture-door-port").read_text())
-        yield
+
+def node_settings(home):
+    return json.loads((home / ".config/dreamference/node-advertise.json").read_text())
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="emergency promotion uses the Linux helper")
@@ -622,26 +627,28 @@ def test_returning_primary_keeps_accounts_closed_after_emergency_promotion(
     promote()
     helpers = runpy.run_path(str(fixture))
     bin_dir = tmp_path / "root" / "bin"
-    with helpers["_accounts"](tmp_path, bin_dir) as port, role_door(fixture, tmp_path):
+    with helpers["_accounts"](tmp_path, bin_dir) as port, helpers["ssh_server"](tmp_path):
         helpers["verify_promoted_writer"](port)
-        with scratch_process(fixture, source, "serve-accounts", bin_dir) as former:
-            _, diagnostic = former.communicate(timeout=10)
-        assert former.returncode == 1
-        assert b"was promoted later" in diagnostic and b"to rejoin" in diagnostic
+        diagnostic = former_diagnostic(helpers, fixture, source, bin_dir)
+        assert "was promoted later" in diagnostic and "to rejoin" in diagnostic
         assert helpers["_sign_in"](port, "after-promotion")[0] == 200
-    with scratch_process(fixture, source, "serve-accounts", bin_dir) as former:
-        assert former.wait(timeout=10) == 1
-        assert b"to rejoin" in former.stderr.read()
+    # What it learned stays when the promoted node is off.
+    assert "to rejoin" in former_diagnostic(helpers, fixture, source, bin_dir)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the service fixture needs Linux")
 def test_nightly_backup_allows_an_unattended_primary_restart(tmp_path, returning_pair):
     fixture, source, _ = returning_pair
     helpers = runpy.run_path(str(fixture))
-    with helpers["_accounts"](source, tmp_path / "root" / "bin") as port:
+    bin_dir = tmp_path / "root" / "bin"
+    with helpers["_accounts"](source, bin_dir) as port:
         assert helpers["_sign_in"](port, "fixture")[0] == 200
-        settings = json.loads((source / ".config/dreamference/node-advertise.json").read_text())
-        assert "No other paired node could be asked" in settings["account_writer_notice"]
+        notice = node_settings(source)["account_writer_notice"]
+        assert "No other paired node could be asked" in notice
+    # A paired node that was not promoted answers, and the notice ends.
+    with helpers["ssh_server"](tmp_path), helpers["_accounts"](source, bin_dir) as port:
+        assert helpers["_sign_in"](port, "fixture")[0] == 200
+        assert not node_settings(source).get("account_writer_notice")
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="emergency promotion uses the Linux helper")
@@ -653,27 +660,67 @@ def test_reachable_later_promotion_closes_the_running_writer(tmp_path, returning
     with scratch_process(fixture, source, "serve-accounts", bin_dir) as former:
         port = helpers["_accounts_port"](former.stderr)
         assert helpers["_sign_in"](port, "fixture")[0] == 200
-        with role_door(fixture, tmp_path):
-            former.wait(timeout=12)
+        with helpers["ssh_server"](tmp_path):
+            assert former.wait(timeout=30) == 1
         assert b"to rejoin" in former.stderr.read()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="emergency promotion uses the Linux helper")
 def test_unverified_promotion_keeps_the_writer_open(tmp_path, returning_pair):
-    fixture, source, promote = returning_pair
-    promote()
-    binding = tmp_path / ".config/dreamference/accounts-role-binding.json"
-    data = json.loads(binding.read_text())
-    data["signatures"] = []
-    binding.write_text(json.dumps(data))
+    """The same claim closes nothing under a stranger's host key, and closes under the paired one."""
+    fixture, source, _ = returning_pair
     helpers = runpy.run_path(str(fixture))
+    bin_dir = tmp_path / "root" / "bin"
+    member = (tmp_path / ".config/dreamference/node-id").read_text()
+    primary = (source / ".config/dreamference/node-id").read_text()
+    claim = tmp_path / "claim.json"
+    claim.write_text(json.dumps({"node": member, "number": 99, "former": [primary]}))
+    keys = tmp_path / "claim-keys"
+    public = (source / ".ssh/ragon-node_ed25519.pub").read_text()
+    keys.write_text(f'command="/bin/cat {claim}",restrict {public}')
     with (
-        role_door(fixture, tmp_path),
-        helpers["_accounts"](source, tmp_path / "root" / "bin") as port,
+        helpers["ssh_server"](tmp_path, host_key="stranger", keys=keys),
+        helpers["_accounts"](source, bin_dir) as port,
     ):
         assert helpers["_sign_in"](port, "fixture")[0] == 200
-        settings = json.loads((source / ".config/dreamference/node-advertise.json").read_text())
+        settings = node_settings(source)
         assert not settings.get("account_writer_replaced_by")
+        assert "No other paired node could be asked" in settings["account_writer_notice"]
+    with helpers["ssh_server"](tmp_path, keys=keys):
+        assert member in former_diagnostic(helpers, fixture, source, bin_dir)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="emergency promotion uses the Linux helper")
+def test_a_promotion_leaves_the_former_primary_one_question(tmp_path, returning_pair):
+    fixture, source, promote = returning_pair
+    promote()
+    (line,) = (tmp_path / ".ssh/authorized_keys").read_text().splitlines()
+    assert "--key probe-role-" in line
+    (record,) = (source / ".config/dreamference/nodes").glob("*.json")
+    port = str(json.loads(record.read_text())["ssh_port"])
+    helpers = runpy.run_path(str(fixture))
+
+    def ask(request):
+        # The ssh client runs outside pytest's guard, against this test's own loopback server.
+        script = "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:]).returncode)"
+        options = ["BatchMode=yes", "IdentitiesOnly=yes", "StrictHostKeyChecking=no"]
+        options += ["UserKnownHostsFile=/dev/null", "IdentityAgent=none"]
+        argv = ["ssh", "-F", "none", "-p", port, "-i", str(source / ".ssh/ragon-node_ed25519")]
+        argv += [word for option in options for word in ("-o", option)]
+        return subprocess.run(
+            [sys.executable, "-c", script, *argv, "127.0.0.1", request],
+            capture_output=True,
+            text=True,
+            timeout=45,
+            check=False,
+        )
+
+    with helpers["ssh_server"](tmp_path):
+        answer = ask("accounts-role")
+        assert json.loads(answer.stdout)["number"] == 1, answer.stderr
+        for request in ("info", "server-status", "accounts-role now", "sh"):
+            refused = ask(request)
+            assert (refused.returncode, refused.stdout) == (2, ""), (request, refused.stderr)
 
 
 def test_promotion_number_advances_from_the_restored_backup(tmp_path):

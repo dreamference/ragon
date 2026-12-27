@@ -35,6 +35,12 @@ DISPLAY_NAME_SEPARATORS: Final[str] = " -_"
 NODE_PAIRING_V2: Final[str] = "node_pairing_v2"
 # On a node: which of its pairings with the primary this is. The primary's record has the same id.
 PAIRING_ID: Final[str] = "pairing"
+
+# What the accounts service noted about a later promotion ends with an explicit choice of the role.
+WRITER_CHOSEN: Final[dict[str, None]] = {
+    "account_writer_replaced_by": None,
+    "account_writer_notice": None,
+}
 # This machine is to be a node and waits for its primary (unpaired_node.py).
 UNPAIRED: Final[str] = "unpaired"
 LINUX: Final[str] = "linux"
@@ -369,12 +375,17 @@ class NodeSettings:
     @classmethod
     def set_self_primary(cls) -> None:
         """Makes this node the primary: `auth=primary` is advertised, no other id is pinned."""
-        cls._write({"auth": AUTH_PRIMARY, "primary": None, PAIRING_ID: None})
+        cls._write({"auth": AUTH_PRIMARY, "primary": None, PAIRING_ID: None, **WRITER_CHOSEN})
 
     @classmethod
     def set_pinned_primary(cls, node_id: str, retiring: dict[str, Any] | None = None) -> None:
         """Makes this node a secondary of the primary with `node_id`."""
-        changes: dict[str, Any] = {"auth": None, "primary": node_id, "former_primary": None}
+        changes: dict[str, Any] = {
+            "auth": None,
+            "primary": node_id,
+            "former_primary": None,
+            **WRITER_CHOSEN,
+        }
         if retiring is not None:
             # One rename commits the choice and ends the old pairing. Advertise after cleanup.
             cls._replace({**changes, PAIRING_ID: None, "retiring_primary": retiring})

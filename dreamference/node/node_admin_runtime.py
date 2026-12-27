@@ -161,9 +161,15 @@ class NodeAdminRuntime:
     @staticmethod
     def _primary_from_pairing_keys() -> str:
         """A roleless member that lost its Admin pin may still have the primary's named SSH key."""
+        from dreamference.node.node_pairing import ROLE_KEY_PREFIX
         from dreamference.node.node_serve import NodeServe
 
-        named = {name for name in NodeServe.paired_keys().values() if name}
+        # A role-only key is of the primary that this node replaced, not of one that it follows.
+        named = {
+            name
+            for tag, name in NodeServe.paired_keys().items()
+            if name and not tag.startswith(ROLE_KEY_PREFIX)
+        }
         return named.pop() if len(named) == 1 else ""
 
     @staticmethod

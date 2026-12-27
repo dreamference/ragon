@@ -155,6 +155,10 @@ MONITOR_ULA: Final = ipaddress.IPv6Network((0xFC << 120, 7))
 MAX_TCP_PORT: Final[int] = (1 << 16) - 1
 MAX_INTERFACE_INDEX: Final[int] = (1 << 32) - 1
 PAIRING_PROBE_PREFIX: Final[str] = "probe-"
+# A former primary's key after an emergency promotion: it asks for the accounts role, nothing else.
+# It begins as a probe's does, so an earlier release put back on the node grants it nothing.
+ROLE_KEY_PREFIX: Final[str] = f"{PAIRING_PROBE_PREFIX}role-"
+ROLE_OPERATION: Final[str] = "accounts-role"
 PAIRING_PROBE_TIMEOUT: Final[int] = 5
 # For each step at the node under its `member_lock`, on which a removal waits. Long, since a password
 # is typed in it, and a slow node must not lose a good pairing to it.

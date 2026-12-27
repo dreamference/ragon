@@ -495,12 +495,11 @@ class AccountsService:
         try:
             if local_store:
                 PrimaryWriter.check(cls.log, startup=True)
-            with PrimaryWriter.online() if local_store else contextlib.nullcontext():
-                store = AccountsStore(args.store, primary_name=args.primary_name)
-                oauth = cls.build(store)
-                if args.store is None and NodeSettings.auth_primary():
-                    cls.provision_service_key(store)
-                return cls.serve(oauth, args.port)
+            store = AccountsStore(args.store, primary_name=args.primary_name)
+            oauth = cls.build(store)
+            if args.store is None and NodeSettings.auth_primary():
+                cls.provision_service_key(store)
+            return cls.serve(oauth, args.port)
         except (AccountsError, OSError, UnicodeError, sqlite3.Error) as error:
             cls.log(f"the accounts service stopped: {error}")
             return 1

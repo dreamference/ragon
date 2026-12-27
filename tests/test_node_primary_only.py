@@ -1414,6 +1414,45 @@ def test_primary_switch_retries_a_refused_delete_beside_a_replaced_service_key(
     assert NodeSettings.read_value("retiring_primary") is None
 
 
+def test_a_role_only_key_ends_with_the_next_pairing_and_names_nobody_to_follow(added, capsys):
+    role_tag = f"probe-role-{added.tag}"
+    NodeServe.keep_role_key(PRIMARY)
+    NodeServe.keep_role_key(PRIMARY)
+    assert list(NodeServe.paired_keys()) == [added.tag, role_tag]
+    assert NodeAdminRuntime._primary_from_pairing_keys() == PRIMARY
+    assert NodeServe.serve("accounts-role", key_tag=added.tag) == 0
+    assert json.loads(capsys.readouterr().out) == {"node": added.own, "number": 0, "former": []}
+
+    NodeServe.revoke_all()
+    assert NodeServe.paired_keys() == {role_tag: PRIMARY}
+    assert NodeAdminRuntime._primary_from_pairing_keys() == ""
+    assert NodeServe.serve("info", key_tag=role_tag) == 2
+    assert capsys.readouterr().out == ""
+
+    # sshd takes the first line of a key: a role-only one must not hide the full one.
+    assert NodeServe.authorize(added.key)
+    assert list(NodeServe.paired_keys()) == [added.tag]
+
+    NodeServe.keep_role_key(PRIMARY)
+    assert NodeServe.serve("unpair", key_tag=role_tag) == 0
+    assert list(NodeServe.paired_keys()) == [added.tag]
+
+
+@pytest.mark.parametrize("rejoin", [True, False])
+def test_an_explicit_role_choice_ends_the_note_of_a_later_promotion(machine, rejoin):
+    from dreamference.accounts.primary_writer import PrimaryWriter
+
+    NodeSettings.write_value("account_writer_replaced_by", PRIMARY)
+    NodeSettings.write_value("account_writer_notice", "closed")
+    assert PRIMARY in PrimaryWriter.refusal()
+    if rejoin:
+        NodeSettings.set_pinned_primary(PRIMARY)
+    else:
+        NodeSettings.set_self_primary()
+    assert PrimaryWriter.refusal() == PrimaryWriter.notice() == ""
+    assert NodeSettings.read_value("account_writer_replaced_by") is None
+
+
 def test_primary_choice_reaches_disk_while_pairing_keys_are_locked(machine, added, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
