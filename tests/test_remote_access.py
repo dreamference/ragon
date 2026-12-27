@@ -2077,7 +2077,8 @@ def test_remove_keeps_the_ca_and_purge_deletes_everything(monkeypatch):
         ("leave",),
         ("advertise", None),
     ]
-    assert not RemoteSettings.folder().exists()
+    left = [path.name for path in RemoteSettings.folder().rglob("*")]
+    assert left in ([], ["hooks.lock"]), "the lock's file may stay: another command may wait for it"
 
 
 def test_a_bundle_carries_names_the_ca_and_a_fresh_key(monkeypatch):

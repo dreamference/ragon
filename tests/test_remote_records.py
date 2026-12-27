@@ -6,7 +6,9 @@ Every reader is given each way a file can be unusable. The stand-ins for Cloudfl
 
 import json
 import os
+import queue
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -21,10 +23,13 @@ from dreamference.remote import (
     RemoteNodePeer,
     RemoteSettings,
     RemoteTunnel,
+    remote_hooks,
 )
 from dreamference.remote.remote_public_certificate import ACCOUNT_ID, RemotePublicCertificate
 from dreamference.remote.remote_public_setup import RemotePublicSetup
 from dreamference.remote.remote_record_error import RemoteRecordError
+from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
+from dreamference.remote.remote_settings import HOOKS_PORT
 from tests.test_remote_access import seams  # noqa: F401 - fixture
 from tests.test_remote_hooks import BOX, HOOKS, setup_world, world  # noqa: F401 - fixtures
 
@@ -339,7 +344,7 @@ def test_a_purge_reports_the_files_it_could_not_delete(removable, monkeypatch, c
     assert "Not removed" in said and str(RemoteSettings.path("server")) in said
     monkeypatch.setattr(os, "unlink", unlink)
     assert RemoteAccess.remove(purge=True, yes=True) == 0
-    assert "✅" in capsys.readouterr().out and not RemoteSettings.folder().exists()
+    assert "✅" in capsys.readouterr().out and _files() == {}
 
 
 def test_a_hooks_name_opened_while_remove_asked_is_closed(removable, monkeypatch):
@@ -367,6 +372,58 @@ def test_remove_holds_the_lock_while_it_takes_the_box_down(removable, monkeypatc
     monkeypatch.setattr(RemoteBox, "remove", classmethod(remove))
     assert RemoteAccess.remove(yes=True) == 0
     assert held == [True], "no hooks command or setup runs beside it"
+
+
+def test_a_purge_leaves_its_lock_to_the_command_that_waits_for_it(removable, monkeypatch):
+    """A third command must not get a lock of its own while the one that waited holds the old file."""
+    seen: queue.Queue[str] = queue.Queue()
+    release = threading.Event()
+
+    def say(text):
+        if "waiting" in text:
+            seen.put("waits")
+
+    def command():
+        with RemoteHooks.lock():
+            seen.put("holds")
+            release.wait(60)
+
+    def start():
+        threading.Thread(target=command, daemon=True).start()
+        return seen.get(timeout=30)
+
+    during = []
+    monkeypatch.setattr(remote_hooks, "_say", say)
+    # The last step of a purge with the lock held, after the files are deleted.
+    monkeypatch.setattr(
+        RemoteAccess, "_advertise", classmethod(lambda cls, _name: during.append(start()))
+    )
+    try:
+        assert RemoteAccess.remove(purge=True, yes=True) == 0
+        assert during == ["waits"] and seen.get(timeout=30) == "holds"
+        assert start() == "waits", "one lock for both"
+    finally:
+        release.set()
+    assert seen.get(timeout=30) == "holds" and _files() == {}
+
+
+def test_what_a_purge_left_outside_the_folder_is_tried_again(removable, monkeypatch, capsys):
+    """The lock's file alone is no setup, and no reason to forget a tunnel or a container that stays."""
+    unit = RemoteTunnel.unit_path()
+    unit.write_text("[Service]", encoding="utf-8")
+    run = RemoteTunnel._run
+    busy = classmethod(lambda cls, argv: subprocess.CompletedProcess(argv, 1, "active", "busy"))
+    monkeypatch.setattr(RemoteTunnel, "_run", busy)
+    assert RemoteAccess.remove(purge=True, yes=True) == 1 and unit.is_file() and _files() == {}
+    assert RemoteAccess.remove(yes=True) == 1, "the tunnel is still there"
+    monkeypatch.setattr(RemoteTunnel, "_run", run)
+    assert RemoteAccess.remove(yes=True) == 0 and not unit.exists()
+    removable.calls.clear()
+    assert RemoteAccess.remove(purge=True, yes=True) == 0 and "stop" in removable.calls
+    capsys.readouterr()
+    removable.calls.clear()
+    assert RemoteAccess.remove() == 0, "nothing is asked"
+    assert "not set up" in capsys.readouterr().out and removable.calls == []
 
 
 def test_a_tunnel_that_does_not_stop_is_not_reported_removed(removable, monkeypatch, capsys):
@@ -404,7 +461,7 @@ def test_remote_access_can_be_switched_off_over_an_unusable_record(removable, ca
         # Restored, the same command finishes what was left on the box.
         RemoteSettings.write({"dns_name": BOX, "ssh": "the-box"})
         assert RemoteAccess.remove(purge=True, yes=True) == 0
-        assert "box" in removable.calls and not RemoteSettings.folder().exists()
+        assert "box" in removable.calls and _files() == {}
     else:
         switch = json.loads(RemoteSettings.path("hooks.json").read_text(encoding="utf-8"))
         assert switch["enabled"] is None and RemoteSettings.path("store-key").is_file()
@@ -526,13 +583,55 @@ def test_a_renewal_and_a_rollback_do_not_go_by_a_malformed_cleanup_record(world,
     assert world.unit_hooks[-1] is False and RemoteSettings.read() == record
 
 
+# The same without a hooks name that would lead the renewal to them, and a record that says open.
+NAMELESS = {
+    **{case: {k: v for k, v in f.items() if k != "hooks_name"} for case, f in MALFORMED.items()},
+    "name-is-a-list": {"hooks_name": []},
+    "open-without-a-name": {"hooks_cleanup": CLEANUP},
+}
+
+
+@pytest.mark.parametrize("certificate", [None, "public_certificate", "relay_name"])
+@pytest.mark.parametrize("case", [*NAMELESS, "closed", "none"])
+def test_a_renewal_without_a_hooks_name_judges_the_cleanup_record(
+    world,  # noqa: F811
+    monkeypatch,
+    capsys,
+    case,
+    certificate,
+):
+    sound = {"closed": {"hooks_cleanup": {**CLEANUP, "active": False}}, "none": {}}
+    record = {"dns_name": BOX, "ssh": "the-box", **{**NAMELESS, **sound}[case]}
+    if certificate:
+        record[certificate] = "relay.example.org" if certificate == "relay_name" else True
+    renewed = []
+    monkeypatch.setattr(
+        RemoteAccess,
+        "_renew_control_plane",
+        classmethod(lambda cls, _name: renewed.append("public_certificate") or True),
+    )
+    monkeypatch.setattr(
+        RemoteRelayCertificate,
+        "renew",
+        classmethod(lambda cls, _record: renewed.append("relay_name") or True),
+    )
+    RemoteSettings.write(record)
+    before = _files()
+    assert RemoteAccess.certificate_renew() == (0 if case in sound else 1)
+    said = capsys.readouterr().out
+    field = "hooks_name" if case == "name-is-a-list" else "hooks_cleanup"
+    assert ("❌" in said and field in said and "remote.json" in said) == (case not in sound)
+    assert renewed == ([certificate] if certificate else []), "the other certificates are renewed"
+    assert _files() == before and world.events == []
+
+
 @pytest.mark.parametrize("case", MALFORMED)
 def test_a_purge_goes_through_over_a_malformed_cleanup_record(removable, capsys, case):
     RemoteSettings.write({**RemoteSettings.read(), **MALFORMED[case]})
     assert RemoteAccess.remove(purge=True, yes=True) == 1
     said = capsys.readouterr().out
     assert "malformed" in said and "✅" not in said, "the name's DNS records may be left"
-    assert "box" in removable.calls and not RemoteSettings.folder().exists()
+    assert "box" in removable.calls and _files() == {}
 
 
 @pytest.mark.parametrize("text", ["", '{"enabled": tr', "[]", '{"enabled": true, "later": NaN}'])
@@ -566,6 +665,46 @@ def test_hooks_on_and_a_renewal_stop_over_an_unusable_switch(world, capsys, text
         assert str(path) in said and "remote hooks off" in said
         assert _files() == before and world.events == []
     assert RemoteHooks.off() == 0 and RemoteHooks.on() == 0, "the way out, and back"
+
+
+# A JSON object whose field is not what the listener reads there.
+WRONG_FIELDS = [
+    *(("enabled", value) for value in ("true", "false", 1, 0, [])),
+    *(("name", value) for value in (5, None, [HOOKS])),
+    *(("port", value) for value in ("3110", True, None, 3110.0, [3110], 80, 65536)),
+]
+
+
+@pytest.mark.parametrize(("field", "value"), WRONG_FIELDS)
+def test_a_switch_with_a_field_of_the_wrong_type_is_unusable(setup_world, capsys, field, value):  # noqa: F811
+    assert RemoteHooks.on() == 0
+    fields = {"enabled": True, "name": HOOKS, "port": HOOKS_PORT, field: value}
+    path = RemoteSettings.write_private("hooks.json", json.dumps(fields))
+    before, uploads = _files(), len(setup_world.uploads)
+    assert RemoteHooks.stays_closed(RemoteSettings.read())
+    commands = (
+        RemoteHooks.on,
+        RemoteAccess.certificate_renew,
+        RemoteHooks.status,
+        lambda: RemoteAccess.setup(BOX, yes=True),
+    )
+    for command in commands:
+        capsys.readouterr()
+        assert command() == 1
+        said = capsys.readouterr().out
+        assert str(path) in said and field in said and "remote hooks off" in said
+        assert _files() == before and len(setup_world.uploads) == uploads
+    assert RemoteHooks.off() == 0 and RemoteHooks.on() == 0, "the way out, and back"
+
+
+@pytest.mark.parametrize(("field", "value"), WRONG_FIELDS)
+def test_hooks_off_recovers_a_wrong_field_when_no_name_is_recorded(world, capsys, field, value):  # noqa: F811
+    """`on` refuses it, so `off` must not answer that there is nothing to close."""
+    path = RemoteSettings.write_private("hooks.json", json.dumps({"enabled": False, field: value}))
+    before = _files()
+    assert RemoteHooks.on() == 1 and _files() == before and world.events == []
+    assert str(path) in capsys.readouterr().out
+    assert RemoteHooks.off() == 0 and RemoteHooks.on() == 0
 
 
 @pytest.mark.parametrize("case", ["empty", "cut-off", "not-text", "no-right"])
