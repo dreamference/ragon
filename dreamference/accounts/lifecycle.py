@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.accounts.accounts_error import AccountsError
+from dreamference.accounts.accounts_home import HOMES, AccountsHome
 from dreamference.accounts.accounts_store import KEY_STORE_UNAVAILABLE, AccountsStore
 from dreamference.accounts.accounts_thread_move import DATABASES, INDEX_FILES
 
@@ -310,20 +311,30 @@ class AccountLifecycle:
         if self.store.path != self.store.default_path():
             return
         roots = self.store.path.parent.parent / "users"
-        if not roots.exists() and not roots.is_symlink():
-            return
-        if (
-            roots.is_symlink()
-            or not user_id
-            or Path(user_id).name != user_id
-            or user_id in (".", "..")
-        ):
+        if not user_id or Path(user_id).name != user_id or user_id in (".", ".."):
             raise AccountsError("Cannot verify the account data directory.")
-        home = roots / user_id
-        if not home.exists() and not home.is_symlink():
+        if roots.is_symlink():
+            raise AccountsError("Cannot verify the account data directory.")
+        self._wipe_phone_data(roots / user_id, user_id)
+        # A generated system home runs under a separate Unix account. A permission
+        # failure leaves the erasure queued with the id needed to retry it.
+        rendered = self.store.path.parent / "homes"
+        if rendered.is_dir():
+            short = AccountsHome.short_id(user_id)
+            if (rendered / short / "served-account.json").is_file():
+                self._wipe_phone_data(Path(HOMES) / short / ".ragon", user_id)
+
+    @staticmethod
+    def _wipe_phone_data(home: Path, user_id: str) -> None:
+        try:
+            home.lstat()
+        except FileNotFoundError:
             return
         marker = home / "web/served-account.json"
-        if marker.resolve() != roots.resolve() / user_id / "web/served-account.json":
+        if (
+            home.resolve() != home.absolute()
+            or marker.resolve() != home / "web/served-account.json"
+        ):
             raise AccountsError("Cannot verify the account data directory.")
         owner = json.loads(marker.read_text(encoding="utf-8"))
         if not isinstance(owner, dict) or owner.get("user_id") != user_id:
@@ -342,17 +353,17 @@ class AccountLifecycle:
             elif entry.is_dir():
                 shutil.rmtree(entry)
 
-    def _erase(self, user_id: str, username: str) -> None:
+    def _erase(self, user_id: str, username: str) -> bool:
         db = self.store.db
         with db:
             db.execute("BEGIN IMMEDIATE")
             kept = db.execute(
                 "SELECT 1 FROM lifecycle_removed JOIN users USING (user_id)"
-                " WHERE user_id = ? AND users.removed IS NOT NULL",
-                (user_id,),
+                " WHERE user_id = ? AND users.removed IS NOT NULL AND purge_after <= ?",
+                (user_id, self.clock()),
             ).fetchone()
             if kept is None:
-                return
+                return False
             self.wipe(user_id, username)
             for table in (
                 "tokens",
@@ -368,6 +379,7 @@ class AccountLifecycle:
             ):
                 db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
             db.execute("DELETE FROM device_codes WHERE approved_user_id = ?", (user_id,))
+        return True
 
     def purge(self, name: str, admin: str, password: str) -> dict[str, Any]:
         """Removes a kept account and its data now; the admin proves it with their own password.
@@ -410,7 +422,8 @@ class AccountLifecycle:
         erased = []
         for row in rows:
             try:
-                self._erase(row["user_id"], row["username"])
+                if not self._erase(row["user_id"], row["username"]):
+                    continue
             except (OSError, ValueError, AccountsError) as error:
                 self.store.audit("purge", row["username"], "keep-over", type(error).__name__)
                 continue
