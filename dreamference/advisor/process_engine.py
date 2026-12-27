@@ -15,6 +15,7 @@ from functools import partial
 from pathlib import Path
 from typing import Final
 
+from dreamference.advisor.draft_admission import DraftAdmission
 from dreamference.advisor.draft_check import DRAFT, WITHOUT, DraftCheck
 from dreamference.advisor.http_constants import DEFAULT_PORT, HOST, MODELS_PATH
 from dreamference.advisor.installed_stage import InstalledStage
@@ -325,6 +326,19 @@ class ProcessAdvisorEngine:
             if more and isinstance(error, RuntimeError):
                 raise RuntimeError(". ".join([str(error), *more])) from error
             raise
+
+    def admit_drafts(self, model_dir: Path) -> None:
+        """Has the stage program judge half 0's memory for drafts, after the same step as before a question.
+
+        Raises:
+            RuntimeError: It refuses, with its reason; nothing it started is left running.
+        """
+        log = self.root / LOG_NAME
+        held_back = self.memory.give_back(partial(self._note, log))
+        environment = dict(self.layout.environment)
+        why = DraftAdmission(self.argv(model_dir, 0), model_dir, environment).refusal(log)
+        if why:
+            raise RuntimeError(f"{why}. {held_back}" if held_back else why)
 
     @staticmethod
     def _note(log: Path, line: str) -> None:

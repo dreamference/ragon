@@ -94,6 +94,8 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
             self._send(HTTPStatus.TOO_MANY_REQUESTS, {"error": "busy"})
             return
         try:
+            if why := self.server.refusal():  # type: ignore[attr-defined]
+                raise GenerationError(why)  # before any stage starts and any header is sent
             messages, max_tokens, streaming = parsed
             if streaming:
                 self._stream(messages, max_tokens)
