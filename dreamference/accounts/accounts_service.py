@@ -11,6 +11,7 @@ import argparse
 import contextlib
 import json
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -221,6 +222,14 @@ class AccountsService:
         if not started:
             print(f"⚠️  The accounts service did not start: systemctl --user status {UNIT}")  # noqa: T201
         return started
+
+    @classmethod
+    def confirm_primary(cls) -> bool:
+        """Start the operator-confirmed writer, naming only this systemd activation."""
+        from dreamference.accounts.primary_writer import PrimaryWriter
+
+        PrimaryWriter.confirm(UNIT, cls.ensure_running)
+        return True
 
     @classmethod
     def follow_role(cls) -> bool:
@@ -468,12 +477,19 @@ class AccountsService:
             "--secondary", action="store_true", help="forward to the pinned primary"
         )
         parser.add_argument("--primary-url", default=None, help="the pinned primary's gate")
+        parser.add_argument(
+            "--confirm-primary",
+            action="store_true",
+            help="confirm this foreground activation after verifying this node is the sole writer",
+        )
         args = parser.parse_args(argv)
+        from dreamference.accounts.primary_writer import PrimaryWriter
         from dreamference.node.cluster_archive import ClusterArchive
         from dreamference.node.cluster_archive_error import ClusterArchiveError
         from dreamference.node.node_settings import NodeSettings
 
-        if args.store is None:
+        local_store = PrimaryWriter.local_store(args.store)
+        if local_store:
             try:
                 ClusterArchive.before_service()
             except (ClusterArchiveError, OSError) as error:
@@ -482,17 +498,26 @@ class AccountsService:
             cls.undo_cut_off_update()
         # The pin decides, not only the flag: a unit written before `node primary` must not
         # answer sign-ins from a local store a secondary never keeps (§7).
-        if args.secondary or (args.store is None and NodeSettings.pinned_primary()):
-            oauth: AccountsOauth | AccountsSecondary = cls.build_secondary(args.primary_url)
-        else:
-            store = AccountsStore(args.store, primary_name=args.primary_name)
-            oauth = cls.build(store)
-            if args.store is None and NodeSettings.auth_primary():
-                cls.provision_service_key(store)
+        if args.secondary or (local_store and NodeSettings.pinned_primary()):
+            return cls.serve(cls.build_secondary(args.primary_url), args.port)
+        try:
+            with PrimaryWriter.serving(local_store, args.confirm_primary):
+                store = AccountsStore(args.store, primary_name=args.primary_name)
+                oauth = cls.build(store)
+                if args.store is None and NodeSettings.auth_primary():
+                    cls.provision_service_key(store)
+                return cls.serve(oauth, args.port)
+        except (AccountsError, OSError, UnicodeError, sqlite3.Error) as error:
+            cls.log(f"the accounts service stopped: {error}")
+            return 1
+
+    @classmethod
+    def serve(cls, oauth: AccountsOauth | AccountsSecondary, port: int) -> int:
+        """Run the HTTP listener and its background services until stopped."""
         if isinstance(oauth, AccountsOauth):
             AccountsEnterpriseRecheckRunner(oauth.store, cls.log).start()
             oauth.control_watch.start_sweeper(cls.log)
-        httpd = cls.server(oauth, args.port)
+        httpd = cls.server(oauth, port)
         stop_feedback = Event()
         try:
             if isinstance(oauth, AccountsOauth):

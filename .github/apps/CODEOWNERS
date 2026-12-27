@@ -1869,3 +1869,4 @@
 /desktop/ui/src/AppCommandFailure.test.tsx            @dreamference/desktop
 
 /runs/1203.sh                                     @dreamference/nodes @dreamference/security
+/dreamference/accounts/primary_writer.py           @dreamference/nodes @dreamference/security

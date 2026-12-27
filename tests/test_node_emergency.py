@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import json
 import os
+import runpy
 import shutil
 import sqlite3
 import subprocess
@@ -551,6 +552,7 @@ def test_the_module_is_imported_on_its_own():
     assert done.returncode == 0, done.stderr
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="emergency promotion uses the Linux helper")
 def test_returning_primary_keeps_accounts_closed_after_emergency_promotion(tmp_path):
     """A copied backup cannot carry a role change back to its offline source."""
     fixture = Path(__file__).resolve().parents[1] / "scripts/qa/emergency_browser_fixture.py"
@@ -564,7 +566,9 @@ def test_returning_primary_keeps_accounts_closed_after_emergency_promotion(tmp_p
         )
 
     credentials = run(
-        tmp_path, "prepare-return", "22222222-2222-4222-8222-222222222222",
+        tmp_path,
+        "prepare-return",
+        "22222222-2222-4222-8222-222222222222",
         "11111111-1111-4111-8111-111111111111",
     )
     result = subprocess.check_output(
@@ -573,18 +577,44 @@ def test_returning_primary_keeps_accounts_closed_after_emergency_promotion(tmp_p
         timeout=45,
     )
     assert json.loads(result)["ok"]
-    run(tmp_path, "after-promotion")
 
-    with subprocess.Popen(
-        [sys.executable, "-I", str(fixture), "serve-accounts"],
-        env={"HOME": str(source), "PATH": os.defpath},
-        stderr=subprocess.PIPE,
-    ) as service:
-        try:
-            _, diagnostic = service.communicate(timeout=10)
-        except subprocess.TimeoutExpired:
-            service.terminate()
-            _, diagnostic = service.communicate(timeout=5)
-            pytest.fail(f"former primary still serving: {diagnostic.decode(errors='replace')}")
-    assert service.returncode == 1
-    assert b"confirm" in diagnostic and b"primary" in diagnostic
+    def assert_closed(home, invocation):
+        env = {"HOME": str(home), "PATH": os.defpath, "INVOCATION_ID": invocation}
+        with subprocess.Popen(
+            [sys.executable, "-I", str(fixture), "serve-accounts"],
+            env=env,
+            stderr=subprocess.PIPE,
+        ) as service:
+            try:
+                _, diagnostic = service.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                service.terminate()
+                service.communicate(timeout=5)
+                pytest.fail("an unconfirmed activation continued serving the account store")
+        assert service.returncode == 1
+        assert b"confirm" in diagnostic and b"primary" in diagnostic
+
+    invocation_file = tmp_path / "unit-invocation"
+    activation = invocation_file.read_text(encoding="ascii") if invocation_file.exists() else ""
+    helpers = runpy.run_path(str(fixture))
+    with helpers["_accounts"](tmp_path, tmp_path / "root" / "bin") as port:
+        helpers["verify_promoted_writer"](port)
+        assert_closed(source, activation)
+        assert helpers["_sign_in"](port, "after-promotion")[0] == 200
+    assert_closed(tmp_path, activation)
+
+
+def test_legacy_account_backup_cannot_open_an_offline_writer():
+    from dreamference.accounts.accounts_error import AccountsError
+    from dreamference.accounts.accounts_store import AccountsStore
+
+    backup = AdminBackups()
+    AccountsStore().db.close()
+    backup.set_destination("this-node", "fixture backup passphrase")
+    assert backup.run()["ok"]
+    # Earlier kits had a backup key and state, including when the archive was moved away.
+    (backup.state_dir / "account-copy").unlink()
+    for name in backup.backups():
+        (backup.own_folder / name).unlink()
+    with pytest.raises(AccountsError, match="Cannot confirm"):
+        AccountsStore()

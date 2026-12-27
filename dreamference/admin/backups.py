@@ -110,7 +110,9 @@ MIN_MOUNTINFO_LEFT: Final[int] = 5
 MIN_MOUNTINFO_RIGHT: Final[int] = 2
 MAX_R: Final[int] = 16
 MAX_P: Final[int] = 4
-NODE_SECTIONS: Final[tuple[str, ...]] = ("accounts", "settings")
+ACCOUNT_SECTION: Final = "accounts"
+UNUSED_COPY: Final = b"unused"
+NODE_SECTIONS: Final[tuple[str, ...]] = (ACCOUNT_SECTION, "settings")
 IDENTITY: Final[str] = "identity"
 FOLDERS: Final[str] = "folders"
 AUTHORITY: Final[str] = "authority"
@@ -951,6 +953,34 @@ class AdminBackups:
     def _state_path(self) -> Path:
         return self.state_dir / "state.json"
 
+    def account_recovery_possible(self) -> bool:
+        """An exported or restored backup may be on another node, even after local pruning."""
+        try:
+            return (self.state_dir / "account-copy").read_bytes() != UNUSED_COPY
+        except FileNotFoundError:
+            # Older kits recorded their key and destination, but did not record which
+            # backups held accounts. A missing local archive may have been copied away.
+            for path in (self._key_path, self._state_path):
+                try:
+                    path.stat()
+                    return True
+                except FileNotFoundError:
+                    continue
+            return False
+
+    def _mark_account_copy(self) -> None:
+        """Persist the startup fence before publishing or restoring an accounts snapshot."""
+        path = self.state_dir / "account-copy"
+        self._write_private(path, b"copied")
+        with path.open("rb") as marker:
+            os.fsync(marker.fileno())
+        if hasattr(os, "O_DIRECTORY"):
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+
     def _write_private(self, path: Path, data: bytes) -> None:
         """Write a file atomically with mode 0600."""
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1073,6 +1103,8 @@ class AdminBackups:
         salt = os.urandom(SALT_BYTES)
         key = self._derive(passphrase, salt, SCRYPT_N, SCRYPT_R, SCRYPT_P)
         with self._run_lock():
+            if not self.account_recovery_possible():
+                self._write_private(self.state_dir / "account-copy", UNUSED_COPY)
             fp = self._save_key(key, salt)
             state = self._state()
             state["destination"] = choice
@@ -1825,6 +1857,8 @@ class AdminBackups:
                 sections.update(own)
                 if FOLDERS in own:
                     beside = folder / self._folders_entry(own[FOLDERS])[0]
+            if ACCOUNT_SECTION in sections:
+                self._mark_account_copy()
             name, blob = self._seal_and_publish(folder, sections, stamped)
         except (BackupError, OSError, sqlite3.Error) as error:
             why = (
@@ -2013,6 +2047,9 @@ class AdminBackups:
             place = destination or str(self._state().get("destination"))
             mount = self._mount_info(folder)
             self._note(RESTORE_FROM, {"file": name, "destination": place, "mount": mount})
+        if ACCOUNT_SECTION in done:
+            with self._run_lock():
+                self._mark_account_copy()
         for section in done:
             writers[section](sections[section])
         with self._run_lock():

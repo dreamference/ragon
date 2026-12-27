@@ -9,6 +9,7 @@ finish() {
     printf 'RUN-RESULT issue=1203 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
 }
 trap finish EXIT
+[[ "$platform" == linux ]] || exit 1
 cd "$root" || exit 1
 interpreter=${PYTHON:-python3}
 if [[ -z ${PYTHON:-} && -x .venv/bin/python ]]; then

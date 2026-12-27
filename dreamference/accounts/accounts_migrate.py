@@ -8,6 +8,7 @@ account for it and for every named secondary; `ragon-admin init` asks the same q
 import argparse
 import contextlib
 import json
+import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Iterator
@@ -124,13 +125,19 @@ class AccountsMigrate:
                 return 1
         own = NodeIdentity.read()
         if args.primary_self:
+            from dreamference.accounts.accounts_service import AccountsService
+            from dreamference.accounts.primary_writer import PrimaryWriter
+
             try:
                 cls.choose_primary(None)
-            except OSError as error:
-                cls._say(f"❌ {error}")
+                cls.advertise()
+                if PrimaryWriter.protected():
+                    cls.follow_role(start_accounts=AccountsService.confirm_primary)
+                else:
+                    cls.follow_role()
+            except (OSError, subprocess.SubprocessError) as error:
+                cls._say(f"Could not confirm the accounts primary: {error}")
                 return 1
-            cls.advertise()
-            cls.follow_role()
             cls.provision_service_key(own)
             cls._say(f"✅ This node is the primary{f' ({own})' if own else ''}.")
             return 0
@@ -352,7 +359,7 @@ class AccountsMigrate:
             )
 
     @classmethod
-    def follow_role(cls) -> str | None:
+    def follow_role(cls, start_accounts: Callable[[], bool] | None = None) -> str | None:
         """The accounts service and the gate's info follow a changed role at once (§7).
 
         Without this a node pinned after `server start` kept its primary-mode service, which
@@ -364,7 +371,7 @@ class AccountsMigrate:
 
         pending: list[str] = []
         with cls._record_failure(pending, "accounts service"):
-            if AccountsService.follow_role():
+            if (start_accounts or AccountsService.follow_role)():
                 cls._say("🔄 The accounts service follows the new role.")
         with cls._record_failure(pending, "gate record"):
             if GATE_DIR.is_dir():

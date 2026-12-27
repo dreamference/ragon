@@ -26,6 +26,7 @@ from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.admin.backups import OWN_NAME, AdminBackups
 from dreamference.cli import emergency_cmds
 from dreamference.node.emergency import Emergency
+from dreamference.node.node_primary_only import NodePrimaryOnly
 from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server import host_root_helper
 from dreamference.vllm_server.host_root_helper import HostRootHelper
@@ -41,6 +42,22 @@ def _executable(path: Path, text: str) -> None:
 
 
 def _prepare(home: Path, member: str, primary: str, *, start_source: bool = False) -> None:
+    root = home / "root"
+    state = root / "state"
+    bin_dir = root / "bin"
+    bin_dir.mkdir(parents=True)
+    # Emulate systemd's fresh invocation ID for each activation. The scratch service
+    # consumes that activation when its process is scheduled.
+    _executable(
+        bin_dir / "systemctl",
+        '#!/bin/sh\ncase "$2" in\n'
+        "daemon-reload|enable) exit 0;;\n"
+        'restart) tr -d -- "-\\n" < /proc/sys/kernel/random/uuid > "$HOME/unit-invocation";;\n'
+        'show) cat "$HOME/unit-invocation";;\n'
+        "*) exit 1;;\nesac\n",
+    )
+    _executable(bin_dir / "logger", "#!/bin/sh\nexit 0\n")
+
     config = home / ".config" / "dreamference"
     config.mkdir(parents=True)
     (config / "node-id").write_text(member, encoding="utf-8")
@@ -68,11 +85,6 @@ def _prepare(home: Path, member: str, primary: str, *, start_source: bool = Fals
 
     # Scope the rendered helper's state to the scratch home. Stand-ins for root identity and
     # install ownership let its shell, stdin parsing, lock and code consumption run unprivileged.
-    root = home / "root"
-    state = root / "state"
-    bin_dir = root / "bin"
-    bin_dir.mkdir(parents=True)
-    _executable(bin_dir / "logger", "#!/bin/sh\nexit 0\n")
     _executable(bin_dir / "id", '#!/bin/sh\n[ "$#" = 1 ] && [ "$1" = -u ] || exit 2\necho 0\n')
     _executable(
         bin_dir / "install",
@@ -95,7 +107,9 @@ def _prepare(home: Path, member: str, primary: str, *, start_source: bool = Fals
         home / "ragon-admin-fixture",
         "#!/bin/sh\nexec /usr/bin/env -i HOME="
         + shlex.quote(str(home))
-        + " PATH=/usr/bin:/bin PYTHONUTF8=1 "
+        + " PATH="
+        + shlex.quote(f"{bin_dir}:/usr/bin:/bin")
+        + " PYTHONUTF8=1 "
         + shlex.join(command)
         + ' "$@"\n',
     )
@@ -148,9 +162,14 @@ def _accounts_port(stderr: BinaryIO) -> int:
 @contextlib.contextmanager
 def _accounts(home: Path, bin_dir: Path, *args: str) -> Iterator[int]:
     command = [sys.executable, "-I", str(Path(__file__).resolve()), "serve-accounts", *args]
+    env = {"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin"}
+    activation = home / "unit-invocation"
+    if activation.exists():
+        env["INVOCATION_ID"] = activation.read_text(encoding="ascii")
+        activation.unlink()
     with subprocess.Popen(
         command,
-        env={"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin"},
+        env=env,
         stderr=subprocess.PIPE,
         bufsize=0,
     ) as service:
@@ -198,19 +217,18 @@ def _before_promotion(primary: Path, secondary: Path) -> None:
             )
 
 
-def _after_promotion(home: Path) -> None:
-    with _accounts(home, home / "root" / "bin") as port:
-        status, reply = _sign_in(port, "fixture")
-        assert status == HTTPStatus.OK and reply.get("access_token"), (
-            f"restored account sign-in through the promoted node: HTTP {status}"
-        )
-        created, _ = _account_request(
-            port, "/ragon/v1/users", username="after-promotion", password=PASSWORD
-        )
-        signed_in, _ = _sign_in(port, "after-promotion")
-        assert created == signed_in == HTTPStatus.OK, (
-            f"promoted node persists account writes: create HTTP {created}, sign-in HTTP {signed_in}"
-        )
+def verify_promoted_writer(port: int) -> None:
+    status, reply = _sign_in(port, "fixture")
+    assert status == HTTPStatus.OK and reply.get("access_token"), (
+        f"restored account sign-in through the promoted node: HTTP {status}"
+    )
+    created, _ = _account_request(
+        port, "/ragon/v1/users", username="after-promotion", password=PASSWORD
+    )
+    signed_in, _ = _sign_in(port, "after-promotion")
+    assert created == signed_in == HTTPStatus.OK, (
+        f"promoted node persists account writes: create HTTP {created}, sign-in HTTP {signed_in}"
+    )
 
 
 def _main() -> None:
@@ -225,7 +243,8 @@ def _main() -> None:
         case "before-promotion":
             _before_promotion(home, Path(sys.argv[1]))
         case "after-promotion":
-            _after_promotion(home)
+            with _accounts(home, home / "root" / "bin") as port:
+                verify_promoted_writer(port)
         case "mint":
             assert not Path(_emergency(home).code_file).exists(), "restart must consume the code"
             sys.stdout.write(_emergency(home).mint(euid=0))
@@ -236,7 +255,8 @@ def _main() -> None:
             assert argv[:2] == ["/bin/sh", "-c"] and argv[-1] == str(MODEL_PORT), argv
             store = AdminBackups(home).accounts_path
             assert store.is_file()
-            assert AccountsStore(store, primary_name="fixture").verify_password("fixture", PASSWORD)
+            with _accounts(home, home / "root" / "bin") as port:
+                assert _sign_in(port, "fixture")[0] == HTTPStatus.OK
         case "admin":
             # Load the installed console entry point, with its normal parser and dispatch. Only host
             # operations are replaced: the CLI still checks the code, restores and selects the role.
@@ -246,7 +266,7 @@ def _main() -> None:
                 patch.object(emergency_cmds, "Emergency", lambda: _emergency(home)),
                 patch.object(AdminBackups, "run_systemctl", return_value=0),
                 patch.object(AccountsMigrate, "advertise"),
-                patch.object(AccountsMigrate, "follow_role"),
+                patch.object(NodePrimaryOnly, "apply", return_value=None),
                 patch.object(AccountsMigrate, "provision_service_key"),
             ):
                 runpy.run_path(str(admin), run_name="__main__")
