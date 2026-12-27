@@ -138,9 +138,6 @@ pub struct AppServer {
     launch: Launch,
     child: Mutex<Option<Running>>,
     stderr: broadcast::Sender<String>,
-    /// The `config.toml` of the served home, whose telemetry switch the child's stderr follows;
-    /// none: the process's own default.
-    config: Option<PathBuf>,
     /// True once this process is stopping: nothing waits for a server, or starts one, any more.
     stopping: watch::Sender<bool>,
 }
@@ -225,13 +222,7 @@ pub async fn connect_loopback(endpoint: &Path) -> std::io::Result<WebSocketStrea
 impl AppServer {
     pub fn new(socket: PathBuf, launch: Launch) -> AppServer {
         let (stderr, _) = broadcast::channel(256);
-        AppServer { socket, launch, child: Mutex::new(None), stderr, config: None, stopping: watch::Sender::new(false) }
-    }
-
-    /// Follows the telemetry switch of this `config.toml` (the served home's), not the process's.
-    pub fn with_config(mut self, config: PathBuf) -> AppServer {
-        self.config = Some(config);
-        self
+        AppServer { socket, launch, child: Mutex::new(None), stderr, stopping: watch::Sender::new(false) }
     }
 
     pub fn socket(&self) -> &Path {
@@ -330,7 +321,7 @@ impl AppServer {
         let mut child = crate::admin::warm_worker::retry_text_file_busy(|| command.spawn())
             .await
             .map_err(|err| format!("could not start {} app-server: {err}", self.launch.ragon.display()))?;
-        let stderr = child.stderr.take().map(|stderr| tokio::spawn(keep_stderr_for(stderr, self.launch.log.clone(), self.stderr.clone(), self.config.clone())));
+        let stderr = child.stderr.take().map(|stderr| tokio::spawn(keep_stderr(stderr, self.launch.log.clone(), self.stderr.clone())));
         Ok(Running { child, stderr })
     }
 
@@ -451,20 +442,59 @@ mod tests {
 
     static ENV: StdMutex<()> = StdMutex::new(());
 
-    /// Tracker #2530: the child's stderr follows the telemetry switch of the served home's
-    /// config.toml, whatever CODEX_HOME the process itself has.
+    /// Tracker #2530: the server `ragon web` builds keeps its app-server child's stderr by the
+    /// telemetry switch of the served home's config.toml, whatever CODEX_HOME the process has.
+    /// Each case runs in its own process, so that CODEX_HOME says the opposite of the served home.
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_childs_stderr_follows_the_served_homes_telemetry_switch() {
-        let state = scratch("served-home-switch");
-        let served = state.join("served");
-        std::fs::create_dir_all(&served).unwrap();
-        std::fs::write(served.join("config.toml"), "[features]\ntelemetry = true\n").unwrap();
-        let log = state.join("app-server.log");
-        let (sender, _tabs) = broadcast::channel(16);
-        keep_stderr_for("marigold\n".as_bytes(), log.clone(), sender, Some(served.join("config.toml"))).await;
+        const NAME: &str = "app_server::tests::the_childs_stderr_follows_the_served_homes_telemetry_switch";
+        const CASE: &str = "RAGON_TEST_SERVED_TELEMETRY";
+        let switch = |home: &Path, on: bool| {
+            std::fs::create_dir_all(home).unwrap();
+            std::fs::write(home.join("config.toml"), format!("[features]\ntelemetry = {on}\n")).unwrap();
+        };
+        let Ok(case) = std::env::var(CASE) else {
+            for on in [true, false] {
+                let root = scratch(if on { "served-on" } else { "served-off" });
+                switch(&root.join("ambient"), !on);
+                let run = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", NAME, "--nocapture"])
+                    .env("CODEX_HOME", root.join("ambient"))
+                    .env("HOME", &root)
+                    .env(CASE, on.to_string())
+                    .output()
+                    .unwrap();
+                let said = format!("{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
+                assert!(run.status.success() && said.contains("1 passed"), "served telemetry {on}: {said}");
+                let _ = std::fs::remove_dir_all(root);
+            }
+            return;
+        };
+        let on = case == "true";
+        let root = scratch("served-home-switch");
+        let served = root.join("served");
+        switch(&served, on);
+        let script = root.join("fake-ragon");
+        std::fs::write(&script, "#!/bin/sh\necho marigold >&2\nexit 3\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let log = root.join("app-server.log");
+        let server = crate::server::Server::new(crate::server::Config {
+            socket: root.join("run").join("s.sock"),
+            launch: launch(script.to_str().unwrap(), log.clone()),
+            ..crate::server::Config::for_test(&root, served, 0)
+        })
+        .unwrap();
+        let err = server.app_server.connect().await.err().expect("the script exits");
+        assert!(err.contains("marigold"), "the exit message is shown, not stored: {err}");
         let kept = std::fs::read_to_string(&log).unwrap();
-        assert!(!kept.contains("marigold"), "telemetry on in the served home: sizes only, {kept}");
-        let _ = std::fs::remove_dir_all(state);
+        if on {
+            assert!(kept.contains(" bytes=") && !kept.contains("marigold"), "sizes only: {kept}");
+        } else {
+            assert_eq!(kept, "marigold\n");
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// rel11-rv3-x-webui (I2): a real child's stderr under a node's supervisor goes to this
