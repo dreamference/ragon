@@ -5,8 +5,10 @@
 // through the policy as a window's would, that the host's own answers never reach a window, and
 // the back-off. Everything lives in a scratch folder; nothing connects anywhere but 127.0.0.1.
 
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -297,6 +299,59 @@ async function rig(tag: string, options: { capabilities?: Record<string, unknown
 /** The host's first post carries holding, models and projects once it has asked the server. */
 const offered = (hub: Hub) => hub.posts.some((post) => (post.body.models ?? []).length > 0);
 const methods = (rig: Rig) => rig.received().map((message) => message.method ?? "answer");
+
+describe("paired HTTPS", () => {
+  it("posts only after verifying the named hub against its paired machine CA", async () => {
+    const r = await rig("paired-https", { hostOptions: {
+      lookup: async () => ({ address: "127.0.0.1", family: 4 }),
+      configMs: 25,
+    } });
+    const openssl = (name: string) => {
+      const config = path.join(r.dir, "certificate.cnf");
+      const key = path.join(r.dir, `${name}.key`);
+      const cert = path.join(r.dir, `${name}.pem`);
+      fs.writeFileSync(config, "[req]\ndistinguished_name=dn\n[dn]\n[extensions]\nsubjectAltName=DNS:fixture.local\n");
+      execFileSync("openssl", [
+        "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        "-subj", "/CN=fixture.local", "-config", config, "-extensions", "extensions",
+        "-keyout", key, "-out", cert,
+      ], { stdio: "ignore" });
+      return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
+    };
+    const good = openssl("paired");
+    const wrong = openssl("wrong");
+    const posts: http.IncomingHttpHeaders[] = [];
+    let rejected = 0;
+    const hub = https.createServer(good, (req, res) => {
+      posts.push(req.headers);
+      req.resume();
+      res.end('{"commands":[]}');
+    });
+    hub.on("tlsClientError", () => rejected++);
+    await new Promise<void>((resolve) => hub.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => { hub.closeAllConnections(); hub.close(); });
+
+    const address = hub.address();
+    if (address === null || typeof address === "string") throw new Error("no TLS port");
+    const origin = `https://fixture.local:${address.port}`;
+    fs.writeFileSync(path.join(r.home, "sync", "agent-status.json"), JSON.stringify({
+      hub: origin, hub_node: "fixture", device: "dev-laptop",
+    }));
+    expect(readConfig()).toBeNull();
+    const pin = path.join(r.home, "nodes", "fixture");
+    fs.mkdirSync(pin, { recursive: true });
+    fs.writeFileSync(path.join(pin, "ca.pem"), wrong.cert);
+    r.host.start();
+    await until(() => rejected > 0);
+    expect(posts).toEqual([]);
+
+    fs.writeFileSync(path.join(pin, "machine-ca.pem"), good.cert);
+    await until(() => posts.length > 0);
+    expect(posts[0]).toMatchObject({
+      authorization: "Bearer s3cret", origin, host: new URL(origin).host,
+    });
+  });
+});
 
 describe("what the host reads", () => {
   it("needs a pairing and a hub the agent found, and never runs in the audit's session", () => {
