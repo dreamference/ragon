@@ -10,6 +10,7 @@ start_run() {
     fixture=$(mktemp -d "${TMPDIR:-/tmp}/ragon-run-$issue.XXXXXX")
     fixture=$(cd "$fixture" && pwd -P)
     export CI=1 GIT_TERMINAL_PROMPT=0 TMPDIR="$fixture"
+    export PATH="$PATH:/opt/homebrew/bin:$HOME/.cargo/bin:$HOME/.nvm/versions/node/v24.19.0/bin"
 }
 
 end_run() {
@@ -30,6 +31,7 @@ copy_source() {
     mkdir -p "$fixture/source"
     (cd "$RUN_REPO" && tar --exclude=node_modules --exclude=target -cf - "$@") |
         tar -xf - -C "$fixture/source"
+    chmod -R u+rwX "$fixture/source"
 }
 
 install_js() {

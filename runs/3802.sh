@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # est_minutes=12 needs=none platform=mac scope=shared
 set -euo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/common.bash"
+source "${RUN_REPO:?}/runs/common.bash"
 start_run 3802 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
 
 copy_source desktop ragon-rs/web
