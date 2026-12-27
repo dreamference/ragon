@@ -11,6 +11,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+from site_browser import site_browser
 
 ROOT = Path(__file__).resolve().parent.parent
 WEBSITE = ROOT / "website"
@@ -128,9 +129,7 @@ def _quality() -> ModuleType:
 @pytest.fixture(scope="module")
 def chrome() -> Iterator[Any]:
     sq = _quality()
-    binary = sq.find_chrome(None)
-    if binary is None:
-        pytest.skip("no Chrome")
+    binary = site_browser()
     instance = sq.started_chrome(binary, True)
     try:
         yield instance
