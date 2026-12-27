@@ -6,6 +6,7 @@ start_run 2547 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 require_linux
 
 copy_source contracts dreamference scripts tests install.sh
+prepare_run_python || exit 1
 cd "$fixture/source"
 suite=tests/test_install_sh_venv_folder.py
 run_pytest 11 \
