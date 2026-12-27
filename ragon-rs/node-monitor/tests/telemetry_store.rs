@@ -188,10 +188,11 @@ fn what_is_not_a_record_of_the_endpoint_is_counted_and_never_stored() {
     );
     assert!(decode_line(store.line().as_bytes()).is_some());
     let (code, said) = store.stop();
-    assert_eq!(code, Some(0));
-    assert!(said.contains("\"invalid_record\": 2"), "{said}");
-    assert!(said.contains("\"not_authorized\": 1"), "{said}");
-    assert!(!said.contains("secret"), "{said}");
+    assert_eq!((code, said), (Some(0), String::new()));
+    let counters = fs::read_to_string(dir.join("counters.json")).unwrap();
+    assert!(counters.contains("\"invalid_record\":2"), "{counters}");
+    assert!(counters.contains("\"not_authorized\":1"), "{counters}");
+    assert!(!counters.contains("secret"), "{counters}");
     assert_eq!(stored(&dir, "traces"), [span]);
 }
 
