@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from http.client import HTTPConnection
+from http.client import HTTPConnection, RemoteDisconnected
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -505,6 +505,41 @@ def test_a_question_without_memory_says_so_with_drafts_and_ends_as_before_withou
     assert f"{SWITCH} = false" in error
     assert streamed == whole  # nothing was sent before the stage began to answer
     assert all("--draft" in command for command in started(boxes[0]))  # not tried without
+
+
+@pytest.mark.parametrize(
+    "record", ["{", '{"end": "stop"}', '{"ids": ["x"]}', '{"ids": [-1]}', "[7]"]
+)
+def test_an_answer_that_is_no_record_is_told_with_drafts_and_ends_as_before_without(
+    boxes,  # noqa: F811
+    record: str,
+) -> None:
+    """The stage ends with exit code 0, and its last line is cut off or holds no token ids."""
+    program = boxes[0].program
+    for drafts in (True, False):
+        drafting(boxes)
+        for box in (boxes[1], boxes[0]):
+            switch(box, drafts)
+            box.setup()
+        source = program.read_text()
+        for good, bad in (
+            ("json.dumps(row)", repr(record)),
+            ('row["ids"] if streamed else ()', "()"),  # no token before the record
+        ):
+            assert good in source
+            source = source.replace(good, bad)
+        program.write_text(source)
+        if drafts:
+            for stream in (False, True):
+                status, kind, body = post(boxes, stream)
+                assert (status, kind) == (503, "application/json"), body
+                assert json.loads(body)["error"]
+        else:
+            with pytest.raises(RemoteDisconnected):
+                post(boxes, False)
+            assert post(boxes, True) == (200, "text/event-stream", "")
+        boxes[0].write()
+        assert post(boxes, False)[0] == 200  # the one place is free again
 
 
 @pytest.mark.parametrize("half", [0, 1])
