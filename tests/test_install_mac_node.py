@@ -2159,7 +2159,7 @@ def test_a_mac_with_no_primary_around_can_be_the_first_machine_without_remote_lo
 @pytest.mark.parametrize(
     "stop_before",
     [
-        'REQUIRED="ragon codex-code-mode-host"',
+        'INSTALLED=""\nfor name in $REQUIRED',
         "    # The role account runs the daemon",
         "    # Offer this only once the node can be used",
         '    case "$request" in\n        0) ',
