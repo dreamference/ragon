@@ -268,6 +268,7 @@
 /codex-patches/0079-app-opens-ragon.patch        @dreamference/agent
 /codex-tests/                                   @dreamference/agent
 /codex-tests/prompt_history.py                    @dreamference/agent
+/codex-tests/patches/0028-tests-patch-approval-waiters.patch @dreamference/agent
 /claude-plugin/                                 @dreamference/agent
 /.claude-plugin/                                @dreamference/agent
 /dreamference/runner/                           @dreamference/agent

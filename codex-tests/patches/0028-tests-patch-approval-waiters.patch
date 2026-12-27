@@ -1,0 +1,48 @@
+diff --git a/codex-rs/core/src/session/elicitation_holders_tests.rs b/codex-rs/core/src/session/elicitation_holders_tests.rs
+--- a/codex-rs/core/src/session/elicitation_holders_tests.rs
++++ b/codex-rs/core/src/session/elicitation_holders_tests.rs
+@@ -118,2 +118,44 @@
+ #[tokio::test]
++async fn each_patch_approval_answers_its_own_waiter() {
++    let (session, turn_context, events) = make_session_and_context_with_rx().await;
++    *session.active_turn.lock().await = Some(ActiveTurn::default());
++
++    let request = |reason: &str| {
++        session.request_patch_approval(
++            turn_context.as_ref(),
++            "patch-item".to_string(),
++            HashMap::new(),
++            Some(reason.to_string()),
++            /*grant_root*/ None,
++        )
++    };
++    let mut original = std::pin::pin!(request("Original file change"));
++    assert!(futures::poll!(original.as_mut()).is_pending());
++    let event = events.recv().await.expect("original approval event");
++    let codex_protocol::protocol::EventMsg::ApplyPatchApprovalRequest(original_event) = event.msg
++    else {
++        panic!("expected original patch approval");
++    };
++
++    let mut later = std::pin::pin!(request("Later file change"));
++    assert!(futures::poll!(later.as_mut()).is_pending());
++
++    session
++        .notify_approval(&original_event.call_id, ReviewDecision::Approved)
++        .await;
++    assert!(futures::poll!(later.as_mut()).is_pending());
++    assert_eq!(original.await, ReviewDecision::Approved);
++
++    let event = events.recv().await.expect("later approval event");
++    let codex_protocol::protocol::EventMsg::ApplyPatchApprovalRequest(later_event) = event.msg
++    else {
++        panic!("expected later patch approval");
++    };
++    session
++        .notify_approval(&later_event.call_id, ReviewDecision::Approved)
++        .await;
++    assert_eq!(later.await, ReviewDecision::Approved);
++}
++
++#[tokio::test]
+ async fn permission_request_holds_an_elicitation_until_response() {
