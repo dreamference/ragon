@@ -118,6 +118,7 @@ def test_a_new_context_is_a_carrier_the_next_service_reads():
 
 
 def _span(payload: dict) -> dict:
+    assert "resourceSpans" in payload, "a span frame must carry OTLP TracesData"
     (resource,) = payload["resourceSpans"]
     (scope,) = resource["scopeSpans"]
     (span,) = scope["spans"]
@@ -285,7 +286,16 @@ def test_a_full_queue_drops_and_counts_and_never_waits(tmp_path):
         results: queue.Queue[int] = queue.Queue()
 
         def flood() -> None:
-            results.put(sum(not emit(producer) for _ in range(10_000)))
+            refused = sum(
+                not producer.span(
+                    "gate.route",
+                    ((TRACE, SPAN), (TRACE, "03" * 8)),
+                    ((1 << 64) - 2, 1),
+                    ("disconnected", "upstream_error"),
+                )
+                for _ in range(10_000)
+            )
+            results.put(refused)
 
         threading.Thread(target=flood, daemon=True).start()
         refused = results.get(timeout=5)
