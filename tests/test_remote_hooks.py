@@ -1041,12 +1041,19 @@ def numeric_record(setup_world):
     return path, numbers
 
 
-def test_setup_does_not_replace_a_legacy_record_with_a_missing_record(setup_world):
-    # Earlier writers could put a nonstandard constant on disk when an exponent overflowed.
+@pytest.mark.parametrize("constant", ["Infinity", "-Infinity", "NaN"])
+def test_setup_refuses_a_legacy_record_with_a_constant_json_does_not_have(
+    setup_world, capsys, constant
+):
+    # Earlier writers could put a nonstandard constant on disk when an exponent overflowed. The native
+    # programs never read such a record; it is named now, and never replaced as if there were none.
     path = RemoteSettings.path("remote.json")
-    _with_numbers(path, ["Infinity", *NUMBERS])
-    assert RemoteAccess.setup(BOX, yes=True) == 0
-    _assert_numbers(path, ["Infinity", *NUMBERS])
+    _with_numbers(path, [constant, *NUMBERS])
+    before = path.read_bytes()
+    assert RemoteAccess.setup(BOX, yes=True) == 1
+    assert path.read_bytes() == before and setup_world.uploads == []
+    said = capsys.readouterr().out
+    assert str(path) in said and constant in said
 
 
 def test_setup_preserves_a_whole_number_beyond_the_interpreter_conversion_limit(setup_world):
