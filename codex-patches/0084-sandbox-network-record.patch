@@ -1,0 +1,78 @@
+diff --git a/codex-rs/windows-sandbox-rs/Cargo.toml b/codex-rs/windows-sandbox-rs/Cargo.toml
+--- a/codex-rs/windows-sandbox-rs/Cargo.toml
++++ b/codex-rs/windows-sandbox-rs/Cargo.toml
+@@ -29,4 +29,5 @@ workspace = true
+ codex-http-client = { workspace = true }
+ ragon-airgapped = { path = "../ragon/airgapped" }
++ragon-sandbox-network = { path = "../ragon/sandbox-network" }
+ anyhow = "1.0"
+ base64 = { workspace = true }
+diff --git a/codex-rs/windows-sandbox-rs/src/elevated_impl.rs b/codex-rs/windows-sandbox-rs/src/elevated_impl.rs
+--- a/codex-rs/windows-sandbox-rs/src/elevated_impl.rs
++++ b/codex-rs/windows-sandbox-rs/src/elevated_impl.rs
+@@ -123,4 +123,6 @@ mod windows_impl {
+         let proxy_enforced = proxy_enforced && !sealed;
+         let network_proxy_restricting_sid = network_proxy_restricting_sid.filter(|_| !sealed);
++        // Until the runner runs, no setup opens the account's network (ragon-rs/sandbox-network).
++        let starting = if sealed { Some(ragon_sandbox_network::start_airgapped(codex_home)?) } else { None };
+         let permissions =
+             ResolvedWindowsSandboxPermissions::try_from_permission_profile_for_workspace_roots(
+@@ -250,4 +252,5 @@ mod windows_impl {
+                 },
+             )?;
++            drop(starting);
+             let (pipe_write, mut pipe_read) = transport.into_files();
+             let cancel_writer = spawn_cancel_writer(&pipe_write, cancellation)?;
+diff --git a/codex-rs/windows-sandbox-rs/src/setup_provisioning.rs b/codex-rs/windows-sandbox-rs/src/setup_provisioning.rs
+--- a/codex-rs/windows-sandbox-rs/src/setup_provisioning.rs
++++ b/codex-rs/windows-sandbox-rs/src/setup_provisioning.rs
+@@ -621,4 +621,15 @@ fn run_payload(payload: &Payload) -> Result<()> {
+ 
+ fn run_setup(payload: &Payload, log: &mut dyn Write, sbx_dir: &Path) -> Result<()> {
++    // Ragon (tracker #2824): the offline account's network is every session's, so it is not opened
++    // while a command of that account runs. Asked before this home's marker goes.
++    let network = payload.mode.provisions_accounts(payload.refresh_only);
++    let _setup_lock = if network { Some(acquire_sandbox_setup_lock(INFINITE)?) } else { None };
++    let refused = |err: std::io::Error| {
++        SetupFailure::new(SetupErrorCode::HelperFirewallRuleCreateOrAddFailed, err.to_string())
++    };
++    if network {
++        ragon_sandbox_network::setup_begins(&payload.offline_username, &payload.proxy_ports, payload.allow_local_binding)
++            .map_err(refused)?;
++    }
+     let writes_setup_marker = !payload.refresh_only && payload.mode != SetupMode::ReadAclsOnly;
+     let marker = if writes_setup_marker {
+@@ -638,4 +649,8 @@ fn run_setup(payload: &Payload, log: &mut dyn Write, sbx_dir: &Path) -> Result<(
+         SetupMode::Full => run_setup_full(payload, log, sbx_dir),
+     }?;
++    if network {
++        ragon_sandbox_network::setup_done(&payload.offline_username, &payload.proxy_ports, payload.allow_local_binding)
++            .map_err(refused)?;
++    }
+     if let Some(marker) = marker {
+         commit_setup_marker(
+diff --git a/codex-rs/windows-sandbox-rs/src/unified_exec/backends/elevated.rs b/codex-rs/windows-sandbox-rs/src/unified_exec/backends/elevated.rs
+--- a/codex-rs/windows-sandbox-rs/src/unified_exec/backends/elevated.rs
++++ b/codex-rs/windows-sandbox-rs/src/unified_exec/backends/elevated.rs
+@@ -181,4 +181,6 @@ pub(crate) async fn spawn_windows_sandbox_session_elevated_for_permission_profil
+     let proxy_enforced = proxy_enforced && !sealed;
+     let network_proxy_restricting_sid = network_proxy_restricting_sid.filter(|_| !sealed);
++    // Until the runner runs, no setup opens the account's network (ragon-rs/sandbox-network).
++    let starting = if sealed { Some(ragon_sandbox_network::start_airgapped(codex_home)?) } else { None };
+     // The settings kept from an earlier setup may leave a proxy's port or all of loopback open.
+     let proxy_settings_mode = if sealed {
+@@ -238,4 +240,5 @@ pub(crate) async fn spawn_windows_sandbox_session_elevated_for_permission_profil
+     };
+     let transport = spawn_runner_transport_task(sandbox_creds, request).await?;
++    drop(starting);
+     let (pipe_write, pipe_read) = transport.into_files();
+ 
+diff --git a/codex-rs/windows-sandbox-rs/src/wfp.rs b/codex-rs/windows-sandbox-rs/src/wfp.rs
+--- a/codex-rs/windows-sandbox-rs/src/wfp.rs
++++ b/codex-rs/windows-sandbox-rs/src/wfp.rs
+@@ -121,4 +121,5 @@ pub fn install_wfp_filters_for_account(
+ 
+ pub(crate) fn remove_wfp_filters() -> Result<()> {
++    ragon_sandbox_network::forget()?;
+     // Leave time for other cleanup if a WFP policy writer holds the transaction lock.
+     let engine = Engine::open(/*transaction_wait_timeout_ms*/ 1_000)?;

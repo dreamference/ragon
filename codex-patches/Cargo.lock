@@ -5412,6 +5412,7 @@ dependencies = [
  "glob",
  "pretty_assertions",
  "ragon-airgapped",
+ "ragon-sandbox-network",
  "rand 0.8.6",
  "serde",
  "serde_json",
@@ -13359,6 +13360,16 @@ dependencies = [
  "tempfile",
  "tokio",
  "unicode-normalization",
+]
+
+[[package]]
+name = "ragon-sandbox-network"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

@@ -81,8 +81,41 @@ fn network(record: Option<&str>) -> Option<Network> {
 /// Before a setup touches the offline account's network. Refuses to open it for a running command.
 /// The caller holds the machine's setup lock until after [`done`].
 pub fn begins(machine: &impl Machine, wanted: &Network) -> io::Result<()> {
-    let _ = (machine, wanted, CHANGING, network(None));
-    Ok(())
+    let record = machine.read()?;
+    let before = network(record.as_deref());
+    if wanted.closed() {
+        // Filters that are closed already stay closed throughout.
+        return if before.is_some_and(|now| now.closed()) { Ok(()) } else { machine.write(CHANGING) };
+    }
+    machine.write(CHANGING)?;
+    // An air-gapped command does not start on an open network, so none can be running on one.
+    if before.as_ref().is_some_and(|now| !now.closed()) {
+        return Ok(());
+    }
+    let refused = match machine.starting() {
+        Ok(true) => Some("an air-gapped command is just starting".to_string()),
+        Ok(false) => match machine.running() {
+            Ok(running) => running.first().map(|first| {
+                let more = match running.len() - 1 {
+                    0 => String::new(),
+                    more => format!(" and {more} more"),
+                };
+                format!("a sandboxed command without network is still running: {} (process {}){more}", first.name, first.pid)
+            }),
+            Err(err) => Some(format!("whether a sandboxed command still runs cannot be told: {err}")),
+        },
+        Err(err) => Some(format!("whether an air-gapped command is starting cannot be told: {err}")),
+    };
+    let Some(why) = refused else { return Ok(()) };
+    // The filters are as they were. Where even this cannot be written, "changing" stays, and the next
+    // air-gapped command has them set again.
+    if let Some(before) = before {
+        let _ = done(machine, &before);
+    }
+    Err(io::Error::other(format!(
+        "the sandbox's network was not opened: {why}. All sandboxed commands on this PC share one network \
+         setting, and that command would get the proxy or local connections too. Let it finish or end it, then try again."
+    )))
 }
 
 /// After the filters are in place: writes down what they are.
@@ -93,6 +126,14 @@ pub fn done(machine: &impl Machine, network: &Network) -> io::Result<()> {
 /// For an air-gapped command that has said it is starting. When the machine's network is not known to
 /// be closed, the home's setup marker goes, and the setup that must then run closes it.
 pub fn ensure_closed(record: io::Result<Option<String>>, marker: &Path) -> io::Result<()> {
-    let _ = (record, marker);
-    Ok(())
+    if matches!(&record, Ok(record) if network(record.as_deref()).is_some_and(|now| now.closed())) {
+        return Ok(());
+    }
+    match std::fs::remove_file(marker) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(io::Error::new(
+            err.kind(),
+            format!("the air-gapped command was not started: the sandbox's network may be open, and its setup cannot be renewed: {}: {err}", marker.display()),
+        )),
+        _ => Ok(()),
+    }
 }
