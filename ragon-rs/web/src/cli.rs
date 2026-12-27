@@ -3200,4 +3200,33 @@ for line in sys.stdin:
         assert!(tls.is_some() && !listeners.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn an_overlay_record_that_cannot_be_used_is_said_and_the_certificate_keeps_its_name() {
+        let home = scratch("overlay-unusable");
+        let file = home.join(".config/dreamference/remote/remote.json");
+        assert_eq!(recorded_overlay_name(&home, false, None), Ok(None));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let name = "ragon-00000000-0000-4000-8000-000000000000.netbird.selfhosted";
+        let good = format!(r#"{{"overlay_name": "{name}", "node_peer": true}}"#);
+        std::fs::write(&file, &good).unwrap();
+        let held = recorded_overlay_name(&home, false, None);
+        assert_eq!(held, Ok(Some(name.to_string())));
+
+        let tls = home.join("tls");
+        let names = certificate_names("office", held, &tls);
+        assert!(names.contains(&name.to_string()));
+        crate::node_tls::ensure(&tls, "office", &names).unwrap();
+        let nan = good.replace('}', r#", "x": NaN}"#);
+        for bytes in [good[..30].as_bytes(), b"", b"[]", &[0xff, 0xfe], nan.as_bytes()] {
+            std::fs::write(&file, bytes).unwrap();
+            let held = recorded_overlay_name(&home, false, None);
+            assert!(held.as_ref().is_err_and(|why| why.contains(&file.display().to_string())), "{held:?}");
+            assert_eq!(certificate_names("office", held, &tls), names);
+            assert!(!crate::node_tls::ensure(&tls, "office", &names).unwrap(), "no new certificate");
+        }
+        let without = certificate_names("office", Ok(None), &tls);
+        assert!(!without.contains(&name.to_string()), "a node that left the overlay drops the name");
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 }
