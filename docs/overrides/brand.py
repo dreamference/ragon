@@ -20,10 +20,8 @@ def on_config(config: Any) -> None:
     """Read the release label and the languages used in the site navigation."""
     path = Path(os.environ.get("DREAMFERENCE_CONFIG_PATH") or ROOT / "dreamference.toml")
     settings = tomllib.loads(path.read_text(encoding="utf-8-sig")) if path.is_file() else {}
-    features = settings.get("features")
-    config.extra["advisor_out_of_preview"] = (
-        isinstance(features, dict) and features.get("advisor_out_of_preview") is True
-    )
+    features = settings.get("features", {})
+    config.extra["advisor_out_of_preview"] = features.get("advisor_out_of_preview", True) is True
     config.extra["product_languages"] = json.loads(
         (ROOT / "website/src/languages.json").read_text(encoding="utf-8")
     )

@@ -10,7 +10,7 @@ The advisor is a second, larger model that you can ask for advice when a task is
 | Machines | In Ragon 0.9.12 |
 | --- | --- |
 | Two DGX Spark | This page describes it. |
-| Three Macs | Experimental: see [Advisor on three Macs](advisor-three-macs.md). |
+| Three Macs | Preview: see [Advisor on three Macs](advisor-three-macs.md). |
 | Windows | Not yet. The advisor for Windows comes in Ragon 0.9.13. Until then `ragon-admin advisor` on a Windows node says so and changes nothing. |
 
 ## What it will need on DGX Spark
