@@ -110,6 +110,97 @@ fn everything_else_is_refused() {
     }
 }
 
+/// The message as text. Of its members, counted from the outside in, `twice` writes the one at `left`.
+fn written(value: &Value, left: &mut usize, twice: fn(&str, &str) -> String) -> String {
+    match value {
+        Value::Array(items) => {
+            let items: Vec<String> = items.iter().map(|v| written(v, left, twice)).collect();
+            format!("[{}]", items.join(","))
+        }
+        Value::Object(fields) => {
+            let mut members = Vec::new();
+            for (key, value) in fields {
+                let this = *left == 0;
+                *left = left.wrapping_sub(1);
+                let value = written(value, left, twice);
+                members.push(if this {
+                    twice(key, &value)
+                } else {
+                    format!("\"{key}\":{value}")
+                });
+            }
+            format!("{{{}}}", members.join(","))
+        }
+        other => other.to_string(),
+    }
+}
+
+/// The message as often as it has members, each time with another one written twice.
+fn repeated(message: &Value) -> Vec<String> {
+    let twice: [fn(&str, &str) -> String; 4] = [
+        |key, value| format!("\"{key}\":\"free text\",\"{key}\":{value}"),
+        |key, value| format!("\"{key}\":{value},\"{key}\":\"free text\""),
+        |key, value| format!("\"{key}\":{value},\"{key}\":{value}"),
+        |key, value| {
+            let first = key.as_bytes()[0];
+            format!(
+                "\"\\u{first:04x}{}\":\"free text\",\"{key}\":{value}",
+                &key[1..]
+            )
+        },
+    ];
+    let mut left = usize::MAX;
+    assert_eq!(value(&written(message, &mut left, twice[0])), *message);
+    let members = usize::MAX - left;
+    assert!(members > 10, "{members}");
+    let texts = twice.map(|twice| (0..members).map(move |n| written(message, &mut { n }, twice)));
+    texts.into_iter().flatten().collect()
+}
+
+/// A JSON reader that keeps the last of two members hides what the other one said.
+#[test]
+fn a_record_with_a_member_twice_is_refused_wherever_it_is() {
+    for (name, case) in cases("records") {
+        for text in repeated(&case["payload"]) {
+            assert_eq!(decode(text.as_bytes()), None, "{name}: {text}");
+            assert_eq!(decode_line(text.as_bytes()), None, "{name}: {text}");
+        }
+    }
+    for (name, case) in cases("lines") {
+        for text in repeated(&case["line"]) {
+            assert_eq!(decode_line(text.as_bytes()), None, "{name}: {text}");
+        }
+    }
+}
+
+#[test]
+fn a_loss_report_with_a_member_twice_is_refused_wherever_it_is() {
+    for (name, case) in cases("dropped") {
+        for text in repeated(&case["payload"]) {
+            assert_eq!(decode(text.as_bytes()), None, "{name}: {text}");
+        }
+    }
+}
+
+/// No word of the tables needs an escape. The last case is how serde_json, built with `raw_value`, takes
+/// JSON out of a string, where a member could stand twice unseen.
+#[test]
+fn a_message_with_an_escape_is_refused() {
+    let text = cases("records")[0].1["payload"].to_string();
+    assert!(decode(text.as_bytes()).is_some());
+    let inside = text.replacen("\"kind\":1", "\"kind\":2,\"kind\":1", 1);
+    let inside = serde_json::json!({"$serde_json::private::RawValue": inside});
+    for other in [
+        text.replacen("\"kind\"", "\"k\\u0069nd\"", 1),
+        text.replacen("ragon", "r\\u0061gon", 1),
+        inside.to_string(),
+    ] {
+        assert_ne!(other, text);
+        assert_eq!(decode(other.as_bytes()), None, "{other}");
+        assert_eq!(decode_line(other.as_bytes()), None, "{other}");
+    }
+}
+
 #[test]
 fn a_line_of_a_file_holds_a_batch_and_a_damaged_one_holds_nothing() {
     for (name, case) in cases("lines") {
