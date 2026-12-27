@@ -34,11 +34,34 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
   one build of the pinned engine commit and staged in the pin's `input_dir`. Without that program no Windows
   node can set the Advisor up, so the job `engine` fails. Only a dry run (a `-dev.` version) that still
   packages the engine of a release before 0.9.12 gets a warning instead.
+- `.github/release-advisor-spark.json` pins the DGX Spark advisor's program, built from the pinned engine
+  commit ([below](#the-dgx-spark-advisors-program)). A full release whose engine commit has no staged
+  program stops in the job `advisor-program`, before any build. A pre-release goes out without it, with a
+  warning.
 - A node setup on a fresh Linux account passes on the draft: a new user on a GB10 node (no `~/.cache`,
   no earlier Ragon), the draft's own `install.sh` and assets with the node role, no `chown` or any other
   hand fix, and it ends with the node serving (`/v1/models` answers through the model gate). A step done
   by hand is a failure. 0.9.10 shipped without this row and every new node user's first `server start`
   failed: Docker had created `~/.cache/dreamference` as root for a bind mount.
+
+## The DGX Spark advisor's program
+
+`ragon-glm53-pair` needs a CUDA toolkit to build, so it is built on a DGX Spark of ours and staged, like the
+Mac engine. It is made again only when the engine commit changes.
+
+1. On a DGX Spark whose GPU nobody needs to give up (the build uses the CPU only), from a checkout of this
+   repository: `scripts/build_ragon_serve_image.sh --advisor-program <engine commit>`. The CUDA runtime, ICU
+   and PCRE2 are linked into the program; the script fails when it still needs a library that a node may
+   lack. It prints both SHA-256 sums.
+2. Two builds of one commit are not byte for byte the same (the CUDA compiler names symbols anew), so the
+   pin names one file: write the commit, the two sums, the staged release's name
+   (`engine-stage-spark-<version>`) and the machine's kind into `.github/release-advisor-spark.json`.
+3. `python3 scripts/advisor_spark_stage.py check <file>` must pass. Then the file goes into a **draft** release
+   with that name, together with the other staged files of the release.
+
+The job `advisor-program` fetches the file from the draft, checks both sums, and the release job adds it to
+`ragon-aarch64-unknown-linux-gnu.sha256sums`, which the installer and `ragon update` read. A draft, a file or a
+sum that is not as pinned stops the release with one line.
 
 ## The order, counted back from the planned tag
 
