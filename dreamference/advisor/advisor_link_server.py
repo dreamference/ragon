@@ -19,6 +19,8 @@ from typing import Any, Final
 
 from dreamference.advisor.advisor_http_handler import AdvisorHttpHandler
 from dreamference.advisor.state import AdvisorState
+from dreamference.config.port_claim import PortClaim
+from dreamference.config.port_taken_error import PortTakenError
 from dreamference.node.cluster_tls import ClusterTls, ClusterTlsError
 
 BIND: Final[str] = "0.0.0.0"  # as a node's link port; only the primary gets past TLS
@@ -71,27 +73,63 @@ class AdvisorLinkServer(ThreadingHTTPServer):
 
     @classmethod
     def follow(cls, front: Any, root: Path, port: int) -> None:  # noqa: ANN401
-        """Open the port in the background, as soon as this machine belongs to a cluster.
+        """Open the port now, or in the background once this machine belongs to a cluster.
 
         Args:
             front: As for the constructor.
             root: As for the constructor.
             port: As for the constructor.
+
+        Raises:
+            PortTakenError: Another program holds the port at the start. A front that already serves
+                when its machine joins a cluster goes on, says so and tries again.
         """
-        threading.Thread(target=cls._serve, args=(front, root, port), daemon=True).start()
+        told: list[str] = []
+        server = cls._opened(front, root, port, told)
+        threading.Thread(
+            target=cls._serve, args=(server, front, root, port, told), daemon=True
+        ).start()
 
     @classmethod
-    def _serve(cls, front: Any, root: Path, port: int) -> None:  # noqa: ANN401
-        told = ""
+    def _opened(
+        cls,
+        front: Any,  # noqa: ANN401
+        root: Path,
+        port: int,
+        told: list[str],
+    ) -> "AdvisorLinkServer | None":
+        """The server on its port, or None while it cannot be; `told` has what was said last."""
+        try:
+            with PortClaim.named(port):
+                return cls(front, root, port)
+        except ClusterTlsError:
+            return None  # a machine of no cluster: only its own sessions ask
+        except PortTakenError:
+            raise
+        except (OSError, OverflowError) as error:
+            cls._tell(error, told)
+            return None
+
+    @staticmethod
+    def _tell(error: Exception, told: list[str]) -> None:
+        if told != [str(error)]:
+            told[:] = [str(error)]
+            sys.stderr.write(f"the advisor has no port for its primary: {error}\n")
+
+    @classmethod
+    def _serve(
+        cls,
+        server: "AdvisorLinkServer | None",
+        front: Any,  # noqa: ANN401
+        root: Path,
+        port: int,
+        told: list[str],
+    ) -> None:
         while True:
-            try:
-                server = cls(front, root, port)
-            except ClusterTlsError:
-                pass  # a machine of no cluster: only its own sessions ask
-            except (OSError, OverflowError) as error:
-                if str(error) != told:
-                    told = str(error)
-                    sys.stderr.write(f"the advisor has no port for its primary: {error}\n")
-            else:
+            if server is not None:
                 server.serve_forever()
             time.sleep(FOLLOW_S)
+            try:
+                server = cls._opened(front, root, port, told)
+            except PortTakenError as error:
+                cls._tell(error, told)

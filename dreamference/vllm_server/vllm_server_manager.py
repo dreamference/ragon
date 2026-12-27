@@ -2264,6 +2264,10 @@ class VLLMServerManager:
                 "Please ensure Docker is installed and the daemon is running (`docker ps` must succeed)."
             )
 
+        from dreamference.vllm_server.model_gate import ModelGate
+
+        ModelGate.require_ports(port, gate)
+
         # Resolved here rather than left to build_launch_command, because everything below this
         # line — the pull, the compile-cache signature, the tensorizer probe — has to be about the
         # same image the server will actually run.
@@ -2807,8 +2811,8 @@ class VLLMServerManager:
         """Puts the model gate on the public port that the old engine has let go of.
 
         The engine then listens behind it on loopback. A gate that cannot start must not leave the
-        model unreachable, so the engine then serves the port itself. Not with `auth_enforce` on:
-        only the gate checks credentials.
+        model unreachable, so the engine then serves the port itself. Not when another program
+        holds a port, nor with `auth_enforce` on: only the gate checks credentials.
 
         Returns:
             list[str]: The engine's command, without the gate when that did not start.
@@ -2826,6 +2830,8 @@ class VLLMServerManager:
             )
             return cmd
         if gate:
+            # A port taken since the first look: the engine could not serve it either.
+            ModelGate.require_ports(port)
             self._refuse_without_gate(port)
             _say(
                 f"⚠️  Without the model gate: the engine serves port {port} itself, and a "

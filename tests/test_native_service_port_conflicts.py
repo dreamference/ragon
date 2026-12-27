@@ -161,11 +161,6 @@ def test_native_listener_conflict(tmp_path, built_example, service):
         advice(output, port)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=StillServingError,
-    reason="bug #4866: service remains active after a bind conflict",
-)
 @pytest.mark.parametrize("held", ["model", "link"])
 def test_native_doors_unwind_together(held, request, built_example, tmp_path):
     binary = executable("RAGON_CLUSTER_NODE", built_example)
@@ -412,9 +407,6 @@ def configure_public_web(home, name):
     serving.chmod(0o600)
 
 
-@pytest.mark.xfail(
-    strict=True, raises=MissingAdviceError, reason="bug #4867: bind error lacks recovery guidance"
-)
 @pytest.mark.parametrize("held", ["tls", "http"])
 def test_public_web_port_conflict(held, tmp_path, built_example):
     binary = executable("RAGON_WEB_SIDECAR_EXAMPLE", built_example)
@@ -456,11 +448,6 @@ def test_native_accounts_forwarder_port_conflict(tmp_path, built_example):
         advice(result([binary, "accounts-forward", f"{LOCAL}:{port}"], port, tmp_path), port)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=StillServingError,
-    reason="bug #4866: service remains active after a bind conflict",
-)
 def test_web_startup_with_occupied_public_http(tmp_path, built_example):
     """The CLI owns both the main listener and the optional public page."""
     binary = executable("RAGON_TEST_BIN", built_example)
@@ -475,11 +462,6 @@ def test_web_startup_with_occupied_public_http(tmp_path, built_example):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="uses systemd's private state directory")
-@pytest.mark.xfail(
-    strict=True,
-    raises=StillServingError,
-    reason="bug #4866: service remains active after a bind conflict",
-)
 def test_watchdog_with_occupied_status_port(tmp_path, built_example):
     """Releasing the held port distinguishes an actual retry from an unrelated startup delay."""
     binary = executable("RAGON_PRIMARY_WATCHDOG_BINARY", built_example)

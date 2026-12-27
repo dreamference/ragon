@@ -11,6 +11,7 @@ import hashlib
 import http.client
 import json
 import os
+import shutil
 import socket
 import ssl
 import subprocess
@@ -620,6 +621,8 @@ def test_the_copied_service_serves_https_on_its_own_as_the_container_runs_it(tmp
         (copy / name).write_text(
             source.with_name(name).read_text(encoding="utf-8"), encoding="utf-8"
         )
+    for helper in model_gate.PORT_SOURCES:
+        shutil.copy(helper, copy)
     state = tmp_path / "state"
     state.mkdir()
     folder = ModelGateTls.ensure(tmp_path / "tls", NAMES)

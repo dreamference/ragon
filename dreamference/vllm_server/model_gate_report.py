@@ -52,11 +52,13 @@ try:
     cluster_tls = importlib.import_module("dreamference.node.cluster_tls")
     load = importlib.import_module("dreamference.node.group_endpoint.load")
     claude_keys = importlib.import_module("dreamference.vllm_server.model_gate_claude_keys")
+    port_claim = importlib.import_module("dreamference.config.port_claim")
 except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     cluster_tls = importlib.import_module("cluster_tls")
     load = importlib.import_module("load")
     claude_keys = importlib.import_module("model_gate_claude_keys")
+    port_claim = importlib.import_module("port_claim")
 
 POST: Final[str] = "POST"
 REPORT_PATH: Final[str] = "/ragon/v1/load"
@@ -121,7 +123,10 @@ class ModelGateReport:
         """Keeps the port open while the node has a certificate, until cancelled."""
         try:
             while True:
-                await self.follow()
+                try:
+                    await self.follow()
+                except port_claim.PortTakenError as error:  # a gate that serves goes on
+                    self.say(error)
                 # A primary asks its nodes from its first model request on. Those that get its
                 # signing keys must not wait for one: their clients may never ask the primary.
                 if self.gate.nodes is not None and self.gate.claude_api():
@@ -131,29 +136,39 @@ class ModelGateReport:
             self.close()
 
     async def follow(self) -> None:
-        """Opens the port when the certificate is there, and closes it when it is gone."""
-        names = (cluster_tls.NODE_FILE, cluster_tls.TRUST_FILE)
-        if not all((self.folder / name).is_file() for name in names):
+        """Opens the port when the certificate is there, and closes it when it is gone.
+
+        Raises:
+            PortTakenError: Another program holds the port.
+        """
+        if not cluster_tls.ClusterTls.has_node_files(self.folder):
             self.close()
             claude_keys.ThinkingKeys.leave(self.state_dir)
             return
         if self.server is not None:
             return
         try:
-            self.server = await asyncio.start_server(
-                self.handle,
-                *self.listen,
-                limit=HEAD_LIMIT,
-                ssl=cluster_tls.ClusterTls.node_server_context(self.folder),
-                ssl_handshake_timeout=REQUEST_S,
-            )
+            with port_claim.PortClaim.named(self.listen[1]):
+                self.server = await asyncio.start_server(
+                    self.handle,
+                    *self.listen,
+                    limit=HEAD_LIMIT,
+                    ssl=cluster_tls.ClusterTls.node_server_context(self.folder),
+                    ssl_handshake_timeout=REQUEST_S,
+                )
+        except port_claim.PortTakenError:
+            raise
         except (cluster_tls.ClusterTlsError, OSError) as error:
-            if str(error) != self.problem:
-                self.problem = str(error)
-                self.gate.log(f"no report to the primary: {error}")
+            self.say(error)
             return
         self.problem = ""
         self.gate.log(f"reports to the primary on port {self.port}")
+
+    def say(self, error: Exception) -> None:
+        """Logs why the port is not open, once for each reason."""
+        if str(error) != self.problem:
+            self.problem = str(error)
+            self.gate.log(f"no report to the primary: {error}")
 
     @property
     def port(self) -> int:

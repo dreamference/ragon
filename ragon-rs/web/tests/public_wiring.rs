@@ -93,7 +93,7 @@ fn loopback() -> SocketAddr {
 
 async fn start(home: &Home, airgap: Arc<AtomicBool>) -> Result<Option<Running>, String> {
     let level = airgap.clone();
-    public_wiring::start_on(&home.0, Front::deny(), loopback(), loopback(), Arc::new(move || level.load(Ordering::SeqCst)), Duration::from_millis(50), Duration::from_millis(25)).await
+    public_wiring::start_on(&home.0, Front::deny(), loopback(), loopback(), Arc::new(move || level.load(Ordering::SeqCst)), Duration::from_millis(50), Duration::from_millis(25)).await.map_err(|error| error.to_string())
 }
 
 fn proxy_v2() -> Vec<u8> { proxy_v2_with(TAG) }

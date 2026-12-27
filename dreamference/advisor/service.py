@@ -363,7 +363,7 @@ class AdvisorService:
         if not self._unchanged():  # the steps above took their time
             return 1
         state.draft, state.weights = self.env.draft, self.env.weights
-        if state.draft and (why := self.env.engine.cannot_draft(self.store.dir, state.half or 0)):
+        if why := self._cannot_start(state):
             self.say(f"❌ {why} Nothing was switched.")
             return 1
         self._say_model(state.half or 0, fetched)
@@ -400,6 +400,14 @@ class AdvisorService:
             form = PairSettings.weights(state.weights)
             self.say(f"The weights are {form}. The other half needs {WEIGHTS_SWITCH} too.")
             self.say("The first reading of a long prompt is slower with them.")
+
+    def _cannot_start(self, state: AdvisorState) -> str:
+        """Why the engine could not serve this half, asked before anything is switched, or ""."""
+        engine, half = self.env.engine, state.half or 0
+        if state.draft and (why := engine.cannot_draft(self.store.dir, half)):
+            return why
+        taken = engine.port_refusal(half)
+        return f"Advisor setup failed: {taken}" if taken else ""
 
     def _chain_set_up(self, state: AdvisorState, done: str) -> int:
         """Says what this machine's setup achieved: only stage 0, the last one, can see the whole."""

@@ -7,6 +7,7 @@ Only the `docker` executable is a stand-in: `server start`'s own step, the setti
 import importlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -274,7 +275,7 @@ def test_without_its_model_the_embedding_service_says_what_fetches_it(node, caps
 def test_a_port_that_is_taken_is_said_and_leaves_no_container(node, monkeypatch, capsys):
     monkeypatch.setenv("FAKE_DOCKER_RUN_FAILS", "port is already allocated")
     node.start()
-    assert capsys.readouterr().out.count("port is already allocated") == 2
+    assert re.findall(r"port (\d+) is already in use", capsys.readouterr().out) == ["8201", "8202"]
     assert node.running() == set()
 
 

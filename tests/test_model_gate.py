@@ -15,6 +15,7 @@ import io
 import itertools
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -703,6 +704,8 @@ def test_the_service_runs_on_its_own_as_the_container_runs_it(tmp_path):
         (tmp_path / helper).write_text(
             SERVICE.with_name(helper).read_text(encoding="utf-8"), encoding="utf-8"
         )
+    for helper in model_gate.PORT_SOURCES:
+        shutil.copy(helper, tmp_path)
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
     port = probe.getsockname()[1]

@@ -18,6 +18,9 @@ class AdvisorEngine(Protocol):
     def cannot_hold_8bit(self) -> str:
         """Why the program here cannot hold its weights at 8 bits, or ""."""
 
+    def port_refusal(self, half: int) -> str:
+        """Why another program keeps `half` from its ports, or ""; asked while nothing is changed yet."""
+
     def load(self, model_dir: Path, half: int) -> None:
         """Loads this box's half from `model_dir`; returns once it listens, else raises."""
 

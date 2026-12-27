@@ -8,12 +8,13 @@ from dreamference.advisor.advisor_http_handler import AdvisorHttpHandler
 from dreamference.advisor.http_constants import DEFAULT_PORT, HOST
 from dreamference.advisor.stage_generator import StageGenerator
 from dreamference.advisor.stage_layout import PAIR
+from dreamference.config.port_claim import PortClaim
 
 
 class AdvisorHttpServer:
     """The loopback HTTP server over one generator; one answer at a time (others get 429)."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - one for each thing the front is told
         self,
         generator: StageGenerator,
         ready: Callable[[], bool],
@@ -21,6 +22,7 @@ class AdvisorHttpServer:
         model: str = PAIR.model,
         refusal: Callable[[], str] | None = None,
         known: Callable[[], str] | None = None,
+        beside: Callable[[ThreadingHTTPServer], object] | None = None,
     ) -> None:
         """Binds the loopback port (0 picks a free one).
 
@@ -29,16 +31,32 @@ class AdvisorHttpServer:
         before each start, and a stream has its headers only once the stage generates. Without it,
         nobody is asked and the headers leave at once. `known` is for a pair with neither: what is
         known already to stand in the way of a question.
+
+        `beside` takes the other port once this one is bound and before it listens, so whoever finds
+        this port open knows that both are held.
+
+        Raises:
+            PortTakenError: Another program holds one of them; neither is kept.
         """
         self.generator = generator
         generator.refusal = refusal
-        self.httpd = ThreadingHTTPServer((HOST, port), AdvisorHttpHandler)
+        self.httpd = ThreadingHTTPServer((HOST, port), AdvisorHttpHandler, bind_and_activate=False)
         self.httpd.generator = generator  # type: ignore[attr-defined]
         self.httpd.model = model  # type: ignore[attr-defined]
         self.httpd.ready = ready  # type: ignore[attr-defined]
         self.httpd.refusal = refusal  # type: ignore[attr-defined]
         self.httpd.known = known  # type: ignore[attr-defined]
         self.httpd.busy = threading.Lock()  # type: ignore[attr-defined]
+        try:
+            with PortClaim.named(port):
+                self.httpd.server_bind()
+            if beside is not None:
+                beside(self.httpd)
+            with PortClaim.named(port):  # Linux may refuse a port only when it is to listen
+                self.httpd.server_activate()
+        except BaseException:
+            self.httpd.server_close()
+            raise
 
     @property
     def port(self) -> int:

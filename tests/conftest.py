@@ -2875,6 +2875,21 @@ def built_example(tmp_path_factory) -> Callable[[str], str]:
 MODEL_SERVER_PORTS: tuple = (8000, 18000)
 
 
+@pytest.fixture(autouse=True)
+def _model_server_ports_are_free(monkeypatch):
+    """A start looks whether its ports are free; whether this machine serves a model is not its affair."""
+    from dreamference.config.port_claim import PortClaim
+    from dreamference.config.ports import DEFAULT_MODEL_PORT, NODE_LINK_PORT_OFFSET
+
+    taken = PortClaim.taken
+    ours = {*MODEL_SERVER_PORTS, DEFAULT_MODEL_PORT + NODE_LINK_PORT_OFFSET}
+    monkeypatch.setattr(
+        PortClaim,
+        "taken",
+        staticmethod(lambda address, port: port not in ours and taken(address, port)),
+    )
+
+
 # The sign-in tests against the real accounts service (tests/test_web_signin_real.py) must also reach
 # the node from an address that is not loopback: the web server limits wrong passwords there and
 # never on loopback. A test marked `own_lan_address` may connect to the one port of a server it

@@ -38,6 +38,17 @@ impl<T: Transport> Console<T> {
         self.page.iter().flat_map(StatusPage::addresses).collect()
     }
 
+    /// Open the page on the enabled primary, unless it is open.
+    ///
+    /// # Errors
+    /// As [`StatusPage::start`]. A program that starts ends when another one holds the port.
+    pub fn open_page(&mut self, settings: Settings, role: Role) -> std::io::Result<()> {
+        if self.page.is_none() {
+            self.page = StatusPage::start_on(self.port, settings, role, &self.board)?;
+        }
+        Ok(())
+    }
+
     /// Queue a test alert. It is sent by the next [`Self::step`] on the enabled primary.
     ///
     /// # Errors
@@ -90,12 +101,8 @@ impl<T: Transport> Console<T> {
                 status.history = history.ok();
             }
         }
-        if self.page.is_none() {
-            // A taken port is tried again on the next step; alerts do not depend on the page.
-            self.page = StatusPage::start_on(self.port, settings, role, &self.board)
-                .ok()
-                .flatten();
-        }
+        // A port taken since the start is tried again on the next step; alerts do not depend on the page.
+        let _ = self.open_page(settings, role);
         let pumped = self.sender.pump(settings, role, now);
         let lines = self.sender.lines();
         let mut status = self.board();

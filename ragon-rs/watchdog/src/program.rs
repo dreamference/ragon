@@ -267,6 +267,13 @@ fn run(ready: &mut dyn FnMut()) -> io::Result<()> {
     #[cfg(windows)]
     let machine = crate::windows::Windows::new(home.clone())?;
     let repairs = crate::repair::Repairs::new(machine);
+    // Before a repair or an alert: a second watchdog, or another program, has the port. One that is
+    // on duty already goes on without the page and tries it again at each step.
+    if let Err(error) = console.open_page(settings(&home), role(&home))
+        && error.kind() == io::ErrorKind::AddrInUse
+    {
+        return Err(error);
+    }
     ready();
     let mut said = "";
     loop {
