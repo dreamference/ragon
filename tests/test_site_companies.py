@@ -109,7 +109,11 @@ def test_the_footer_links_the_company_papers_index(code: str) -> None:
     for directory in (WEBSITE / code, WEBSITE / code / "companies"):
         page = (directory / "index.html").read_text(encoding="utf-8")
         footer = page[page.index('<footer id="footer">') : page.index("</footer>")]
-        assert f'<a href="https://dreamference.ai/legal/" hreflang="en">{label}</a>' in footer
+        product = footer.split(f'<h2>{strings["footer.product"]}</h2>', 1)[1].split("</ul>", 1)[0]
+        install = strings["footer.product_install"]
+        assert f'<a href="/docs/get-started/installation/">{install}</a>' in product
+        legal = footer.split(f"<h2>{label}</h2>", 1)[1].split("</ul>", 1)[0]
+        assert f'<li><a href="https://dreamference.ai/legal/" hreflang="en">{label}</a></li>' in legal
 
 
 _SKIPPED_DIRS = {".git", ".venv", "node_modules", "target", "__pycache__"}
