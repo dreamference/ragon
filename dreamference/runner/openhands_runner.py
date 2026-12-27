@@ -23,6 +23,15 @@ from dreamference.vllm_server.vllm_server_manager import (
 
 # Where the OpenHands web UI is published on the host: 3001.
 OPENHANDS_HOST_PORT: Final[int] = 3001
+OPENHANDS_CONTAINER_NAME: Final[str] = "dreamference-openhands"
+NO_SUCH_CONTAINER: Final[str] = "no such container"
+ACTIVE_CONTAINER_MARKERS: Final[tuple[str, ...]] = (
+    "is running",
+    "is paused",
+    "is restarting",
+    "running container",
+    "restarting container",
+)
 
 # `docker run -v source:target` splits on this, so a workspace path holding it cannot be mounted.
 DOCKER_VOLUME_SEPARATOR: Final[str] = ":"
@@ -86,6 +95,46 @@ class OpenHandsRunner:
         _say(f"💡 {hint}")
         return 1
 
+    def _clear_stale_container(self, container_name: str) -> bool:
+        """Remove a stopped leftover container without disturbing an active session."""
+        try:
+            result = subprocess.run(
+                ["docker", "rm", container_name],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError as err:
+            self._refuse(
+                f"Failed to check OpenHands container '{container_name}': {err}",
+                "Verify Docker is installed and accessible.",
+            )
+            return False
+        returncode = getattr(result, "returncode", 0)
+        if not isinstance(returncode, int) or returncode == 0:
+            return True
+        output = "\n".join(
+            part
+            for part in (getattr(result, "stderr", ""), getattr(result, "stdout", ""))
+            if isinstance(part, str) and part
+        )
+        lowered = output.lower()
+        if NO_SUCH_CONTAINER in lowered:
+            return True
+        if any(marker in lowered for marker in ACTIVE_CONTAINER_MARKERS):
+            self._refuse(
+                f"OpenHands is already running in container '{container_name}' "
+                f"(http://localhost:{OPENHANDS_HOST_PORT}).",
+                f"Use the active session or stop it (`docker stop {container_name}`) first.",
+            )
+            return False
+        detail = output.strip().splitlines()[0] if output.strip() else f"exit status {returncode}"
+        self._refuse(
+            f"Cannot prepare OpenHands container '{container_name}': {detail}",
+            f"Wait for '{container_name}' to finish stopping, or check Docker and retry.",
+        )
+        return False
+
     def run_session(self, prompt: str | None = None, debug: bool = False) -> int:
         """Runs the OpenHands web UI container on http://localhost:3001 (this machine only).
 
@@ -123,14 +172,10 @@ class OpenHandsRunner:
         OpenHandsInstaller.pull_image_if_missing()
 
         hf_model = VLLMReadinessWaiter.served_model(self.vllm_manager, self.config.model)
-        container_name = "dreamference-openhands"
+        container_name = OPENHANDS_CONTAINER_NAME
 
-        # Remove stale container if present
-        subprocess.run(
-            ["docker", "rm", "-f", container_name],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        if not self._clear_stale_container(container_name):
+            return 1
 
         # From inside the container `localhost` is the container itself, so a loopback vLLM URL
         # is rewritten to the Docker bridge gateway.
