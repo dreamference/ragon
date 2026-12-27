@@ -586,6 +586,59 @@ mod tests {
     }
 
     #[test]
+    fn routine_rows_share_a_budget_and_leave_room_for_security_events() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("log");
+        let mut log = AccessFile::open(&folder, 42).unwrap();
+        let mut routine = event(42 * 86400);
+        routine.route = "other".into();
+        routine.reason = None;
+        for status in [200, 303, 403] {
+            routine.status = status;
+            for _ in 0..3 {
+                log.append(&routine).unwrap();
+            }
+        }
+        let path = folder.join("access-42.jsonl");
+        let rows: Vec<Event> = fs::read_to_string(&path).unwrap().lines()
+            .map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(rows.iter().map(|row| row.count).collect::<Vec<_>>(), [3, 3, 3]);
+
+        // A pre-existing day's file at the routine budget. JSON accepts leading whitespace.
+        let budget = 4 * 1024 * 1024;
+        let old_len = log.file.metadata().unwrap().len();
+        log.file.seek(SeekFrom::End(0)).unwrap();
+        log.file.write_all(&vec![b' '; (budget - old_len) as usize]).unwrap();
+        drop(log);
+        let mut log = AccessFile::open(&folder, 42).unwrap();
+        for status in [200, 303, 401, 403] {
+            routine.status = status;
+            log.append(&routine).unwrap();
+        }
+        assert_eq!(log.file.metadata().unwrap().len(), budget);
+        let mut critical = event(routine.time + 1);
+        critical.status = 200;
+        critical.reason = Some("Signed".into());
+        log.append(&critical).unwrap();
+        critical.status = 403;
+        critical.lockout = true;
+        critical.reason = Some("WrongPassword".into());
+        log.append(&critical).unwrap();
+        critical.lockout = false;
+        critical.status = 200;
+        critical.route = "/api/admin/run".into();
+        critical.action = Some("dashboard.summary".into());
+        log.append(&critical).unwrap();
+        let bytes = fs::read(path).unwrap();
+        let rows: Vec<Event> = std::str::from_utf8(&bytes[budget as usize..]).unwrap().lines()
+            .map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].reason.as_deref(), Some("Signed"));
+        assert!(rows[1].lockout);
+        assert_eq!(rows[2].action.as_deref(), Some("dashboard.summary"));
+    }
+
+    #[test]
     fn only_a_private_regular_log_accepts_records() {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().join("log");
