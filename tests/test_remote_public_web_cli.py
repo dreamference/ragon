@@ -101,8 +101,8 @@ def test_log_and_status_read_rotated_events_from_the_scratch_home(capsys) -> Non
         },
         {"time": now, "route": "/auth/login", "status": 200, "reason": "Signed"},
     ]
-    for row in records:
-        path = folder / f"access-{row['time'] // 86400}.jsonl"
+    for row, suffix in zip(records, ("", ".older", ".recent"), strict=True):
+        path = folder / f"access-{row['time'] // 86400}{suffix}.jsonl"
         path.touch(mode=0o600)
         with path.open("a") as out:
             print(json.dumps(row), file=out)
