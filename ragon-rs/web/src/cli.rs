@@ -183,6 +183,13 @@ pub fn recorded_overlay_name(home: &Path, windows: bool, node_dir: Option<&Path>
     let Some(value) = crate::admin::wire_json::value(text.as_bytes()).filter(Value::is_object) else {
         return Err(format!("{} is not a JSON object", path.display()));
     };
+    // A field of the wrong type says nothing about the overlay; only an absent one says "not in it".
+    let wrong = [("node_peer", Value::is_boolean as fn(&Value) -> bool), ("overlay_name", Value::is_string)]
+        .into_iter()
+        .find(|(field, sound)| value.get(field).is_some_and(|given| !sound(given)));
+    if let Some((field, _)) = wrong {
+        return Err(format!("{field} in {} is malformed", path.display()));
+    }
     if value.get("node_peer") != Some(&Value::Bool(true)) {
         return Ok(None);
     }
