@@ -1227,6 +1227,7 @@ class NodePairing:
         record.setdefault(MEMBERSHIP, uuid.uuid4().hex)
         if confirmed:
             record.pop(UNCONFIRMED, None)
+            record.pop("keep_host_pin", None)
         node = record["node"]
         with cls.node_lock(node):
             removal = cls.removal_path(node)
@@ -2369,10 +2370,14 @@ class NodePairing:
         keep_empty = hosts.is_file() and not cls._pinned_host_keys(hosts, node)
         pins = sorted(cls._pinned_host_keys(probe, node))
         # A pin that no record explains was there before; one of an unfinished push goes with it.
-        earlier = cls.stored(node)
-        keep_pin = (earlier is None or cls._imported_placeholder(earlier, node)) and bool(
-            cls._pinned_host_keys(hosts, node)
+        previous = cls.stored(node)
+        keep_pin = (
+            bool(cls._pinned_host_keys(hosts, node))
+            if previous is None
+            else previous.get("keep_host_pin") is True
         )
+        if keep_pin:
+            record["keep_host_pin"] = True
         if not cls._append_host_keys(hosts, node, pins):
             return False
         authorized = False
