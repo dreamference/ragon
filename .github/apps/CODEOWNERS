@@ -1859,3 +1859,5 @@
 /runs/3347.sh @dreamference/quality
 
 /runs/ @dreamference/release
+
+/runs/test-common.bash @dreamference/release

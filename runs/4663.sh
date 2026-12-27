@@ -2,7 +2,7 @@
 # est_minutes=9 needs=none platform=mac scope=shared
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
-start_run 4663 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+start_run 4663 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 
 require_mac_session
 : "${RUN_KIT:?}"
@@ -37,3 +37,4 @@ RAGON_REAL_E2E=1 npm run e2e -- 'real-app\.e2e\.ts$' \
     --output="$fixture/playwright" 2>&1 | tee "$RUN_EVIDENCE/ask.log"
 grep -Fq 'Bare server returned HTTP 404 for /ragon/v1/info' "$RUN_EVIDENCE/ask.log"
 grep -Eq '^[[:space:]]+1 passed([[:space:]]|$)' "$RUN_EVIDENCE/ask.log"
+finish_run
