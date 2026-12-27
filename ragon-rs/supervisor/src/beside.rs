@@ -1112,6 +1112,32 @@ pub(crate) mod tests {
         stand.take();
     }
 
+    #[test]
+    fn recovery_reports_an_unavailable_creation_time() {
+        for work in WORKS {
+            for deferred in [false, true] {
+                let stand = machine(Plain);
+                set(&stand, work, Guarded);
+                let name = work.name("ragon-node");
+                let mut worker = held(work);
+                worker.start(&stand, &|| Ok(()), || Ok(())).unwrap();
+                stand.replace_at_control.set(true);
+                stand.no_stop.set(deferred);
+                stand.unknown_birth.set(true);
+                let mut error = worker.stop(&stand, &|| Ok(())).unwrap_err();
+                if deferred {
+                    stand.no_stop.set(false);
+                    stand.running.borrow_mut().remove(&name);
+                    error = worker.runs(&stand, &|| Ok(()), false).unwrap_err();
+                }
+                assert!(error.to_string().contains("creation time unavailable"), "{work:?}, deferred={deferred}: {error}");
+                assert!(stand.known.borrow().is_empty());
+                assert!(!worker.runs(&stand, &|| Ok(()), false).unwrap());
+                assert_eq!(stand.process(&name).unwrap(), None);
+            }
+        }
+    }
+
     /// Trackers #4391 and #3699: ownership is lost before the next look.
     #[test]
     fn a_recovered_worker_is_still_known_when_its_registration_is_lost() {

@@ -590,6 +590,21 @@ mod windows {
         std::thread::Builder::new().name("node-level".into()).spawn(answer).map(|_| ())
     }
 
+    #[cfg(test)]
+    #[test]
+    fn the_level_pipe_checks_the_connected_process() {
+        let service = format!("level-test-{}", std::process::id());
+        let off: AirgapReader = std::sync::Arc::new(|| false);
+        tell_level(&service, Some(&off)).unwrap();
+        // This read-only lookup supplies a running service distinct from the requester.
+        let other = services::query("EventLog").unwrap().unwrap().process().unwrap();
+        assert_ne!(other, std::process::id());
+        Installed.identified("EventLog", Some(other));
+        let answer = named_pipe::call(&pipe(&service), || Ok(std::process::id()), "level EventLog\n", ANSWER);
+        Installed.identified("EventLog", None);
+        assert_eq!(answer.unwrap(), "unknown\n");
+    }
+
     /// [`hold_with`] on the installed job service of `service`, which is told the level when it asks.
     pub fn hold(
         service: &str,
