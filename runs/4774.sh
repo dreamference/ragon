@@ -8,5 +8,5 @@ cd "$fixture/source/desktop/ui"
 install_js
 npm test -- src/appWorktrees.test.tsx -t '#4774' \
     --reporter=json --outputFile="$RUN_EVIDENCE/worktree.json"
-expect_vitest_passes "$RUN_EVIDENCE/worktree.json" 1 '#4774'
+expect_vitest_passes "$RUN_EVIDENCE/worktree.json" 2 '#4774'
 finish_run
