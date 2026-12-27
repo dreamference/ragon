@@ -27,7 +27,7 @@ Node setup needs administrator access. You can [read the Linux and macOS install
 
 ### Node: DGX Spark or a compatible 128 GB system
 
-DGX OS 7 or Ubuntu 24.04, with Docker and the NVIDIA Container Toolkit. The same command serves a PC with AMD Ryzen AI Max+ 395 on Ubuntu 24.04 with Docker Engine and a recent kernel ([AMD setup guide](https://ragon.dreamference.ai/docs/nodes/amd-linux/)).
+On DGX Spark, use DGX OS 7 or supported Ubuntu 24.04 with Docker and the NVIDIA Container Toolkit. For a 128 GB AMD Ryzen AI Max+ 395 PC on Ubuntu 24.04, follow the [AMD setup guide](https://ragon.dreamference.ai/docs/nodes/amd-linux/) to reserve graphics memory and check the kernel and Docker Engine before running the same command.
 
 ```bash
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash
