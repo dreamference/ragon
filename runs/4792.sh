@@ -20,7 +20,7 @@ for name in the_public_log_records_signin_results_without_credentials the_public
     TMPDIR="$cargo_tmp" CARGO_INCREMENTAL=0 cargo test --manifest-path ragon-rs/web/Cargo.toml -j 4 --test public_signin "$name" -- --exact | tee "$RUN_EVIDENCE/$name.log"
     expect_cargo_pass "$RUN_EVIDENCE/$name.log" "$name"
 done
-for name in public_log::tests::critical_records_rotate_and_restore_after_the_day_file_fills public_log::tests::routine_rows_share_a_budget_and_leave_room_for_security_events chat_repos::tests::full_access_typed_confirmation_grant_refusals_and_workspace_reset public_log::tests::rotated_history_preserves_counts_and_distinct_actions public_log::tests::only_a_private_regular_log_accepts_records; do
+for name in public_log::tests::protected_transitions_use_the_reserved_segments public_log::tests::refusal_overflow_counts_per_address_and_minute_in_its_own_allowance public_log::tests::critical_records_rotate_and_restore_after_the_day_file_fills public_log::tests::routine_rows_share_a_budget_and_leave_room_for_security_events chat_repos::tests::full_access_typed_confirmation_grant_refusals_and_workspace_reset public_log::tests::rotated_history_preserves_counts_and_distinct_actions public_log::tests::only_a_private_regular_log_accepts_records; do
     TMPDIR="$cargo_tmp" CARGO_INCREMENTAL=0 cargo test --manifest-path ragon-rs/web/Cargo.toml -j 4 --lib "$name" -- --exact | tee "$RUN_EVIDENCE/${name##*::}.log"
     expect_cargo_pass "$RUN_EVIDENCE/${name##*::}.log" "$name"
 done
