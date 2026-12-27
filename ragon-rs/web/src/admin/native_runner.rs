@@ -1437,10 +1437,14 @@ fn set_air_gap(
     if !can_replace_policy(&path) {
         return refused("Could not update the node air-gap configuration file.", "config_unwritable");
     }
-    let mut table = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| t.parse::<toml::Table>().ok())
-        .unwrap_or_default();
+    let mut table = match std::fs::read_to_string(&path) {
+        Ok(text) => match text.parse::<toml::Table>() {
+            Ok(table) => table,
+            Err(_) => return refused("Could not parse the node air-gap configuration file.", "config_unwritable"),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
+        Err(_) => return refused("Could not read the node air-gap configuration file.", "config_unwritable"),
+    };
     table.insert("ragon_airgapped".into(), toml::Value::String(wanted.into()));
     let Ok(rendered) = toml::to_string(&table) else {
         return refused("Could not update the node air-gap configuration file.", "config_unwritable");
